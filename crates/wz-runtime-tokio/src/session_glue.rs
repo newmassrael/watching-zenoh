@@ -721,10 +721,12 @@ pub use wz_session_core::network_message::{
 // keep compiling unchanged.
 pub use wz_session_core::driver_loop::DriverLoopOutcome;
 
-// Stage 3 — the synchronous dispatch core of `poll_and_dispatch_one` lives in
-// wz-session-core so the lwIP MCU loop shares it; the AP async wrapper calls it
-// after the one `.await`.
-use wz_session_core::drive::{dispatch_link_event_at, dispatch_pending_at};
+// The receive of a unicast session is the session core's (`UnicastRx`): every loop here hands it
+// what its link returned and the time, and it walks the unit where the link read it.
+use wz_session_core::driver_loop::{Admission, EventSink};
+use wz_session_core::judged::JudgedFacts;
+use wz_session_core::link::LinkEvent;
+use wz_session_core::unicast_rx::UnicastRx;
 
 /// R76 — production driver loop unit. Poll a single `LinkEvent` from
 /// `driver` and forward it through the inbound chain so the session
@@ -751,43 +753,112 @@ pub async fn poll_and_dispatch_one<D: LinkDriver>(
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
 ) -> DriverLoopOutcome {
+    let (mut outcomes, _) =
+        poll_and_dispatch_timed(driver, actions, engine, || actions.clock.now_monotonic_ms()).await;
+    if outcomes.is_empty() {
+        // A unit that handed no outcome: its records were lent to a session that reads them
+        // where they lie, in a build that decodes none owned. The session read it, and nothing
+        // it advanced is to be reported.
+        DriverLoopOutcome::SideEffectOnly
+    } else {
+        outcomes.swap_remove(0)
+    }
+}
+
+/// [`poll_and_dispatch_one`] for a caller that reads every transport message of the unit: one
+/// outcome for each, in the unit's order, a `Frame`'s records decoded into their owned messages
+/// and gathered into one `FramePayload`. A unit is read to its end where the link returned it,
+/// so a batch's later messages are here and not in a later poll.
+pub async fn poll_and_dispatch_all<D: LinkDriver>(
+    driver: &mut D,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+) -> Vec<DriverLoopOutcome> {
     poll_and_dispatch_timed(driver, actions, engine, || actions.clock.now_monotonic_ms())
         .await
         .0
 }
 
-/// One turn of a loop that keeps the time of its turns: [`poll_and_dispatch_one`], with `now`
-/// read once, when the turn has its input (the parked rest of the last unit, or what the link
-/// returned). The reading is the receipt the session stamps for what the turn reads, and is
-/// handed back with the outcome for the loop's own use of the turn's time, its reassembly: a
-/// turn reads the clock once.
+/// One turn of a loop that keeps the time of its turns: [`poll_and_dispatch_all`], with `now`
+/// read once, when the turn has its input (the parked rest of a compressed batch, or what the
+/// link returned). The reading is the receipt the session stamps for what the turn reads, and is
+/// handed back with the outcomes: a turn reads the clock once.
+///
+/// The unit is read by the session's one receive, in place, with a receive of its own: one
+/// outcome is asked of each call, so no fragment chain outlives it (a `Fragment` is reported as
+/// its outcome and rejoined by nobody).
 async fn poll_and_dispatch_timed<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
     now: impl Fn() -> u64,
-) -> (DriverLoopOutcome, u64) {
-    // R311y632 (§17) — the parked remainder of the LAST framing unit comes
-    // first, before this poll blocks on the link. A unit is a batch, and its
-    // second message is already in hand; reaching for the link first would
-    // deliver it only when the peer next speaks — a loss if it never does.
-    // Every caller of this function loops, so this is where the walk resumes
-    // without any of them changing.
+) -> (Vec<DriverLoopOutcome>, u64) {
+    let mut rx = UnicastRx::new(());
+    let mut taken = Outcomes::default();
     if actions.holds_pending_batch() {
         let now_ms = now();
-        if let Some(outcome) = dispatch_pending_at(actions, engine, now_ms) {
-            return (outcome, now_ms);
+        if rx.dispatch_parked_in_place(actions, engine, now_ms, &mut taken) {
+            return (taken.list, now_ms);
         }
     }
-    // Stage 3 — the synchronous dispatch core is the runtime-agnostic
-    // `wz_session_core::drive::dispatch_link_event_at`; this AP wrapper keeps only
-    // the one `.await` (the `D: LinkDriver` poll) the no_std core cannot host.
     let event = driver.poll_event().await;
     let now_ms = now();
-    (
-        dispatch_link_event_at(event, actions, engine, now_ms),
-        now_ms,
-    )
+    rx.dispatch_event(event, actions, engine, now_ms, &mut taken);
+    (taken.list, now_ms)
+}
+
+/// The sink of [`poll_and_dispatch_timed`]: each outcome the receive hands, kept as its own
+/// value, a `Frame`'s records asked owned and gathered into the outcome of their frame.
+#[derive(Default)]
+struct Outcomes {
+    list: Vec<DriverLoopOutcome>,
+    /// Whether the last outcome kept is the batch of the frame whose records are being walked,
+    /// which the next record of that frame joins.
+    walking: bool,
+}
+
+impl EventSink for Outcomes {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        let IterationEvent::Poll(outcome) = event else {
+            return;
+        };
+        if let (
+            DriverLoopOutcome::FramePayload {
+                reliable,
+                sn,
+                priority,
+                messages,
+                ..
+            },
+            Some(DriverLoopOutcome::FramePayload {
+                reliable: last_reliable,
+                sn: last_sn,
+                priority: last_priority,
+                messages: gathered,
+                ..
+            }),
+        ) = (outcome, self.list.last_mut())
+        {
+            if self.walking
+                && (*reliable, *sn, *priority) == (*last_reliable, *last_sn, *last_priority)
+            {
+                let mut joined = gathered.to_vec();
+                joined.extend_from_slice(messages);
+                *gathered = wz_session_core::driver_loop::frame_records(joined);
+                return;
+            }
+        }
+        self.walking = matches!(outcome, DriverLoopOutcome::FramePayload { .. });
+        self.list.push(outcome.clone());
+    }
+
+    fn owns_records(&self) -> bool {
+        true
+    }
+
+    fn end_records(&mut self) {
+        self.walking = false;
+    }
 }
 
 // R311di-7 — LeaseCheckOutcome moved to wz-session-core::lease.
@@ -832,16 +903,25 @@ pub use wz_session_core::driver_loop::DriverOutcome;
 // below imports them back under their bare names.
 #[cfg(feature = "reassembly")]
 use crate::reassembly::{reassembly_config, TokioReassembly};
-// Stage 3 — the reassembly-pool ingest + completion re-parse is the
-// const-generic `wz_session_core::drive::report_outcome_reassembling`; the AP
-// drive loop passes its `TokioReassembly` dims (the `Fragment` type is now
-// named only inside that shared helper).
+
+/// The Router the drive loop's receive stages a session's fragments in: the pool of
+/// [`TokioReassembly`], or none in a build that rejoins no fragment.
 #[cfg(feature = "reassembly")]
-use wz_session_core::drive::report_outcome_reassembling_with;
-// R311mh — sweep_reporting moved drive -> reassembly_dispatch (pure reassembly
-// helper, not a unicast-drive one).
-#[cfg(feature = "reassembly")]
-use wz_session_core::reassembly_dispatch::sweep_reporting;
+type DriveRouter = TokioReassembly;
+#[cfg(not(feature = "reassembly"))]
+type DriveRouter = ();
+
+/// The Router of a session's drive loop, configured by the session's policy.
+fn drive_router(actions: &Arc<SessionLinkActions>) -> DriveRouter {
+    #[cfg(feature = "reassembly")]
+    {
+        TokioReassembly::new(reassembly_config(&actions.params.policy))
+    }
+    #[cfg(not(feature = "reassembly"))]
+    {
+        let _ = actions;
+    }
+}
 
 /// R76b — production driver loop. Composes `poll_and_dispatch_one`
 /// (one LinkEvent per iteration) with a `tokio::select!` race
@@ -988,7 +1068,7 @@ where
         // deadline does; this entry stays the inert-source delegation its ~97
         // call sites were written against. `ready(())` allocates nothing.
         LoopStages {
-            ingress: |_: &mut wz_session_core::driver_loop::DriverLoopOutcome| {},
+            intake: (),
             after_dispatch: || core::future::ready(()),
         },
     )
@@ -1018,49 +1098,40 @@ async fn wait_revised<'n>(
     }
 }
 
-/// What the link yielded when the loop looked for it without waiting, held until the loop's
-/// poll arm hands it on. See [`take_what_is_waiting`].
-///
-/// The next outcome of the link, with the time its turn read it: the one held, if there is
-/// one, else the link's own. The held one is first because it was read first; whatever follows
-/// it (the rest of its framing unit, the next frame) comes from the link in the order it always
-/// did.
-async fn next_outcome<D: LinkDriver>(
-    held: &mut Option<(DriverLoopOutcome, u64)>,
+/// The next input of the link, with the time its turn read it, the receipt what it holds is
+/// stamped with: the rest of a compressed batch the receive parked (`None`), before the link is
+/// waited on, or what the link returns. Nothing is read here; the loop reads it
+/// ([`SessionDrive::read`]) once the wait is over, so a wait another arm wins drops no read
+/// half done.
+async fn next_input<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
     now: impl Fn() -> u64,
-) -> (DriverLoopOutcome, u64) {
-    if let Some(taken) = held.take() {
-        return taken;
+) -> (Option<LinkEvent>, u64) {
+    if actions.holds_pending_batch() {
+        return (None, now());
     }
-    poll_and_dispatch_timed(driver, actions, engine, now).await
+    let event = driver.poll_event().await;
+    (Some(event), now())
 }
 
-/// Before the loop judges the peer silent, take what the peer has already sent.
+/// Before the loop judges the peer silent, what the peer has already sent.
 ///
 /// A deadline that passes while the loop was NOT reading (a callback that blocked, a host that
 /// was stopped) says nothing about the peer: its frames are in the socket, unread. When the
 /// loop wakes, that data and the expired deadline are both ready, and which the `select!`
 /// polls first is chance, so a session whose callback blocked longer than the lease was
 /// closed as often as not by the loop's own check, on a peer that had never gone quiet. One
-/// look at the link, without waiting, settles it: a frame decoded there stamps the
-/// inbound-activity time (`observe_inbound`), so the check that follows sees a live peer, and
-/// the frame itself is delivered by the poll arm, first, through [`next_outcome`].
+/// look at the link, without waiting, settles it: the input found there is read before the
+/// check, and a frame read stamps the inbound-activity time, so the check sees a live peer.
 ///
 /// Nothing waiting costs one poll that returns pending; the check then runs as it always did.
-fn take_what_is_waiting<D: LinkDriver>(
-    held: &mut Option<(DriverLoopOutcome, u64)>,
+fn input_waiting<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
     now: impl Fn() -> u64,
-) {
-    if held.is_some() {
-        return;
-    }
-    *held = now_or_never(poll_and_dispatch_timed(driver, actions, engine, now));
+) -> Option<(Option<LinkEvent>, u64)> {
+    now_or_never(next_input(driver, actions, now))
 }
 
 /// Poll `future` once with a waker that does nothing, and answer what it gave if it finished.
@@ -1198,8 +1269,10 @@ pub struct ExtraDeadline<'a, G> {
 /// loop that took one closure per property would make every caller name every
 /// one. Two is where merging is cheap; at three it is a migration.
 pub struct LoopStages<H, P> {
-    /// Runs on the OWNED outcome before dispatch — see the function's docs.
-    pub ingress: H,
+    /// What the host says of the records the receive reads ([`RecordIntake`]): its ingress,
+    /// asked of each record before it is handed, and the form it reads them in. `()` for a host
+    /// that judges nothing.
+    pub intake: H,
     /// AWAITED after dispatch. This is the only point in the loop where a slow
     /// consumer can stop this session, which is what makes backpressure
     /// expressible at all: the callback that stages a sample runs inline and
@@ -1348,17 +1421,106 @@ fn park_wake_ends(
 }
 
 /// The hooks a caller lends the drive loop for one decision: its observer, its extra deadline
-/// and its ingress decorator, each as a trait object. Lent per call and never held across a
+/// and its intake ([`RecordIntake`]), each as a trait object. Lent per call and never held across a
 /// wait, so the loop's decisions are compiled once for every caller, and the
 /// loop's future keeps whatever `Send` the caller's hooks have.
 pub struct DriveHooks<'h> {
     on_event: &'h mut dyn FnMut(IterationEvent<'_, '_>),
     next_extra_deadline: &'h mut dyn FnMut() -> Option<u64>,
-    ingress: &'h mut dyn FnMut(&mut DriverLoopOutcome),
+    intake: &'h mut dyn RecordIntake,
 }
 
-/// What a caller drives a session with: its observer, its extra deadline, its ingress decorator
-/// and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
+/// What the host that drives a session says of the records its receive reads, besides the events
+/// it is handed: whether it judges them and its answer for each (its ingress, asked once of every
+/// record the one receive walk reads, before the record is handed), and whether it reads them as
+/// owned messages. The default of each is the host that states nothing: every record handed as
+/// it was read, where it lies.
+pub trait RecordIntake {
+    /// Whether the host judges records ([`EventSink::judges`]).
+    fn judges(&self) -> bool {
+        false
+    }
+
+    /// The host's answer for the record whose facts are `facts` ([`EventSink::admit`]).
+    fn admit(&mut self, _facts: &JudgedFacts<'_>) -> Admission {
+        Admission::Deliver
+    }
+
+    /// Whether the host reads each record as its owned message ([`EventSink::owns_records`]).
+    fn owns_records(&self) -> bool {
+        false
+    }
+}
+
+/// The host that states nothing of the records it is handed.
+impl RecordIntake for () {}
+
+/// A host that reads each record as the owned message it decodes to and judges none: one whose
+/// own tables or checks take owned messages.
+pub struct OwnedRecords;
+
+impl RecordIntake for OwnedRecords {
+    fn owns_records(&self) -> bool {
+        true
+    }
+}
+
+/// The sink of one read of the drive loop: each event handed to the caller's observer, the
+/// caller's intake answering for the records ([`RecordIntake`]), and the records handed
+/// counted, which is the work the read cost the loop's turn ([`TURN_UNIT_BUDGET`]).
+struct DriveSink<'s, 'h> {
+    hooks: &'s mut DriveHooks<'h>,
+    records: usize,
+}
+
+impl<'s, 'h> DriveSink<'s, 'h> {
+    fn new(hooks: &'s mut DriveHooks<'h>) -> Self {
+        Self { hooks, records: 0 }
+    }
+
+    /// The work the read cost, in the units of [`TURN_UNIT_BUDGET`]: the records it handed, and
+    /// one for a read that handed none (a keepalive, a close, a lost link). Never more than the
+    /// records a batch can hold: a batch is at most 65535 bytes, so the figure bounds the yields
+    /// one read can owe.
+    fn units(&self) -> u32 {
+        u32::try_from(self.records)
+            .unwrap_or(u32::MAX)
+            .clamp(1, u32::from(u16::MAX))
+    }
+}
+
+/// The records `event` hands: one for a record lent, the messages of an owned batch, none for an
+/// event that carries no record.
+fn records_of(event: &IterationEvent<'_, '_>) -> usize {
+    match event {
+        IterationEvent::InPlace(_) => 1,
+        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages.len(),
+        IterationEvent::Poll(DriverLoopOutcome::FramePlainPuts { puts, .. }) => puts.len(),
+        _ => 0,
+    }
+}
+
+impl EventSink for DriveSink<'_, '_> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        self.records = self.records.saturating_add(records_of(&event));
+        (self.hooks.on_event)(event);
+    }
+
+    fn judges(&self) -> bool {
+        self.hooks.intake.judges()
+    }
+
+    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
+        self.hooks.intake.admit(facts)
+    }
+
+    fn owns_records(&self) -> bool {
+        self.hooks.intake.owns_records()
+    }
+}
+
+/// What a caller drives a session with: its observer, its extra deadline, its intake
+/// ([`RecordIntake`]) and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
 /// describe each). One trait object of it stands for any set of them, so a library that drives
 /// sessions from several places compiles the loop once ([`drive_session_dyn`]).
 /// [`DriveClosures`] is its one implementation.
@@ -1378,8 +1540,8 @@ pub struct DriveClosures<F, G, H, P> {
     pub on_event: F,
     /// [`ExtraDeadline::next_ms`].
     pub next_extra_deadline: G,
-    /// [`LoopStages::ingress`].
-    pub ingress: H,
+    /// [`LoopStages::intake`].
+    pub intake: H,
     /// [`LoopStages::after_dispatch`], or `None` for no stage this time.
     pub after_dispatch: P,
 }
@@ -1388,7 +1550,7 @@ impl<F, G, H, P, S> LoopHooks for DriveClosures<F, G, H, P>
 where
     F: FnMut(IterationEvent<'_, '_>),
     G: FnMut() -> Option<u64>,
-    H: FnMut(&mut DriverLoopOutcome),
+    H: RecordIntake,
     P: FnMut() -> Option<S>,
     S: core::future::Future<Output = ()>,
 {
@@ -1398,7 +1560,7 @@ where
         DriveHooks {
             on_event: &mut self.on_event,
             next_extra_deadline: &mut self.next_extra_deadline,
-            ingress: &mut self.ingress,
+            intake: &mut self.intake,
         }
     }
 
@@ -1442,12 +1604,10 @@ struct SessionDrive {
     // `<send delay>`, so this loop owns every handshake deadline; in
     // Established the keepalive-resetting lease deadline takes over.
     deadline_tracker: HandshakeDeadlineTracker,
-    // R311im — the steady-state loop owns the reassembly Router (the
-    // stateful slot pool + clock the engine-free slot FSM cannot own).
-    // Established-only: fragments arriving before Established are reported
-    // but not reassembled (this loop runs the data plane).
-    #[cfg(feature = "reassembly")]
-    reasm: TokioReassembly,
+    // The session's receive (`UnicastRx`): each unit the link returns is read where it lies,
+    // record by record, and its fragments are staged into the receive's Router, the stateful slot
+    // pool the engine-free slot FSM cannot own.
+    rx: UnicastRx<DriveRouter>,
     // The deadline the wake the loop holds was armed for. Both Established
     // deadlines only move LATER while the session stands (every inbound frame
     // pushes the lease out, every outbound one the keepalive), so a wake armed
@@ -1463,9 +1623,6 @@ struct SessionDrive {
     // replaced when the deadline moves earlier. A handshake phase arms it for
     // its own deadline, exactly.
     armed_ms: Option<u64>,
-    // An outcome taken off the link by a deadline wake, with the time its turn read it, to be
-    // delivered first (see [`take_what_is_waiting`]).
-    held: Option<(DriverLoopOutcome, u64)>,
     max_iters: Option<usize>,
     iter: usize,
     // Whether the caller signals its deadline's revisions (`ExtraDeadline::revised`).
@@ -1479,14 +1636,10 @@ impl SessionDrive {
         max_iters: Option<usize>,
         revisable: bool,
     ) -> Self {
-        #[cfg(not(feature = "reassembly"))]
-        let _ = actions;
         Self {
             deadline_tracker: HandshakeDeadlineTracker::new(*timeouts),
-            #[cfg(feature = "reassembly")]
-            reasm: TokioReassembly::new(reassembly_config(&actions.params.policy)),
+            rx: UnicastRx::new(drive_router(actions)),
             armed_ms: None,
-            held: None,
             max_iters,
             iter: 0,
             revisable,
@@ -1521,9 +1674,9 @@ impl SessionDrive {
         // R311im — abort + reclaim any reassembly chain past its deadline.
         // Swept once per loop iteration (whenever an event or deadline
         // fires); in Established the lease deadline guarantees the loop
-        // iterates well within the reassembly window. `sweep_reporting` (the
-        // shared SSOT with the MCU loop) raises a `ReassemblyTimeout` event
-        // when an eviction occurs so the observer sees it.
+        // iterates well within the reassembly window. The receive's sweep (the
+        // one every driver of the receive runs) raises a `ReassemblyTimeout`
+        // event when an eviction occurs so the observer sees it.
         // The time of this head, read once for the reassembly sweep and the deadline below. A
         // sweep that reported an eviction ran the observer, whose callbacks take what time they
         // take, so the deadline is then decided at a reading of its own.
@@ -1535,7 +1688,7 @@ impl SessionDrive {
                 reported = true;
                 (hooks.on_event)(event);
             };
-            sweep_reporting(&mut self.reasm, swept_at, &mut report);
+            self.rx.sweep(swept_at, &mut report);
             if reported {
                 now()
             } else {
@@ -1605,49 +1758,34 @@ impl SessionDrive {
         self.armed_ms = None;
     }
 
-    /// An outcome of the link, before the loop's stages: rewritten by the session's namespace
-    /// and the caller's ingress decorator, then reported (and reassembled). The value is the
-    /// work it cost, in turn units ([`event_units`]).
-    fn take(
+    /// One input of the link, read at `now_ms`, the time its turn read it: the event the link
+    /// returned (a unit read where it lies by the session's receive, its records each asked of the
+    /// caller's intake and handed to the observer as they are read; the link opened or lost), or,
+    /// with none, the rest of a compressed batch the receive parked. The namespace is stripped
+    /// and the ingress asked inside the receive's one walk, in that order: a policy governs the
+    /// key the strip made, which is also the key this session's own alias table holds. The value
+    /// is the work it cost, in turn units ([`DriveSink::units`]).
+    fn read(
         &mut self,
-        outcome: DriverLoopOutcome,
+        input: Option<LinkEvent>,
         actions: &Arc<SessionLinkActions>,
+        engine: &mut Engine<
+            crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
+        >,
         now_ms: u64,
         hooks: &mut DriveHooks<'_>,
     ) -> u32 {
-        // §5.21 routing-namespace — strip the DIRECT decoded
-        // FramePayload before dispatch. Covers BOTH the
-        // reassembly-on path (where `report_outcome_reassembling`
-        // would otherwise dispatch the unstripped messages) and the
-        // reassembly-off path; a chain that completes reassembly is
-        // stripped inside `report_outcome_reassembling` instead.
-        let mut outcome = outcome;
-        #[cfg(feature = "routing-namespace")]
-        actions.apply_namespace_ingress(&mut outcome);
-        // R2702 — then the caller's ingress decorator, in THIS
-        // order: the namespace is a transport-level rewrite and
-        // a policy governs the keyexpr that rewrite produced, so
-        // an enforcer must see the stripped form, which is also
-        // the form this session's own alias table holds.
-        (hooks.ingress)(&mut outcome);
-        let units = event_units(&outcome);
-        // The same decorator again for a chain that completes inside this
-        // call: that outcome is made there, not here, and skipped it.
-        #[cfg(feature = "reassembly")]
-        report_outcome_reassembling_with(
-            &outcome,
-            &mut self.reasm,
-            actions,
-            now_ms,
-            &mut hooks.ingress,
-            &mut hooks.on_event,
-        );
-        #[cfg(not(feature = "reassembly"))]
-        {
-            let _ = (actions, now_ms);
-            (hooks.on_event)(IterationEvent::Poll(&outcome));
+        let mut sink = DriveSink::new(hooks);
+        match input {
+            Some(event) => self
+                .rx
+                .dispatch_event(event, actions, engine, now_ms, &mut sink),
+            None => {
+                self.rx
+                    .dispatch_parked_in_place(actions, engine, now_ms, &mut sink);
+            }
         }
-        units
+        sink.units()
     }
 
     /// The armed wake fired. A handshake deadline raises the event its arming state declared
@@ -1703,19 +1841,16 @@ impl SessionDrive {
     }
 }
 
-/// R2702 — `ingress` is the loop's INGRESS DECORATOR seam, and it exists
-/// because the loop is the only place an inbound batch is still OWNED. A
-/// `DriverLoopOutcome::FramePayload` carries `Vec<NetworkMessage>`, and this
-/// function hands `on_event` a BORROW of it, so a consumer cannot withhold one
-/// message: by the time anything downstream sees the batch, the decision has
-/// been made. Filtering therefore has to happen here, before dispatch.
+/// R2702 — `stages.intake` is the loop's INGRESS seam ([`RecordIntake`]). A consumer handed a
+/// record cannot withhold it from the others: by the time anything downstream sees it, the
+/// decision has been made. So the decision is asked of the receive's one walk, of each record,
+/// before the record is handed, whether the walk lends it or decodes it owned.
 ///
-/// The loop reaches the namespace decorator by itself, because it lives on the
-/// `actions` handle the loop already holds. It cannot reach a policy that lives
-/// on the SESSION — the loop has no session — which is exactly the §5.16
-/// client-transport ingress case, so the caller that built the session hands its
-/// decorator in. `|_: &mut DriverLoopOutcome| {}` is the honest no-op and is
-/// what [`drive_session_until_terminal`] passes.
+/// The loop strips the session's namespace by itself, inside the same walk, because it lives on
+/// the `actions` handle the loop already holds. It cannot reach a policy that lives on the
+/// SESSION — the loop has no session — which is exactly the §5.16 client-transport ingress case,
+/// so the caller that built the session hands its intake in. `()` judges nothing and is what
+/// [`drive_session_until_terminal`] passes.
 #[allow(clippy::too_many_arguments)]
 pub async fn drive_session_until_terminal_with_extra_deadline<D, F, T, G, H, P, Fut>(
     driver: &mut D,
@@ -1733,18 +1868,18 @@ where
     F: FnMut(IterationEvent<'_, '_>),
     T: TimeSource,
     G: FnMut() -> Option<u64>,
-    H: FnMut(&mut wz_session_core::driver_loop::DriverLoopOutcome),
+    H: RecordIntake,
     P: FnMut() -> Fut,
     Fut: core::future::Future<Output = ()>,
 {
     let LoopStages {
-        ingress,
+        intake,
         after_dispatch,
     } = stages;
     let mut hooks = DriveClosures {
         on_event,
         next_extra_deadline: extra.next_ms,
-        ingress,
+        intake,
         after_dispatch: {
             let mut after_dispatch = after_dispatch;
             move || Some(after_dispatch())
@@ -1884,62 +2019,24 @@ where
                     // R2922 — a request staged from outside the loop. Fall
                     // through: the loop head raises it.
                     _ = actions.out_of_band_signalled() => {}
-                    taken = next_outcome(&mut drive.held, driver, actions, engine, now) => {
-                        // The time the turn read it at, which its stamp took too.
-                        let (outcome, received_ms) = taken;
-                        let units = drive.take(outcome, actions, received_ms, &mut hooks.lend());
-                        // R2703 — AFTER dispatch, and awaited. A buffered
-                        // subscription whose consumer is behind suspends the
-                        // loop right here instead of dropping the sample. It is
-                        // after `on_event` because a sample must be delivered
-                        // before there is anything staged to drain.
-                        //
-                        // Through `park_on_drain` rather than directly: the
-                        // suspension must cost this session's THROUGHPUT and
-                        // not its LIFE, and keepalive is emitted by this same
-                        // loop. See that function.
-                        // R2708 (open-debt item 785) — THE SESSION'S OWN WORK
-                        // FIRST, AND WITHOUT BEING ASKED. `actions.core` is the
-                        // kernel this loop already holds, and its
-                        // `iteration_work` is where a buffered subscription
-                        // registers. Before this, the only route to that drain
-                        // was the host's `after_dispatch`, which the entry 289
-                        // of 308 call sites use defaults to a no-op -- so
-                        // delivery under backpressure depended on an embedder
-                        // having wired something, and a hosted lane went red
-                        // over exactly that.
-                        //
-                        // The host's stage still runs, after. It is now an
-                        // EXTRA rather than the only door.
-                        //
-                        // The host's stage is CALLED here and awaited inside,
-                        // rather than called inside: `after_dispatch` is an
-                        // `FnMut` this loop owns for its whole life, and moving
-                        // it into a per-iteration future would move it away.
-                        let session_work = actions.core.iteration_work.clone();
-                        let host_stage = hooks.after_dispatch();
-                        park_on_drain(
-                            async move {
-                                session_work.drain_all().await;
-                                if let Some(host_stage) = host_stage {
-                                    host_stage.await;
-                                }
-                            },
-                            actions,
-                            engine,
-                            clock,
-                            hooks,
-                        )
-                        .await;
-                        turn.after_event(units).await;
+                    taken = next_input(driver, actions, now) => {
+                        // The time the turn read it at, which its stamp takes too.
+                        let (input, received_ms) = taken;
+                        let units = drive.read(input, actions, engine, received_ms, &mut hooks.lend());
+                        after_read(units, true, actions, engine, clock, hooks, &mut turn).await;
                     }
                     // The armed timer fired.
                     _ = wait_armed(&mut steady_timer) => {
                         steady_timer = None;
                         if drive.fired(kind, actions, engine, &now, &mut hooks.lend()) {
-                            // Before the loop judges the peer silent, take what it has
-                            // already sent ([`take_what_is_waiting`]).
-                            take_what_is_waiting(&mut drive.held, driver, actions, engine, now);
+                            // Before the loop judges the peer silent, what it has already sent
+                            // is read ([`input_waiting`]).
+                            if let Some((input, received_ms)) = input_waiting(driver, actions, now) {
+                                let units =
+                                    drive.read(input, actions, engine, received_ms, &mut hooks.lend());
+                                after_read(units, true, actions, engine, clock, hooks, &mut turn)
+                                    .await;
+                            }
                             drive.liveness_checks(actions, engine, &now, &mut hooks.lend());
                         }
                     }
@@ -1949,34 +2046,69 @@ where
                 // R2922 — the same out-of-band wake as the select arm above.
                 let taken = tokio::select! {
                     _ = actions.out_of_band_signalled() => None,
-                    taken = poll_and_dispatch_timed(driver, actions, engine, now) => Some(taken),
+                    taken = next_input(driver, actions, now) => Some(taken),
                 };
-                let Some((outcome, received_ms)) = taken else {
+                let Some((input, received_ms)) = taken else {
                     continue;
                 };
-                let units = drive.take(outcome, actions, received_ms, &mut hooks.lend());
-                // R2703 — same placement and same park as the select arm; see
-                // there. This arm arms no deadline, so the park finds nothing
-                // to keep alive and waits plainly — but it goes through the
-                // same seam, because "which arm the loop happened to take" is
-                // not a reason for delivery to behave differently.
-                let host_stage = hooks.after_dispatch();
-                park_on_drain(
-                    async move {
-                        if let Some(host_stage) = host_stage {
-                            host_stage.await;
-                        }
-                    },
-                    actions,
-                    engine,
-                    clock,
-                    hooks,
-                )
-                .await;
-                turn.after_event(units).await;
+                let units = drive.read(input, actions, engine, received_ms, &mut hooks.lend());
+                // R2703 — same placement and same park as the select arm; see `after_read`.
+                // This arm arms no deadline, so the park finds nothing to keep alive and waits
+                // plainly — but it goes through the same seam, because "which arm the loop
+                // happened to take" is not a reason for delivery to behave differently.
+                after_read(units, false, actions, engine, clock, hooks, &mut turn).await;
             }
         }
     }
+}
+
+/// What follows a read of the link that cost `units` of the turn: the session's own buffered
+/// deliveries drained (`session_work`), then the caller's stage, both awaited behind the
+/// session's liveness duties ([`park_on_drain`]), then the turn charged ([`Turn::after_event`]).
+///
+/// R2703 — AFTER dispatch, and awaited. A buffered subscription whose consumer is behind
+/// suspends the loop right here instead of dropping the sample. It is after the observer because
+/// a sample must be delivered before there is anything staged to drain. Through `park_on_drain`
+/// rather than directly: the suspension must cost this session's THROUGHPUT and not its LIFE,
+/// and keepalive is emitted by this same loop.
+///
+/// R2708 (open-debt item 785) — THE SESSION'S OWN WORK FIRST, AND WITHOUT BEING ASKED.
+/// `actions.core` is the kernel this loop already holds, and its `iteration_work` is where a
+/// buffered subscription registers; before it, delivery under backpressure depended on an
+/// embedder having wired the host's `after_dispatch`, which most callers leave a no-op. The
+/// host's stage still runs, after: an EXTRA rather than the only door. It is CALLED here and
+/// awaited inside, rather than called inside: `after_dispatch` is an `FnMut` the loop owns for
+/// its whole life, and moving it into a per-read future would move it away.
+async fn after_read<T, K>(
+    units: u32,
+    session_work: bool,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    clock: &T,
+    hooks: &mut K,
+    turn: &mut Turn,
+) where
+    T: TimeSource,
+    K: LoopHooks + ?Sized,
+{
+    let session_work = session_work.then(|| actions.core.iteration_work.clone());
+    let host_stage = hooks.after_dispatch();
+    park_on_drain(
+        async move {
+            if let Some(session_work) = session_work {
+                session_work.drain_all().await;
+            }
+            if let Some(host_stage) = host_stage {
+                host_stage.await;
+            }
+        },
+        actions,
+        engine,
+        clock,
+        hooks,
+    )
+    .await;
+    turn.after_event(units).await;
 }
 
 /// How much work one session's loop does in a row before it lets the other tasks of its
@@ -1994,7 +2126,7 @@ where
 /// runner).
 ///
 /// Bounding the turn bounds the return. Count the work in UNITS, one unit for each record an
-/// event carries ([`event_units`]); the turn is [`TURN_UNIT_BUDGET`] units, and a session
+/// read hands ([`DriveSink::units`]); the turn is [`TURN_UNIT_BUDGET`] units, and a session
 /// that has yielded comes back after every other task of the thread has had its turn, so it
 /// waits for at most `tasks x TURN_UNIT_BUDGET x the cost of a unit / the share of the CPU
 /// the thread has`.
@@ -2026,21 +2158,6 @@ where
 /// (`docs/router-data-plane-scaling.md` section 7.4): the `q` the model assumes is this one.
 const TURN_UNIT_BUDGET: u32 = wz_session_core::capacity::LOOP_TURN_UNITS;
 
-/// The work one event costs the loop, in the units of [`TURN_UNIT_BUDGET`]: the records it
-/// carries, and one for an event that carries none or no records of its own (a keepalive, a
-/// close, a lost link). Never more than the records a batch can hold: a batch is at most
-/// 65535 bytes, so the figure bounds the yields one event can owe.
-fn event_units(outcome: &DriverLoopOutcome) -> u32 {
-    let records = match outcome {
-        DriverLoopOutcome::FramePayload { messages, .. } => messages.len(),
-        DriverLoopOutcome::FramePlainPuts { puts, .. } => puts.len(),
-        _ => 1,
-    };
-    u32::try_from(records)
-        .unwrap_or(u32::MAX)
-        .clamp(1, u32::from(u16::MAX))
-}
-
 /// What one loop has spent of its turn since it last yielded (see [`TURN_UNIT_BUDGET`]).
 #[derive(Default)]
 struct Turn {
@@ -2063,10 +2180,10 @@ impl Turn {
 
 #[cfg(test)]
 mod turn_tests {
-    use super::{event_units, Turn, TURN_UNIT_BUDGET};
+    use super::{DriveHooks, DriveSink, Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
     use std::sync::Arc;
-    use wz_session_core::driver_loop::DriverLoopOutcome;
+    use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
     use wz_session_core::link::LostCause;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::qos::Priority;
@@ -2129,8 +2246,26 @@ mod turn_tests {
         );
     }
 
-    /// An event is charged for the records it carries, and an event with none, or one that is
-    /// not a frame at all, is charged one.
+    /// The units a read hands its events to a sink: the sink charges the records they carry.
+    fn charged(events: &[DriverLoopOutcome]) -> u32 {
+        let mut on_event = |_: IterationEvent<'_, '_>| {};
+        let mut next_extra_deadline = || -> Option<u64> { None };
+        let mut intake = ();
+        let mut hooks = DriveHooks {
+            on_event: &mut on_event,
+            next_extra_deadline: &mut next_extra_deadline,
+            intake: &mut intake,
+        };
+        let mut sink = DriveSink::new(&mut hooks);
+        for outcome in events {
+            sink.event(IterationEvent::Poll(outcome));
+        }
+        sink.units()
+    }
+
+    /// A read is charged for the records its events carry, and a read whose events carry none,
+    /// or are not frames at all, is charged one. Red on a sink that charges per event, or that
+    /// charges a read with no record nothing.
     #[test]
     fn an_event_is_charged_the_records_it_carries() {
         let frame = |records: usize| DriverLoopOutcome::FramePayload {
@@ -2146,15 +2281,16 @@ mod turn_tests {
             extensions: Vec::new(),
             priority: Priority::DEFAULT,
         };
+        assert_eq!(charged(&[frame(0)]), 1, "an empty batch still costs a read");
+        assert_eq!(charged(&[frame(1)]), 1);
+        assert_eq!(charged(&[frame(37)]), 37);
         assert_eq!(
-            event_units(&frame(0)),
-            1,
-            "an empty batch still costs a read"
+            charged(&[frame(3), frame(4)]),
+            7,
+            "a read of two frames is charged the records of both"
         );
-        assert_eq!(event_units(&frame(1)), 1);
-        assert_eq!(event_units(&frame(37)), 37);
         assert_eq!(
-            event_units(&DriverLoopOutcome::LinkLost(LostCause::PeerClosed)),
+            charged(&[DriverLoopOutcome::LinkLost(LostCause::PeerClosed)]),
             1,
             "an event that is not a frame costs one"
         );
@@ -2268,7 +2404,7 @@ mod tests {
         let mut hooks = DriveClosures {
             on_event: |_: IterationEvent<'_, '_>| {},
             next_extra_deadline: || -> Option<u64> { None },
-            ingress: |_: &mut DriverLoopOutcome| {},
+            intake: (),
             after_dispatch: || None::<core::future::Ready<()>>,
         };
         let _ = drive.head(&actions, &mut engine, &now, &mut hooks.lend());
@@ -2276,10 +2412,10 @@ mod tests {
     }
 
     /// A link that returns `frame` once and then has nothing more to read.
-    #[cfg(feature = "codec-keep-alive")]
+    #[cfg(any(feature = "codec-keep-alive", feature = "codec-push"))]
     struct OneFrame(Option<Vec<u8>>);
 
-    #[cfg(feature = "codec-keep-alive")]
+    #[cfg(any(feature = "codec-keep-alive", feature = "codec-push"))]
     impl LinkDriver for OneFrame {
         async fn open(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -2336,6 +2472,111 @@ mod tests {
             actions.link.fact_last_inbound_at(|stamp| *stamp),
             Some(TURN_MS),
             "the receipt is stamped at the turn's reading"
+        );
+    }
+
+    /// The Pushes one reliable frame carrying one Push hands the observer of an established
+    /// session's drive loop, driven with `intake`: lent where the frame lies, and in an owned
+    /// batch.
+    #[cfg(feature = "codec-push")]
+    async fn pushes_handed<H: RecordIntake>(intake: H) -> (usize, usize) {
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            engine.process_event(event);
+        }
+        let push = wz_codecs_test_support::with_empty_inline_put(wz_codecs::lent::Push {
+            header: 0x1D,
+            ..wz_codecs::lent::Push::default()
+        })
+        .encode_to_vec();
+        let mut wire = vec![0x25, 0x01];
+        wire.extend(push);
+        let mut link = OneFrame(Some(wire));
+        let (mut lent, mut owned) = (0usize, 0usize);
+        let _ = drive_session_until_terminal_with_extra_deadline(
+            &mut link,
+            &actions,
+            &mut engine,
+            Some(1),
+            &TokioTime::new(),
+            &SessionTimeouts::spec_defaults(),
+            |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) if record.push().is_some() => lent += 1,
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    owned += messages
+                        .iter()
+                        .filter(|message| matches!(message, NetworkMessage::Push(_)))
+                        .count();
+                }
+                _ => {}
+            },
+            ExtraDeadline {
+                next_ms: || None,
+                revised: None,
+            },
+            LoopStages {
+                intake,
+                after_dispatch: || core::future::ready(()),
+            },
+        )
+        .await;
+        (lent, owned)
+    }
+
+    /// The drive loop reads a frame where the link returned it: its Push is lent to the observer
+    /// and no owned batch carries it; a host that reads owned messages (`OwnedRecords`) is
+    /// handed the same Push owned; and a host whose ingress refuses it is asked once and hands
+    /// nothing on. Red on a loop that decodes every frame into an owned batch (the copying
+    /// receive), on one that ignores the host's form, and on one that asks no ingress.
+    #[cfg(feature = "codec-push")]
+    #[tokio::test]
+    async fn the_drive_loop_lends_a_frames_push_owns_it_on_request_and_asks_its_ingress() {
+        /// An ingress that refuses every record, counting the records it is asked about.
+        struct Refuses<'a>(&'a core::cell::Cell<usize>);
+        impl RecordIntake for Refuses<'_> {
+            fn judges(&self) -> bool {
+                true
+            }
+            fn admit(&mut self, _facts: &JudgedFacts<'_>) -> Admission {
+                self.0.set(self.0.get() + 1);
+                Admission::Drop
+            }
+        }
+        assert_eq!(
+            pushes_handed(()).await,
+            (1, 0),
+            "the Push is lent where its frame lies"
+        );
+        assert_eq!(
+            pushes_handed(OwnedRecords).await,
+            (0, 1),
+            "a host that reads owned messages is handed it owned"
+        );
+        let asked = core::cell::Cell::new(0);
+        assert_eq!(
+            pushes_handed(Refuses(&asked)).await,
+            (0, 0),
+            "a record its ingress refuses is handed nowhere"
+        );
+        assert_eq!(
+            asked.get(),
+            1,
+            "the ingress is asked once for the one record"
         );
     }
 

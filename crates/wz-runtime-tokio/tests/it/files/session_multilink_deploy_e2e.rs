@@ -104,6 +104,11 @@ struct CapturingForwarder {
 }
 
 impl FaceForwarder for CapturingForwarder {
+    // The capture reads each record as the owned message it decodes to.
+    fn owns_records(&self) -> bool {
+        true
+    }
+
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
         let mut s = self.state.lock().unwrap();
         // The FIRST link to a peer is the session's primary and the only face

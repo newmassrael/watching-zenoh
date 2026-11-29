@@ -541,11 +541,47 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     ) -> bool {
         match crate::drive::dispatch_parked_in_place(actions, engine) {
             Some(outcome) => {
+                // What the receive parked is the rest of a compressed batch, which goes through
+                // the namespace and the host's ingress as the walk's records do.
+                #[cfg(feature = "transport-compression")]
+                let outcome = {
+                    let mut outcome = outcome;
+                    crate::drive::settle_copied(&mut outcome, actions, on_event);
+                    outcome
+                };
                 self.router
                     .report_parked(&outcome, actions, now_ms, on_event);
                 true
             }
             None => false,
+        }
+    }
+
+    /// One event of a link that hands its datagrams up as frames, at `now_ms`: a datagram
+    /// dispatched where the frame holds it ([`Self::dispatch_datagram`]), or the session told its
+    /// link opened or is gone, the outcome handed to `on_event`.
+    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
+    #[inline(never)]
+    pub fn dispatch_event<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        event: LinkEvent,
+        actions: &SessionLinkActions<R, T>,
+        engine: &mut SessionEngine<R, T>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        match event {
+            LinkEvent::Rx(frame) => {
+                self.dispatch_datagram(&frame.bytes, actions, engine, now_ms, on_event);
+            }
+            LinkEvent::Ready => {
+                let outcome = crate::drive::dispatch_link_ready(engine);
+                on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+            }
+            LinkEvent::Lost { cause } => {
+                let outcome = crate::drive::dispatch_link_lost(engine, cause);
+                on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+            }
         }
     }
 

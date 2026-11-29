@@ -15675,6 +15675,12 @@ impl FaceForwarder for RouterForwarder {
     fn forward(&self, id: FaceId, event: IterationEvent<'_, '_>) {
         self.forward_frame(id, event)
     }
+
+    /// The tables route the owned message a record decodes to ([`Self::forward_frame`]), so each
+    /// record of a face is read owned.
+    fn owns_records(&self) -> bool {
+        true
+    }
 }
 
 /// The per-message [`InterceptorContext`] for one router face. Borrows the

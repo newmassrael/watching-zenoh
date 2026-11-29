@@ -27,8 +27,9 @@ use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    DriverLoopOutcome, SessionActionsBinding, SessionLinkActions, WiderInitAckBatch,
+    new_session_actions, new_session_engine, poll_and_dispatch_all, poll_and_dispatch_one,
+    BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
+    WiderInitAckBatch,
 };
 // `NetworkMessage` is referenced only by the two codec-decode tests
 // below: `r74_rx_frame_unknown_network_mid_absorbs_as_unknown`
@@ -1330,10 +1331,9 @@ async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
 /// # Why the empty driver queue is the discriminator
 ///
 /// `QueueDriver` yields `LinkEvent::Lost { PeerClosed }` once its queue drains,
-/// so the second call CANNOT get a Frame from the link. If the Frame arrives,
-/// it came from the parked remainder of the first unit — which is exactly the
-/// claim. A drive loop that reached for the link first would answer `LinkLost`
-/// here.
+/// so the Frame cannot come from a second read of the link: it is in the
+/// outcomes of the one unit read, or it was lost — which is exactly the claim.
+/// The next read then reaches the link, which answers `LinkLost`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batched_unit_delivers_every_message_it_carried() {
     let (actions, mut engine) = fresh_setup();
@@ -1345,13 +1345,19 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
     let unit = vec![0x04, 0x05, 0x00];
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
 
-    let first = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let mut outcomes = poll_and_dispatch_all(&mut driver, &actions, &mut engine)
+        .await
+        .into_iter();
+    let first = outcomes.next();
     assert!(
-        matches!(first, DriverLoopOutcome::SideEffectOnly),
+        matches!(first, Some(DriverLoopOutcome::SideEffectOnly)),
         "the KeepAlive at the front of the batch; got {first:?}"
     );
 
-    let second = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let second = outcomes
+        .next()
+        .expect("the batched Frame is read in the same unit");
+    assert!(outcomes.next().is_none(), "the unit holds two messages");
     match second {
         DriverLoopOutcome::FramePayload {
             reliable,
@@ -1391,7 +1397,7 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
 /// of them best-effort, reached a subscriber as seven.
 ///
 /// The discriminator is the empty queue, as in `a_batched_unit_delivers_every_message_it_carried`:
-/// the second and third frames can come only from the parked remainder.
+/// the second and third frames can come only from the one unit read.
 #[cfg(feature = "codec-push")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
@@ -1417,8 +1423,10 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
 
     let mut seen = Vec::new();
-    for turn in 0..3 {
-        match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
+    let outcomes = poll_and_dispatch_all(&mut driver, &actions, &mut engine).await;
+    assert_eq!(outcomes.len(), 3, "one outcome a frame: {outcomes:?}");
+    for (turn, outcome) in outcomes.into_iter().enumerate() {
+        match outcome {
             DriverLoopOutcome::FramePayload {
                 reliable,
                 sn,
@@ -1603,7 +1611,7 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
 /// A frame the SN gate refuses is dropped with its records, and the frame of the other
 /// reliability behind it in the same batch is still delivered: upstream drains a refused frame's
 /// reader and reads the batch on. The discriminator is the empty queue again: the best-effort
-/// frame can come only from the remainder parked behind the refused one.
+/// frame can come only from the unit that held the refused one.
 #[cfg(feature = "codec-push")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
@@ -1642,25 +1650,28 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
         ),
         "the first frame is delivered; got {delivered:?}"
     );
-    let refused = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let mut batch = poll_and_dispatch_all(&mut driver, &actions, &mut engine)
+        .await
+        .into_iter();
+    let refused = batch.next();
     assert!(
         matches!(
             refused,
-            DriverLoopOutcome::RxSnRejected {
+            Some(DriverLoopOutcome::RxSnRejected {
                 reliable: true,
                 sn: 1,
                 ..
-            }
+            })
         ),
         "the duplicate is refused; got {refused:?}"
     );
-    match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
-        DriverLoopOutcome::FramePayload {
+    match batch.next() {
+        Some(DriverLoopOutcome::FramePayload {
             reliable,
             sn,
             messages,
             ..
-        } => {
+        }) => {
             assert!(!reliable, "the best-effort frame behind the refused one");
             assert_eq!(sn, 0);
             assert_eq!(messages.len(), 1, "its one Push; got {messages:?}");
@@ -1885,13 +1896,16 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
     // [Frame(reliable, sn 1), no record][KeepAlive]
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x25, 0x01, 0x04]))]);
 
-    match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
-        DriverLoopOutcome::FramePayload {
+    let mut unit = poll_and_dispatch_all(&mut driver, &actions, &mut engine)
+        .await
+        .into_iter();
+    match unit.next() {
+        Some(DriverLoopOutcome::FramePayload {
             reliable,
             sn,
             messages,
             ..
-        } => {
+        }) => {
             assert!(reliable);
             assert_eq!(sn, 1);
             assert!(
@@ -1901,10 +1915,10 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
         }
         other => panic!("expected the Frame, got {other:?}"),
     }
-    let second = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let second = unit.next();
     assert!(
-        matches!(second, DriverLoopOutcome::SideEffectOnly),
-        "the KeepAlive behind the frame, from the parked remainder; got {second:?}"
+        matches!(second, Some(DriverLoopOutcome::SideEffectOnly)),
+        "the KeepAlive behind the frame, read in the same unit; got {second:?}"
     );
 }
 

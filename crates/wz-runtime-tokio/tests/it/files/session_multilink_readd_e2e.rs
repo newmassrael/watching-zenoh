@@ -76,6 +76,11 @@ struct CapturingForwarder {
 }
 
 impl FaceForwarder for CapturingForwarder {
+    // The capture reads each record as the owned message it decodes to.
+    fn owns_records(&self) -> bool {
+        true
+    }
+
     fn register(&self, _id: FaceId, actions: &Arc<SessionLinkActions>) {
         let mut s = self.state.lock().unwrap();
         if s.primary.is_none() {

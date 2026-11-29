@@ -145,7 +145,7 @@ async fn rest_sse_streams_a_remote_publish_as_an_event() {
             revised: None,
         },
         LoopStages {
-            ingress: |_: &mut wz_session_core::driver_loop::DriverLoopOutcome| {},
+            intake: (),
             after_dispatch: move || {
                 let session = session_bridge_drain.clone();
                 async move { session.drain_buffered().await }

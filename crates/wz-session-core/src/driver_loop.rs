@@ -44,7 +44,7 @@ use crate::parse_error::InboundParseError;
 /// `Debug + Clone + PartialEq` derive set per
 /// `sce-build::forge::rust_derive_policy::RustDeriveCategory::CodecStruct`
 /// SSOT (SCE 14ff5e36d).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum DriverLoopOutcome {
     /// A typed `SessionFsmUnicastEvent` reached `Engine::process_event`;
     /// any state transition triggered by the event has completed.
@@ -1849,6 +1849,16 @@ pub trait EventSink {
         Admission::Deliver
     }
 
+    /// Whether this host reads each record as the owned message it decodes to, in a
+    /// `Poll(FramePayload)` of that one message, rather than lent where its frame lies. A host
+    /// whose tables take owned messages answers `true`. Honoured by a build whose walk decodes
+    /// owned records at all; a build that lends every record lends it to every host. Defaults to
+    /// `false`.
+    #[cfg(feature = "alloc")]
+    fn owns_records(&self) -> bool {
+        false
+    }
+
     /// One record of an inbound frame, lent for the call. Defaults to the event that
     /// carries it ([`IterationEvent::InPlace`]).
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
@@ -2021,6 +2031,11 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
     #[cfg(feature = "alloc")]
     fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> Admission {
         self.sink.admit(facts)
+    }
+
+    #[cfg(feature = "alloc")]
+    fn owns_records(&self) -> bool {
+        self.sink.owns_records()
     }
 
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
@@ -3188,7 +3203,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         )))]
         let walked = crate::drive::walk_records_in_place(
             chain.as_slice(),
-            crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+            crate::drive::RecordCarrier::rejoined(reliable, sn, priority, &*sink),
             #[cfg(all(
                 feature = "alloc",
                 any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")

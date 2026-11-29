@@ -219,7 +219,7 @@ use wz_codecs::wire_const;
 /// such value: it reads every record where its frame lies (`RecordForm::LentControl`)
 /// and hands the lent view over.
 #[cfg(feature = "alloc")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NetworkMessage {
     /// Network MID `_Z_MID_N_REQUEST` (0x1C). Carries a query / put /
     /// del wrapped in a Wireexpr + request-id envelope with response

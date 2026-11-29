@@ -46,8 +46,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{
     drive_session_dyn_send, DriveClosures, EntropyUnavailable, IterationEvent, KeepAliveConf,
-    LinkRxConf, OsEntropy, SendHostStage, SessionInitParams, SessionTimeouts, SessionZid,
-    SigningKey, TxQueueConf, WhatAmI,
+    LinkRxConf, OsEntropy, RecordIntake, SendHostStage, SessionInitParams, SessionTimeouts,
+    SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_open::{bind_endpoint_with_config, AcceptConfig, BoundListener};
@@ -2193,6 +2193,30 @@ impl std::task::Wake for PumpWake {
     }
 }
 
+/// The intake of a face the drive loop drives ([`RecordIntake`]): the node's ingress, through the
+/// face's handle, asked of each record the receive reads when the node states a policy. A face the
+/// registry no longer holds has its records handed, to nobody.
+struct HeldIntake<'a>(&'a Option<crate::faces::FaceHandle>);
+
+impl RecordIntake for HeldIntake<'_> {
+    fn judges(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(crate::faces::FaceHandle::judges)
+    }
+
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.0
+            .as_ref()
+            .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
+                held.admit(facts)
+            })
+    }
+}
+
 /// The sink a pumped face's receive reports to: each event to the face's session
 /// (`FaceHandle::dispatch`), and each record its walk reads, lent or owned, asked of the node's
 /// ingress first (`FaceHandle::admit`) when the node states a policy (`FaceHandle::judges`). A
@@ -2464,17 +2488,10 @@ async fn drive_face(
                 let mut hooks = DriveClosures {
                     on_event: dispatch,
                     next_extra_deadline: next_deadline,
-                    // The node's traffic policy, applied to each decoded frame before dispatch: the dial
-                    // role does not go through `accept_loop` either, so `FaceForwarder::ingress` cannot
-                    // reach it and this closure is its equivalent. Nothing to do for a node that states
-                    // no policy. The parameter type is named rather than inferred: `|_| {}` infers a
-                    // closure that is not general enough over the outcome's lifetime ("implementation
-                    // of `FnMut` is not general enough").
-                    ingress: |outcome: &mut wz_runtime_tokio::session_glue::DriverLoopOutcome| {
-                        if let Some(held) = &held {
-                            held.ingress(outcome);
-                        }
-                    },
+                    // The node's traffic policy, asked of each record the receive reads before it is
+                    // handed: the dial role does not go through `accept_loop` either, so
+                    // `FaceForwarder::admit_record` cannot reach it and this is its equivalent.
+                    intake: HeldIntake(&held),
                     after_dispatch: || None::<SendHostStage<'_>>,
                 };
                 tokio::select! {

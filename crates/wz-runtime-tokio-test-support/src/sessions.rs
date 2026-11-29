@@ -19,8 +19,8 @@ use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastPolicy,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    DriverLoopOutcome, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
+    new_session_actions, new_session_engine, poll_and_dispatch_all, poll_and_dispatch_one,
+    BoxedLinkDriver, DriverLoopOutcome, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
     SessionLinkActions, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
@@ -669,8 +669,8 @@ pub async fn establish_pair_through(
 
 /// What the responding session's drive reads of what the initiating session sends in `send`:
 /// each frame the initiator writes meanwhile, handed to the responder through `engine` (the
-/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, a unit's
-/// parked rest read before the next frame as the drive reads it. A test hands the outcomes to
+/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, every
+/// transport message of a unit read where the unit lies. A test hands the outcomes to
 /// whatever dispatches the responder's events, as the responder's drive would.
 pub async fn hand_responder(
     pair: &EstablishedPair,
@@ -691,10 +691,7 @@ pub async fn hand_responder(
     let mut link = QueueDriver::with(frames);
     let mut outcomes = Vec::with_capacity(written);
     for _ in 0..written {
-        outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
-        while pair.resp_actions.holds_pending_batch() {
-            outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
-        }
+        outcomes.extend(poll_and_dispatch_all(&mut link, &pair.resp_actions, engine).await);
     }
     outcomes
 }

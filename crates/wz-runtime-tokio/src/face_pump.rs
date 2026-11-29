@@ -82,7 +82,6 @@ pub struct FacePump<R = FaceRouter> {
     revised: Option<Arc<tokio::sync::Notify>>,
     /// The unit whose dispatch in place stopped before its end, kept for the next step, which
     /// reads it on before it waits on the link.
-    #[cfg(feature = "rx-in-place")]
     resumed: Option<RxFrame>,
 }
 
@@ -111,7 +110,6 @@ impl FacePump {
             stated_wake: None,
             ring: None,
             revised: None,
-            #[cfg(feature = "rx-in-place")]
             resumed: None,
         }
     }
@@ -121,7 +119,6 @@ impl FacePump {
 /// engine hands its link's datagram: each record lent to `on_event` as it is read, none decoded
 /// into a message of its own. A dispatch that stopped before the unit's end leaves the unit in
 /// `resumed` for the next step.
-#[cfg(feature = "rx-in-place")]
 fn hand_in_place<R: RxReassembly, F: EventSink + ?Sized>(
     turn: &mut wz_session_core::unicast_transport::InputTurn<'_, R>,
     frame: RxFrame,
@@ -213,7 +210,6 @@ impl<R: RxReassembly> FacePump<R> {
         {
             let mut turn = self.transport.input_at(before_ms);
             // A unit whose dispatch stopped before its end is read on before the link is.
-            #[cfg(feature = "rx-in-place")]
             if let Some(frame) = self.resumed.take() {
                 hand_in_place(
                     &mut turn,
@@ -226,13 +222,8 @@ impl<R: RxReassembly> FacePump<R> {
                 turn.end(&mut self.engine, &self.actions, on_event);
                 return None;
             }
-            // What the receive parked of the last unit: the rest of a compressed batch read in
-            // place, or the rest of any batch the copying receive read.
-            #[cfg(feature = "rx-in-place")]
-            let rest = turn.parked(&mut self.engine, &self.actions, &mut *on_event);
-            #[cfg(not(feature = "rx-in-place"))]
-            let rest = turn.copied_rest(&mut self.engine, &self.actions, &mut *on_event);
-            if rest {
+            // What the receive parked of the last unit: the rest of a compressed batch.
+            if turn.parked(&mut self.engine, &self.actions, &mut *on_event) {
                 turn.end(&mut self.engine, &self.actions, on_event);
                 return None;
             }
@@ -248,7 +239,6 @@ impl<R: RxReassembly> FacePump<R> {
             .begin_input(&self.actions, now_ms, &mut *on_event);
         match waited {
             Waited::Unit(frame) => {
-                #[cfg(feature = "rx-in-place")]
                 hand_in_place(
                     &mut turn,
                     frame,
@@ -257,8 +247,6 @@ impl<R: RxReassembly> FacePump<R> {
                     &mut self.resumed,
                     &mut *on_event,
                 );
-                #[cfg(not(feature = "rx-in-place"))]
-                turn.frame(frame, &mut self.engine, &self.actions, &mut *on_event);
                 turn.end(&mut self.engine, &self.actions, on_event);
             }
             Waited::Woken | Waited::Bound => turn.end(&mut self.engine, &self.actions, on_event),
@@ -383,8 +371,7 @@ mod tests {
 
     /// A unit the link returns is read where it lies: the receive in place counts the path it took,
     /// which a unit handed to the copying receive never is. Red on a pump that hands the unit
-    /// as a frame (`InputTurn::frame`) in a build that reads in place.
-    #[cfg(feature = "rx-in-place")]
+    /// as a frame (`InputTurn::frame`).
     #[test]
     fn a_unit_the_link_returns_is_read_where_it_lies() {
         let (init_actions, init_driver) =

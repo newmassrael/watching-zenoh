@@ -290,6 +290,14 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     DriverLoopOutcome::LinkLost(cause)
 }
 
+/// The link under a session is open: the FSM is told, which is what a `LinkEvent::Ready` says.
+pub fn dispatch_link_ready<R: SessionRuntime, T: TimeSource>(
+    engine: &mut SessionEngine<R, T>,
+) -> DriverLoopOutcome {
+    engine.process_event(crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened);
+    DriverLoopOutcome::AdvancedFsm
+}
+
 /// Charge `datagrams` the link under a session let go of before the session read them (a
 /// copying receive that found no heap room for the copy) to the session's receive drops. The
 /// session never saw them, so nothing else of it moves; a build without `transport-stats` has
@@ -2077,12 +2085,17 @@ struct DatagramResume {
 /// the owned message a control record would otherwise become is a boxed
 /// `DeclareOwned` with heap lists, which a slot has no room for and a heap engine
 /// whose every record is read in place has no use for.
-#[cfg(all(feature = "codec-frame", feature = "rx-lent-control"))]
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "rx-lent-control",
+    not(feature = "routing-namespace")
+))]
 const RECORD_FORM: crate::network_message::RecordForm =
     crate::network_message::RecordForm::LentControl;
 #[cfg(all(
     feature = "codec-frame",
     not(feature = "rx-lent-control"),
+    not(feature = "routing-namespace"),
     any(
         feature = "codec-push",
         feature = "codec-request",
@@ -2090,17 +2103,49 @@ const RECORD_FORM: crate::network_message::RecordForm =
     )
 ))]
 const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::RecordForm::Lent;
-/// Without a lendable codec there is no record to lend.
+/// Without a lendable codec there is no record to lend. Under `routing-namespace` every record is
+/// decoded owned too: the namespace is stripped off an owned record's key before it is handed
+/// (the walk's `owned` column), and a lent record has no key to strip.
 #[cfg(all(
     feature = "codec-frame",
-    not(feature = "rx-lent-control"),
-    not(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response"
-    ))
+    any(
+        feature = "routing-namespace",
+        all(
+            not(feature = "rx-lent-control"),
+            not(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response"
+            ))
+        )
+    )
 ))]
 const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::RecordForm::Owned;
+
+/// The form a walk reads its records in for the host `on_event`: `form`, the build's, or the
+/// owned form for a host that reads owned messages
+/// ([`EventSink::owns_records`](crate::driver_loop::EventSink::owns_records)), where the walk
+/// decodes owned records at all.
+#[cfg(feature = "codec-frame")]
+#[inline]
+pub(crate) fn form_for<F: crate::driver_loop::EventSink + ?Sized>(
+    form: crate::network_message::RecordForm,
+    on_event: &F,
+) -> crate::network_message::RecordForm {
+    #[cfg(all(
+        feature = "alloc",
+        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+    ))]
+    if on_event.owns_records() {
+        return crate::network_message::RecordForm::Owned;
+    }
+    #[cfg(not(all(
+        feature = "alloc",
+        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+    )))]
+    let _ = on_event;
+    form
+}
 
 /// How [`dispatch_datagram_reassembling`] hands over a lendable record of a
 /// message it reassembled: as a `Frame`'s, except under `routing-namespace`,
@@ -2582,7 +2627,8 @@ where
         // copying loop's report.
         #[cfg(all(feature = "alloc", feature = "transport-compression"))]
         Err(CopyReason::Compressed) => {
-            let outcome = inflated_batch_outcome(unit, actions, engine);
+            let mut outcome = inflated_batch_outcome(unit, actions, engine);
+            settle_copied(&mut outcome, actions, on_event);
             // The observer type of every caller of the report, so it is one instance.
             let forward: &mut dyn FnMut(IterationEvent<'_, '_>) =
                 &mut |event: IterationEvent<'_, '_>| on_event.event(event);
@@ -2636,9 +2682,9 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
 ) -> (DatagramPath, usize) {
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if reason == CopyReason::Compressed {
-        on_event.event(crate::driver_loop::IterationEvent::Poll(
-            &inflated_batch_outcome(unit, actions, engine),
-        ));
+        let mut outcome = inflated_batch_outcome(unit, actions, engine);
+        settle_copied(&mut outcome, actions, on_event);
+        on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
         return (DatagramPath::Copied(reason), unit.len());
     }
     account_bytes_in_place(unit, actions);
@@ -2877,7 +2923,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         priority: crate::qos::Priority::DEFAULT,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        form: RECORD_FORM,
+        form: form_for(RECORD_FORM, &*on_event),
         may_stop: false,
     };
     let walked = walk_records_in_place(
@@ -2892,7 +2938,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             feature = "alloc",
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
-        &mut |outcome: &mut DriverLoopOutcome| count_rx_outcome(actions, outcome),
+        &mut |outcome: &mut DriverLoopOutcome| receive_owned(actions, outcome),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         record,
@@ -3002,7 +3048,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         priority,
         #[cfg(feature = "alloc")]
         has_ext,
-        form: RECORD_FORM,
+        form: form_for(RECORD_FORM, &*on_event),
         may_stop,
     };
     // The frame's own chain is handed over owned only with an owned record:
@@ -3021,7 +3067,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             feature = "alloc",
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
-        &mut |outcome: &mut DriverLoopOutcome| count_rx_outcome(actions, outcome),
+        &mut |outcome: &mut DriverLoopOutcome| receive_owned(actions, outcome),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         record,
@@ -3086,7 +3132,12 @@ impl UnitStep {
 #[cfg(all(
     feature = "codec-frame",
     feature = "alloc",
-    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+    any(
+        test,
+        not(feature = "rx-lent-control"),
+        feature = "routing-namespace",
+        feature = "transport-compression"
+    )
 ))]
 fn set_message_qos(
     message: &mut crate::network_message::NetworkMessage,
@@ -3099,6 +3150,63 @@ fn set_message_qos(
         #[cfg(feature = "codec-request")]
         NetworkMessage::Request(request) => crate::declare_ext_qos::set_request_qos(request, qos),
         _ => Ok(()),
+    }
+}
+
+/// The host's ingress answer for one owned `message` of a frame on the `reliable` channel
+/// ([`crate::driver_loop::admission_of`]): whether it is handed, the QoS the ingress gives it
+/// written into it first. A QoS the message's chain has no room for refuses it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    any(
+        test,
+        not(feature = "rx-lent-control"),
+        feature = "routing-namespace",
+        feature = "transport-compression"
+    )
+))]
+fn admit_message<F: crate::driver_loop::EventSink + ?Sized>(
+    message: &mut crate::network_message::NetworkMessage,
+    reliable: bool,
+    on_event: &mut F,
+) -> bool {
+    use crate::driver_loop::Admission;
+    let admission = crate::driver_loop::admission_of(on_event, || {
+        crate::judged::JudgedFacts::of_message(message, reliable)
+    });
+    match admission {
+        Admission::Deliver => true,
+        Admission::DeliverWith(qos) => set_message_qos(message, qos).is_ok(),
+        Admission::Drop => false,
+    }
+}
+
+/// What a batch the copying path read out of a compressed one goes through before it is handed,
+/// as a record of the walk does: the session's namespace stripped (`routing-namespace`), then
+/// the host's ingress asked of each message ([`admit_message`]), a message it refuses taken out.
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "transport-compression"
+))]
+pub(crate) fn settle_copied<R: SessionRuntime, T: TimeSource, F>(
+    outcome: &mut DriverLoopOutcome,
+    actions: &SessionLinkActions<R, T>,
+    on_event: &mut F,
+) where
+    F: crate::driver_loop::EventSink + ?Sized,
+{
+    #[cfg(feature = "routing-namespace")]
+    actions.apply_namespace_ingress(outcome);
+    #[cfg(not(feature = "routing-namespace"))]
+    let _ = actions;
+    if let DriverLoopOutcome::FramePayload {
+        messages, reliable, ..
+    } = outcome
+    {
+        let reliable = *reliable;
+        messages.retain_mut(|message| admit_message(message, reliable, &mut *on_event));
     }
 }
 
@@ -3157,33 +3265,42 @@ pub(crate) struct RecordCarrier {
     ))
 ))]
 impl RecordCarrier {
-    pub(crate) fn rejoined(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
+    pub(crate) fn rejoined<F: crate::driver_loop::EventSink + ?Sized>(
+        reliable: bool,
+        sn: u64,
+        priority: crate::qos::Priority,
+        on_event: &F,
+    ) -> Self {
         Self {
             reliable,
             sn,
             priority,
             #[cfg(feature = "alloc")]
             has_ext: false,
-            form: REASSEMBLED_RECORD_FORM,
+            form: form_for(REASSEMBLED_RECORD_FORM, on_event),
             may_stop: false,
         }
     }
 }
 
-/// [`count_rx_network_messages`] for the outcome a `Frame`'s owned record is reported in: what a
-/// `Frame`'s walk is handed to do to each owned outcome before the sink sees it.
+/// What a `Frame`'s walk does to the outcome its owned record is reported in before the host's
+/// ingress and the sink see it: the record counted ([`count_rx_network_messages`]), then the
+/// session's namespace stripped off its key (`routing-namespace`), so a policy judges the key
+/// the strip made, which is also the key this session's own alias table holds.
 #[cfg(all(
     feature = "codec-frame",
     feature = "alloc",
     any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
 ))]
-fn count_rx_outcome<R: SessionRuntime, T: TimeSource>(
+fn receive_owned<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     outcome: &mut DriverLoopOutcome,
 ) {
     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
         *messages = count_rx_network_messages(actions, core::mem::take(messages));
     }
+    #[cfg(feature = "routing-namespace")]
+    actions.apply_namespace_ingress(outcome);
 }
 
 /// Put the one owned record of a walk into the outcome that reports it. A
@@ -3403,28 +3520,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
                 any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
             ))]
             match one {
-                WalkedRecord::Owned(one) => 'owned: {
-                    // The host's ingress, asked of an owned record here as of a lent one in
-                    // `report_lent_record`: one it refuses is handed nowhere. The QoS it gives an
-                    // owned record is written into it, until no record is decoded owned.
-                    let admission = match one.first() {
-                        Some(message) => crate::driver_loop::admission_of(&mut *on_event, || {
-                            crate::judged::JudgedFacts::of_message(message, reliable)
-                        }),
-                        None => crate::driver_loop::Admission::Deliver,
-                    };
-                    match admission {
-                        crate::driver_loop::Admission::Deliver => {}
-                        crate::driver_loop::Admission::DeliverWith(qos) => {
-                            if one
-                                .first_mut()
-                                .is_some_and(|message| set_message_qos(message, qos).is_err())
-                            {
-                                break 'owned;
-                            }
-                        }
-                        crate::driver_loop::Admission::Drop => break 'owned,
-                    }
+                WalkedRecord::Owned(one) => {
                     let outcome = match &mut outcome {
                         Some(outcome) => outcome,
                         None => outcome.insert(empty(extensions()?)),
@@ -3432,8 +3528,22 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
                     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
                         hand_record_to(messages, one);
                     }
+                    // What the face does to an owned record (its count, the namespace strip)
+                    // comes first, then the host's ingress, asked of an owned record here as of a
+                    // lent one in `report_lent_record`: a record the strip or the ingress refuses
+                    // is handed nowhere.
                     owned(outcome);
-                    on_event.event(IterationEvent::Poll(outcome));
+                    let handed = match outcome {
+                        DriverLoopOutcome::FramePayload { messages, .. } => {
+                            messages.first_mut().is_some_and(|message| {
+                                admit_message(message, reliable, &mut *on_event)
+                            })
+                        }
+                        _ => true,
+                    };
+                    if handed {
+                        on_event.event(IterationEvent::Poll(outcome));
+                    }
                     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
                         take_record_back(messages, one);
                     }

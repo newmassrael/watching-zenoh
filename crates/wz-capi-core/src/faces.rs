@@ -3253,38 +3253,23 @@ impl SharedSession {
         !self.policy.is_inert()
     }
 
-    /// The node's INGRESS admission for the frame face `id` just decoded: a message the policy
-    /// denies is dropped from `outcome` before any subscriber, queryable or reply sink sees it.
-    /// The drive loop calls this for a whole frame and again for a fragment chain that
-    /// completes. A node with no policy returns at the first test, which is every node that
-    /// states none.
-    pub fn ingress(&self, id: u64, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
+    /// The node's INGRESS answer for one record face `id`'s receive read, by its facts: handed,
+    /// handed with the QoS a rule gives it, or handed nowhere, before any subscriber, queryable or
+    /// reply sink sees it. The receive's one walk asks it of every record of a frame and of a
+    /// fragment chain that completes alike, and only of a node that states a policy
+    /// ([`Self::has_policy`]). A face the registry no longer holds has its record handed.
+    pub fn admit_record(
+        &self,
+        id: u64,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        // Cloned out of the lock first: the verdict resolves the message's key through the face's
+        // own alias table, under the observer lock, and the registry's must not be held across it.
+        let session = self.lock().faces.get(&id).map(|face| face.session.clone());
+        match session {
+            Some(session) => self.admit_on(&session, facts),
+            None => wz_session_core::driver_loop::Admission::Deliver,
         }
-        #[cfg(feature = "interceptors")]
-        {
-            // Cloned out of the lock first: the verdict resolves the message's key through the
-            // face's own alias table, under the observer lock, and the registry's must not be
-            // held across that.
-            let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-            if let Some(session) = session {
-                session.apply_acl_ingress(outcome);
-            }
-        }
-        #[cfg(not(feature = "interceptors"))]
-        let _ = (id, outcome);
-    }
-
-    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
-    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
-        }
-        #[cfg(feature = "interceptors")]
-        session.apply_acl_ingress(outcome);
-        #[cfg(not(feature = "interceptors"))]
-        let _ = (session, outcome);
     }
 
     /// The node's INGRESS answer for one record the receive of the face whose session the caller
@@ -7827,11 +7812,6 @@ impl FaceHandle {
         self.shared.next_reply_deadline_on(&self.session)
     }
 
-    /// [`SharedSession::ingress`] of this face.
-    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress_on(&self.session, outcome);
-    }
-
     /// Whether the node judges the records this face's receive reads: it states a policy
     /// ([`wz_session_core::driver_loop::EventSink::judges`]).
     pub fn judges(&self) -> bool {
@@ -7855,8 +7835,15 @@ impl HeldFace for FaceHandle {
         self.dispatch(event);
     }
 
-    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        FaceHandle::ingress(self, outcome);
+    fn judges_records(&self) -> bool {
+        self.judges()
+    }
+
+    fn admit_record(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.admit(facts)
     }
 
     fn next_extra_deadline_ms(&self) -> Option<u64> {
@@ -7981,10 +7968,19 @@ impl FaceForwarder for CApiForwarder {
         self.shared.dispatch(id.0 + self.base, event);
     }
 
-    /// This face's ingress admission: the node's policy applied to the frame before the
-    /// subscribers see it. See [`SharedSession::ingress`].
-    fn ingress(&self, id: FaceId, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress(id.0 + self.base, outcome);
+    /// Whether the node judges this face's records: it states a policy.
+    fn judges_records(&self, _id: FaceId) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// This face's ingress answer: the node's policy asked of each record before the subscribers
+    /// see it. See [`SharedSession::admit_record`].
+    fn admit_record(
+        &self,
+        id: FaceId,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_record(id.0 + self.base, facts)
     }
 
     /// Arm this face's drive loop on its earliest pending `z_get` deadline, so
@@ -13234,8 +13230,22 @@ mod dispatch_wake_tests {
         use wz_runtime_core::TimeSource as _;
         use wz_runtime_tokio::session_glue::{
             drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+            RecordIntake,
         };
         use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        /// The node's ingress for the face, which every face of a session is driven with.
+        struct NodeIngress<'a>(&'a SharedSession, u64);
+        impl RecordIntake for NodeIngress<'_> {
+            fn judges(&self) -> bool {
+                self.0.has_policy()
+            }
+            fn admit(
+                &mut self,
+                facts: &wz_session_core::judged::JudgedFacts<'_>,
+            ) -> wz_session_core::driver_loop::Admission {
+                self.0.admit_record(self.1, facts)
+            }
+        }
         let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -13282,7 +13292,7 @@ mod dispatch_wake_tests {
                 revised: revised.as_deref(),
             },
             LoopStages {
-                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                intake: NodeIngress(&shared, face),
                 after_dispatch: || core::future::ready(()),
             },
         );

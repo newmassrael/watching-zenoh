@@ -18740,15 +18740,12 @@ fn session_egress_acl_is_inert_with_no_policy_installed() {
     );
 }
 
-/// R2702 — the INGRESS half: a deny rule drops the governed message OUT of the
-/// inbound batch, before the observer fans it out.
+/// R2702 — the INGRESS half: a deny rule refuses the governed message, each
+/// message judged as the receive's one walk judges a record, before the observer
+/// fans it out.
 ///
-/// The batch is the outcome's own `Vec`, so the drop is a `retain` and nothing
-/// is cloned — which is the whole reason this is expressible at the loop and
-/// nowhere after it.
-///
-/// ANTI-VACUITY, again as a pair: the ungoverned message SURVIVES the same call
-/// under the same policy, so a decorator that emptied every batch fails here.
+/// ANTI-VACUITY, again as a pair: the ungoverned message SURVIVES the same
+/// answer under the same policy, so an ingress that refused everything fails here.
 #[cfg(feature = "access-acl")]
 #[test]
 fn session_ingress_acl_drops_a_governed_message_from_the_batch() {
@@ -18760,8 +18757,7 @@ fn session_ingress_acl_drops_a_governed_message_from_the_batch() {
         .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
     session.set_interceptors(acl_ingress_deny_admin());
 
-    let mut outcome = two_message_inbound_batch();
-    session.apply_acl_ingress(&mut outcome);
+    let outcome = admitted_by_ingress(&session, two_message_inbound_batch());
 
     let surviving = batch_keyexprs(&outcome);
     assert_eq!(
@@ -18809,8 +18805,7 @@ fn session_ingress_acl_does_not_apply_an_egress_rule() {
         })),
     );
 
-    let mut outcome = two_message_inbound_batch();
-    session.apply_acl_ingress(&mut outcome);
+    let outcome = admitted_by_ingress(&session, two_message_inbound_batch());
 
     assert_eq!(
         batch_keyexprs(&outcome),
@@ -18940,6 +18935,30 @@ fn two_message_inbound_batch() -> wz_session_core::driver_loop::DriverLoopOutcom
         has_ext: false,
         extensions: Vec::new(),
     }
+}
+
+/// `outcome` with only the messages the session's ingress answers to hand
+/// (`Session::admit_ingress_facts`), each judged as the receive's walk judges a record.
+#[cfg(feature = "access-acl")]
+fn admitted_by_ingress(
+    session: &TokioSession,
+    outcome: wz_session_core::driver_loop::DriverLoopOutcome,
+) -> wz_session_core::driver_loop::DriverLoopOutcome {
+    let mut outcome = outcome;
+    if let wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        messages,
+        reliable,
+        ..
+    } = &mut outcome
+    {
+        let reliable = *reliable;
+        messages.retain(|message| {
+            session.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_message(
+                message, reliable,
+            )) != wz_session_core::driver_loop::Admission::Drop
+        });
+    }
+    outcome
 }
 
 /// The keyexprs still in a batch, in order — read through the SAME resolver the
