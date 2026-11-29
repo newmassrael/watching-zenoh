@@ -416,46 +416,6 @@ impl LinkWaits for NoWaits {
     }
 }
 
-/// The loop's sink as the dispatch of a datagram sees it: what is handed goes to `sink`, and
-/// whether the session takes another record, and whether the datagram stays where the link holds
-/// it when the dispatch stops, are the link's to say.
-#[cfg(feature = "rx-in-place")]
-struct LinkSink<'a, L: ?Sized, F: ?Sized> {
-    link: &'a L,
-    sink: &'a mut F,
-}
-
-#[cfg(feature = "rx-in-place")]
-impl<L: SessionDatagramLink + ?Sized, F: EventSink + ?Sized> EventSink for LinkSink<'_, L, F> {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        self.sink.event(event)
-    }
-
-    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
-        self.sink.record(record)
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.link.takes_input()
-    }
-
-    fn end_records(&mut self) {
-        self.sink.end_records()
-    }
-
-    fn holds_datagram(&self) -> bool {
-        self.link.keeps_input()
-    }
-
-    fn lend_rejoined(&mut self, message: &wz_session_core::byte_cells::KeptBytes) {
-        self.sink.lend_rejoined(message)
-    }
-
-    fn end_rejoined(&mut self, message: wz_session_core::byte_cells::KeptBytes) {
-        self.sink.end_rejoined(message)
-    }
-}
-
 /// A shared link is a link: the same object is usually the session's
 /// `Rc<dyn BoxedLinkDriver>` sink too, so the loop takes a clone of that `Rc`.
 ///
@@ -2371,13 +2331,13 @@ impl<
             let actions = &self.actions;
             let engine = &mut self.engine;
             let received = link.recv_with(&mut |unit| {
-                let mut sink = LinkSink {
-                    link,
-                    sink: &mut *on_event,
-                };
+                // Whether another record is taken is the session's sink's to say; whether the
+                // datagram stays where it lies is the link's, read once for the datagram.
+                let mut sink =
+                    wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
                 turn.datagram(unit, engine, actions, &mut sink);
-                // The dispatch stopped where the session had no room: the link keeps the
-                // datagram, and a later step reads on from there, where the receive noted.
+                // The dispatch stopped where the session took no further record: the link keeps
+                // the datagram, and a later step reads on from there, where the receive noted.
                 #[cfg(feature = "alloc")]
                 if turn.resumes_datagram() {
                     link.keep();

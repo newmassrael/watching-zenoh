@@ -698,6 +698,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
     }
 
     /// A closed session takes no record past the one whose callback closed it.
+    // Where the build joins groups, whose walk is the links' walk of this sink, the closed word
+    // stops either face's walk at the next record. A build of links alone asks nothing: its walk
+    // then has no stop at all, the records after a close refused one by one (`CoopEngine::live`)
+    // and the datagram let go with the closed session's link.
+    #[cfg(feature = "group")]
     fn takes_another(&mut self) -> bool {
         !self.engine.closed.load(Ordering::Acquire)
     }
@@ -726,6 +731,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
     pump: &'a mut super::group::GroupPump<SinkOf<L>, C>,
+    /// The Router of the group's face, its members' chains staged there.
+    router: &'a mut SessionReassembly,
 }
 
 #[cfg(feature = "group")]
@@ -744,7 +751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::Awa
 
     #[inline]
     fn step(&mut self, most: core::num::NonZeroUsize, now_us: u64) -> bool {
-        self.engine.step_group(self.pump, most, now_us)
+        self.engine.step_group(self.pump, self.router, most, now_us)
     }
 
     #[inline]
@@ -1574,7 +1581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     #[cfg(feature = "group")]
     fn leave_group(&mut self) {
         if let Some(pump) = self.group.take() {
-            pump.leave();
+            pump.leave(&mut self.router);
         }
     }
 
@@ -3338,7 +3345,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())
                 .unwrap_or(core::num::NonZeroUsize::MIN)
         };
-        let Some(pump) = slot.group.as_mut().filter(|pump| pump.holds_session()) else {
+        // The group's members are peers of its face: their chains lie in the face's Router.
+        let DirectSlot { group, router, .. } = &mut *slot;
+        let Some(pump) = group.as_mut().filter(|pump| pump.holds_session()) else {
             return true;
         };
         #[cfg(test)]
@@ -3357,6 +3366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     &mut AwaitedGroup {
                         engine: self,
                         pump: &mut *pump,
+                        router: &mut *router,
                     },
                     most,
                     since_us.saturating_add(timeout_us),
@@ -3365,7 +3375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             _ => {
                 let now_us = now_us.unwrap_or_else(|| pump.now_us());
-                self.step_group(pump, most, now_us)
+                self.step_group(pump, router, most, now_us)
             }
         };
         // What the row shares with the group's face is let go of under the session's lock,
@@ -3385,12 +3395,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// One step of a group's session, `pump` in the row whose slot the read holds, reading up
-    /// to `most` datagrams at `now_us`: what it reads handed out as it is read, and the drains its
-    /// Pushes put off made after it. Whether the session ended at it.
+    /// to `most` datagrams at `now_us`, its members' chains staged in `router`, the Router of
+    /// the group's face: what it reads handed out as it is read, and the drains its Pushes put
+    /// off made after it. Whether the session ended at it.
     #[cfg(feature = "group")]
     fn step_group(
         &self,
         pump: &mut super::group::GroupPump<SinkOf<L>, C>,
+        router: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
@@ -3409,7 +3421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             records,
         } = pump.lend();
         let mut sink = DirectSink::group(self, records, notes);
-        let ended = step.run(&mut sink, most, now_us);
+        let ended = step.run(&mut sink, router, most, now_us);
         #[cfg(feature = "threads")]
         sink.let_go();
         sink.end_records();

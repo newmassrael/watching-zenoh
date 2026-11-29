@@ -2006,6 +2006,22 @@ where
         }
         ended
     }
+
+    /// End every open chain, whoever's peer it is: the face whose peers' chains the Router holds
+    /// lets all of them go at once, as a group's session that ended does with its members', whose
+    /// keys the next session's members are given again. Each is driven through the abort arm
+    /// [`Self::abort_channel`] drives. Answers how many were ended.
+    pub fn abort_every(&mut self) -> usize {
+        let mut ended = 0usize;
+        for idx in 0..SLOTS {
+            if self.slots.get(idx).is_some_and(|slot| slot.open.is_some()) {
+                self.end_slot(idx, SlotEnding::Abort(ReassemblySlotEvent::FragmentOoo));
+                // At most `SLOTS`.
+                ended = ended.saturating_add(1);
+            }
+        }
+        ended
+    }
 }
 
 /// The event an in-order fragment is sent to its slot as: `fragment.more` when its wire M bit is
@@ -4832,6 +4848,40 @@ mod one_peer_tests {
         assert_eq!(one.abort_peer(OTHER), 2);
         assert_eq!(one.active_chains(), 0);
         assert_eq!(one.staging_available(), 2);
+    }
+
+    /// A Router of several peers ends every open chain, whoever's, at once, and gives their
+    /// staging back. The CONTROL is the end of one peer's chains, which keeps the other's open.
+    /// Turned red by an end that passes over a chain of some peer or keeps its staging.
+    #[test]
+    fn a_router_ends_every_peers_chain_at_once() {
+        let mut many = Many::new(config(2));
+        for (peer, payload) in [(PEER, b"a"), (OTHER, b"b")] {
+            assert_eq!(
+                many.ingest(
+                    frag(peer, true, Priority::DEFAULT, 1, 1, payload),
+                    MASK,
+                    0,
+                    |_| {}
+                ),
+                IngestOutcome::Begun
+            );
+        }
+        assert_eq!(many.abort_peer(PEER), 1, "CONTROL: one peer's chain");
+        assert_eq!(many.active_chains(), 1, "CONTROL: the other's stays");
+        assert_eq!(
+            many.ingest(
+                frag(PEER, false, Priority::DEFAULT, 1, 1, b"c"),
+                MASK,
+                0,
+                |_| {}
+            ),
+            IngestOutcome::Begun
+        );
+        assert_eq!(many.abort_every(), 2);
+        assert_eq!(many.active_chains(), 0);
+        assert_eq!(many.staging_available(), 2);
+        assert_eq!(many.abort_every(), 0, "nothing is left to end");
     }
 
     /// The Router of one peer keeps nothing of the peer in a chain's key and nothing of the order

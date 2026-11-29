@@ -6966,6 +6966,9 @@ mod tests {
     #[cfg(all(
         feature = "session-multicast",
         feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",

@@ -165,7 +165,7 @@ Main measures each against `cd4e64b41a`.
 | **MC2b (landed, section 7)** | the trait's form of the same fact: one lent method with no default, `enqueue_reply(MulticastReply)`, whose kinds are the core's features read in the core; a backing states once whether it queues the owned item (`MulticastReply::to_item`) or writes the reply where it lies (`MulticastReply::encoded`), so no crate that backs the trait mirrors a feature of the core's, and MC2's line in the engine's `group` goes | 0 | 0 against MC2 | none | the stage's five lent bodies are one dispatch inlined at each of the sink's methods, each keeping its one kind, as a method a kind did | MC2 |
 | MC3 (re-planned, 6.1) | one member row (5.1's second half): the columns of the engine's `MemberRows` in the dispatcher's row. The engine's rows outlive the session and are read where the dispatcher is not; done by MC5's peer row, which places the member rows in the group's cells across joins | in MC5 | in MC5 | none | read: `MemberRows` and its readers about 3,000 (3.1) | MC5 |
 | MC4 (landed as MC4a to MC4c, 6.4) | one transmit instance (5.4): `TxRoute` is compiled over the links' typed sink and again over the group's driver object; one instance is the group's socket a link of the typed set | -2,900 to -4,000 | the same | none on the read; a group's put the link's one walk | read: the group's instance 2,921 and `GroupTx::send_within` 1,069 (6.1) | T-LINK |
-| MC5 (MC5a and MC5d landed; MC5b re-planned, 6.2; MC5c next, 6.3) | one peer row and one walk (5.1, 5.2): the member's receive state the link's peer's, the group's walk handing a Frame and a Fragment to the links' walk | -8,000 to -14,000 | the same | a group's datagram: the links' walk; a link's: none | read: P2 18,646 and P3's sinks about 4,700, against zenoh-pico's 3,466 | none (MC3 folded in) |
+| MC5 (MC5a, MC5d and MC5b' landed; MC5c re-planned, 6.5) | one peer row and one walk (5.1, 5.2): the member's receive state the link's peer's, the group's walk handing a Frame and a Fragment to the links' walk | -8,000 to -14,000 | the same | a group's datagram: the links' walk; a link's: none | read: P2 18,646 and P3's sinks about 4,700, against zenoh-pico's 3,466 | none (MC3 folded in) |
 | MC6 | one telling and one drain (5.5) | -3,000 to -6,000 | the same | none | read: P5 10,830 | R5's rest (the group row's send place) |
 | MC7 | one wait and one read (5.6) | -4,000 to -7,000 | the same | none on a link's read | read: P4 12,287 | MC5 |
 | MC8 | the open in place (5.7), and the link at the link lane's form | -8,000 to -14,000 | the same | none | read: P1 24,822 and P8 9,191 against 5,970 | MC5, T-LINK |
@@ -354,6 +354,343 @@ this lane; if the branch stays above 658,075, the next reading is MC2b's (the si
 inline the stage's `enqueue_reply`, which is the one place a kind is written from where it lies),
 attributed by measuring `e815cca593` and `06c66dda8f` apart.
 
+### 6.5 What the code showed of MC5c, and MC5b' landed before it
+
+**MC5c's premise does not hold as written.** The brief's seam was one walk of a datagram's Frame
+and Fragment over one sink type, `DirectSink`, and a facts type with a link's and a member's arm.
+The code has neither walk over `DirectSink`: a link's walk is handed the runtime's wrapper of the
+read's sink (`crates/wz-runtime-coop/src/session_drive.rs` @
+`struct LinkSink<'a, L: ?Sized, F: ?Sized> {`, private to that crate, whose `takes_another` and
+`holds_datagram` ask the link), and the group's walk takes the read's sink as an object
+(`crates/wz-session-core/src/multicast_rx.rs` @ `on_event: &mut dyn crate::driver_loop::EventSink,`)
+wrapped by `MemberRecords`, so the record walks are `walk_records_in_place` over `LinkSink<L, F>`
+and `walk_lent_payload` over `dyn EventSink`, two bodies over two sink types. And the Fragment
+half is generic over the Router (`crates/wz-session-core/src/drive.rs` @ `fn fragment_in_place<`,
+over `SLOTS, CAP, S, P`), whose group instance was another type (`CoopReassembly`, four slots of
+4,096 bytes staged on the heap, `ManyPeers`) than the faces' (`SessionReassembly`, `OnePeer`). One
+instance of that half needs one Router type first, which is MC5b'; so MC5b' landed first
+(section 7). In the twin's features (`rx-lent-control`, no `routing-namespace`) the links'
+record walk reads nothing of its session, so after MC5b' what still makes two instances is the
+sink type alone. MC5c is re-planned as three seams, each with a compile loop:
+
+- the group's walk generic over the sink it is handed (`dispatch_multicast_inbound_kept`,
+  `walk_kept`, `ingest_multicast_fragment_in_place` over `F: EventSink`, not the object), the
+  member's D3 scope a column the record walk is handed (the member's `MemberDeclarations`, absent
+  for a link) where `MemberRecords` wraps the sink today;
+- the link sink a seam both reads name: the group's driver is a link of the closed set since MC4c
+  (`IpLink::Added(FaceDriver)`), so the group's walk is handed the links' wrapper over the group's
+  link, whose `takes_input` and `keeps_input` answer the group transport's keep, as
+  `GroupWalk::may_stop` does now;
+- `walk_lent_payload` folded into `walk_records_in_place`, and the group's frame and fragment
+  arms into `frame_in_place` and `fragment_in_place` behind a gate seam per arm (a link's
+  `admit_head_in_place` on the runtime's words, a member's `ingest_frame_by_src_qos` on the
+  dispatcher's cell words), the walk one instance.
+
+**MC5b' as landed.** The read gives every face a read slot with a Router of its own
+(`crates/wz-capi-coop/src/engine/direct.rs` @ `router: SessionReassembly,`), the group's row
+among them (made by `made_at(group.at(), || core.face_router())`), and the group's place held a
+second Router beside it, so a group's row held one Router idle and one of its own type. The step
+is then not a Router of the session made for the group, as planned in 6.2, but the group's face's
+own: its members are the face's peers. The faces' Routers key their chains by peer in a build that
+joins groups (`RouterPeers = ManyPeers` under `group` and no `wz_round`), a member keyed by its
+row in the dispatcher (`multicast_chain_key`), staged in the session's chain buffers under the
+session's one bound, as a link's are; a member that finds none refused as a link's chain is, and
+reported by the same drop event. The place keeps no Router. A member's row is the next session's
+again, so a session's first step ends every chain a former session left
+(`ReassemblyDispatcher::abort_every`), and its end ends its own at once, giving their buffers back.
+A build that joins no group keeps `OnePeer` (the client cases, whose bytes and receive Ir do not
+move). The group's concurrent chains are now the session's: the slots of one Router
+(`SESSION_REASSEMBLY_SLOTS`, two) and the session's chain buffers, shared with the links, where
+the place held four slots and buffers of its own. That is the brief's "no reservation for the
+group"; a deployment whose members fragment at once on more channels than that is answered by the
+session's chain bound, which the arena states.
+
+### 6.6 MC5c read to the line, and its first seam
+
+**The read figures.** The twin's explain run (`explain-pico-api-coop-nostd.json`, 2026-11-28) is of a
+build before MC4b, MC5d and MC5b' (its names are `FaceRecords`, `GroupRun`, `CoopReassembly`), so
+each body below is priced as it was read and its successor named. Bytes are whole-body sums over
+the areas the line tables split a body into (sessions, transport, driver, codec, language).
+
+| body (twin) | read | areas | what MC5c does to it |
+|---|---:|---|---|
+| `GroupRun::step` closure 2, the group's receive with `dispatch_multicast_inbound_kept`, `walk_kept`, the frame arm and the fragment ingest inlined | 12,255 | 4,895 + 5,215 + 256 + 1,647 + 242 | seam 1 makes its sink the read's type; seam 3 takes the Frame and Fragment arms out to the links' walk, leaving the JOIN, the admission, the Close and the lease |
+| `MemberRecords<dyn EventSink>::record`, the member scope with the lent Declare's codec inlined | 4,987 | 1,260 + 107 + 1,882 + 1,738 | seam 1: the wrapper goes, its body the column's (`scope_lent_record`), inlined in the record walk |
+| `MemberRecords`' other five methods (`event`, `end_records`, `holds_datagram`, `takes_another`, `end_rejoined`, `lend_rejoined`) | 141 | | seam 1: gone, each was a forward through a table |
+| `walk_lent_payload` and its record closure | 882 | 586 + 296 | seam 1: over the read's sink; seam 3: folded into `walk_records_in_place` |
+| `sweep_reassembling` over `CoopReassembly` | 1,742 | 1,084 + 525 + 98 + 35 | gone with MC5b' (its instance over `SessionReassembly` is the faces' Router type) |
+| links: `walk_records_in_place` over `LinkSink<CellRc<IpLink>, DirectSink>` | 779 | | seam 3: the one record walk, a group's records through it |
+| links: `fragment_in_place` (`OnePeer`, now `ManyPeers` in the twin since MC5b') | 3,069 | 34 + 2,748 + 287 | seam 3: a member's fragment staged through it, gated by the member's arm |
+| links: `admit_head_in_place` | 244 | | seam 3: the link's arm of the gate seam |
+| client: `walk_records_in_place` | 504 | | none: the client compiles no group, and seam 1 leaves its walk's source one body (`lent_in_place` inlined) |
+
+The group's walk is then 12,255 + 5,128 + 882 = 18,265 bytes read in the twin, of which the part
+MC5c can fold into the links' walk is the Frame and Fragment arms and the record walk; the JOIN's
+decode (1,647 of codec), the admission and the lease stay the group's.
+
+**What the code shows of the three seams**, read with the owner's ruling of 2026-11-29 (the plan
+`twin-budget.md` 3.0: one receive walk and one sink; shared state holds data only, and what
+changes per call is the call's context):
+
+- Seam 1 (landed, section 7): the member scope is per-call state, so it is a column the record
+  walk is handed (`walk_lent_payload`'s `member`, the member's `MemberDeclarations` or `None`),
+  not a sink that wraps the read's sink; the walk and the group's dispatch are generic over the
+  sink (`F: EventSink`), so the engine's group hands its `DirectSink` through
+  `GroupStep::run`, `GroupPlace::step` and `GroupRun::step` with no table. The record a walk
+  lends is made in one place (`lent_in_place`), which the links' `report_lent_record` and the
+  member's `scope_lent_record` both call.
+- Seam 2 is not the wrapper alone. `LinkSink::takes_another` answers the link's `takes_input`
+  and `holds_datagram` its `keeps_input`; a group's walk asks the read's sink
+  (`DirectSink::takes_another`, the session not closed) and takes `may_stop` from the group
+  transport's receive half (`GroupTransport::keeps_input`), while the group's driver as a link
+  holds no input (MC4b, `as_a_link_the_driver_hands_no_input`). One sink type needs the group's
+  answers in the driver's link, and the receive half is not the driver's; by the ruling those two
+  answers are the read's context, not a field of the driver's cell. Re-planned: the wrapper asks
+  what the read holds, not a link type: a gate of the read (the link's read asks its link, the
+  group's its receive half and its session's end), asked at each record as now, since a link's
+  room changes as records are handed. Open before it is written: whether that gate is one type for
+  both (an enum of the two, matched at each ask, which the client's walk would pay a compare for
+  unless the client's set names no group) or a parameter that keeps two instances of the wrapper
+  but one of the walk below it, which is what seam 3 needs.
+  Ruled (b), the answers data of the read's context filled by a thin wrapper per read. What the
+  code shows against a value filled once per datagram: a link's `takes_input` is not a constant of
+  the read but changes as records are handed. The round's admission
+  (`crates/wz-capi-coop/src/round.rs` @ `self.has_room() && self.pump.takes_input()`) answers
+  `false` once the records it took fill the round, which is how a round stops part-way through a
+  datagram and keeps the rest; the admission gate (`crates/wz-capi-coop/src/admission_gate.rs` @
+  `!self.shut() && self.pump.takes_input()`) turns `false` when a record shuts it. A value read
+  once before the walk would hand every record of the datagram past that point. So the value
+  carries the per-record answer as data the walk reads at each record: the read's room and its
+  shut mark as words the wrapper lends (a count of the room left and a flag), with the link's own
+  `takes_input` read where the wrapper is built. Not written: it moves the round's and the gate's
+  room into words the walk reads, a seam of `wz-capi-coop`'s round and admission that this lane
+  has not read to the line; the ruling's owner decides between that and a value per datagram that
+  gives up the part-way stop.
+- Seam 3: `walk_records_in_place<R, T, F>` takes `&SessionLinkActions<R, T>`, read only for an
+  owned record (a build that strips a namespace or does not lend every record) and for
+  `transport-stats`' count; a group's walk has no actions. Since MC4c the group's runtime is the
+  links' (`LinkRuntime<C, SinkOf<L>>`, `CoopTime<C>`), so `R` and `T` agree; what differs is a
+  column: the record facts are the link's actions or the member's (its scope and its count), and
+  the Frame's and the Fragment's gate are an arm each (the link's `admit_head_in_place` on the
+  runtime's words, the member's `ingest_frame_by_src_qos` and `ingest_fragment_by_src_qos` on the
+  dispatcher's cells). It is one instance only once seam 2 makes the sink one type.
+
+**Expected, seam 1.** Twin -300 to +600: the five forwarding methods and their table go (141 B and
+a vtable), and the indirect call at each record; `DirectSink::record` may be inlined at the walk's
+two arms (the member's and the plain one) where one indirect call was. Receive Ir: a group's
+record one indirect call less; a link's none (`report_lent_record` keeps its body,
+`lent_in_place` inlined into it). The client unchanged in code. Seams 2 and 3 together: the
+group's Frame and Fragment arms and the record walk out of the 18,265, about -5,000 to -8,000,
+the estimate of 6.1's MC5 row narrowed to what the reading shows can move.
+
+### 6.7 Seam 2 measured, reverted, and where its answers go
+
+**What main measured** at `8db714746c` against main's base (client 182,670, twin 658,075): the
+client 182,874, +204 B. The client is the direct form (`os-host` names the host's lock, so the
+build keeps no round and puts no gate before a link: `wz_round` is off, `build.rs`
+`value_locks`). Of the two steps, `be26c23970` adds nothing there (the round is not instantiated
+where no gate reads it); `a8dc3aa127` is the growth: every link of the client lends its words
+through the link's table (`read_words`, one entry and one body per link type behind
+`CellRc<dyn SessionDatagramLink>`), and the record walk, out of line and generic over the read's
+sink, reads the words' room and admission at each place it asks for another record, words no
+gate of the direct form ever fills. By the rule of the budget (a step that does not shrink is
+reverted or restructured) both are reverted: `a2dde42880` (the links' half) and `a1d0130ac4`
+(the round's words, which no reader is left for, and whose judge at every write the work form
+would pay for nothing).
+
+**What the measure shows of the structure.** Only two gates answer a link's `takes_input`
+otherwise than `true`: the round's (`RoundGate`) and the admission's (`AdmissionGate`), both
+built only in the work form (`wz_round`). No link type has an answer of its own (each forwards, or
+is uninhabited). So the per-record answer is not the link's: it is the session's, and its form
+decides it. In the direct form it is the session's end alone (`DirectSink::takes_another`, the
+closed word); in the work form, the round's room for one record and, for a link not yet admitted,
+its admission. The words a read is handed belong in the session's sink, which the engine's form
+defines with its cfg in view, not in the link's table, which every form compiles.
+
+**The design this gives seam 2 (not written):**
+
+- One sink type in `wz-session-core` (`driver_loop`): the read's sink holds whether the datagram
+  stays where it lies (the receive half's `keeps_input`, read once for the datagram) and the
+  session's sink; it answers `takes_another` from the session's sink alone. The links' walk and
+  the group's both hand it the same session sink, so the record walk is one instance (seam 3).
+- The direct form: the session's sink is `DirectSink`, whose answer is the closed word, one load,
+  inlined since the sink is a type parameter. The link's `takes_input` is no longer asked at each
+  record, which takes the client's indirect call at each record out of its walk.
+- The work form: each link task's sink is a sink of the engine's (it builds it with `wz_round`
+  in view), answering the round's room for one record (asked under the session's lock, as the
+  gates ask it now) and the link's admission; the group's task the same, with the round's lends
+  and the stage's conduits (`GroupTxStage::sending`) beside them, in place of the closure
+  (`GroupInputGate`). The gates keep answering `takes_input` between datagrams.
+- Order: the work form's link-task sink first (it holds what the gates answer per record now), then
+  the one sink type replacing `LinkSink` and the group's direct `DirectSink`, in one step, so no
+  step holds both the link's per-record ask and the session's.
+
+**A closed session, one rule for every face row.** A session closed by a callback stops its read at
+the next record boundary on a link as on the group: before the next message of a datagram the
+receive half keeps, and inside a `Frame` before its next record. Today only the group's walk
+asks it (`DirectSink` is the group's sink directly); a link's walk asks the link and reads on,
+its records then refused one by one by `CoopEngine::live`. The design above gives the links the
+rule with no word of its own: the session's sink answers it. The deterministic test that holds it
+comes with that step: a datagram of two messages (`[T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE]`, the
+receive's own test of a kept datagram), a sink that closes on the first, one event handed and the
+datagram noted to be resumed; red if the read's sink answers from anything but the session's
+sink.
+
+**Expected.** The client: lower than base by the indirect `takes_input` at each record site of
+its walk, less one load each (not measured). The twin: the same on its links, and the group's walk
+one instance with the links' once seam 3 folds the record walk. Receive Ir: a link's record one
+indirect call less, one load more.
+
+**What main measured at `8985169f4d`** (step 1 and the MC5c size fix on top of the reverts):
+every test and clippy arm green; the client 182,526 (-144 against its base 182,670), the API
+twin 656,365. MC4 (`6c81e85db8`, the twin 656,201) is in main's integration; what this lane
+landed after it (MC5b', MC5c seam 1, step 1 and the size fix) is +164 B on the twin over MC4, so
+it waits until no case grows. Main accepts the admission's one cell where step 1 put it, in the
+link's gate cell: the engine's face row may be freed while an aborted task's cell is still held,
+and the task's pump handle is what keeps that cell alive.
+
+**Step 1, the work form's sinks** (`c4f6362b2c` links, `df1cad4880` the group). A link's
+`FaceDispatch` holds the room of one record (`ReadRoom`, the value its gate is given) and,
+with `listen`, a handle that does not count on the gate's `Admission`; it answers
+`takes_another` from the round (`round::takes_a_record`) and the admission, what the gates
+answered per record through `takes_input`. The group's pump (`MulticastPump::step`,
+`step_reading`) takes its sink as an `EventSink` and asks it `takes_another` before each
+datagram; `GatedEvents` and `GroupInputGate` go, and the engine's `GroupSink` answers the
+stage's conduits (`!GroupTxStage::sending`) and the round's read of a group
+(`round::takes_a_group_read`). Neither form the C1cs cases build is the work form (`wz_round`
+is `threads` without value locks), so step 1 moves neither case.
+
+**The MC5c size fix** (`8985169f4d`). Seam 1 made the group's receive chain
+(`dispatch_multicast_inbound_kept`, `walk_kept`, `GroupRun::step`, `GroupPlace::step`,
+`GroupStep::run`) generic over the sink, so the whole chain was made again for `DirectSink`
+with each record's event inlined at every site, and `lent_in_place` (always inlined) twice in
+each walk. The five take `&mut dyn EventSink` again (one instance), and `walk_lent_payload`
+makes the record once and hands it to the member's scope or to the sink.
+
+**Step 2, one read sink** (`5606e59a2e`). `wz_session_core::driver_loop::ReadSink` (with
+`rx-in-place`) holds whether the receive keeps the datagram, read once for it, and the
+session's sink; `takes_another` is the sink's, `holds_datagram` the receive's. The links' read
+(`LinkSession::take_input`) hands its walk `ReadSink::new(link.keeps_input(), on_event)`, and
+runtime-coop's `LinkSink` goes: a link is no longer asked at each record. The group's direct
+walk already asks only its session's sink (`GroupWalk::may_stop` is the receive half's
+`keeps_input`, and each further record asks `events.takes_another()`), so it is not wrapped:
+the wrapper would add nothing its walk reads; seam 3 folds the two walks, and the group's
+`may_stop` with the links' `holds_datagram`, into one.
+
+- Behaviour: in the direct form a session a callback closed stops a datagram its link keeps at
+  the next record, on a link as on the group, and the link keeps the rest; a datagram the link
+  does not keep is read to its end, its records refused by `CoopEngine::live` as before. In
+  the work form a link's answer is `FaceDispatch`'s, the same round room and admission the
+  gates answered, so nothing changes there; the gates still answer `takes_input` between
+  datagrams, and before the remainder of a datagram parked as a copy.
+- The test: `unicast_transport::a_read_stops_where_the_sessions_sink_takes_no_further_record`
+  (session-core): two KeepAlives in one datagram, a session that closes on the first; read
+  through `ReadSink::new(true, ..)` it takes one and the datagram is to be kept; through
+  `ReadSink::new(false, ..)` both, though the session's sink says it would keep; CONTROL an
+  open session takes both.
+- Expected: the client lower by the indirect `takes_input` at each place the link walk asks for
+  another record (between messages of a datagram, and between records of a `Frame`), less one
+  load of the closed word each, and by the link's pointer in the read's sink: -16 to -64 B (not
+  measured). Where a build steps sessions over more than one link type, the record walk was an
+  instance per link type (`LinkSink<L, F>`) and is one per session sink now; the twin lower by
+  at least the client's range. Receive Ir: a kept datagram's record one indirect call less and
+  one load more; a datagram not kept is asked nothing, as before.
+
+**Seam 3 against the size fix (not written).** One record walk needs one sink type at the walk.
+After step 2 the links' walk is `walk_records_in_place::<_, _, ReadSink<DirectSink<L, C>>>`, the
+session's sink a type parameter whose `takes_another` and `record` are direct calls; the group's
+walk, since `8985169f4d`, is over `&mut dyn EventSink` from `GroupStep::run` down
+(`crates/wz-capi-coop/src/engine/group.rs` @ `events: &mut dyn EventSink,`), the concrete
+`DirectSink` made only at `CoopEngine::step_group` (`DirectSink::group`). Folding the group's
+Frame and Fragment arms into the links' walk then asks one of: (a) the group's chain generic over
+the session's sink again, which is the shape that grew the twin 9,796 B at seam 1, unless the
+part of that growth that was the chain's own (rather than `lent_in_place` inlined twice a walk,
+which the fix also took out) is small, or only the Frame and Fragment arm is generic and the
+JOIN, admission, Close and lease stay behind the table; (b) the links' walk over
+`dyn EventSink`, an indirect call at each record of the client, which the rule that receive Ir
+does not rise refuses. Which part of the 9,796 the chain was is a measure (an explain of
+`8985169f4d` against `9f45da1161`, the bodies of the group's chain), not a reading, so seam 3
+waits for it and for the ruling between (a) whole and (a) split.
+
+**What main measured at `3e27c76ab4`** (step 2): the client 182,679 (+153 over step 1's 182,526), the
+API twin 656,476 (+111 over `8985169f4d`). The cause, read in the link types: in the direct form no
+link answers `takes_input` other than `true` (each leaf takes the default; `IpLink`, `EitherPump`
+and the stacks dispatch by enum, not through a table), so in `LinkSink<L, D>`, one instance per link
+type, the walk's `!may_stop || takes_another()` folded to `true` and its stop path was dead code.
+The expected indirect call was not there. `DirectSink::takes_another` (the closed word) made the
+stop path live in the client's walk. By the budget's rule step 2 is reverted (`5aabaedaac`).
+The red under `group,app-transport,threads` (`a_member_joined_again_asks_for_keyexprs_behind_its_first_join`)
+does not pass through step 2: its members open no link, only the group. What the test shows is a
+race. Knowing each other's JOIN says nothing about the keyexpr ask after it, so the first
+member's answer to the first join's ask could arrive after the cut and be read as the new
+join's (one join counted). `051ca2fb94` waits for that answer before the cut.
+
+**Main's decision on seam 3 (2026-11-29): (c).** Not (a), the group's chain generic over the sink
+(seam 1's +9,796), and not (b), the links' walk over `dyn EventSink` (the receive Ir rule). A
+build has one engine, so one session sink type: the record walk is one out-of-line body over that
+type, called by a link's read and by the group's Frame and Fragment arms. JOIN, admission, Close
+and lease stay behind the table. Main's evidence, the twin's explain of MC5c (`89cbad11ce`)
+against its fix (`8985169f4d`): the fix took out `scope_lent` -4,583, `step` closure 2 -3,432,
+`step_group` -2,328, `leave` -1,966, `ingest_join` -1,833 and `step_group_row` -710, and added
+`take_record` +4,491 and `step` +2,171. The growth was the chain's generic bodies inlined into
+each caller, so (c) keeps one instance (`#[inline(never)]` at the walk's entry) and the group's
+arms do not inline it.
+
+**Seam 3, the walk** (`ac5f3aead4`). `EventSink::walk_lent` is a provided method,
+`#[inline(never)]`, whose body is `walk_lent_payload` over the sink's own type, handed a
+`LentWalk` (the payload, the record buffer, the frame's reliability, SN and priority, whether it
+may stop, and by build the extension flag, the member's column and the counter). A link's walk,
+where the build lends every record, is `on_event.walk_lent(..)` with no column. `ReadSink` (step 2's
+type, taken again) forwards `walk_lent` to the session's sink, so a link's read reaches the walk
+of `DirectSink`. The group's Frame and Fragment arms call `walk_lent` on the `dyn EventSink` the
+chain holds, and the table's entry is the same `DirectSink` instance. One indirect call per
+payload, none per record. A record is made and handed on in one place (`report_lent_record`,
+now handed the member's column), so the walk has one record site, not three.
+`DirectSink::takes_another` (the closed word) is built only with `group`: there the one walk
+stops either face at the next record after a close; a build of links alone (the client) asks
+nothing, its walk has no stop path as before step 2, and its records after a close are refused by
+`CoopEngine::live`. In the work form a link's sink (`FaceDispatch`) and the group's (`GroupSink`)
+are still two types, so two instances there; neither C1cs case builds that form.
+
+- Expected: the client back to step 1's 182,526 or below (the read's sink no longer holds the
+  link, and the walk is the same body under another name). The twin lower than `8985169f4d`'s
+  656,365 by the links' `walk_records_in_place` (330 in the explain) and their record closure, less
+  the table entry. Not measured; the twin's link records now pay one compare on the member column
+  (`None`) and one load of the closed word per record. Receive Ir: a group record one indirect
+  call less (the sink's `record` and `takes_another` are direct in the walk); a link record one
+  compare and one load more.
+
+**What main measured at `657f71f7e1`** (seam 3): the client 182,574 (-96 against the base's
+182,670); the API twin 656,576, +375 over MC4's 656,201 and +211 over `8985169f4d`'s 656,365, so
+the one walk did not yet pay for itself in the twin. And `a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
+red again under `group,app-transport,threads` ("CONTROL: joined again", one join).
+
+**The red, read to its cause.** The first member's own declaration, told to the group while it is
+alone, carries the key the test looks for, so `051ca2fb94`'s wait for "the first answered" was met
+before any answer and stated no order. The red's shape says which datagram the test then read: the
+second's stack counts a join in its `open`, before any datagram of that join, so a key the first
+sent after the cut while the stack counted one join answered no ask of a new join. It was the first
+join's answer, or the first join's ask itself still leaving after the cut (its join is not ended
+until its next step reads the link closed). A lost ask of the new join would have timed the wait
+out instead. Nothing of this lane is on that path in the direct form the test builds (the work
+form's sinks are `wz_round`'s; the group's walk hands the same records to the same notes), so the
+test is fixed, not the engine: the datagrams are cleared once the first declared its key, as the
+sibling test (`a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked`) clears
+them, and the wait then reads an answer (`53a0a62a0c`).
+
+**The twin, read to its cause.** In the twin's features (`alloc`, `rx-lent-control`, no
+`routing-namespace`, not `test`) the old `walk_records_in_place` body is not compiled: its gate is
+the complement of the one-walk form's. What seam 3 added is a second walk: `walk_lent` is a method
+of `EventSink`'s table, so every type made a `dyn EventSink` has an entry for it, and the group's
+chain takes its sink as an object at two places, the read's `DirectSink` and the closure
+`GroupPump::leave` hands its stopped step (`|_event| {}`). The closure's entry is a whole
+`walk_lent_payload` over the closure, which nothing calls: a stopped step returns before it reads.
+`driver_loop::Unread` is a sink that lets every event go and passes a payload over unread
+(`walk_lent` answers it read whole), and the leave hands it (`d97af4315d`). Expected: the client
+unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its record closure, about
+300 to 450 bytes, which may or may not take it below MC4's 656,201; main's explain should show one
+`walk_lent_payload` instance, `DirectSink`'s. Not measured.
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
@@ -368,6 +705,24 @@ attributed by measuring `e815cca593` and `06c66dda8f` apart.
 | clippy fix | `a2e945e486` | `GroupPump::lend` hands `GroupLent { step, notes, records }`, the type `type_complexity` asked named | no branch is new: `tests::group` through `CoopEngine::step_group` | 0 | none |
 | MC4b | `14baa65ede` | `GroupDriver` a link of a set (`SessionDatagramLink`: it holds no input and its service does nothing, the group's pump reading its transport); `GroupTxStage::joined` over any runtime (`R: SessionRuntime`), handed `hold`, which places the driver and hands back the runtime's sink and the typed handle on one cell; the engine's join hands it the driver's table's (`<dyn BoxedLinkDriver as HoldsLink>::hold`) until MC4c | `group_drive::driver::tests::as_a_link_the_driver_hands_no_input` (new: red if the driver hands or holds input, or its service writes to the socket); the stage's tests and the engine's `idle_stage` through `joined(.., HoldsLink::hold)` over the driver's table, holding what they held | 0 | none |
 | MC4c | `e008450b8c` | `CoopLinks::hold_group` (`group`): a stack holds a group's driver through its sink type, the blanket implementation asking `SinkOf<L>: HoldsLink<FaceDriver, LinkCount>`; `ComposedLinks::Closed` closes the set over `FaceDriver` where the engine joins groups; the group's types over the links' sink `K` (`GroupStage<K, C> = GroupTxStage<LinkRuntime<C, K>, ..>`), the join handed `L::hold_group`; `DriverPace` holds the session's pace alone, whose `wait_room` is the stack's waits (`ClockPace<C, W>`, `SessionPace<C, W>`) | `place_tests::a_drivers_wait_for_room_is_the_stacks_through_the_sessions_pace` (new: red if the pace waits on another handle, for another time, answers other than its stack, or the driver waits past the pace; CONTROL a socket that names no room, waited for with no wait asked); `tests::group` through the open sets' table; the twin's composition compiles only where its closed links hold the driver (`CoopLinks`) | -2,900 to -4,000 (the group's `TxRoute` instance over the driver object goes, 2,921 in 6.1, and the driver's table), less +300 to +600 for the added variant's arm in each of the closed link's entries | the client cases none (`NoLink`'s arm is dropped); the twin's link read matches four tags where three were |
+| MC2b fix | `a65231062f` | `MulticastReply::encoded` names each writer by its full path: the transmit module's alias had no reader where no reply kind is built (`transport-multicast,codec-push` builds of `wz-session-mcu`) | no branch is new: `multicast_reply_sink::tests` | 0 | none |
+| MC5b' | `de565b9f9e` | the group's members' chains in the Router of the group's face (6.5): `GroupPlace` keeps no Router, `GroupPlace::step`, `GroupStep::run`, `GroupPump::leave` and `CoopEngine::step_group` are lent the face slot's `router`; `RouterPeers = ManyPeers` where the build joins groups (no `wz_round`), `OnePeer` otherwise, held by a const assert each way; a session's first step and its end call `ReassemblyDispatcher::abort_every` (new), and each step bounds a message by the group's `max_message_size`; `GroupSessionSeed` loses `policy`, and `GroupJoining`'s and `GroupParts`' `policy` are `wz_round`'s alone | `reassembly_dispatch::one_peer_tests::a_router_ends_every_peers_chain_at_once` (new: red if `abort_every` passes over a chain of some peer or keeps its staging; CONTROL `abort_peer` of one peer); `place_tests::a_sessions_first_step_and_its_end_end_every_chain_in_the_faces_router` (new: red if a first step keeps a former session's chain or an end keeps the session's own; CONTROL a step of a session that runs on); `place_tests::each_session_steps_the_faces_router_under_the_groups_bound` (was the place's own Router's: red if a step leaves another session's bound); `face_routers::each_faces_router_keys_its_chains_by_peer_where_a_face_may_be_a_groups` (new, `group`: red if a face's Router keys by channel alone where a face may be a group's) beside `each_faces_router_keys_its_chains_by_channel_and_ends_them_alone` (now without `group`) | -2,000 to -4,000: the `CoopReassembly` instance (ingest, sweep, aborts over four heap-staged slots) and its staging go, the group reaching the faces' Router type; less a few hundred for the faces' Routers keyed by peer (the zid copied at each fragment, the key compared) | the client cases none (`OnePeer` kept where no group is joined); the twin's link fragments copy the peer's zid into the chain key |
+| MC5c seam 1 | `9f45da1161` | the member scope a column of the record walk: `walk_lent_payload` generic over the sink and handed `member` (the member's `MemberDeclarations` where the dispatcher keeps its members apart, else `None`); `scope_lent_record` scopes a Declare and tags every record, `report_lent_record` hands it as it is, both over `lent_in_place`, the one place a lent record is made; `MemberRecords` goes; `dispatch_multicast_inbound_kept` and `walk_kept` generic over the sink; the engine's `GroupStep::run`, `GroupPlace::step` and `GroupRun::step` hand the read's sink through with no table | `multicast_member_scope::tests::a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag` (new: red if the walk hands a member's record past its column or scopes with none); `tests::group::two_members_declarations_of_one_id_read_in_place_stay_apart` and `a_kept_group_datagram_is_read_on_from_where_the_host_stopped` through the generic walk | -300 to +600 | a group's record one indirect call less; a link's none |
+| MC5c dead-code | `a9ce850af7` | the record walk (`walk_lent_payload`), its member column (`scope_lent_record`, `member_scope`, `hand_member_retractions`, `sent_by`, `past_sender_bound`) and what only it reads of `MemberDeclarations` and `Retraction` (`scope_lent`, `tag`, `PastBound`, `declare`/`undeclare`, `lent`, `sender`) built only where the group's receive (`multicast_rx`: `codec-frame`, `codec-join`, `codec-close`, `storage-profile`) is, which holds every caller; `ingest_multicast_fragment_in_place` gated as its one caller | the member-scope tests and `a_members_keyexpr_binds_under_its_tag_and_one_past_its_bound_is_counted` under the same features | 0 | none |
+| MC5c seam 2a | `be26c23970` | the round's room a word its owner writes: the state word tells a filling table with the room of one more gated record (`FILLING`) from one without (`FULL`), judged by the room the gates were told (`Round::gate_reads`) as each record is written or refused; `seal` takes either; `RoomWords` (state and owed) and `ReadWords` (room, admission) are what a read asks before each record | `round::tests::the_gates_words_answer_what_the_round_answers` (red if a write leaves the state filling whatever the room, or a full round is left unsealed), `the_gates_words_read_the_room_the_gates_were_told` (red if the words ignore the told room or it is not judged again) | 0 to +200 (a judge of the room at each write) | none per record yet (nothing reads the words) |
+| MC5c seam 2b | `a8dc3aa127` | `SessionDatagramLink::read_words` (forwarded by every wrapper that forwards `takes_input`); `LinkSink` holds the words and whether the link keeps the datagram, taken once for the datagram, and no link: `takes_another` reads the round's state and owed words, and the admitted word, asking the session's establishment (`Established`, the gate) only while the link is not admitted; `RoundGate` lends its round's words and tells the round its room at `new`, `AdmissionGate` its admitted word | `tests::round::a_gate_lends_the_read_its_rounds_words` (red if the gate lends its link's words alone); `admission_gate::tests::a_link_gives_the_session_nothing_between_its_handshake_and_its_admission` (now reads the words before the handshake, between it and the admission, and after; red if the gate's words leave out its admission) | -100 to -400 (the chain of forwarded `takes_input` calls through the link's table at each record goes) | a link's record: the indirect `takes_input` chain (three forwards) replaced by two atomic loads and a cell read |
+| MC5c clippy fix | `89cbad11ce` | a fragment's ingest hands its member's column into the callback that runs once (`ReassemblyDispatcher::ingest` takes an `FnOnce`), not a reborrow of it; the bound's trait needs no import | no branch is new: the member-scope tests | 0 | none |
+| MC5c seam 2b reverted | `a2dde42880` | reverts `a8dc3aa127`: the client grew 204 B (6.7); a link's gates are asked again (`takes_input`, `keeps_input`) | the tests of `a8dc3aa127` go with it; the gates' tests before it hold | -204 (the client back to its base) | as before `a8dc3aa127` |
+| MC5c seam 2a reverted | `a1d0130ac4` | reverts `be26c23970`: its words have no reader, and the work form would judge the room at each write for none | the tests of `be26c23970` go with it | 0 | none |
+| 6.7 step 1, links | `c4f6362b2c` | `FaceDispatch` (`wz_round`) holds the room of one record and, with `listen`, a handle on the gate's `Admission` (the one cell, granted through the gate, read by gate and sink); `takes_another` = `round::takes_a_record` and admitted; nothing asks it until step 2 | `admission_gate::tests::a_reader_of_a_gates_admission_reads_the_grant_made_through_the_gate` (red if the reader reads another cell than the gate's, or a grant leaves it unwritten); `tests::round::a_links_sink_takes_another_record_while_the_round_has_a_records_room` (red if the sink's answer is not the round's room); the owed assert in `the_gate_reads_no_link_while_retractions_are_owed` | 0 (work form only) | none |
+| 6.7 step 1, group | `df1cad4880` | `MulticastPump::step`/`step_reading` take `F: EventSink`, asked `takes_another` before each datagram; `GatedEvents`, `GroupInputGate`, `attach`/`with_input_gate` and the holding's `input_gate` go; the engine's `GroupSink` answers `!stage.sending()` and `round::takes_a_group_read` (now a `bool`: no datagram lent and the room of a record) | `group_drive::a_burst_ends_where_the_sessions_sink_has_no_room` (rewritten: red if the pump reads a datagram past the sink's no); `tests::round::a_groups_sink_takes_no_further_read_while_a_record_lies_in_its_datagram` | 0 (work form only) | none |
+| MC5c size fix | `8985169f4d` | the group's receive chain (`dispatch_multicast_inbound_kept`, `walk_kept`, `GroupRun::step`, `GroupPlace::step`, `GroupStep::run`) over `&mut dyn EventSink` again, one instance; `walk_lent_payload` makes the record once and hands it to `scope_lent_record` or the sink | no branch is new: the member-scope tests and `tests::group` | 656,365 at this commit (main's measure; MC5c had grown it 9,796) | none |
+| 6.7 step 2 | `5606e59a2e` | `driver_loop::ReadSink` (`rx-in-place`): whether the receive keeps the datagram, read once, and the session's sink, which alone answers `takes_another`; the links' read hands it to its walk and runtime-coop's `LinkSink` goes; the group's direct walk asks its sink already and is not wrapped | `unicast_transport::a_read_stops_where_the_sessions_sink_takes_no_further_record` (new: red if `ReadSink::takes_another` answers other than the session's sink, the closed session's datagram then read to its end, or if `ReadSink::holds_datagram` answers the sink's, the datagram the receive does not keep then stopped part-way; CONTROL an open session takes both) | -16 to -64 or more (one record walk per session sink where there was one per link type) | a kept datagram's record: one indirect call less, one load more |
+| 6.7 step 2 reverted | `5aabaedaac` | reverts `5606e59a2e`: in the direct form a link's `takes_input` is `true`, folded in each `LinkSink<L, D>`, so the session's closed word made a dead stop path live (client +153, twin +111) | the tests of `5606e59a2e` go with it | back to `8985169f4d`'s | as before step 2 |
+| group test race | `051ca2fb94` | `a_member_joined_again_asks_for_keyexprs_behind_its_first_join` cuts the second member only once the first answered its first join's ask | the test itself: red if the cut comes before that answer, or if the new join's ask goes unanswered | 0 | none |
+| seam 3 walk | `ac5f3aead4` | `EventSink::walk_lent` (out of line, over the sink's type) is the one walk of a lent payload; a link's walk (every record lent) and the group's Frame and Fragment arms call it, the group through its table; `ReadSink` again, forwarding the walk to the session's sink; `report_lent_record` takes the member's column; `DirectSink::takes_another` only with `group` | `multicast_member_scope::tests::a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says` (new: red if the walk stops other than on the session's sink's answer, `walk_lent_payload` @ `Ok(!may_stop \|\| on_event.takes_another())`, or `ReadSink::takes_another`); `a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag` through `walk_lent`; step 2's `a_read_stops_where_the_sessions_sink_takes_no_further_record` again | below 656,365 (expected) | a group record one indirect call less; a link record one compare and one load more |
+| test wait fixed | `53a0a62a0c` | `a_member_joined_again_asks_for_keyexprs_behind_its_first_join` clears the datagrams once the first declared its key, so its wait before the cut reads the first join's answer and not the first's own declaration | the test itself: red if the cut comes before the first join's answer (the wait's `carries` met only by an answer), or if the new join's ask goes unanswered | 0 | none |
+| stopped step sink | `d97af4315d` | `driver_loop::Unread`: events let go of, `walk_lent` answers the payload read whole with nothing lent; `GroupPump::leave` hands it to the stopped step in place of a closure, whose table entry was a second `walk_lent_payload` | `multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload` (new: red if `Unread::walk_lent` walks the payload, `Ok((walk.payload.len(), false))` replaced by the provided walk, which counts two records; CONTROL a closure sink counts both) | -300 to -450 in the twin (one walk instance); client 0 | none: a stopped step reads nothing |
 
 ## 8. Verification (main's)
 
@@ -453,3 +808,62 @@ attributed by measuring `e815cca593` and `06c66dda8f` apart.
   `TxRoute` instance (`nm -C`: none over `dyn BoxedLinkDriver`), `size_of::<IpLink<..>>` of the
   twin unchanged (the group's driver is no larger than the datagram link's variant); the client
   unchanged in code.
+- MC2b fix: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-mcu --features transport-multicast,codec-push --all-targets -- -D warnings`
+  and with `transport-multicast,codec-push,multicast-send-hold`.
+- MC5b': `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features reassembly one_peer_tests`
+  (the new test); `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads place_tests`
+  (the two place tests) and `tests::group`; `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen face_routers`
+  (the channel-keyed test) and `--features listen,group face_routers` (the peer-keyed one);
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings`, with `--features group`,
+  `--features listen`, `--features listen,group`, `--features group,query,queryable,liveliness` and
+  `--no-default-features --features std,group`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features reassembly --all-targets -- -D warnings`;
+  `WZ_COOP_VALUE_LOCKS=off cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,threads --all-targets -- -D warnings`
+  (the round's join keeps its `policy`); `cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico --features multicast-transport`.
+  Layer C1cs: the twin lower by MC5b''s range, no Router instance over four slots of 4,096 bytes
+  in its library (`nm -C`); the client unchanged in code.
+- MC5c seam 1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,codec-frame,rx-lent-control,rx-control,session-unicast,storage-profile multicast_member_scope::tests`
+  (the new test runs only where its gate holds: count `ran=`), `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`,
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,reassembly group_drive`;
+  clippy of `wz-session-core` with `--features reassembly` and with `session-multicast,alloc,codec-declare`, of `wz-capi-coop` with `--features group`.
+  Layer C1cs: the twin within seam 1's range, no `MemberRecords` symbol in its library (`nm -C`).
+- MC5c dead-code and seam 2: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-multicast,alloc,codec-declare,session-unicast,rx-lent-control,codec-frame -- -D warnings`
+  (the arm without the group's receive) and with `codec-join,codec-close,storage-profile` added;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features alloc round::tests::the_gates_words` (two tests);
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std tests::round` and
+  `... --features std,listen admission_gate::tests`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`
+  with and without `rx-in-place`.
+- MC5c clippy fix and the reverts: `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`,
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport` and the API twin's size build
+  (the two warnings of `multicast_dispatch.rs` gone); `round::tests::the_gates_words` and `tests::round::a_gate_lends_the_read_its_rounds_words`
+  no longer exist; `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std tests::round` and
+  `... --features std,listen admission_gate::tests` as before `a8dc3aa127`; clippy of `wz-runtime-coop` with and without
+  `rx-in-place`, of `wz-session-core` with `--features alloc`. Layer C1cs: the client at its base 182,670.
+- 6.7 step 1: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std,listen admission_gate::tests`;
+  `WZ_COOP_VALUE_LOCKS=off cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std,threads tests::round`
+  (the sinks' tests are the work form's: count `ran=`) and the same with `std,threads,group`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,codec-push group_drive`;
+  clippy of `wz-session-mcu` with `--features transport-multicast,alloc,codec-push`, of `wz-capi-coop` with
+  `--features group` and `WZ_COOP_VALUE_LOCKS=off` with `--features group,threads,listen`.
+- 6.7 step 2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features rx-in-place,codec-keep-alive,codec-open-body a_read_stops_where_the_sessions_sink_takes_no_further_record`
+  (count `ran=`: 1) beside `a_kept_datagram_is_read_on_from_where_its_receive_noted_it_stopped`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features alloc,session-unicast,rx-in-place`;
+  clippy of `wz-runtime-coop` with and without `rx-in-place`, of `wz-session-core` with `--features rx-in-place`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads`
+  (`direct_receive::a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once` now stops the
+  link's kept datagram at the close). Layer C1cs: both cases lower than `8985169f4d`'s by step 2's range.
+- `5aabaedaac`, `051ca2fb94`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
+  (count `ran=`: 1). Layer C1cs: the client 182,526.
+- `ac5f3aead4`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control,rx-in-place multicast_member_scope::tests`
+  (count `ran=`: the new test and `a_walk_handed_a_members_column_...` among them); step 2's
+  `a_read_stops_where_the_sessions_sink_takes_no_further_record` as in its row; `wz-capi-coop` tests with
+  `std` and with `group,app-transport,threads`; clippy of `wz-session-core` with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`
+  (a link-only build that lends every record, where `walk_lent` has no group), with the feature set above,
+  and with `--features alloc,session-unicast,storage-profile,codec-frame` (the old walk); clippy of `wz-capi-coop`
+  with and without `group`. Layer C1cs: both cases; the twin's explain should show `walk_lent` once and no
+  `walk_records_in_place`.
+- `53a0a62a0c`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
+  (count `ran=`: 1), repeated a few times.
+- `d97af4315d`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control,transport-stats multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload`
+  (count `ran=`: 1); `wz-capi-coop` tests with `group,app-transport,threads` (`tests::group`, `place_tests`);
+  clippy of `wz-session-core` with that feature set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`;
+  clippy of `wz-capi-coop` with `group`. Layer C1cs: the client unchanged; the twin below `657f71f7e1`'s 656,576.

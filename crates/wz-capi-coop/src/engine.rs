@@ -103,9 +103,15 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::placed::{Placed, PlacedRef};
 #[cfg(not(wz_round))]
 use wz_session_core::reassembly_dispatch::ChainPeers;
-#[cfg(all(wz_round, feature = "listen"))]
+#[cfg(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+))]
 use wz_session_core::reassembly_dispatch::ManyPeers;
-#[cfg(not(all(wz_round, feature = "listen")))]
+#[cfg(not(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+)))]
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{RowCallback, ThreadForm};
@@ -3422,17 +3428,30 @@ type RegistryLend = StepLend<Registry, PlacedRef<LendCell<Registry>>>;
 
 /// Whose chains a reassembly Router of the session holds. Where the read steps each face's pump
 /// itself (no `wz_round`), each face has a Router of its own, lent to that face's pump alone
-/// (`direct::RouterCell`), so every chain in it is the one peer's of the face's link, keyed by its
-/// channel alone. Where the faces' links run as tasks of one set (`wz_round`), they share the
-/// session's one Router, which keys each chain by its peer once the session takes faces beside
-/// the dial role's (`listen`). A group's chains lie in the group's own Router, never in these.
-#[cfg(all(wz_round, feature = "listen"))]
+/// (`direct::RouterCell`): a link's face holds its one peer's chains, and a group's face its
+/// members', each a peer of the face keyed by its row in the group's dispatcher
+/// (`multicast_chain_key`), staged in the session's chain buffers under the session's one bound
+/// as a link's are. So a build that joins groups keys every face's chains by peer, and one that
+/// joins none keys a chain by its channel alone. Where the faces' links run as tasks of one set
+/// (`wz_round`), they share the session's one Router, which keys each chain by its peer once the
+/// session takes faces beside the dial role's (`listen`); a group's chains lie there in the
+/// group's own Router, never in these.
+#[cfg(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+))]
 type RouterPeers = ManyPeers;
-#[cfg(not(all(wz_round, feature = "listen")))]
+#[cfg(not(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+)))]
 type RouterPeers = OnePeer;
 
-// A Router each face holds alone keys no chain by its peer: only links that share one do.
-#[cfg(not(wz_round))]
+// A Router each face holds alone keys its chains by peer exactly where a face may be a group's,
+// whose members are its peers.
+#[cfg(all(not(wz_round), feature = "group"))]
+const _: () = assert!(<RouterPeers as ChainPeers>::KEYED);
+#[cfg(all(not(wz_round), not(feature = "group")))]
 const _: () = assert!(!<RouterPeers as ChainPeers>::KEYED);
 
 /// A reassembly Router of the session, holding the chains of the peers `RouterPeers` says, staged
@@ -5196,8 +5215,31 @@ pub(crate) struct FaceDispatch<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The session's round of deliveries: told where a rejoined message lies while its records are
     /// dispatched, and, in a debug build, that what is offered waited for room (`Gated`).
     lane: PlacedRef<Round>,
+    /// What one record of the link takes of the round, asked before each further record of a
+    /// datagram ([`EventSink::takes_another`]) as the link's gate asks it before each datagram.
+    room: crate::round::ReadRoom,
+    /// The link's admission, which its gate is granted through: a link not admitted gives the
+    /// session nothing past its handshake, the rest of a datagram included.
+    #[cfg(feature = "listen")]
+    admission: PlacedRef<crate::admission_gate::Admission>,
     /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     after_pushes: bool,
+}
+
+#[cfg(wz_round)]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceDispatch<C, D> {
+    /// Whether the link's input reaches the session: it is admitted, or its handshake is still
+    /// under way.
+    #[cfg(feature = "listen")]
+    fn admitted(&self) -> bool {
+        !self.admission.shuts(|| self.actions.is_established())
+    }
+
+    /// A session that does not listen takes no link but its dial's, which no admission holds back.
+    #[cfg(not(feature = "listen"))]
+    fn admitted(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(wz_round)]
@@ -5327,6 +5369,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             registry.dispatch(face, event, actions);
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
+    }
+
+    /// Another record of the datagram is read while the round has the room of one, nothing owed
+    /// comes before it, and the link is admitted: the session's answer for the face, which its
+    /// gates give before each datagram.
+    fn takes_another(&mut self) -> bool {
+        // SAFETY: a link's records are dispatched by the session's step, under the session's lock.
+        unsafe { crate::round::takes_a_record(&self.lane, self.room) }
+        &&self.admitted()
     }
 
     /// The drains a run of Pushes put off ([`Registry::settle`]), once for the run: at the
@@ -5933,6 +5984,17 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
             // holds, dropped before its state (`Core`'s fields), whose round's owner changes it no
             // more.
             lane: unsafe { self.session.lane.share() },
+            // The room the link's gate is told (`Self::gate`).
+            room: crate::round::read_room::<
+                { caps::MAX_SUBSCRIPTIONS },
+                { caps::MAX_LIVELINESS_SUBSCRIPTIONS },
+            >(self.limits),
+            // SAFETY: the admission lies in the link's cell of gates, which the link's task holds a
+            // counted handle on (its pump, `Self::gated_link`) for as long as it holds the
+            // dispatch, and no `&mut` of the gates is taken: they are reached through the
+            // cell's shared handles alone.
+            #[cfg(feature = "listen")]
+            admission: unsafe { PlacedRef::of_place(NonNull::from(gate.pump().admission())) },
             after_pushes: false,
         };
         #[cfg(not(wz_round))]
@@ -6865,13 +6927,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             { caps::MAX_SUBSCRIPTIONS },
             { caps::MAX_LIVELINESS_SUBSCRIPTIONS },
         >(resolve_limits(&self.config));
-        // SAFETY: a group's transport is driven by the session's step alone, under its lock; the
-        // gate is held by the group, which the session's tasks hold, all dropped before its state
-        // (`Core`'s fields), whose round's owner changes it no more.
-        #[cfg(wz_round)]
-        let input_gate = wz_session_mcu::group_drive::GroupInputGate::new(unsafe {
-            crate::round::takes_a_group_read(self.session.lane.share(), record_room)
-        });
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock.
@@ -6892,11 +6947,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             transport: halves.transport,
             receive: halves.receive,
             #[cfg(wz_round)]
-            input_gate,
-            // SAFETY: as the input gate's.
+            record_room,
+            // SAFETY: a group's transport is driven by the session's step alone, under its lock;
+            // the round's handle is held by the group, which the session's tasks hold, all dropped
+            // before its state (`Core`'s fields), whose round's owner changes it no more.
             #[cfg(wz_round)]
             lane: unsafe { self.session.lane.share() },
             params,
+            #[cfg(wz_round)]
             policy: self.policy,
             limits: *resolve_limits(&self.config),
             pace,
