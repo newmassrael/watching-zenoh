@@ -58,6 +58,9 @@ mod c_heap {
     // released by the call that matches the one that took it (`malloc_fits` reads the same answer
     // from the same layout at both ends).
     unsafe impl GlobalAlloc for CHeap {
+        // Each method is one body, which every allocation and release site calls: in line, the
+        // alignment test and both of its branches were laid into each of a library's sites.
+        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::malloc(layout.size()).cast()
@@ -66,6 +69,7 @@ mod c_heap {
             }
         }
 
+        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::calloc(1, layout.size()).cast()
@@ -78,11 +82,13 @@ mod c_heap {
             }
         }
 
+        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
             // `posix_memalign`'s blocks are `free`'s too, so either kind is released alike.
             libc::free(ptr.cast());
         }
 
+        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
             if malloc_fits(&layout) && malloc_fits(&new_layout) {
@@ -184,18 +190,24 @@ mod process_heap {
     // is released from the address `HeapAlloc` gave (`heap_fits` reads the same answer from the
     // same layout at both ends).
     unsafe impl GlobalAlloc for ProcessHeap {
+        // Each method is one body, which every allocation and release site calls: in line, the
+        // alignment test and both of its branches were laid into each of a library's sites.
+        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_NONE)
         }
 
+        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_ZERO_MEMORY)
         }
 
+        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             HeapFree(GetProcessHeap(), HEAP_NONE, Self::base_of(ptr, &layout));
         }
 
+        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             if heap_fits(&layout) {
                 return HeapReAlloc(GetProcessHeap(), HEAP_NONE, ptr.cast::<c_void>(), new_size)
