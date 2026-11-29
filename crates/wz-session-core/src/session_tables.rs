@@ -2030,6 +2030,16 @@ pub struct Unwatched<R> {
     pub held: Option<KeyexprHandle>,
 }
 
+/// A row whose going may end a write filter's Interest ([`SessionTables::unwatch`]): the filter
+/// itself, or a matching listener, which takes with it the filter it owns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchedRow {
+    /// A write filter, with the listeners declared on it.
+    Filter(WriteFilterHandle),
+    /// A matching listener.
+    Listener(MatchingListenerHandle),
+}
+
 /// What ending one leg of a get left of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegEnded {
@@ -3725,6 +3735,37 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             why: RegisterError::TableFull,
             callback: row.callback,
         })
+    }
+
+    /// The write filter whose Interest ends when `what` goes, read while it stands: the filter
+    /// named, or the one a listener declared on a key owns. `None` for a listener on an entity's
+    /// filter, which ends none, and for a row that stands no more.
+    pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
+        match what {
+            WatchedRow::Filter(handle) => self.kept_write_filters()?.get(handle).map(|_| handle),
+            WatchedRow::Listener(handle) => {
+                let row = self.kept_matching()?.get(handle)?;
+                row.owns_filter().then_some(row.filter)
+            }
+        }
+    }
+
+    /// Undeclare the write filter or the matching listener `what` names, as its own undeclaration
+    /// does ([`Self::undeclare_write_filter_quietly`], [`Self::undeclare_matching_listener`]):
+    /// one answer for both, so one body ends either. A filter hands back no row of its own, its
+    /// row dropped where it lies; a listener's filter holds no declaration of its key.
+    pub fn unwatch(&mut self, what: WatchedRow) -> Option<Unwatched<Matching<F>>> {
+        match what {
+            WatchedRow::Filter(handle) => {
+                self.undeclare_write_filter_quietly(handle)
+                    .map(|gone| Unwatched {
+                        row: None,
+                        interest_final: gone.interest_final,
+                        held: gone.held,
+                    })
+            }
+            WatchedRow::Listener(handle) => self.undeclare_matching_listener(handle),
+        }
     }
 
     /// Undeclare the matching listener `handle` names: its row when no call of it runs, else none,

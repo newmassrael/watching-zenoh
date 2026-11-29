@@ -6395,6 +6395,51 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     assert!(matches!(refused.callback, TakenRow::Token));
 }
 
+/// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
+/// it and the listeners on it go too; a listener on an entity's filter ends none and leaves the
+/// filter standing.
+///
+/// # Control
+///
+/// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
+/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`.
+#[test]
+fn a_filter_and_a_listener_go_by_one_unwatch() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "w", false)
+        .unwrap();
+    let asked = filter.interest.expect("a new Interest").id;
+    let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Listener(listener)),
+        None,
+        "ends"
+    );
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Filter(filter.handle)),
+        Some(filter.handle)
+    );
+    let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
+    assert_eq!(gone.interest_final, None);
+    assert!(gone.row.is_some());
+    assert!(
+        tables.write_filters().get(filter.handle).is_some(),
+        "stands"
+    );
+    let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
+    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
+    assert_eq!(gone.interest_final, Some(asked));
+    assert!(gone.row.is_none(), "a filter hands back no row of its own");
+    assert!(tables.write_filters().get(filter.handle).is_none());
+    assert!(
+        tables.matching_listeners().get(again).is_none(),
+        "its listeners went with it"
+    );
+    assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
+    assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
+}
+
 /// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
 /// until the last call ended and the row was let go: the one wait every kind's undeclaration
 /// reads.
