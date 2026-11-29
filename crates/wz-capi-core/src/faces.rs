@@ -1761,8 +1761,12 @@ struct SubEntry {
     /// reference library names one — see
     /// [`SubscribeOptions::with_retraction_naming`]. Kept for the same reason
     /// as `wire`: a face that joins later replays the subscription and must
-    /// retract it the way the first face does.
+    /// retract it the way the first face does. Read where a group is told of it, as its sink is:
+    /// a face is told of the subscription's row, which holds the rest.
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own subscriber delivers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: SubscriberSink,
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
@@ -1792,7 +1796,10 @@ struct QblEntry {
     held: [Option<KeyexprHandle>; 2],
     /// The key the retraction names beside the id — see
     /// [`SubEntry::retraction`].
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own queryable answers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: QueryableSink,
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
@@ -1900,6 +1907,8 @@ fn tell_liveliness(
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
+    /// Whether it asked for the tokens already held: what a group it joins later replays to it.
+    #[cfg(feature = "multicast-transport")]
     history: bool,
     /// The links the subscription is declared to; see [`SubEntry::links`].
     links: LinkRestriction,
@@ -5798,6 +5807,7 @@ impl SharedSession {
             held,
             id,
             keyexpr,
+            #[cfg(feature = "multicast-transport")]
             history: options.history,
             links,
             wire,
@@ -6752,7 +6762,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };
@@ -7665,7 +7677,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };

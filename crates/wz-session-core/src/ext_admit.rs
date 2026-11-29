@@ -1037,7 +1037,9 @@ impl<'a> ChainAdmission<'a> {
         if ext_eid(header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
             self.region_at = Some(self.shown);
         }
-        self.shown += 1;
+        // A count of the entries one frame holds, each at least a byte of it: it cannot reach the
+        // bound, which it would stay at rather than wrap.
+        self.shown = self.shown.saturating_add(1);
         Ok(())
     }
 

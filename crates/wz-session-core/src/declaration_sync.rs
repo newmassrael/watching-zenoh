@@ -280,6 +280,7 @@ mod tests {
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-declare",
+        feature = "declare-final",
         feature = "rx-control",
         feature = "codec-frame"
     ))]
