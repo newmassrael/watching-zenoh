@@ -9618,9 +9618,9 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// Hand `relay` to every attached group. A group is a downstream link with NO shared expr-id
     /// alias table (a group leaf never saw the inbound face's `DeclKexpr`), so the Push goes under
     /// a literal key (`Rewrite::LITERAL`): an ALIASED (id-only) inbound push would egress an
-    /// unresolvable wireexpr, a group blackhole. Each group is handed the message read back from
-    /// the relay as an owned publication, which the group's transmit state frames as every owned
-    /// send is framed.
+    /// unresolvable wireexpr, a group blackhole. It is encoded once for every group that takes its
+    /// bytes (`OwnedSend::relayed`); a group that maps shared memory, or a routing recorded on the
+    /// message, is handed the message read back from them.
     #[cfg(feature = "router-multicast-faces")]
     fn send_to_mcast_groups(&self, reliable: bool, priority: Priority, relay: &RelayPush<'_>) {
         let groups = self.mcast_groups.read();
@@ -9643,6 +9643,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 return;
             }
         }
+        #[cfg(feature = "pubsub-ts-stack")]
+        let message_per_group = true;
+        #[cfg(all(not(feature = "pubsub-ts-stack"), feature = "transport-shm"))]
+        let message_per_group = relay.carries_shared_memory();
+        #[cfg(not(any(feature = "pubsub-ts-stack", feature = "transport-shm")))]
+        let message_per_group = false;
+        let encoded = (!message_per_group).then(|| relay.encode());
         for group in groups.iter() {
             // Fire-and-forget: a group with no room or no link drops it, the
             // same contract the drive loop's own reply backing carries.
@@ -9655,37 +9662,36 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // arrived with is never sent on as it came.
             #[cfg(feature = "transport-shm")]
             let mut reservations = None;
-            let Ok(push) = relay.to_push() else {
-                continue;
-            };
-            #[cfg(feature = "transport-shm")]
-            let push = {
-                let mut push = push;
-                match self.shm_relay.for_group(&mut push, group.reads_shm) {
-                    Ok(held) => reservations = Some(held),
-                    Err(_) => {
-                        self.shm_relay_dropped.bump();
-                        continue;
-                    }
-                }
-                push
-            };
-            #[cfg(feature = "pubsub-ts-stack")]
-            let push = {
-                let mut push = push;
-                wz_session_core::ts_stack::record_on_chain_stamped(
-                    &mut push.extensions,
-                    wz_session_core::ts_stack::point::ROUTE,
-                    || self.route_stamp(),
-                );
-                push
-            };
             // R311y227 — the received routing band (the inbound frame's decoded priority)
             // egresses to the group on its own conduit when the group negotiated is_qos, and on
             // its one DEFAULT conduit otherwise (byte-identical).
-            let pushed = group
-                .tx
-                .push(OwnedSend::publication(push, reliable, priority));
+            let send = match &encoded {
+                Some(encoded) => OwnedSend::relayed(encoded.clone(), reliable, priority),
+                #[cfg(any(feature = "transport-shm", feature = "pubsub-ts-stack"))]
+                None => {
+                    let Ok(mut push) = relay.to_push() else {
+                        continue;
+                    };
+                    #[cfg(feature = "transport-shm")]
+                    match self.shm_relay.for_group(&mut push, group.reads_shm) {
+                        Ok(held) => reservations = Some(held),
+                        Err(_) => {
+                            self.shm_relay_dropped.bump();
+                            continue;
+                        }
+                    }
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    wz_session_core::ts_stack::record_on_chain_stamped(
+                        &mut push.extensions,
+                        wz_session_core::ts_stack::point::ROUTE,
+                        || self.route_stamp(),
+                    );
+                    OwnedSend::publication(push, reliable, priority)
+                }
+                #[cfg(not(any(feature = "transport-shm", feature = "pubsub-ts-stack")))]
+                None => continue,
+            };
+            let pushed = group.tx.push(send);
             // The group's reference is kept once the frame is handed to the group; a push that
             // was refused gives it back with `reservations`.
             #[cfg(feature = "transport-shm")]

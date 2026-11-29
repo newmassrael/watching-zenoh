@@ -605,7 +605,7 @@ mod tests {
     #[cfg(feature = "codec-response")]
     impl MulticastReplyEnqueue for &Doors {
         fn enqueue(&self, item: OwnedSend) {
-            assert!(matches!(item.message, NetworkMessage::Response(_)));
+            assert!(matches!(item.message(), Some(NetworkMessage::Response(_))));
             self.owned.set(self.owned.get() + 1);
         }
 
@@ -856,7 +856,7 @@ mod tests {
             .expect("an owned reply");
         let items = recorded.0.borrow();
         assert_eq!(items.len(), 1, "the refused reply queues nothing");
-        match items.first().map(|send| &send.message) {
+        match items.first().and_then(|send| send.message()) {
             Some(NetworkMessage::Declare(declare)) => assert_eq!(**declare, expected),
             _ => panic!("the answer is a declaration reply"),
         }
@@ -906,8 +906,8 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|send| match send.message {
-            NetworkMessage::Declare(declare) => replies.push(*declare),
+        answers.take_answers(|send| match send.into_message() {
+            Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
             _ => panic!("an answer is a declaration reply"),
         });
         assert_eq!(
@@ -958,8 +958,8 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|send| match send.message {
-            NetworkMessage::Declare(declare) => replies.push(*declare),
+        answers.take_answers(|send| match send.into_message() {
+            Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
             _ => panic!("an answer is a declaration reply"),
         });
         assert_eq!(

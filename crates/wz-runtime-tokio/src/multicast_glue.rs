@@ -260,15 +260,16 @@ impl TokioReplyBacking {
         let Some(gate) = &self.gate else {
             return true;
         };
-        if !send.is_reply() {
+        // A relayed Push answers nothing, so every answer is a message.
+        let Some(message) = send.message().filter(|_| send.is_reply()) else {
             return true;
-        }
+        };
         #[cfg(feature = "codec-response-final")]
-        if let NetworkMessage::ResponseFinal(_) = &send.message {
+        if let NetworkMessage::ResponseFinal(_) = message {
             return true;
         }
         #[cfg(feature = "codec-declare")]
-        if let NetworkMessage::Declare(declare) = &send.message {
+        if let NetworkMessage::Declare(declare) = message {
             use wz_codecs::declare::DeclareOwnedVariant as Body;
             if matches!(
                 declare.body,
@@ -280,7 +281,7 @@ impl TokioReplyBacking {
                 return true;
             }
         }
-        gate(&send.message)
+        gate(message)
     }
 }
 

@@ -706,11 +706,9 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Multicast {
                 // link; what the queue profile dropped behind a held conduit is told
                 // (`group_sent`). R311y232 — the app's chosen band rides the publication; a group
                 // that did not offer `is_qos` maps it to its one DEFAULT conduit.
-                NetworkMessage::Push(push) => OwnedSend {
-                    message: NetworkMessage::Push(push),
-                    reliable,
-                    priority,
-                },
+                NetworkMessage::Push(push) => {
+                    OwnedSend::new(NetworkMessage::Push(push), reliable, priority)
+                }
                 // A query to the group: each peer answers it with its replies and one
                 // `ResponseFinal`. Its band rides in its own `ext_qos`, so `priority` is not read.
                 #[cfg(feature = "codec-request")]

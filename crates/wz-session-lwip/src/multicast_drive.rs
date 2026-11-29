@@ -1222,7 +1222,7 @@ mod tests {
                 let item = drain.pop();
                 if item
                     .as_ref()
-                    .is_some_and(|send| matches!(send.message, NetworkMessage::Declare(_)))
+                    .is_some_and(|send| matches!(send.message(), Some(NetworkMessage::Declare(_))))
                 {
                     drained_declares += 1;
                 }
@@ -1352,7 +1352,7 @@ mod tests {
             },
             || {
                 let item = drain.pop();
-                match item.as_ref().map(|send| &send.message) {
+                match item.as_ref().and_then(|send| send.message()) {
                     Some(NetworkMessage::Response(_)) => drained_responses += 1,
                     Some(NetworkMessage::ResponseFinal(_)) => drained_finals += 1,
                     _ => {}
@@ -2133,8 +2133,8 @@ mod tests {
                 ),
             ))
         };
-        let id_of = |item: OwnedSend| match item.message {
-            NetworkMessage::ResponseFinal(response_final) => response_final.request_id,
+        let id_of = |item: OwnedSend| match item.into_message() {
+            Some(NetworkMessage::ResponseFinal(response_final)) => response_final.request_id,
             other => panic!("only finals were queued, got {other:?}"),
         };
 
