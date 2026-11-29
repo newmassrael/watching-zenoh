@@ -25,7 +25,6 @@ wz-ap-demo	wz-ap-demo/src/tasks.rs	1	error: unresolved link to `advanced_publish
 wz-capi-c	wz-capi-c/src/advanced.rs	1	error: public documentation for `ze_advanced_publisher_id` links to private item `z_entity_global_id_t::for_entity`: this item is private
 wz-capi-c	wz-capi-c/src/advanced.rs	1	error: public documentation for `ze_advanced_subscriber_declare_background_sample_miss_listener` links to private item `MissListenerState`: this item is private
 wz-capi-c	wz-capi-c/src/advanced.rs	2	error: redundant explicit link target: explicit target is redundant
-wz-capi-c	wz-capi-c/src/advanced.rs	1	error: unresolved link to `wz_runtime_tokio::advanced_publisher::AdvancedPublisher::delete`: the struct `AdvancedPublisher` has no field or associated item named `delete`
 wz-capi-c	wz-capi-c/src/bytes.rs	1	error: public documentation for `z_bytes_get_contiguous_view` links to private item `BytesState`: this item is private
 wz-capi-c	wz-capi-c/src/cancellation.rs	1	error: public documentation for `cancellation` links to private item `take_moved_cancellation_token`: this item is private
 wz-capi-c	wz-capi-c/src/matching.rs	1	error: public documentation for `ze_advanced_publisher_declare_background_matching_listener` links to private item `MatchingHold`: this item is private
@@ -65,7 +64,6 @@ wz-capi-pico	wz-capi-pico/src/session.rs	1	error: unresolved link to `SessionSta
 wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `time-hlc` reads the wall clock and takes a lock: name `std`, or `host-sync` for a build without it
 wz-codecs	wz-codecs/src/lib.rs	1	error: unresolved link to `FLAG_D_N`: no item named `FLAG_D_N` in scope
 wz-codecs-test-support	wz-codecs-test-support/src/lib.rs	1	error: unresolved link to `with_empty_inline_put`: no item named `with_empty_inline_put` in scope
-wz-ext-pubsub	wz-ext-pubsub/src/advanced_publisher.rs	1	error: unresolved link to `AdvancedPublisherOn::emit_heartbeat_once`: the struct `AdvancedPublisherOn` has no field or associated item named `emit_heartbeat_once`
 wz-ext-pubsub	wz-ext-pubsub/src/advanced_subscriber/options.rs	1	error: unresolved link to `Self::get_locality`: the struct `AdvancedSubscriberOptions` has no field or associated item named `get_locality`
 wz-ext-pubsub	wz-ext-pubsub/src/advanced_subscriber/options.rs	1	error: unresolved link to `Self::history`: the struct `AdvancedSubscriberOptions` has no field or associated item named `history`
 wz-ext-pubsub	wz-ext-pubsub/src/advanced_subscriber/options.rs	1	error: unresolved link to `Self::recovery`: the struct `AdvancedSubscriberOptions` has no field or associated item named `recovery`

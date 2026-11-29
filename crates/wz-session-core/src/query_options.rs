@@ -558,8 +558,14 @@ impl<'a> QueryOptionsOf<'a> {
     /// elides the Q_T flag on the wire — same shape as the
     /// default-constructed QueryOptions, so callers can chain this
     /// builder unconditionally without per-feature cfg at the call site).
-    #[cfg_attr(not(feature = "query-target"), allow(unused_mut))]
     pub fn with_target(mut self, target: QueryTarget) -> Self {
+        self.set_target(target);
+        self
+    }
+
+    /// [`Self::with_target`] on options in place, for a caller that sets it only on a condition
+    /// and would otherwise move the whole options value through the setter and back.
+    pub fn set_target(&mut self, target: QueryTarget) {
         #[cfg(feature = "query-target")]
         {
             self.target = Some(target);
@@ -568,7 +574,6 @@ impl<'a> QueryOptionsOf<'a> {
         {
             let _ = target;
         }
-        self
     }
 
     /// Pin the reply consolidation hint. `Some(mode)` flips the Q_C
@@ -578,8 +583,13 @@ impl<'a> QueryOptionsOf<'a> {
     /// `feature = "query-consolidation"`; silent no-op when off (field
     /// stays at `None`, Q_C elided — same wire shape as
     /// default-constructed).
-    #[cfg_attr(not(feature = "query-consolidation"), allow(unused_mut))]
     pub fn with_consolidation(mut self, consolidation: ConsolidationMode) -> Self {
+        self.set_consolidation(consolidation);
+        self
+    }
+
+    /// [`Self::with_consolidation`] on options in place.
+    pub fn set_consolidation(&mut self, consolidation: ConsolidationMode) {
         #[cfg(feature = "query-consolidation")]
         {
             self.consolidation = Some(consolidation);
@@ -588,7 +598,6 @@ impl<'a> QueryOptionsOf<'a> {
         {
             let _ = consolidation;
         }
-        self
     }
 
     /// Attach a Query-body payload — the querier's VALUE (paired with the
@@ -786,8 +795,14 @@ impl<'a> QueryOptionsOf<'a> {
     /// `PublishOptions::with_source_info`.
     #[cfg(feature = "query-source-info")]
     pub fn with_source_info(mut self, source_info: SourceInfo) -> Self {
-        self.source_info = Some(source_info);
+        self.set_source_info(source_info);
         self
+    }
+
+    /// [`Self::with_source_info`] on options in place.
+    #[cfg(feature = "query-source-info")]
+    pub fn set_source_info(&mut self, source_info: SourceInfo) {
+        self.source_info = Some(source_info);
     }
 
     /// Pin a per-query timeout in milliseconds. `0` leaves the default in
@@ -1214,7 +1229,7 @@ mod tests {
             DeadlineTold::Silent
         );
         let lent = QueryOptionsOf::get()
-            .with_parameters_lent(b"a=1")
+            .with_payload_lent(b"a=1")
             .with_deadline_told(DeadlineTold::Silent);
         assert_eq!(lent.into_owned().deadline_told(), DeadlineTold::Silent);
     }
@@ -1237,6 +1252,33 @@ mod tests {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
         assert_eq!(opts.remote_finals(0), 0, "a group with no member owes none");
+    }
+
+    /// A setter on options in place stores what its builder stores, so a caller that sets one on
+    /// a condition, with no move of the whole value, reads the same options; a slot the build does
+    /// not carry stays unset either way. Turned red by an in-place setter that stores nothing, or
+    /// another value, where the build carries the slot.
+    #[test]
+    fn the_setters_in_place_store_what_their_builders_store() {
+        let built = QueryOptions::get()
+            .with_target(QueryTarget::AllComplete)
+            .with_consolidation(ConsolidationMode::Monotonic);
+        let mut placed = QueryOptions::get();
+        placed.set_target(QueryTarget::AllComplete);
+        placed.set_consolidation(ConsolidationMode::Monotonic);
+        assert_eq!(placed.target, built.target);
+        assert_eq!(placed.consolidation, built.consolidation);
+        assert_eq!(placed.target.is_some(), cfg!(feature = "query-target"));
+        assert_eq!(
+            placed.consolidation.is_some(),
+            cfg!(feature = "query-consolidation")
+        );
+        #[cfg(feature = "query-source-info")]
+        {
+            let mut placed = QueryOptions::get();
+            placed.set_source_info(SourceInfo::new(&[0x5a], 1, 2));
+            assert_eq!(placed.source_info, Some(SourceInfo::new(&[0x5a], 1, 2)));
+        }
     }
 
     /// The loopback body answers a part the codec refuses as a value: a source info that names no

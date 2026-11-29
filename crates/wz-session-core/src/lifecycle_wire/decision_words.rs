@@ -136,8 +136,7 @@ impl DecisionLine<'_> {
             subject,
             verb,
             peer,
-            generation,
-            digest,
+            detail,
             channel,
             decision,
         } = self.decided;
@@ -151,9 +150,9 @@ impl DecisionLine<'_> {
             out.push_str(" peer=");
             write_zid(out, peer);
         }
-        if let Some(generation) = generation {
+        if let Some(generation) = detail.generation() {
             out.push_str(" generation=");
-            out.push_u64(*generation);
+            out.push_u64(generation);
         }
         out.push_str(" channel=");
         out.push_str(channel_word(*channel));
@@ -161,7 +160,7 @@ impl DecisionLine<'_> {
         out.push_str(decision_word(*decision));
         out.push_str(" reason=");
         out.push_str(reason_word(*decision));
-        if let Some(digest) = digest {
+        if let Some(digest) = detail.digest() {
             out.push_str(" digest=");
             for byte in digest {
                 for nibble in [byte.checked_shr(4).unwrap_or(0), byte & 0x0f] {
@@ -219,6 +218,7 @@ impl TextOut for Formatted<'_, '_> {}
 mod tests {
     extern crate std;
     use super::*;
+    use crate::lifecycle_monitor::{Detail, Generation};
     use crate::text_out::FixedText;
     use std::string::ToString;
 
@@ -325,8 +325,7 @@ mod tests {
             subject: Subject::Sealed(SEALED),
             verb: Verb::Close,
             peer: Some(SEALED),
-            generation: None,
-            digest: None,
+            detail: Detail::None,
             channel: Channel::Query,
             decision: Decision::Deny(Refusal::NotListed),
         };
@@ -339,8 +338,7 @@ mod tests {
             subject: Subject::Unproven,
             verb: Verb::Reset,
             peer: Some(ONE),
-            generation: Some(7),
-            digest: None,
+            detail: Detail::Generation(Generation::new(7)),
             channel: Channel::Push,
             decision: Decision::Permit(Grounds::GrantedToAnyone),
         };
@@ -377,8 +375,7 @@ mod tests {
             subject: Subject::Sealed(SEALED),
             verb: Verb::Configure,
             peer: None,
-            generation: None,
-            digest: Some(digest),
+            detail: Detail::Digest(digest),
             channel: Channel::Query,
             decision: Decision::Permit(Grounds::GrantedForKey),
         };

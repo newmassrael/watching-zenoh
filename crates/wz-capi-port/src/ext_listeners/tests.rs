@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+use super::*;
+
+#[cfg(feature = "ext-listeners-reentrant")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "ext-listeners-reentrant")]
+use std::sync::mpsc;
+use std::vec::Vec;
+
+/// What a test callback saw: its calls and its drops. Leaked, so a pointer to it rides as the
+/// context.
+#[derive(Default)]
+struct Counts {
+    calls: AtomicUsize,
+    drops: AtomicUsize,
+}
+
+unsafe extern "C" fn count_call(_event: *const c_void, context: *mut c_void) {
+    // SAFETY: the context is a leaked `Counts`.
+    unsafe { &*context.cast::<Counts>() }
+        .calls
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn count_drop(context: *mut c_void) {
+    // SAFETY: as `count_call`.
+    unsafe { &*context.cast::<Counts>() }
+        .drops
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+/// A callback counting into a counter of its own, and the counter.
+fn counted() -> (ExtListener, &'static Counts) {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let context = core::ptr::from_ref(counts).cast_mut().cast::<c_void>();
+    // SAFETY: the context is a leaked counter of atomics, which any thread may count into.
+    let listener = unsafe { ExtListener::raw(count_call, context, Some(count_drop)) };
+    (listener, counts)
+}
+
+/// A table made in a box, growing or not.
+fn table(grows: bool) -> Box<ExtListenerRows> {
+    ExtListenerRows::boxed(grows)
+}
+
+/// Retract `row` from outside any callback, in the form the build has.
+fn retract(rows: &ExtListenerRows, row: ExtRow) {
+    #[cfg(feature = "ext-listeners-reentrant")]
+    rows.retract(row, true);
+    #[cfg(not(feature = "ext-listeners-reentrant"))]
+    rows.retract(row);
+}
+
+/// Retract every row of `owner` from outside any callback, in the form the build has.
+fn retract_owner(rows: &ExtListenerRows, owner: usize) {
+    #[cfg(feature = "ext-listeners-reentrant")]
+    rows.retract_owner(owner, true);
+    #[cfg(not(feature = "ext-listeners-reentrant"))]
+    rows.retract_owner(owner);
+}
+
+/// A walk of one owner calls that owner's rows alone, in the order they were declared, whatever
+/// rows of the table they lie in.
+///
+/// # Control
+///
+/// A walk that does not test the row's owner calls the other owner's row; one that takes the rows
+/// in the table's order and not in the order declared calls the second, which lies in the first
+/// row, before the first.
+#[test]
+fn rows_are_walked_per_owner_in_declaration_order() {
+    let rows = table(false);
+    let (early, early_counts) = counted();
+    let (other, other_counts) = counted();
+    let (first, first_counts) = counted();
+    let (second, second_counts) = counted();
+    let Ok(early_row) = rows.insert(9, early, 4) else {
+        panic!("a free row");
+    };
+    assert!(rows.insert(2, other, 4).is_ok());
+    let Ok(first_row) = rows.insert(1, first, 4) else {
+        panic!("a free row");
+    };
+    // The early row is let go of, so the second takes the table's first row, before the first's.
+    retract(&rows, early_row);
+    assert_eq!(early_counts.drops.load(Ordering::SeqCst), 1);
+    let Ok(second_row) = rows.insert(1, second, 4) else {
+        panic!("a free row");
+    };
+    assert!(
+        second_row.index() < first_row.index(),
+        "the second lies first"
+    );
+    let mut seen = Vec::new();
+    rows.each(1, &mut |listener| seen.push(listener.context()));
+    let context = |counts: &'static Counts| core::ptr::from_ref(counts).cast_mut().cast::<c_void>();
+    assert_eq!(
+        seen,
+        [context(first_counts), context(second_counts)],
+        "owner 1's rows, in the order declared"
+    );
+    assert_eq!(other_counts.calls.load(Ordering::SeqCst), 0);
+}
+
+/// The bound counts one owner's rows alone, and a refused callback comes back to its caller,
+/// not dropped.
+///
+/// # Control
+///
+/// An `insert` that counts every owner's rows refuses owner 2's first; one that drops the refused
+/// callback counts a drop before the caller lets it go.
+#[test]
+fn one_past_an_owners_bound_is_refused_and_handed_back() {
+    let rows = table(false);
+    for _ in 0..2 {
+        let (listener, _) = counted();
+        assert!(rows.insert(1, listener, 2).is_ok());
+    }
+    let (third, third_counts) = counted();
+    let refused = rows.insert(1, third, 2);
+    assert_eq!(
+        third_counts.drops.load(Ordering::SeqCst),
+        0,
+        "handed back whole"
+    );
+    drop(refused);
+    assert_eq!(
+        third_counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go by its caller"
+    );
+    let (another, _) = counted();
+    assert!(
+        rows.insert(2, another, 2).is_ok(),
+        "another owner's bound is its own"
+    );
+    assert_eq!(rows.declared(1), 2);
+}
+
+/// A table that does not grow refuses one past its rows; one that grows lays a block past them.
+///
+/// # Control
+///
+/// A table that grows whatever it was made with takes the fixed table's last declaration; one
+/// that never grows refuses the growing table's.
+#[test]
+fn a_fixed_table_refuses_past_its_rows_and_a_growing_one_adds_a_block() {
+    for grows in [false, true] {
+        let rows = table(grows);
+        for owner in 0..EXT_LISTENER_ROWS {
+            let (listener, _) = counted();
+            assert!(rows.insert(owner, listener, 1).is_ok());
+        }
+        let (past, _) = counted();
+        let placed = rows.insert(EXT_LISTENER_ROWS, past, 1);
+        assert_eq!(placed.is_ok(), grows, "grows: {grows}");
+        if let Ok(row) = placed {
+            assert_eq!(
+                row.index(),
+                EXT_LISTENER_ROWS,
+                "the first row of the first block"
+            );
+        }
+    }
+}
+
+/// A row retracted from inside its own call goes as the call returns, and one the walk has not
+/// reached yet is let go of at once and not called.
+///
+/// # Control
+///
+/// A walk that does not skip a leaving row calls the second; a retraction that takes the callback
+/// of a row a call reads drops the first inside its own call.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_row_retracted_inside_its_call_goes_after_it() {
+    let rows = table(false);
+    let (first, first_counts) = counted();
+    let (second, second_counts) = counted();
+    let Ok(first_row) = rows.insert(7, first, 4) else {
+        panic!("a free row");
+    };
+    let Ok(second_row) = rows.insert(7, second, 4) else {
+        panic!("a free row");
+    };
+    let mut calls = 0usize;
+    rows.each(7, &mut |_| {
+        calls = calls.saturating_add(1);
+        rows.retract(second_row, false);
+        rows.retract(first_row, false);
+        assert_eq!(
+            first_counts.drops.load(Ordering::SeqCst),
+            0,
+            "the call still reads its own callback"
+        );
+    });
+    assert_eq!(
+        calls, 1,
+        "the second was retracted before the walk reached it"
+    );
+    assert_eq!(
+        first_counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go as its call left"
+    );
+    assert_eq!(
+        second_counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go at once"
+    );
+    assert_eq!(rows.declared(7), 0);
+}
+
+/// A retraction made outside a callback, on another thread, returns only once the running call
+/// has ended and the callback's drop has run. The order is forced by hand: the call signals that it
+/// entered and holds at a gate the test opens only once the retraction is known to wait on it.
+///
+/// # Control
+///
+/// A retraction that does not wait never counts itself waiting and returns while the call is
+/// held, so the test sees it returned before it opens the gate.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_retraction_outside_a_callback_waits_for_the_running_call() {
+    let rows = table(false);
+    let (listener, counts) = counted();
+    let Ok(row) = rows.insert(5, listener, 4) else {
+        panic!("a free row");
+    };
+    let (enter, entered) = mpsc::channel::<()>();
+    let (open, gate) = mpsc::channel::<()>();
+    let (ended, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (rows, ended, returned) = (&*rows, &ended, &returned);
+    // The scope's closure owns the gate's opener, so a failed assertion drops it and the held call
+    // goes on rather than holding the scope's join.
+    std::thread::scope(move |scope| {
+        scope.spawn(move || {
+            rows.each(5, &mut |_| {
+                enter.send(()).expect("the test waits for the call");
+                let _ = gate.recv();
+                ended.store(true, Ordering::SeqCst);
+            });
+        });
+        entered.recv().expect("the call entered");
+        let retractor = scope.spawn(move || {
+            rows.retract(row, true);
+            returned.store(true, Ordering::SeqCst);
+            (
+                ended.load(Ordering::SeqCst),
+                counts.drops.load(Ordering::SeqCst),
+            )
+        });
+        // Until the retraction waits on the held call, or has returned past it.
+        while rows.waiting() == 0 && !returned.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the retraction returned while the call was held"
+        );
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "the held call still reads its callback"
+        );
+        open.send(()).expect("the call holds at its gate");
+        let (ended_first, drops) = retractor.join().expect("the retracting thread");
+        assert!(ended_first, "the retraction returned after the call ended");
+        assert_eq!(drops, 1, "and after the callback's drop");
+    });
+    assert_eq!(rows.waiting(), 0);
+}
+
+/// A row's name is one word whose low half says where the row lies: read back from the word it
+/// names the same row, and the row taken again is named by another word.
+///
+/// # Control
+///
+/// A name that leaves out how many times its row was taken names the row taken again by the
+/// same word.
+#[test]
+fn a_rows_name_is_one_word_that_changes_each_time_the_row_is_taken() {
+    let rows = table(false);
+    let (first, _) = counted();
+    let Ok(first_row) = rows.insert(4, first, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(ExtRow::from_word(first_row.word()), first_row);
+    assert_eq!(first_row.word() & INDEX_MASK, first_row.index());
+    retract(&rows, first_row);
+    let (again, again_counts) = counted();
+    let Ok(again_row) = rows.insert(4, again, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(again_row.index(), first_row.index(), "the row let go of");
+    assert_ne!(again_row.word(), first_row.word(), "named by another word");
+    retract(&rows, ExtRow::from_word(first_row.word()));
+    assert_eq!(
+        again_counts.drops.load(Ordering::SeqCst),
+        0,
+        "the first name names nothing now"
+    );
+    assert_eq!(rows.declared(4), 1);
+}
+
+/// Retracting an owner lets every row of it go and no other's, and the name of a row it let go of
+/// names nothing after, though another declaration took its place.
+///
+/// # Control
+///
+/// A `retract_owner` that does not test the owner drops owner 2's row; a `retract` that compares
+/// where the row lies and not the whole name drops the declaration that took the freed row.
+#[test]
+fn retracting_an_owner_lets_every_row_of_it_go_and_no_other() {
+    let rows = table(false);
+    let (a, a_counts) = counted();
+    let (b, b_counts) = counted();
+    let (c, c_counts) = counted();
+    let Ok(a_row) = rows.insert(1, a, 4) else {
+        panic!("a free row");
+    };
+    let Ok(_b_row) = rows.insert(1, b, 4) else {
+        panic!("a free row");
+    };
+    let Ok(_c_row) = rows.insert(2, c, 4) else {
+        panic!("a free row");
+    };
+    retract_owner(&rows, 1);
+    assert_eq!(a_counts.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(b_counts.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        c_counts.drops.load(Ordering::SeqCst),
+        0,
+        "another owner's row stays"
+    );
+    let (d, d_counts) = counted();
+    let Ok(d_row) = rows.insert(3, d, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(
+        d_row.index(),
+        a_row.index(),
+        "the first free row is the one let go of"
+    );
+    retract(&rows, a_row);
+    assert_eq!(
+        d_counts.drops.load(Ordering::SeqCst),
+        0,
+        "a stale name names nothing"
+    );
+    assert_eq!(rows.declared(3), 1);
+}
+
+/// Without the count a walk calls its rows with the table's lock held, as zenoh-pico calls its
+/// miss handlers with its subscriber's held, so a retraction on any thread waits for the walk; with
+/// the count the lock is free during a call, which a listener retracting itself in it needs.
+///
+/// # Control
+///
+/// A walk without the count that lets the lock go around its call finds it free; one with the
+/// count that holds it across the call finds it held.
+#[test]
+fn a_walk_holds_the_lock_across_a_call_only_without_the_count() {
+    let rows = table(false);
+    let (listener, counts) = counted();
+    assert!(rows.insert(3, listener, 4).is_ok());
+    let mut held = None;
+    rows.each(3, &mut |_| held = Some(rows.book.try_lock().is_none()));
+    assert_eq!(held, Some(!cfg!(feature = "ext-listeners-reentrant")));
+    assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "the row stays");
+}
+
+/// Without the count a retraction frees its row at once and lets its callback go before it
+/// returns, so the next declaration takes that row.
+///
+/// # Control
+///
+/// A retraction that takes the callback and leaves the row's state held makes the next
+/// declaration take another row.
+#[cfg(not(feature = "ext-listeners-reentrant"))]
+#[test]
+fn without_the_count_a_retraction_frees_its_row_at_once() {
+    let rows = table(false);
+    let (first, first_counts) = counted();
+    let Ok(first_row) = rows.insert(6, first, 4) else {
+        panic!("a free row");
+    };
+    rows.retract(first_row);
+    assert_eq!(first_counts.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.declared(6), 0);
+    let (next, _) = counted();
+    let Ok(next_row) = rows.insert(6, next, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(next_row.index(), first_row.index(), "the row freed at once");
+    let mut calls = 0usize;
+    rows.each(6, &mut |_| calls = calls.saturating_add(1));
+    assert_eq!(calls, 1, "the retracted row is called no more");
+}
+
+/// A table dropped with rows in it lets each row's callback go once.
+///
+/// # Control
+///
+/// A row's callback left out of the table's drop (a `ManuallyDrop` in the row) counts no drop.
+#[test]
+fn the_table_drops_the_rows_left_in_it() {
+    let rows = table(true);
+    let (a, a_counts) = counted();
+    let (b, b_counts) = counted();
+    let Ok(_) = rows.insert(1, a, 4) else {
+        panic!("a free row");
+    };
+    let Ok(_) = rows.insert(2, b, 4) else {
+        panic!("a free row");
+    };
+    drop(rows);
+    assert_eq!(a_counts.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(b_counts.drops.load(Ordering::SeqCst), 1);
+}

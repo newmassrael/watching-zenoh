@@ -480,10 +480,9 @@ impl From<Commander<'_>> for Subject {
 }
 
 /// One decision as a record of fixed size keeps it: the subject, the verb, the object as far as
-/// it reads (the peer's zid, a reset's generation, the first [`DECIDED_DIGEST_BYTES`] of a written
-/// value's digest), the channel and the decision with its reason. A peer or a generation that
-/// does not read is kept as `None`; the key the request arrived on is not kept, since its length
-/// has no bound.
+/// it reads (the peer's zid and the [`Detail`] of its verb), the channel and the decision with its
+/// reason. A peer or a generation that does not read is not kept; the key the request arrived on
+/// is not kept, since its length has no bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decided {
     /// Who asked.
@@ -492,10 +491,8 @@ pub struct Decided {
     pub verb: Verb,
     /// The peer, when its text spells a zid.
     pub peer: Option<Zid>,
-    /// A reset's generation, when its text is a number.
-    pub generation: Option<u64>,
-    /// The first bytes of the digest of the value a write names.
-    pub digest: Option<[u8; DECIDED_DIGEST_BYTES]>,
+    /// A reset's generation or the digest of the value a write names.
+    pub detail: Detail,
     /// Over what.
     pub channel: Channel,
     /// The decision and its reason.
@@ -509,14 +506,77 @@ impl Decided {
             subject: request.subject.into(),
             verb: request.verb,
             peer: crate::credential_identity::zid_from_key_text(request.object.peer),
-            generation: request
-                .object
-                .generation
-                .and_then(|text| text.parse::<u64>().ok()),
-            digest: request.object.digest.map(decided_digest),
+            detail: Detail::of(&request.object),
             channel: request.channel,
             decision,
         }
+    }
+}
+
+/// What a row keeps of its object beside the peer: a reset's generation or the first
+/// [`DECIDED_DIGEST_BYTES`] of the digest of the value a write names. No verb names both, so a
+/// row keeps one place for either, as wide as the wider of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// The verb names neither, or a reset's generation did not read as a number.
+    None,
+    /// A reset's generation.
+    Generation(Generation),
+    /// The first bytes of the digest of the value a write names.
+    Digest([u8; DECIDED_DIGEST_BYTES]),
+}
+
+impl Detail {
+    /// The detail of `object`: the digest a write names, else the generation a reset names when its
+    /// text is a number.
+    fn of(object: &Object<'_>) -> Self {
+        if let Some(digest) = object.digest {
+            return Self::Digest(decided_digest(digest));
+        }
+        match object.generation.and_then(|text| text.parse::<u64>().ok()) {
+            Some(generation) => Self::Generation(Generation::new(generation)),
+            None => Self::None,
+        }
+    }
+
+    /// A reset's generation, if this is one.
+    pub const fn generation(self) -> Option<u64> {
+        match self {
+            Self::Generation(generation) => Some(generation.get()),
+            Self::None | Self::Digest(_) => None,
+        }
+    }
+
+    /// The kept digest of a written value, if this is one.
+    pub const fn digest(self) -> Option<[u8; DECIDED_DIGEST_BYTES]> {
+        match self {
+            Self::Digest(digest) => Some(digest),
+            Self::None | Self::Generation(_) => None,
+        }
+    }
+}
+
+/// A reset's generation as a row keeps it: its eight bytes, least significant first. A `u64`
+/// field would align every row to eight bytes and pad it there; these align to one, so a row is
+/// as large as its fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Generation([u8; 8]);
+
+impl Generation {
+    /// The generation `generation`.
+    pub const fn new(generation: u64) -> Self {
+        Self(generation.to_le_bytes())
+    }
+
+    /// The generation as a number.
+    pub const fn get(self) -> u64 {
+        u64::from_le_bytes(self.0)
+    }
+}
+
+impl core::fmt::Debug for Generation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Generation").field(&self.get()).finish()
     }
 }
 
@@ -1167,8 +1227,7 @@ mod tests {
                     subject: Subject::Verified(ADMIN),
                     verb: Verb::Reset,
                     peer,
-                    generation: Some(7),
-                    digest: None,
+                    detail: Detail::Generation(Generation::new(7)),
                     channel: Channel::Query,
                     decision: Decision::Permit(Grounds::Granted),
                 },
@@ -1176,8 +1235,7 @@ mod tests {
                     subject: Subject::Unproven,
                     verb: Verb::Close,
                     peer,
-                    generation: None,
-                    digest: None,
+                    detail: Detail::None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::Unproven),
                 },
@@ -1185,8 +1243,7 @@ mod tests {
                     subject: Subject::Pipe,
                     verb: Verb::Open,
                     peer,
-                    generation: None,
-                    digest: None,
+                    detail: Detail::None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::NotBound),
                 },
@@ -1237,8 +1294,8 @@ mod tests {
         let rows = kept.0.borrow();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            rows[0].digest,
-            Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+            rows[0].detail,
+            Detail::Digest([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
         );
         assert_eq!(rows[0].decision, Decision::Deny(Refusal::NotFresh));
         // A write that arrived as a sample names no digest, and its row keeps none.
@@ -1247,8 +1304,8 @@ mod tests {
                 &Request::configure(Asker::admin_write(KEY)),
                 Decision::Deny(Refusal::Unproven)
             )
-            .digest,
-            None
+            .detail,
+            Detail::None
         );
     }
 

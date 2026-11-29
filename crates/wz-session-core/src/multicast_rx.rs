@@ -210,36 +210,37 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
         // transport-message parse (it owns nothing a JOIN carries) cannot answer.
         Some(wire_const::T_MID_JOIN) => crate::join_decode::join_message_len(msg)
             .filter(|consumed| *consumed > 0 && *consumed < msg.len()),
-        // A KeepAlive, a Close and an OAM are stepped over by their view: the message was
-        // dispatched already, and an owned decode of it here would copy an OAM's body to learn
-        // its length. An Init, an Open and an id no view reads are `handshake_extent`'s.
-        _ => match crate::inbound::control_extent(msg) {
-            Some(read) => read.ok(),
-            None => handshake_extent(msg),
-        }
-        .filter(|consumed| *consumed > 0 && *consumed < msg.len()),
+        // A KeepAlive, a Close, an OAM, an Init and an Open were dispatched already: the walk asks
+        // only how far each reaches.
+        _ => control_message_len(msg).filter(|consumed| *consumed > 0 && *consumed < msg.len()),
     }
 }
 
-/// How far an Init, an Open or a message of an id no view of `control_extent` reads reaches, for
-/// the walk to step past it: a group acts on neither handshake message, as zenoh-pico's multicast
-/// receive reads each and does nothing with it (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// How far a control message the walk does not read itself reaches (a Close, a KeepAlive, a
+/// transport OAM, an Init, an Open, or a message of an id no reader takes), for the walk to step
+/// past it. A group acts on neither handshake message, as zenoh-pico's multicast receive reads
+/// each and does nothing with it (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `case _Z_MID_T_INIT:`). Read where it lies by the session's reader of a control message
-/// (`inbound::read_control`), which answers the extent and the refusals of the owned decode, so a
-/// build that has that reader links no owned decode of a transport message for its groups alone.
-/// `0`, an extent that reader cannot know, is the owned decode's `0` too.
+/// (`inbound::read_control`), the read its links take each of these messages with, which answers
+/// the extent and the refusals of the owned decode: a build that has that reader compiles no
+/// second read of a transport message for its groups. `0`, an extent that reader cannot know, is
+/// the owned decode's `0` too.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-fn handshake_extent(msg: &[u8]) -> Option<usize> {
+fn control_message_len(msg: &[u8]) -> Option<usize> {
     crate::inbound::read_control(msg).ok().map(|(_, used)| used)
 }
 
-/// `handshake_extent` of a build without the session's reader of a control message in place: the
-/// owned decode's extent.
+/// `control_message_len` of a build without the session's reader of a control message: a Close,
+/// a KeepAlive and an OAM by their views (`inbound::control_extent`), so that no owned decode
+/// copies an OAM's body to learn its length, and any other message by the owned decode.
 #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
-fn handshake_extent(msg: &[u8]) -> Option<usize> {
-    crate::inbound::parse_inbound_consuming(msg)
-        .ok()
-        .map(|(_, consumed)| consumed)
+fn control_message_len(msg: &[u8]) -> Option<usize> {
+    match crate::inbound::control_extent(msg) {
+        Some(read) => read.ok(),
+        None => crate::inbound::parse_inbound_consuming(msg)
+            .ok()
+            .map(|(_, consumed)| consumed),
+    }
 }
 
 /// R311y633 (§17.6) — dispatch EVERY transport message the datagram carried.
@@ -2692,13 +2693,16 @@ mod batch_walk_tests {
     }
 }
 
-/// The walk of a group datagram steps over a Close, a KeepAlive and a transport OAM by the view of
-/// each, and over an Init and an Open by the reader `handshake_extent` names, as far as the owned
-/// decode reads it, and stops where that decode refuses.
+/// The walk of a group datagram steps over a Close, a KeepAlive, a transport OAM, an Init and an
+/// Open by the reader `control_message_len` names (the session's reader of a control message, or
+/// in a build without it the view of each of the first three), as far as the owned decode reads
+/// it, and stops where that decode refuses.
 #[cfg(test)]
 mod control_extent_tests {
     use super::multicast_message_len;
-    use crate::inbound::{control_extent, parse_inbound_consuming};
+    #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+    use crate::inbound::control_extent;
+    use crate::inbound::parse_inbound_consuming;
     #[cfg(any(feature = "codec-keep-alive", feature = "alloc"))]
     use crate::wire_const::FLAG_T_Z;
     #[cfg(feature = "codec-keep-alive")]
@@ -2718,8 +2722,12 @@ mod control_extent_tests {
     fn steps_as_decoded(unit: &[u8]) {
         let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
         assert!(owned.is_some(), "{unit:02x?}: the fixture decodes");
-        let viewed = control_extent(unit).expect("a control message").ok();
-        assert_eq!(viewed, owned, "{unit:02x?}");
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        assert_eq!(
+            control_extent(unit).expect("a control message").ok(),
+            owned,
+            "{unit:02x?}"
+        );
         assert_eq!(multicast_message_len(unit), owned, "{unit:02x?}");
     }
 
@@ -2743,7 +2751,25 @@ mod control_extent_tests {
         steps_as_decoded(&[T_MID_CLOSE | FLAG_T_Z, 0x00, 0x42, 0x02, 0xAB, 0xCD, NEXT]);
         let cut = [T_MID_CLOSE | FLAG_T_Z, 0x00, 0x42, 0x05, 0xAB];
         assert!(parse_inbound_consuming(&cut).is_err());
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(matches!(control_extent(&cut), Some(Err(_))));
+        assert_eq!(multicast_message_len(&cut), None);
+    }
+
+    /// A KeepAlive and a transport OAM whose chain carries a byte-string extension cut short end
+    /// the walk, as their decode refuses them, and are not stepped over by what was read of them.
+    /// Turned red by a step that reports an extent for a control message its reader refused.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_keep_alive_and_an_oam_whose_chain_is_cut_end_the_walk_as_their_decode_refuses_them() {
+        #[cfg(feature = "codec-keep-alive")]
+        {
+            let cut = [T_MID_KEEP_ALIVE | FLAG_T_Z, 0x42, 0x05, 0xAB];
+            assert!(parse_inbound_consuming(&cut).is_err());
+            assert_eq!(multicast_message_len(&cut), None);
+        }
+        let cut = [T_MID_OAM | FLAG_T_Z, 0x01, 0x42, 0x05, 0xAB];
+        assert!(parse_inbound_consuming(&cut).is_err());
         assert_eq!(multicast_message_len(&cut), None);
     }
 
@@ -2756,6 +2782,7 @@ mod control_extent_tests {
         steps_as_decoded(&[T_MID_OAM | FLAG_T_Z, 0x01, 0x42, 0x02, 0xAB, 0xCD, NEXT]);
         let reserved = [T_MID_OAM | 0x60, 0x01, NEXT];
         assert!(parse_inbound_consuming(&reserved).is_err());
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(matches!(control_extent(&reserved), Some(Err(_))));
         assert_eq!(multicast_message_len(&reserved), None);
     }
@@ -2763,16 +2790,18 @@ mod control_extent_tests {
     #[test]
     fn a_frame_is_left_to_the_walk_and_ends_it() {
         let unit = [T_MID_FRAME, 0x01, NEXT];
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(control_extent(&unit).is_none());
         assert_eq!(multicast_message_len(&unit), None);
     }
 
-    /// `unit`, a message no view of `control_extent` reads, is stepped over to where its owned
-    /// decode ends.
+    /// `unit`, a handshake message, is stepped over to where its owned decode ends, by no view of
+    /// a Close, a KeepAlive or an OAM.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     fn handshake_steps_as_decoded(unit: &[u8]) {
         let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
         assert!(owned.is_some(), "{unit:02x?}: the fixture decodes");
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(control_extent(unit).is_none(), "{unit:02x?}");
         assert_eq!(multicast_message_len(unit), owned, "{unit:02x?}");
     }
@@ -2799,6 +2828,7 @@ mod control_extent_tests {
         ]);
         let unnamed = [T_MID_INIT, 0x09, 0x01, 0x00, NEXT];
         assert!(parse_inbound_consuming(&unnamed).is_err());
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(control_extent(&unnamed).is_none());
         assert_eq!(multicast_message_len(&unnamed), None);
     }
@@ -2821,6 +2851,7 @@ mod control_extent_tests {
     #[test]
     fn a_message_of_an_id_no_reader_takes_ends_the_walk() {
         let unit = [0x1F, NEXT];
+        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(control_extent(&unit).is_none());
         assert_eq!(multicast_message_len(&unit), None);
     }

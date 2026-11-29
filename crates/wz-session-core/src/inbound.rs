@@ -2518,21 +2518,22 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 }
 
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
-/// order (the message, its chain, its zid), keeping nothing: a participant refuses a JOIN whatever
-/// it says, so the zid is judged where it lies and the chain by the verdict alone.
+/// order (the message and its chain, then its zid), keeping nothing: a participant refuses a JOIN
+/// whatever it says, so the zid is judged where it lies. The chain's refusals are its read's: an
+/// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
+/// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     let view = wz_codecs::transport_join::TransportJoinView::decode(cursor)?;
-    crate::ext_chain::check_ext_chain(crate::ext_view::walked(view.extensions.as_ref()))?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
     Ok(())
 }
 
-/// Read the transport OAM at `cursor` to its end with the refusals its decode answers (the
-/// reserved encoding, its chain), keeping nothing: neither its body nor a ZBuf extension of its
-/// chain is copied.
+/// Read the transport OAM at `cursor` to its end with the refusals its decode answers (its chain
+/// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
+/// chain is copied. The chain's refusals are its read's, as `refuse_join`'s are.
 #[cfg(feature = "alloc")]
 fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
@@ -2540,7 +2541,7 @@ fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }
-    crate::ext_chain::check_ext_chain(crate::ext_view::walked(view.extensions.as_ref()))
+    Ok(())
 }
 
 /// The refusal of a handshake cookie longer than the session keeps, by the rule its storing keeps
@@ -2566,8 +2567,8 @@ fn refuse_unkept_cookie(cookie: Option<&[u8]>) -> Result<(), InboundParseError> 
 
 /// The refusals [`collect_handshake_ext_chain`] answers for the chain of the handshake message
 /// `mid` that `walked` yields, with nothing kept where keeping copies: a build whose chain is a
-/// vector judges each entry where it lies ([`crate::ext_chain::check_ext_chain`], the same lend
-/// that is the one step of keeping an entry that refuses), and the slot profile, whose chain is
+/// vector keeps every entry on the heap, which refuses no body, and lending an entry the view read
+/// refuses nothing, so its chain has no refusal past its read's; the slot profile, whose chain is
 /// storage of the message's own and bounded, keeps it as the decode does, since its bound is a
 /// refusal of its own.
 #[cfg(all(
@@ -2575,7 +2576,8 @@ fn refuse_unkept_cookie(cookie: Option<&[u8]>) -> Result<(), InboundParseError> 
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 fn judge_stepped_chain<'a>(
     mid: u8,
@@ -2583,8 +2585,8 @@ fn judge_stepped_chain<'a>(
 ) -> Result<(), InboundParseError> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     {
-        let _ = mid;
-        crate::ext_chain::check_ext_chain(walked)
+        let _ = (mid, walked);
+        Ok(())
     }
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
     {
@@ -2597,13 +2599,16 @@ fn judge_stepped_chain<'a>(
 /// document's view with the refusals [`parse_inbound_consuming`] answers for it, and none of it
 /// decoded into an owned message: the walk of a group datagram asks only how far to step past a
 /// message it has already dispatched. `None` for every other message, whose extent the caller
-/// reads itself.
+/// reads itself. A build with the session's reader of a control message (`read_control`) steps
+/// past these by that reader, the one its links read them with, and so compiles no second read of
+/// them for its groups.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseError>> {
     let mid = bytes.first().map(|header| header & 0x1F)?;
@@ -2626,14 +2631,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         // The owned decode of an OAM is the heap profile's (`parse_unit_into`): a build without
         // one reads the id as no message, and so does the caller's fallback.
         #[cfg(feature = "alloc")]
-        wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
-            use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
-            let view = TransportOamView::decode(cursor)?;
-            if matches!(view.body, TransportOamViewVariant::Default { .. }) {
-                return Err(InboundParseError::ReservedEncoding);
-            }
-            crate::ext_chain::check_ext_chain(crate::ext_view::walked(view.extensions.as_ref()))
-        }),
+        wire_const::T_MID_OAM => extent_of(bytes, refuse_oam),
         _ => return None,
     };
     Some(read)
@@ -2645,7 +2643,8 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 fn extent_of<'a>(
     bytes: &'a [u8],
@@ -3738,6 +3737,9 @@ mod control_read_tests {
         wires.push(vec![T_MID_OAM | FLAG_T_Z, 0x01, 0x27, 0x01]);
         // A ZBuf extension (id 0x2, not mandatory), read to its end and copied nowhere.
         wires.push(vec![T_MID_OAM | FLAG_T_Z, 0x01, 0x42, 0x02, 0xAB, 0xCD]);
+        let mut oam = vec![T_MID_OAM | FLAG_T_Z, 0x01];
+        oam.extend(every_entry_shape());
+        wires.push(oam);
         #[cfg(feature = "codec-join")]
         {
             let join = wz_codecs::join::Join {
@@ -3759,6 +3761,10 @@ mod control_read_tests {
             wire[0] |= FLAG_T_Z;
             wire.extend_from_slice(&[0x51, 0x02, 0xAB, 0xCD]);
             wires.push(wire);
+            let mut shapes = vec![T_MID_JOIN | FLAG_T_JOIN_S | FLAG_T_Z];
+            shapes.extend_from_slice(&join.encode_to_vec());
+            shapes.extend(every_entry_shape());
+            wires.push(shapes);
             // A zid of zeros, which names no node: refused by both readers, after the chain.
             let unnamed = wz_codecs::join::Join {
                 zid: wz_codecs::Bounded::new(&[0u8, 0, 0, 0] as &[u8]).unwrap(),
@@ -3770,6 +3776,17 @@ mod control_read_tests {
         }
         wires.push(vec![0x1F]);
         wires
+    }
+
+    /// A chain of every shape an entry takes, each but the last flagged as followed: a unit, a
+    /// z64, a ZBuf of no bytes and one of 300, and an encoding no extension names. A refused JOIN
+    /// or OAM reads it with no walk past its read, so the agreement on it is what holds that a
+    /// second walk of the chain would refuse nothing.
+    fn every_entry_shape() -> Vec<u8> {
+        let mut chain = vec![0x82, 0xA1, 0x7F, 0xC2, 0x00, 0xC2, 0xAC, 0x02];
+        chain.extend(core::iter::repeat_n(0x5A, 300));
+        chain.push(0x62);
+        chain
     }
 
     /// The reader against the decoder on one wire.

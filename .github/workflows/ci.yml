@@ -3119,12 +3119,18 @@ jobs:
   # limit. The legs grew to some 5,800 s, so balance alone leaves each of four shards near 80
   # percent of the budget. Six shards, the weights refreshed from run 45654176488: 995 s of legs
   # each as the plan deals them (1,492 s with four), with its own setup near 60 percent. PREDICTION, for the next run to judge.
+  # MEASURED, and the table outgrew six: runs 46169609955 to 46228081925 read shards at 1,601 to
+  # 1,753 s with every leg green, 93 to 97 percent, and one shard was cancelled at the limit. The
+  # legs had grown to some 7,800 s over 334 keys, 142 of them without a weight and planned at the
+  # median, so the shards read 1,006 to 1,550 s of legs. Eight shards, the weights refreshed from
+  # run 46228081925: 979 s of legs each as the plan deals them, near 1,130 s, 63 percent, with the
+  # setup each shard read there. PREDICTION, for the next run to judge.
   #
   # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` MUST list exactly
   # [0 .. WZ_LEGS_SHARDS-1]. A missing shard is legs no job runs while everything stays green;
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   nondefault-legs:
-    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/6)
+    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3132,9 +3138,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      WZ_LEGS_SHARDS: "6"
+      WZ_LEGS_SHARDS: "8"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Budget stamp — start this job's own clock
@@ -7318,10 +7324,17 @@ jobs:
   # 531 configurations, 3552 s wall at 3050 s of CPU, so the runs are close to serial and a runner's
   # clock is their sum. Split six ways each shard carries about a sixth. A shard can only say "nothing above the
   # ledger"; whether a ledger line went stale needs every shard's findings, so each shard uploads
-  # its file and `reduced-docs-settle` reads all six, refusing a set that is not one complete
+  # its file and `reduced-docs-settle` reads every shard's, refusing a set that is not one complete
   # partition. The shard count is `WZ_DOCS_SHARDS` here and the `shard` list; change both.
+  #
+  # TEN SHARDS (hosted runs 46169609955 to 46228081925). The configurations grew to 1,225 when
+  # `wz-session-core` and `wz-admin` declared a set without the heap, and six shards no longer
+  # finish: the two that did read 1,519 and 1,597 s of docs for 204 configurations each, 93 and 96
+  # percent of the budget with the setup, and every other shard of those runs was cancelled at the
+  # 1800 s limit, so it judged nothing. Ten shards carry some 123 configurations each, near 1,000 s
+  # of docs at the rate the finished shards read. PREDICTION, for the next run to judge.
   reduced-docs:
-    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/6)
+    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/10)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7329,9 +7342,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      WZ_DOCS_SHARDS: "6"
+      WZ_DOCS_SHARDS: "10"
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Budget stamp — start this job's own clock

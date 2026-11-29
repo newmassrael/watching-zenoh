@@ -531,6 +531,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
         "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
         "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
+        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
+        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
+        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
+        "the port has no table and no entry for one. "
+        "`ext-listeners-reentrant` chooses the form of `ExtListenerRows::each`, a row's calls "
+        "counted or called with the table's lock held as zenoh-pico calls its miss handlers, and "
+        "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
+        "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
+        "run each form. "
         "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
         "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
         "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
@@ -539,6 +548,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
             {
                 "clock-source",
                 "event-ring",
+                "ext-listeners",
+                "ext-listeners-reentrant",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",

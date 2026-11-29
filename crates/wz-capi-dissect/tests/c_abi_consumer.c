@@ -1338,6 +1338,30 @@ static int check_follow_next_door(void) {
           (unsigned long long)oldest, (unsigned long long)current);
     rc = wz_dissect_live_oldest_container(h, NULL, &current);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null oldest rc=%d", rc);
+
+    /* (ABI 68) -- the tool deleted the first container: the handle lets go of
+     * its three keep-alives and reads only the second. */
+    {
+        uint64_t released = 99;
+        rc = wz_dissect_live_release_containers(h, 2, &released);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && released == 99,
+              "the container followed now is refused: rc=%d", rc);
+        rc = wz_dissect_live_release_containers(h, 1, NULL);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null released rc=%d", rc);
+        rc = wz_dissect_live_release_containers(h, 1, &released);
+        CHECK(rc == WZ_DISSECT_OK && released == 3,
+              "the first container's keep-alives go: rc=%d released=%llu", rc,
+              (unsigned long long)released);
+        rc = wz_dissect_live_oldest_container(h, &oldest, &current);
+        CHECK(rc == WZ_DISSECT_OK && oldest == 1 && current == 1,
+              "the first container is read no more: rc=%d %llu %llu", rc,
+              (unsigned long long)oldest, (unsigned long long)current);
+        rc = wz_dissect_live_release_containers(h, 1, &released);
+        CHECK(rc == WZ_DISSECT_OK && released == 0,
+              "a second release takes nothing: rc=%d released=%llu", rc,
+              (unsigned long long)released);
+        CHECK(wz_dissect_live_lost(h) == 0, "a release is not a loss");
+    }
     wz_dissect_live_close(h);
     return 0;
 }
@@ -4873,8 +4897,11 @@ int main(void) {
      * nothing retires.
      * 87: each TCP direction gains `send_bursts`, its new data segments and
      * bytes per round trip after an idle. Seven keys arrive; nothing
+     * retires.
+     * 88: a response's `answers` gains `since_request_ns`, the request to
+     * that response on every paired response. A key arrives; nothing
      * retires. */
-    revisioned[2].revision = 87;
+    revisioned[2].revision = 88;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -4904,8 +4931,13 @@ int main(void) {
      * 5: `dropped_by_limits.caps` gains `chain_bytes`. A key arrives; nothing
      * retires.
      * 6: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
-     * nothing retires. */
-    revisioned[4].revision = 6;
+     * nothing retires.
+     * 7: `released_with_containers`, what went with the containers a handle
+     * was told are gone. A group arrives; nothing retires.
+     * 8: that group gains `segments`, `segment_bytes`, `records`,
+     * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
+     * message. Keys arrive; nothing retires. */
+    revisioned[4].revision = 8;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;
@@ -5209,8 +5241,10 @@ int main(void) {
      * moves.
      * 7: `row`, the row's place in the documents, joins them; no key moves.
      * 8: `zids` and `session` join them, and `time` and the intervals read
-     * dates, clock times and units; no key moves. */
-    revisioned[19].revision = 8;
+     * dates, clock times and units; no key moves.
+     * 9: an omitted queryable_info is shown as its default, with the path
+     * `from_default`; no key moves. */
+    revisioned[19].revision = 9;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);

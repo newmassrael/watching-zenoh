@@ -28,8 +28,6 @@ use wz_session_core::key_arena::KeySpace;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::BudgetKeys;
-#[cfg(wz_lent)]
-use wz_session_core::peer_tables::PeerPools;
 use wz_session_core::peer_tables::PeerRows;
 use wz_session_core::slot_observer::RequesterRows;
 
@@ -50,10 +48,6 @@ pub(in crate::engine) struct SpareSets {
     /// The session's key budget, which a set's tables count their keys against.
     #[cfg(wz_on_use)]
     keys: BudgetKeys,
-    /// The session's pools of what its peers write by their own choice, which every set keeps its
-    /// rows in.
-    #[cfg(wz_lent)]
-    pub(super) pools: PeerPools,
     /// The rows of each set's gets.
     gets: RequesterRows,
     /// The rows of each set's peer tables.
@@ -64,14 +58,13 @@ pub(in crate::engine) struct SpareSets {
 
 impl SpareSets {
     /// The reserve of `spare` sets of `gets` and `peer` rows each, its span lent from `arena`
-    /// whole now and written by none of this, each set's keys kept in `keys` and what its peer
-    /// writes in `pools`, held to `limits`. Refused when the arena has not the span, which one
+    /// whole now and written by none of this, each set's keys kept in `keys`, which names the
+    /// session's pools what its peer writes lies in, held to `limits`. Refused when the arena has not the span, which one
     /// reserved by the plan that counts the sets always has.
     #[cfg(wz_lent)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
-        pools: PeerPools,
         gets: RequesterRows,
         peer: PeerRows,
         limits: SessionLimits,
@@ -84,7 +77,6 @@ impl SpareSets {
         Ok(Self {
             arena,
             keys,
-            pools,
             gets,
             peer,
             limits,
@@ -109,6 +101,12 @@ impl SpareSets {
         }
     }
 
+    /// What each pool of the session's peers' rows holds now, read through its key arena.
+    #[cfg(all(wz_lent, test))]
+    pub(super) fn pool_counts(&self) -> Option<wz_session_core::peer_tables::PeerPoolCounts> {
+        wz_session_core::peer_tables::peer_pool_counts(self.keys)
+    }
+
     /// Build the next set at the end of `sets`, its rows lent from the reserve. Refused when the
     /// reserve or `sets` has no room left; a set refused its rows stays in `sets`, whole.
     #[cfg(wz_lent)]
@@ -120,7 +118,6 @@ impl SpareSets {
             sets,
             &mut self.arena,
             self.keys,
-            &mut self.pools,
             self.gets,
             self.peer,
             &self.limits,

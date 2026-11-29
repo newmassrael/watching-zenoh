@@ -1488,13 +1488,19 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
+        self.is_of(GetKind::Query)
+    }
+
+    /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
+    /// snapshot's. A build with no liveliness get begins queries alone.
+    pub fn is_of(&self, kind: GetKind) -> bool {
         #[cfg(feature = "liveliness-get")]
         {
-            self.kind == GetKind::Query
+            self.kind == kind
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
-            true
+            kind == GetKind::Query
         }
     }
 
@@ -2109,6 +2115,13 @@ pub enum ReplyAdmitted<C> {
 /// get; an id is held again only once its row's generation wraps.
 pub fn request_of(handle: PendingGetHandle) -> RequestId {
     handle.to_bits().get()
+}
+
+/// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
+/// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
+/// row's to say ([`SessionTables::admit_reply`], [`SessionTables::pending_get`]).
+pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
 
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
@@ -4141,7 +4154,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ending unanswered at its `deadline`, which its caller is told of as its `told` says: its
     /// row and the request id every leg's query carries. A caller that issues the legs one at a
     /// time begins it with one, its own, which it ends once it has issued them
-    /// ([`Self::add_leg`]).
+    /// ([`Self::add_legs`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
@@ -4226,14 +4239,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The get whose legs carry `request`: one look at the row the id names, its generation
     /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
-        let handle = PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)?;
+        let handle = get_of_request(request)?;
         let row = self.kept_pending_gets()?.get(handle)?;
         Some((handle, row))
     }
 
-    /// One more leg of the standing get `handle` names, owing its Final: whether it was counted.
-    /// An ended get takes no leg, and a get counts at most `u16::MAX` at once.
-    pub fn add_leg(&mut self, handle: PendingGetHandle) -> bool {
+    /// `legs` more legs of the standing get `handle` names, each owing its Final: whether the get
+    /// stands and they were counted. An ended or retired get takes none, and a get counts at most
+    /// `u16::MAX` at once. None more is the look a caller makes before it hands one of the get's
+    /// legs the count it holds itself: one body for both, at one look at the row.
+    pub fn add_legs(&mut self, handle: PendingGetHandle, legs: u16) -> bool {
         let Some(row) = self
             .kept_pending_gets_mut()
             .and_then(|gets| gets.get_mut(handle))
@@ -4243,7 +4258,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.end != GetEnd::Standing {
             return false;
         }
-        let Some(legs) = row.legs.checked_add(1) else {
+        let Some(legs) = row.legs.checked_add(legs) else {
             return false;
         };
         row.legs = legs;
@@ -4251,32 +4266,44 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     #[cfg(feature = "storage-profile")]
-    /// Hand `reply` to the get `handle` names, with the tables held: refused unless the get
-    /// stands and its gate admits the reply; then its mode's consolidation holds it back, drops it
-    /// as stale, or lets it through, with a call of the get's callback begun for the caller to
-    /// make once the tables are let go, as a subscriber's call is begun. An Err and every reply of
-    /// a get that does not consolidate are let through; one `Latest` has no room to hold is let
-    /// through at once and counted ([`Self::held_refused`]). The rule is
+    /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
+    /// snapshot's), to the get `handle` names, with the tables held: refused unless the get is of
+    /// that kind, stands and its gate admits the reply; then its mode's consolidation holds it back,
+    /// drops it as stale, or lets it through, with a call of the get's callback begun for the
+    /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
+    /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
+    /// is let through at once and counted ([`Self::held_refused`]). The rule is
     /// [`crate::reply_hold::consolidate`]'s, the one every consolidating get applies, over every
     /// leg of the get.
+    ///
+    /// The row is looked at once, for its kind, its standing, its gate, its mode and the call: it
+    /// is read where the gets' table keeps it, beside the replies held back, so the hold of a reply
+    /// does not end the look. The kind is the caller's to name: a Response's id may name any row
+    /// of the table, a snapshot's row among them, which takes no Response, as
+    /// [`Self::pending_query`] reads it; a token is handed to the snapshot its leg names.
     pub fn admit_reply(
         &mut self,
         handle: PendingGetHandle,
+        answers: GetKind,
         reply: &dyn crate::reply_sink::ReplyView,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
-        let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) else {
+        const {
+            assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        let Some(row) = <F::GetPresence as Presence>::get::<PendingGets<F, P>>(&self.pending_gets)
+            .and_then(|gets| gets.get(handle))
+        else {
             return ReplyAdmitted::Dropped;
         };
-        if row.end != GetEnd::Standing || !row.admits(reply) {
+        if !row.is_of(answers) || row.end != GetEnd::Standing || !row.admits(reply) {
             return ReplyAdmitted::Dropped;
         }
-        let mode = row.mode;
         let consolidated =
-            crate::reply_hold::consolidate(mode, &mut self.held.of(handle), reply, &mut |_| {});
+            crate::reply_hold::consolidate(row.mode, &mut self.held.of(handle), reply, &mut |_| {});
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
             | crate::reply_hold::Consolidated::Refused(_) => {
-                ReplyAdmitted::Passed(self.begin_reply(handle))
+                ReplyAdmitted::Passed(row.callback.begin())
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,

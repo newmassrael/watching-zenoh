@@ -479,6 +479,235 @@ impl Core {
     }
 }
 
+/// The head of a slot table laid in one span of an arena whose rows the tables of many owners hold
+/// in chains ([`ChainSlots`]): a lent slot map's two columns and core, as [`SlotMap`] of the lent
+/// policy holds them, how many rows the span has, the most held at once and the takes refused.
+struct ChainHead {
+    core: Core,
+    meta: BoundedVec<Meta, MAX_SLOTS, Lent>,
+    rows: BoundedVec<u8, MAX_SLOTS, Lent>,
+    room: u16,
+    peak: u16,
+    refused: u16,
+}
+
+/// The bytes of a chain table's head: one span of an arena, so the column of metadata after it
+/// starts on an arena's alignment.
+const CHAIN_HEAD_BYTES: usize = match Arena::span(core::mem::size_of::<ChainHead>()) {
+    Some(bytes) => bytes,
+    // Never taken: the assertion below stops the build that would take it.
+    None => usize::MAX,
+};
+
+// A chain table's head fits the address space, or the build does not compile.
+const _: () = assert!(
+    Arena::span(core::mem::size_of::<ChainHead>()).is_some(),
+    "a chain table's head fits the address space"
+);
+
+/// The most slots a chain table holds: a slot's link is its place counted from one, a `u16`.
+pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
+
+/// A slot table laid in one span of an arena whose rows the tables of many owners hold, each the
+/// rows it holds in a chain through the slots' metadata: a relation every face of a session
+/// shares, a face's table the chain of the rows its peer holds (`crate::row_pool`). It is a slot
+/// map of the lent policy whose head lies in its own span: the same two lent columns and core, its
+/// slots taken, added and freed by the same bodies as every lent and region table's
+/// (`take_lent_slot`, `Core::free`). A live slot's link, which a free slot spends on the free list,
+/// names the next row of its chain. No handle names a row of it and no row is pinned: an owner
+/// reaches its rows by its chain.
+///
+/// The span holds the head (`CHAIN_HEAD_BYTES`), then the column of metadata, then the rows,
+/// `stride` bytes each, each part starting on an arena's alignment; a slot is written the first
+/// time it is added, so the pages of slots never taken stay unwritten.
+///
+/// Invariant: `base` is the start of a span an arena lent, aligned to [`ARENA_ALIGN`] and
+/// [`Self::bytes`] long for the stride every caller passes, its head written over the rest of the
+/// span, alive for as long as anything names it (`Arena::over`'s contract); it is reached by one
+/// thread at a time, and no reference to its head outlives the call that made it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ChainSlots {
+    base: NonNull<u8>,
+}
+
+impl ChainSlots {
+    /// The bytes a chain table of `rows` rows of `stride` bytes takes in an arena. `None` past
+    /// [`MAX_CHAIN_SLOTS`] or the address space.
+    pub const fn bytes(rows: usize, stride: usize) -> Option<usize> {
+        let laid = match rows.checked_mul(stride) {
+            Some(laid) => match Arena::span(laid) {
+                Some(laid) => laid,
+                None => return None,
+            },
+            None => return None,
+        };
+        match Self::rows_at(rows) {
+            Some(before) => before.checked_add(laid),
+            None => None,
+        }
+    }
+
+    /// Where the rows of a chain table of `rows` rows start in its span: past its head and its
+    /// column of metadata. `None` past [`MAX_CHAIN_SLOTS`].
+    const fn rows_at(rows: usize) -> Option<usize> {
+        if rows > MAX_CHAIN_SLOTS {
+            return None;
+        }
+        // At most `MAX_CHAIN_SLOTS` slots of a few bytes each: no product or sum here wraps.
+        match Arena::span(rows.wrapping_mul(core::mem::size_of::<Meta>())) {
+            Some(meta) => Some(CHAIN_HEAD_BYTES.wrapping_add(meta)),
+            None => None,
+        }
+    }
+
+    /// A chain table of `rows` rows of `stride` bytes lent from `arena`, none held. Refused,
+    /// taking nothing, past what is left, past [`MAX_CHAIN_SLOTS`] or past the address space.
+    #[inline(never)]
+    pub fn lent(arena: &mut Arena, rows: usize, stride: usize) -> Result<Self, LendRefused> {
+        const {
+            assert!(
+                core::mem::align_of::<ChainHead>() <= ARENA_ALIGN
+                    && core::mem::align_of::<Meta>() <= ARENA_ALIGN,
+                "a chain table's head asks for more alignment than an arena's spans start on"
+            )
+        };
+        let base = arena.lend_span(Self::bytes(rows, stride))?;
+        // `bytes` answered, so `rows_at` does too, below the span's bytes.
+        let rows_at = Self::rows_at(rows).unwrap_or(0);
+        // SAFETY: the span is the arena's next, aligned to `ARENA_ALIGN` (at least the head's and a
+        // slot's metadata's), `bytes` long and lent to nothing before: the head at its start, the
+        // column of `rows` slots' metadata past it and the `rows` rows of `stride` bytes at
+        // `rows_at`, apart, none holding a value; `bytes` answered, so `rows` fits a `u16`.
+        unsafe {
+            base.cast::<ChainHead>().as_ptr().write(ChainHead {
+                core: Core::new(rows),
+                meta: BoundedVec::lent_over(base.add(CHAIN_HEAD_BYTES).cast::<Meta>(), rows as u32),
+                rows: BoundedVec::lent_over(base.add(rows_at), rows as u32),
+                room: rows as u16,
+                peak: 0,
+                refused: 0,
+            });
+        }
+        Ok(Self { base })
+    }
+
+    /// The head, for `work` alone.
+    fn with<R>(self, work: impl FnOnce(&mut ChainHead) -> R) -> R {
+        // SAFETY: the invariant: the head lies at `base`, written; one thread reaches the table at
+        // a time and the reference does not outlive `work`.
+        work(unsafe { &mut *self.base.cast::<ChainHead>().as_ptr() })
+    }
+
+    /// A slot for a row of `stride` bytes, held from now on and the last of no chain: off the free
+    /// list, or else a slot added after the last, as every lent table takes one
+    /// (`take_lent_slot`); `None`, counted, when the table holds every row it may. The row holds
+    /// no item.
+    #[inline(never)]
+    pub fn take(self, stride: usize) -> Option<u16> {
+        self.with(|head| {
+            let taken = match (head.rows.lent_rows(), head.meta.as_lent()) {
+                // SAFETY: `rows` is the head's rows column, a lent table of rows of `stride` bytes
+                // (the invariant), reached by nothing else during the call; a chain's row holds
+                // nothing until its owner writes its item, so a slot added writes nothing there.
+                (Some(rows), Some(meta)) => unsafe {
+                    take_lent_slot(&mut head.core, meta, rows, stride, write_nothing)
+                },
+                _ => None,
+            };
+            match taken {
+                Some((handle, _)) => {
+                    head.peak = head.peak.max(head.core.held);
+                    // Below `MAX_CHAIN_SLOTS`, a `u16`.
+                    Some(handle.place() as u16)
+                }
+                None => {
+                    head.refused = head.refused.saturating_add(1);
+                    None
+                }
+            }
+        })
+    }
+
+    /// Put the held slot at `at` back on the free list, its generation moved on.
+    ///
+    /// # Safety
+    /// The slot is held, its row holds no item (it was moved out or dropped), and no chain links to
+    /// it.
+    #[inline(never)]
+    pub unsafe fn release(self, at: u16) {
+        self.with(|head| head.core.free(&mut head.meta, usize::from(at)));
+    }
+
+    /// The row after the held one at `at` in its chain, if any.
+    pub fn next(self, at: u16) -> Option<u16> {
+        self.with(|head| {
+            head.meta
+                .get(usize::from(at))
+                .and_then(|slot| linked(slot.next))
+                // Below `MAX_CHAIN_SLOTS`, a `u16`.
+                .map(|next| next as u16)
+        })
+    }
+
+    /// Make `next` follow the held row at `at` in its chain, or end the chain there.
+    pub fn set_next(self, at: u16, next: Option<u16>) {
+        self.with(|head| {
+            if let Some(slot) = head.meta.get_mut(usize::from(at)) {
+                slot.next = next.map_or(NIL, |next| link(usize::from(next)));
+            }
+        });
+    }
+
+    /// The place of the row at `at`, the rows `stride` bytes each.
+    pub fn row(self, at: u16, stride: usize) -> NonNull<u8> {
+        self.with(|head| match head.rows.lent_seq() {
+            // SAFETY: `rows` is the head's rows column, a live lent table; `at` is a slot taken,
+            // below the column's length, so the row lies inside it.
+            Some(rows) => unsafe { RowsAt::flat(first_erased(rows)).row(usize::from(at), stride) },
+            None => NonNull::dangling(),
+        })
+    }
+
+    /// How many rows the table has.
+    pub fn rows(self) -> usize {
+        self.with(|head| usize::from(head.room))
+    }
+
+    /// What the table holds now: its rows, those held, the most held at once, those never taken,
+    /// and the takes refused.
+    pub fn counts(self) -> ChainCounts {
+        self.with(|head| ChainCounts {
+            rows: usize::from(head.room),
+            used: usize::from(head.core.held),
+            peak: usize::from(head.peak),
+            untouched: usize::from(head.room).saturating_sub(head.meta.len()),
+            refused: u32::from(head.refused),
+        })
+    }
+}
+
+/// The write of a chain table's row as its slot is added: none, as the row holds nothing until
+/// its owner writes its item there.
+///
+/// # Safety
+/// None: it touches nothing.
+unsafe fn write_nothing(_: NonNull<u8>) {}
+
+/// What a chain table holds, as [`ChainSlots::counts`] reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChainCounts {
+    /// The rows the table was lent.
+    pub rows: usize,
+    /// The rows held now.
+    pub used: usize,
+    /// The most rows held at once.
+    pub peak: usize,
+    /// The rows no owner has taken since the table was lent.
+    pub untouched: usize,
+    /// The takes refused for want of a row. Saturates at `u16::MAX`.
+    pub refused: u32,
+}
+
 /// Where a column's rows lie, apart from their type: the first of rows that follow one another,
 /// or the list of the places of a column's chunks (`Chunked`), which hold `CHUNK_ROWS` rows
 /// each. What the bodies every table shares ([`RawSlots`]) find a row by, with the bytes of one.
@@ -1659,33 +1888,41 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// The next row at or after `cursor` whose slot is in `state`, the cursor moved past it.
-    /// Where both columns are lent tables the one body of every such table steps the walk
-    /// ([`next_lent_row`]); elsewhere the columns are read here for [`next_row`].
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &T)> {
-        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
-            // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
-            // stride is `STRIDE`, and `meta` is its metadata column.
-            while let Some((handle, row)) =
-                unsafe { next_lent_row(meta, rows, Self::STRIDE, cursor, state) }
-            {
-                // SAFETY: the place of a row of this table's column, read while the table is
-                // borrowed.
-                if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
-                    return Some((handle.tag(), row));
-                }
-            }
-            return None;
-        }
-        while let Some((at, generation, row)) =
-            next_row(&self.meta, self.rows.rows_at(), Self::STRIDE, cursor, state)
-        {
+        loop {
+            let (handle, row) =
+                self.next_place(cursor, state, self.rows.lent_seq(), self.rows.rows_at())?;
             // SAFETY: the place of a row of this table's column, read while the table is borrowed.
-            let row = unsafe { row.cast::<Option<T>>().as_ref() };
-            if let (Some(handle), Some(row)) = (Handle::at(at, generation), row.as_ref()) {
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
                 return Some((handle, row));
             }
         }
-        None
+    }
+
+    /// The handle and the place of the next row at or after `cursor` whose slot is in `state`, the
+    /// cursor moved past it, the rows' column at `rows` (and, where it is a lent table, at
+    /// `lent`), read as the caller borrowed it. One call of the walk every table shares
+    /// ([`next_lent_row`] where both columns are lent tables, [`next_row`] elsewhere), so a walk
+    /// inlined in its caller is the call and the check of the row.
+    fn next_place(
+        &self,
+        cursor: &mut usize,
+        state: State,
+        lent: Option<NonNull<LentSeq<u8>>>,
+        rows: RowsAt,
+    ) -> Option<(Handle<K>, NonNull<u8>)> {
+        if let (Some(meta), Some(lent)) = (self.meta.as_lent_ref(), lent) {
+            // SAFETY: `lent` is this table's rows column, a lent table of `Option<T>`, whose
+            // stride is `STRIDE`, and `meta` is its metadata column.
+            return unsafe { next_lent_row(meta, lent, Self::STRIDE, cursor, state) }
+                .map(|(handle, row)| (handle.tag(), row));
+        }
+        loop {
+            let (at, generation, row) = next_row(&self.meta, rows, Self::STRIDE, cursor, state)?;
+            if let Some(handle) = Handle::at(at, generation) {
+                return Some((handle, row));
+            }
+        }
     }
 
     /// The live row at `place`, whatever its generation, with its handle, to change: what a
@@ -1722,38 +1959,33 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     pub(crate) fn live_handles_mut(
         &mut self,
     ) -> impl Iterator<Item = (usize, Handle<K>, &mut T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter_mut())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((at, Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        self.iter_mut()
+            .map(|(handle, row)| (handle.place(), handle, row))
     }
 
-    /// Every live row, in slot order.
+    /// Every live row, in slot order: the walk every table shares, a call for each row
+    /// ([`Self::next_from`]).
     pub fn iter(&self) -> impl Iterator<Item = (Handle<K>, &T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_from(&mut cursor))
     }
 
-    /// Every live row, in slot order, to change.
+    /// Every live row, in slot order, to change: the walk every table shares, over the rows'
+    /// column as this borrow reaches it.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (Handle<K>, &mut T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter_mut())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        let lent = self.rows.lent_rows();
+        let rows = self.rows.rows_at_mut();
+        let table: &Self = self;
+        let mut cursor = 0;
+        core::iter::from_fn(move || loop {
+            let (handle, row) = table.next_place(&mut cursor, State::Live, lent, rows)?;
+            // SAFETY: the place of a live row of this table's column, reached through the column
+            // as the table's mutable borrow lent it, which the walk holds for as long as the rows it
+            // hands out; the walk hands each row out once, as it moves past each slot once.
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_mut() }.as_mut() {
+                return Some((handle, row));
+            }
+        })
     }
 }
 

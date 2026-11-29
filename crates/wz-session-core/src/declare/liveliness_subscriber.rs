@@ -94,7 +94,7 @@ use crate::driver_loop::IterationEvent;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{DeclaredKeys, FixedIdMap, IdMap, IdRead, KeyText, PeerIds};
+use crate::id_map::{DeclaredKeys, IdMap, IdRead, KeyText, PeerIds};
 use crate::key_arena::{KeySpace, LentKeys};
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
@@ -650,7 +650,7 @@ impl PeerTokens<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            table: FixedIdMap::new(),
+            table: Static::ids(),
             #[cfg(feature = "storage-profile")]
             quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
             #[cfg(feature = "storage-profile")]
@@ -667,33 +667,20 @@ impl PeerTokens<Static> {
 
 #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
 impl PeerTokens<crate::bounded::Lent> {
-    /// Keep the tokens the peer declares from here on in rows of `rows`, the session's: a pool the
-    /// faces share, or a span of this table's own. A table already taking rows of a space of the
-    /// same form keeps them; its owner empties one that holds rows of another first
-    /// ([`Self::forget`]), as those rows go back only through the space they lie in.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<crate::row_pool::Keyed<crate::key_arena::KeyRef>>,
-    ) {
-        self.table.attach(&rows);
-    }
-
     /// The tokens the peer declared, as a table of their own that keeps their rows where they lie
     /// in the session's pool and their keys in its key arena, held to the same quotas; this table
     /// is left holding none and taking rows of the same pool, its refusals kept. What a face that
-    /// went still owes the liveliness subscribers, apart from the tables it held. `None`, taking
-    /// nothing, for a table whose rows lie in a span of its own, the one face of a session.
-    pub fn split_off(&mut self) -> Option<Self> {
-        let table = self.table.split_off()?;
-        Some(Self {
-            table,
+    /// went still owes the liveliness subscribers, apart from the tables it held.
+    pub fn split_off(&mut self) -> Self {
+        Self {
+            table: self.table.split_off(),
             quota: self.quota,
             key_quota: self.key_quota,
             oversize: 0,
             keys: self.keys,
             face: self.face,
             _policy: core::marker::PhantomData,
-        })
+        }
     }
 }
 
@@ -1029,9 +1016,9 @@ impl<P: Storage> PeerTokens<P> {
     where
         P: 'a,
     {
-        // SAFETY: the table is attached only to the space its keys name for the token slot
-        // (`keep_rows_in`), and `keep_keys_in` gives every row back through the old keys before
-        // it changes them, so the keys lend the table the space it was attached to.
+        // SAFETY: the table's rows lie only in the space its keys name for the token slot, and
+        // `keep_keys_in` gives every row back through the old keys before it changes them, so the
+        // keys lend the table the space its rows lie in.
         unsafe {
             <DeclaredKeys<P> as PeerIds<KeyText<P>, P::Keys>>::lend(table, keys, PeerSlot::Tokens)
         }
@@ -2030,7 +2017,9 @@ impl<P: Storage> PeerTokens<P> {
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
     /// declaration: the id the table holds it under, `None` for a repeat, which is silent, and for
     /// a token refused, which is counted.
+    // Out of line: the owned and the lent forms of a token's declaration both bind it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn bind_declared(&mut self, id: u64, resolved: &str) -> Option<u64> {
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in

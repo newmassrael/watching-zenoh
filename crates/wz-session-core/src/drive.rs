@@ -3136,10 +3136,7 @@ impl LeaseDeadlines {
 
 /// Whether the session machine runs the lease monitor of `actions`' link.
 fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
-    actions
-        .link
-        .lease_armed
-        .load(core::sync::atomic::Ordering::SeqCst)
+    actions.link.lease_armed()
 }
 
 /// [`LeaseDeadlines`] of `actions`' link: `None` while the monitor is not running or no baseline
@@ -3153,7 +3150,9 @@ fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkAction
 pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<LeaseDeadlines> {
-    let stamps = actions.link.stamps_while(&actions.link.lease_armed)?;
+    let stamps = actions
+        .link
+        .stamps_while(crate::session_actions::LinkState::lease_armed)?;
     // A stamp is a reading, which names the millisecond that has begun, and the receipt may have
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
@@ -3250,7 +3249,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         established_at: established,
         keepalive_tick_at: tick,
         ..
-    } = actions.link.stamps_while(&actions.link.keepalive_armed)?;
+    } = actions
+        .link
+        .stamps_while(crate::session_actions::LinkState::keepalive_armed)?;
     let interval = actions.keepalive_interval_ms();
     let line = max_stamp(established, tick);
     // A driver whose hand-over is its write has every frame mark the tick (`emit_on_link`), so

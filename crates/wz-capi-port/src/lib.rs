@@ -83,6 +83,8 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
@@ -471,11 +473,15 @@ pub type TickerId = u64;
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
-    /// A Rust program's closure, shared ([`Self::shared`]).
+    /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
+    /// subscriber's: a C library over the cooperative engine hands its jobs as plain functions
+    /// alone, so its table's run and drop of a job carry no shared arm.
+    #[cfg(feature = "shared-sinks")]
     Shared(Arc<SharedTickFn>),
 }
 
-/// A Rust program's periodic job, as [`Tick::Shared`] shares it.
+/// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
+/// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
 
 /// The parts of a job given as a plain function ([`Tick::Raw`]).
@@ -514,6 +520,7 @@ impl Tick {
     }
 
     /// A Rust program's closure, shared.
+    #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self::Shared(Arc::new(call))
     }
@@ -524,6 +531,7 @@ impl Tick {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now, and the engine
             // makes one at a time.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context) },
+            #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(),
         }
     }
@@ -531,6 +539,7 @@ impl Tick {
     /// The job as a shared closure, for an engine that runs it in a task of its own: a raw job is
     /// let go of with the last count of the closure.
     pub fn into_shared(self) -> Arc<SharedTickFn> {
+        #[cfg(feature = "shared-sinks")]
         if let Self::Shared(call) = &self {
             return Arc::clone(call);
         }
@@ -2678,7 +2687,8 @@ mod tests {
     fn a_job_on_an_engine_of_its_own_type_stops_with_its_handle() {
         use core::sync::atomic::Ordering;
         let jobs = Arc::new(CountedJobs::default());
-        let job = || Tick::shared(|| true);
+        // SAFETY: the job's function reads no context and lets nothing go.
+        let job = || unsafe { Tick::raw(goes_on, core::ptr::null_mut(), None) };
         let held: Ticker<Arc<CountedJobs>> =
             Ticker::start_on(Arc::clone(&jobs), 5, job()).expect("started");
         assert_eq!(Arc::strong_count(&jobs), 2, "the handle keeps the engine");
@@ -2715,6 +2725,11 @@ mod tests {
     struct RawRuns {
         runs: core::sync::atomic::AtomicUsize,
         drops: core::sync::atomic::AtomicUsize,
+    }
+
+    /// A raw job's run that reads nothing and goes on.
+    unsafe fn goes_on(_context: *mut core::ffi::c_void) -> bool {
+        true
     }
 
     /// A raw job's run: counted, and it goes on for its first two.

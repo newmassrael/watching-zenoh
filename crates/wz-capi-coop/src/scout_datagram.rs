@@ -27,7 +27,7 @@ use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::scouting_host::{
     deliver_rows_in_upstream_order, HelloRow, HelloTable, LentWindowState, ScoutParams,
-    ScoutWindowPlace, ScoutedHello,
+    ScoutWindowPlace,
 };
 
 /// How long one wait for a Hello lasts before the window reads its clock again: a few
@@ -65,16 +65,16 @@ where
     deliver_rows_in_upstream_order(table, on_hello)
 }
 
-/// Scout `group` for `budget_ms` and answer the FIRST node that replies, or `None` when none does
-/// in the window: zenoh-pico's open-time lookup, which `_z_open` runs when its config names no
-/// locator. `table` is where the window records it and `buffer` what it reads into, as
-/// [`run_scout`]'s.
-pub fn scout_first<U, C>(
+/// Scout `group` for `budget_ms` and answer the FIRST node that replies, as `table` keeps its
+/// row, or `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs
+/// when its config names no locator. `table` is where the window records it and `buffer` what it
+/// reads into, as [`run_scout`]'s.
+pub fn scout_first<'t, U, C>(
     clock: &C,
     ask: ScoutAsk,
-    table: &mut HelloTable,
+    table: &'t mut HelloTable,
     buffer: &mut [u8],
-) -> Option<ScoutedHello>
+) -> Option<&'t HelloRow>
 where
     U: DatagramSocket,
     C: ClockSource + Clone + 'static,
@@ -87,7 +87,7 @@ where
     };
     let group = SocketAddr::new(ask.group, ask.port);
     window::<U, C>(clock, group, params, table, buffer);
-    table.first().map(HelloRow::to_hello)
+    table.first()
 }
 
 /// What the window's socket is bound to: the unspecified address of the group's family, on a port

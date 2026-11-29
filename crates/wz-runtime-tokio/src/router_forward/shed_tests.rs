@@ -91,21 +91,13 @@ fn a_session_ordered_closed_stops_its_keepalives_and_tells_its_peer_at_once() {
     fwd.register(FaceId(0), &kept);
     fwd.register(FaceId(1), &shed);
     for actions in [&kept, &shed] {
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
     }
     let (kept_before, shed_before) = (kept_link.sent(), shed_link.sent());
 
     assert_eq!(fwd.shed_registry().shed_newest(1), 1);
 
-    let armed = |actions: &SessionLinkActions| {
-        actions
-            .link
-            .keepalive_armed
-            .load(core::sync::atomic::Ordering::SeqCst)
-    };
+    let armed = |actions: &SessionLinkActions| actions.link.keepalive_armed();
     assert!(
         armed(&kept),
         "the session that is kept goes on with its keepalives"

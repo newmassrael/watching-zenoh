@@ -101,8 +101,6 @@ pub struct z_owned_closure_zid_t {
     pub(crate) drop: z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_zid_t);
-
 /// Loaned zid closure, same layout.
 #[repr(C)]
 pub struct z_loaned_closure_zid_t {
@@ -130,36 +128,19 @@ impl z_owned_closure_zid_t {
 
 // --- closure ownership family ----------------------------------------------
 
-/// Null an owned zid closure (pico `z_internal_closure_zid_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_zid_null(closure: *mut z_owned_closure_zid_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// Whether an owned zid closure carries a callback (pico
-/// `z_internal_closure_zid_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_zid_check(
-    closure: *const z_owned_closure_zid_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned zid closure (pico `z_closure_zid_loan`) — offset-0 identity.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_zid_loan(
-    closure: *const z_owned_closure_zid_t,
-) -> *const z_loaned_closure_zid_t {
-    closure as *const z_loaned_closure_zid_t
-}
-
-/// Move an owned zid closure (pico `z_closure_zid_move`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_zid_move(
-    closure: *mut z_owned_closure_zid_t,
-) -> *mut z_moved_closure_zid_t {
-    closure as *mut z_moved_closure_zid_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_zid_t,
+    z_loaned_closure_zid_t,
+    z_moved_closure_zid_t,
+    z_closure_zid_callback_t,
+    *const z_id_t,
+    z_closure_zid,
+    z_closure_zid_call,
+    z_internal_closure_zid_null,
+    z_internal_closure_zid_check,
+    z_closure_zid_loan,
+    z_closure_zid_move
+);
 
 /// Take a moved zid closure (pico `z_closure_zid_take`), nulling the source so
 /// its `drop` runs exactly once.
@@ -180,20 +161,6 @@ pub unsafe extern "C" fn z_closure_zid_take(
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_zid_drop(closure: *mut z_moved_closure_zid_t) -> ZResult {
     crate::abi::closure_drop(closure.cast())
-}
-
-/// Invoke a zid closure (pico `z_closure_zid_call`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_zid_call(
-    closure: *const z_loaned_closure_zid_t,
-    id: *const z_id_t,
-) {
-    if closure.is_null() {
-        return;
-    }
-    if let Some(call) = (*closure).call {
-        call(id, (*closure).context);
-    }
 }
 
 // --- z_info_* --------------------------------------------------------------
@@ -373,34 +340,6 @@ pub(crate) fn id_len(id: [u8; Z_ID_SIZE]) -> usize {
     // ones: a count of its leading zero bits rather than a walk over the sixteen bytes.
     let trailing_zeros = u128::from_le_bytes(id).leading_zeros() >> 3;
     Z_ID_SIZE.saturating_sub(trailing_zeros as usize)
-}
-
-/// Build an owned zid closure from a callback + drop + context (pico
-/// `z_closure_zid`).
-///
-/// R311y559 — the constructor of a family whose `_call` half already existed,
-/// exactly as `z_closure_hello` was.
-///
-/// # Safety
-/// `closure` must be null or valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_zid(
-    closure: *mut z_owned_closure_zid_t,
-    call: z_closure_zid_callback_t,
-    drop: crate::pubsub::z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        if closure.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_zid_t {
-            context,
-            call,
-            drop,
-        };
-        crate::result::Z_OK
-    })
 }
 
 #[cfg(test)]

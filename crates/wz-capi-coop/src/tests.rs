@@ -901,9 +901,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
                                 .and_then(|body| body.keyexpr.as_ref())
                         {
-                            let (id, rest) = wz_session_core::wireexpr_resolve::id_and_suffix_view(
-                                &keyexpr.body,
-                            );
+                            let (id, rest, _sender) =
+                                wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                    &keyexpr.body,
+                                );
                             seen.interest_keys.push((id, rest.map(str::to_owned)));
                         }
                     }
@@ -3771,6 +3772,41 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
         first,
         Some(7),
         "a session's ring is its own and keeps what was written"
+    );
+}
+
+/// A session of the `advanced` build holds the listener rows of its advanced subscribers' miss
+/// listeners in its own place: as many as the subscribers hold listeners, none added past them, and
+/// another session's rows are its own. Turned red by a table made growing, or by an engine that
+/// answers no table.
+#[cfg(feature = "advanced")]
+#[test]
+fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
+    use core::ffi::c_void;
+    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
+
+    unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
+    // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
+    let listener = || unsafe { ExtListener::raw(ignore, core::ptr::null_mut(), None) };
+    let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
+    let (one, other) = (open(&router), open(&other_router));
+    let rows = one
+        .ext_listeners()
+        .expect("an advanced session holds listener rows");
+    for owner in 0..EXT_LISTENER_ROWS {
+        assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
+    }
+    assert!(
+        rows.insert(EXT_LISTENER_ROWS, listener(), 1).is_err(),
+        "the engine's table adds no row past its own"
+    );
+    assert!(
+        other
+            .ext_listeners()
+            .expect("the other session holds listener rows")
+            .insert(0, listener(), 1)
+            .is_ok(),
+        "another session's rows are its own"
     );
 }
 

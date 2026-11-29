@@ -40,7 +40,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use wz_capture::link::FlowKey;
-use wz_capture::quic::{QuicDecryption, QuicKeyFinding, QuicStreamFeed};
+use wz_capture::quic::{
+    QuicDecryption, QuicKeyFinding, QuicStreamCarrier, QuicStreamFeed, QuicStreamPiece,
+};
 use wz_capture::tls::{
     Direction, FlowOpeners, KeySource, RecordOpener, MAX_KEPT_RECORDS_PER_DIRECTION,
 };
@@ -326,6 +328,15 @@ impl QuicFlowPass {
                 };
                 let skip = from.saturating_sub(reassembler.start()) as usize;
                 let tail = reassembler.stream().get(skip..).unwrap_or_default();
+                // Which capture packet carried each stretch of the tail, so a
+                // message is placed by the packet its first byte came in.
+                let carriers: Vec<QuicStreamCarrier> = reassembler
+                    .carriers_from(from)
+                    .map(|(offset, packet_index)| QuicStreamCarrier {
+                        at: (offset - from) as usize,
+                        packet_index,
+                    })
+                    .collect();
                 // R311y718 (§1.2a) — the recovered bytes go on to the zenoh
                 // framer. CRYPTO is offered too and refused by the framer rather
                 // than filtered here: handshake bytes carry no zenoh, and the
@@ -336,7 +347,12 @@ impl QuicFlowPass {
                     SequenceKey::Crypto(space) => (space.index() as u64, true),
                 };
                 framing.absorb(dissection.feed_quic_stream_with_sink(
-                    *flow, direction, stream_id, handshake, tail, sink,
+                    *flow,
+                    direction,
+                    stream_id,
+                    handshake,
+                    QuicStreamPiece::carried(tail, &carriers),
+                    sink,
                 ));
                 offered.insert(key, delivered);
             }

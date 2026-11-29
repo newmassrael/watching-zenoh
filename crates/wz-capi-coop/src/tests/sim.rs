@@ -276,10 +276,11 @@ struct Listening {
 pub(super) struct StreamReset;
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
-/// on by, and what was sent to each address, bound or not; its streams: the ends of each
-/// connection, the listeners, the stream addresses held, and the peers the streams to which take
-/// no more (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds
-/// none spends.
+/// on by, what was sent to each address, bound or not, and the peers the datagram ends' writes to
+/// which are lost (`Sim::lose_writes_to`); its streams: the ends of each connection, the
+/// listeners, the stream addresses held, and the peers the streams to which take no more
+/// (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds none
+/// spends.
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
@@ -294,6 +295,7 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
+    writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     next_id: usize,
     next_port: u16,
@@ -759,6 +761,9 @@ impl BoxedLinkDriver for SimEnd {
             // An acceptor that has taken no `InitSyn` has nobody to answer.
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         };
+        if self.net.state().writes_lost.contains(&peer) {
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
         self.net.deliver(self.local, peer, bytes);
         LinkSendOutcome::Sent
     }
@@ -2057,6 +2062,15 @@ impl Sim {
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
+    }
+
+    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
+    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
+    /// good: a session learns of it only from the drop of its first write after, which closes its
+    /// link's gate to the sends that follow.
+    #[cfg(feature = "query")]
+    pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
+        self.net.state().writes_lost.insert(peer);
     }
 
     /// Run `beside` once, on this thread, inside the next wait for room withheld that a stream's

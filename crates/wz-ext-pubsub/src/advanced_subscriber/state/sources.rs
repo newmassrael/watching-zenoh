@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The table one kind of an advanced subscriber's sources lies in: a row for each source, as
+//! The table an advanced subscriber's sources lie in, of both kinds: a row for each source, as
 //! many as the build states ([`caps::MAX_ADVANCED_SOURCES`]), kept with the subscriber, so
 //! meeting a new source takes no memory.
 //!
@@ -94,7 +94,7 @@ struct Row<K, V> {
     met: u64,
 }
 
-/// The sources of one kind a subscriber orders at once.
+/// The sources a subscriber orders at once.
 pub(super) struct Sources<K, V> {
     rows: [Option<Row<K, V>>; caps::MAX_ADVANCED_SOURCES],
     /// The generation of each row, which a get's tag names it by.
@@ -188,23 +188,15 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     }
 
     /// The slot a source met for the first time takes: a row let go, a row never held, or else the
-    /// row met longest ago of those `may_go(slot, state)` lets go; `None` when none may go. Out of
-    /// line and over the caller's test as an object, so the callers of [`Self::entry`] share one
-    /// body of the search, which only a new source runs.
-    #[inline(never)]
+    /// row met longest ago of those `may_go(slot, state)` lets go; `None` when none may go. The
+    /// search is [`vacant_among`], one body for the tables of both kinds of source, over the
+    /// caller's test as an object; only a new source runs it.
     fn vacant_slot(&self, may_go: &mut dyn FnMut(usize, &V) -> bool) -> Option<usize> {
-        match self.used_rows().iter().position(Option::is_none) {
-            Some(free) => Some(free),
-            None if self.used < self.rows.len() => Some(self.used),
-            None => self
-                .used_rows()
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, row)| row.as_ref().map(|row| (slot, row)))
-                .filter(|(slot, row)| may_go(*slot, &row.value))
-                .min_by_key(|(_, row)| row.met)
-                .map(|(slot, _)| slot),
-        }
+        let rows = self.used_rows();
+        vacant_among(rows.len(), self.rows.len(), &mut |slot| {
+            let row = rows.get(slot)?.as_ref()?;
+            Some((row.met, may_go(slot, &row.value)))
+        })
     }
 
     /// The tag of the row in `slot`, which a get asked for the source it holds carries.
@@ -274,6 +266,32 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         });
         self.used = self.used.max(slot + 1);
     }
+}
+
+/// The slot a source met for the first time takes among `used` rows that have held a source of a
+/// table of `capacity`, `row(slot)` answering, for a row that holds one, when it was met and
+/// whether it may go: the first row let go, else the first never held, else the one met longest ago
+/// of those that may go. One body for every kind of source, whatever its key and its state.
+#[inline(never)]
+fn vacant_among(
+    used: usize,
+    capacity: usize,
+    row: &mut dyn FnMut(usize) -> Option<(u64, bool)>,
+) -> Option<usize> {
+    let mut oldest: Option<(u64, usize)> = None;
+    for slot in 0..used {
+        match row(slot) {
+            None => return Some(slot),
+            Some((met, true)) if oldest.is_none_or(|(at, _)| met < at) => {
+                oldest = Some((met, slot));
+            }
+            Some(_) => {}
+        }
+    }
+    if used < capacity {
+        return Some(used);
+    }
+    oldest.map(|(_, slot)| slot)
 }
 
 #[cfg(all(test, feature = "advanced-recovery"))]

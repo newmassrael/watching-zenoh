@@ -74,6 +74,27 @@
 //! alike; they now agree by being the same figure unrounded, and a consumer
 //! comparing them is comparing the capture's own timestamps.
 //!
+//! # `released_with_containers`
+//!
+//! A capture written as several containers can lose its oldest ones: the tool
+//! writing it deletes them, and the handle is told so
+//! ([`Dissection::release_containers`]). What went with them is not held and
+//! is not a loss by this reader either, so it is neither in `held` nor in
+//! `dropped_by_limits`: `containers` is how many containers were released so
+//! far, and `messages` and `scouting` the transport messages and scouting
+//! datagrams that went with them, cumulative. A caption that reads "older
+//! files deleted" next to the window it shows reads these.
+//!
+//! Since retention revision 8 the group also says what went that is not a
+//! message: `segments` and `segment_bytes`, the segments a TCP stream held
+//! behind a gap and the bytes they carried; `records`, the encrypted records
+//! a TCP flow kept for a decryptor; `stream_bytes`, the reassembled bytes the
+//! TCP streams let go of, those records' bytes among them; and
+//! `plaintext_bytes`, what a decrypted TLS flow or a recovered QUIC stream
+//! kept to read its messages from. Each is counted by the list that let go of
+//! it ([`crate::ContainersReleased`]), so the group is the whole of what the
+//! release took and not the messages alone.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -228,7 +249,21 @@ pub fn retention_json(d: &Dissection) -> String {
         Some(ns) => wz_session_core::json::u64_into(ns, &mut out),
         None => out.push_str("null"),
     }
-    out.push_str("},\"dropped_by_limits\":");
+    let released = d.containers_released();
+    let _ = write!(
+        out,
+        "}},\"released_with_containers\":{{\"containers\":{},\"messages\":{},\"scouting\":{},\
+         \"segments\":{},\"segment_bytes\":{},\"records\":{},\"stream_bytes\":{},\
+         \"plaintext_bytes\":{}}},\"dropped_by_limits\":",
+        released.containers,
+        released.messages,
+        released.scouting,
+        released.segments,
+        released.segment_bytes,
+        released.records,
+        released.stream_bytes,
+        released.plaintext_bytes,
+    );
     out.push_str(&crate::report::dropped_by_limits_json(d));
     out.push('}');
     out
@@ -283,10 +318,13 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":6},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":8},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
              \"stream_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\
+             \"released_with_containers\":{\"containers\":0,\"messages\":0,\"scouting\":0,\
+             \"segments\":0,\"segment_bytes\":0,\"records\":0,\"stream_bytes\":0,\
+             \"plaintext_bytes\":0},\
              \"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\"flows\":0,\
              \"scouting\":0,\"scout_askers\":0,\"caps\":{\"frames_per_flow\":null,\
              \"frames_total\":null,\"stream_bytes_per_direction\":null,\
@@ -561,7 +599,16 @@ mod tests {
             doc.contains("\"oldest_ts_ns\":\"1700000000000000000\"}"),
             "a real-clock instant is the digits in a string: {doc}"
         );
-        assert!(doc.contains("\"revision\":6"), "{doc}");
+        // The envelope's revision is the newest the history declares, read from
+        // it rather than written here, so a later revision does not red a test
+        // about the clock.
+        let newest = crate::doc_revision::newest(crate::doc_revision::RETENTION)
+            .expect("the retention document has a history")
+            .revision;
+        assert!(
+            doc.contains(&alloc::format!("\"revision\":{newest}")),
+            "{doc}"
+        );
 
         // The last millisecond that stays a number: 9_007_199_254 ms is 9.007e15 ns
         // and under the line; one more is over it.
@@ -690,6 +737,355 @@ mod tests {
                 _ => assert!(d.drops().frames > 0, "{name}: no list was trimmed"),
             }
         }
+    }
+
+    /// WHAT A RELEASE OF CONTAINERS TOOK is its own group: the stream messages
+    /// and the scouting datagram of the packets before the released
+    /// container's end go, the ones after stay held, the skipped packet before
+    /// it goes, and nothing is counted in `dropped_by_limits`. A second release
+    /// at or under the first takes nothing.
+    #[test]
+    fn what_a_release_of_containers_took_is_counted_apart_from_what_a_ceiling_took() {
+        let mut d = Dissection::new();
+        // Container 0: two stream keep-alives (packets 0, 1), a scout (2) and a
+        // packet nothing reads (3). Container 1, from packet 4: a third stream
+        // keep-alive and a second scout.
+        push_stream_keepalives(&mut d, &[Some(1_000), Some(2_000)]);
+        let scout = scout_message();
+        d.push_packet(
+            LINKTYPE_ETHERNET,
+            2,
+            &udp_packet([10, 0, 0, 9], 43210, SCOUT_GROUP, SCOUT_PORT, &scout),
+        );
+        d.push_packet(0xFFFF, 3, &[0u8; 20]);
+        d.push_packet_at(
+            LINKTYPE_ETHERNET,
+            4,
+            Some(5_000),
+            &tcp_packet(1000 + 3 * 2, &framed_keepalive()),
+        );
+        d.push_packet(
+            LINKTYPE_ETHERNET,
+            5,
+            &udp_packet([10, 0, 0, 9], 43210, SCOUT_GROUP, SCOUT_PORT, &scout),
+        );
+        let before = Retention::of(&d);
+        assert_eq!((before.frames, before.scouting, before.skipped), (3, 2, 1));
+
+        let now = d.release_containers(1, 4);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 2,
+                scouting: 1,
+                // The two keep-alives' three bytes each, from packets 0 and 1.
+                stream_bytes: 6,
+                ..crate::ContainersReleased::default()
+            }
+        );
+        let held = Retention::of(&d);
+        assert_eq!((held.frames, held.scouting, held.skipped), (1, 1, 0));
+        assert_eq!(
+            held.oldest_ms,
+            Some(5_000),
+            "the window begins after the release"
+        );
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+
+        let doc = retention_json(&d);
+        let released = scope_holding(&doc, "containers");
+        assert_eq!(value(&released, "containers"), "1");
+        assert_eq!(value(&released, "messages"), "2");
+        assert_eq!(value(&released, "scouting"), "1");
+        assert_eq!(value(&released, "stream_bytes"), "6");
+        assert_eq!(value(&released, "segments"), "0");
+        let dropped = scope_holding(&doc, "scout_askers");
+        assert_eq!(value(&dropped, "frames"), "0");
+        assert_eq!(value(&dropped, "scouting"), "0");
+
+        assert_eq!(
+            d.release_containers(1, 4),
+            crate::ContainersReleased::default(),
+            "a release at the number already released takes nothing"
+        );
+        assert_eq!(
+            d.release_containers(0, 0),
+            crate::ContainersReleased::default()
+        );
+        assert_eq!(d.containers_released().messages, 2, "the totals stand");
+    }
+
+    /// A RELEASE COUNTS WHAT WENT THAT IS NOT A MESSAGE: a stream keep-alive in
+    /// packet 0, then a keep-alive in packet 1 held behind a gap, the three
+    /// bytes between them never captured. Released below packet 2, the first
+    /// keep-alive goes with its three stream bytes and the held segment with
+    /// the three bytes it carried, the group says so beside the message, and
+    /// no ceiling took anything.
+    #[test]
+    fn a_release_counts_the_segments_held_behind_a_gap_and_the_stream_bytes() {
+        let mut d = Dissection::new();
+        d.push_packet(LINKTYPE_ETHERNET, 0, &tcp_packet(1000, &framed_keepalive()));
+        d.push_packet(LINKTYPE_ETHERNET, 1, &tcp_packet(1006, &framed_keepalive()));
+        let held_segments = |d: &Dissection| -> usize {
+            d.flows()
+                .iter()
+                .map(|flow| flow.low_to_high.held_segments() + flow.high_to_low.held_segments())
+                .sum()
+        };
+        assert_eq!(Retention::of(&d).frames, 1, "the fixture must decode one");
+        assert_eq!(held_segments(&d), 1, "the fixture must hold one segment");
+
+        let now = d.release_containers(1, 2);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 1,
+                segments: 1,
+                segment_bytes: 3,
+                stream_bytes: 3,
+                ..crate::ContainersReleased::default()
+            }
+        );
+        assert_eq!(held_segments(&d), 0, "the held segment went");
+        assert_eq!(Retention::of(&d).stream_bytes, 0, "and the stream's bytes");
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+
+        let doc = retention_json(&d);
+        let released = scope_holding(&doc, "containers");
+        assert_eq!(value(&released, "messages"), "1");
+        assert_eq!(value(&released, "segments"), "1");
+        assert_eq!(value(&released, "segment_bytes"), "3");
+        assert_eq!(value(&released, "records"), "0");
+        assert_eq!(value(&released, "stream_bytes"), "3");
+        assert_eq!(value(&released, "plaintext_bytes"), "0");
+        assert_eq!(d.containers_released(), now, "the totals are the one call");
+    }
+
+    /// A RELEASE TAKES THE SERIAL LINE'S MESSAGES BY WHERE THEIR FRAMES BEGAN:
+    /// the line's session, with the OpenSyn's frame cut across packets 4 and
+    /// 5. Released below packet 5, the InitSyn and InitAck go, and so does the
+    /// OpenSyn, whose frame began in packet 4 although packet 5, the first
+    /// kept, is its anchor. The OpenAck and the keep-alive stay. Counted as
+    /// messages, and no ceiling took anything.
+    #[test]
+    fn a_release_takes_the_serial_messages_whose_frames_began_before_it() {
+        use crate::serial::{line_packets, FIXTURE_LINK_TYPE};
+
+        let line = line_packets(2, true);
+        let open_syn = &line[4].2;
+        let (head, tail) = open_syn.split_at(open_syn.len() / 2);
+        // The line's own handshake (packets 0 and 1) settles the wires, so
+        // each frame is decoded as its packet lands.
+        let packets: [(u32, &[u8]); 8] = [
+            (line[0].0, line[0].2.as_slice()),
+            (line[1].0, line[1].2.as_slice()),
+            (line[2].0, line[2].2.as_slice()),
+            (line[3].0, line[3].2.as_slice()),
+            (line[4].0, head),
+            (line[4].0, tail),
+            (line[5].0, line[5].2.as_slice()),
+            (line[6].0, line[6].2.as_slice()),
+        ];
+        let mut d = Dissection::new();
+        d.declare_serial_linktypes(&[FIXTURE_LINK_TYPE]);
+        for (index, (interface, bytes)) in packets.into_iter().enumerate() {
+            d.push_packet_on(FIXTURE_LINK_TYPE, index, interface, None, bytes);
+        }
+        let anchors = |d: &Dissection| -> Vec<usize> {
+            d.serial_frames()
+                .iter()
+                .map(|row| row.stream_offset)
+                .collect()
+        };
+        assert_eq!(
+            anchors(&d),
+            [2, 3, 5, 6, 7],
+            "the fixture must hold a frame anchored at the first packet kept"
+        );
+
+        let now = d.release_containers(1, 5);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 3,
+                ..crate::ContainersReleased::default()
+            },
+            "the frame begun in packet 4 went with the two before it"
+        );
+        assert_eq!(anchors(&d), [6, 7]);
+        let held = Retention::of(&d);
+        assert_eq!((held.frames, held.serial_frames), (2, 2));
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        let doc = retention_json(&d);
+        assert_eq!(value(&scope_holding(&doc, "containers"), "messages"), "3");
+    }
+
+    /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY THE PACKET THEIR FIRST BYTE
+    /// CAME IN: fed with no carrier named, each offer is carried by the last
+    /// packet read, so two keep-alives and an InitSyn whose first bytes came in
+    /// packet 0 go, the InitSyn although its last bytes came in packet 1, and
+    /// the keep-alive carried in packet 1 stays. The stream lets go of its
+    /// plaintext before the message it still holds, and no ceiling took
+    /// anything.
+    #[test]
+    fn a_release_takes_the_quic_stream_messages_carried_before_it() {
+        use crate::Direction;
+        let mut d = Dissection::new();
+        let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
+        // A flow to hang QUIC on: one packet and no decoded message.
+        d.push_packet(LINKTYPE_ETHERNET, 0, &quic);
+        let flow = d.datagram_flows()[0].flow;
+        let keepalive = framed_keepalive();
+        // A stream unit: two little-endian length bytes, then an InitSyn.
+        let init = [0x07, 0x00, 0x01, 0x09, 0x32, 0xA1, 0xA1, 0xA1, 0xA1];
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &init[..4]);
+        // Packet 1 is the next container's first.
+        d.push_packet(LINKTYPE_ETHERNET, 1, &quic);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &init[4..]);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        let held = |d: &Dissection| d.datagram_flows()[0].quic_streams[0].frames().len();
+        assert_eq!(held(&d), 4, "the fixture must frame four messages");
+
+        let now = d.release_containers(1, 1);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 3,
+                // Two keep-alives and the InitSyn: the plaintext before the
+                // keep-alive the stream still holds.
+                plaintext_bytes: (2 * keepalive.len() + init.len()) as u64,
+                ..crate::ContainersReleased::default()
+            }
+        );
+        assert_eq!(held(&d), 1, "the keep-alive carried in packet 1");
+        let stream = &d.datagram_flows()[0].quic_streams[0];
+        assert_eq!(
+            stream.plaintext[0].from,
+            2 * keepalive.len() + init.len(),
+            "the plaintext before the message held went"
+        );
+        assert_eq!(
+            stream.frames().iter().count(),
+            1,
+            "the message held still reads from what is kept"
+        );
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        assert_eq!(d.containers_released().messages, 3);
+    }
+
+    /// A BYTE HELD BEHIND A HOLE GOES WITH THE PACKET THAT CARRIED IT, NOT
+    /// WITH THE ONE THAT FILLED THE HOLE: an InitSyn's first four bytes came in
+    /// packet 0 and its last five, lost, again in packet 5; a keep-alive behind
+    /// it came in packet 1 and waited for that resend. Handed on after packet
+    /// 5, the stream names packet 5 for the resent bytes and packet 1 for the
+    /// keep-alive. Released below packet 1, the InitSyn goes and the keep-alive
+    /// stays; released below packet 3, the keep-alive goes too, although the
+    /// packet that made it contiguous is kept.
+    #[test]
+    fn a_byte_held_behind_a_hole_goes_with_the_packet_that_carried_it() {
+        use crate::quic::{QuicStreamCarrier, QuicStreamPiece};
+        use crate::Direction;
+        let mut d = Dissection::new();
+        let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
+        d.push_packet(LINKTYPE_ETHERNET, 0, &quic);
+        let flow = d.datagram_flows()[0].flow;
+        let keepalive = framed_keepalive();
+        // A stream unit: two little-endian length bytes, then an InitSyn.
+        let init = [0x07, 0x00, 0x01, 0x09, 0x32, 0xA1, 0xA1, 0xA1, 0xA1];
+        let carrier = |at: usize, packet_index: usize| QuicStreamCarrier { at, packet_index };
+        d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            QuicStreamPiece::carried(&init[..4], &[carrier(0, 0)]),
+            &mut (),
+        );
+        for index in 1..=5 {
+            d.push_packet(LINKTYPE_ETHERNET, index, &quic);
+        }
+        // What the opener hands on once packet 5 fills the hole: the resent
+        // tail of the InitSyn, then the keep-alive packet 1 carried.
+        let mut rest = Vec::from(&init[4..]);
+        rest.extend_from_slice(&keepalive);
+        d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            QuicStreamPiece::carried(&rest, &[carrier(0, 5), carrier(5, 1)]),
+            &mut (),
+        );
+        let held = |d: &Dissection| d.datagram_flows()[0].quic_streams[0].frames().len();
+        let packet_of = |d: &Dissection, at: usize| {
+            d.datagram_flows()[0].quic_streams[0].carried[0].packet_of(at)
+        };
+        assert_eq!(held(&d), 2, "the fixture must frame two messages");
+        assert_eq!(
+            [0, 3, 4, 8, 9, 11].map(|at| packet_of(&d, at)),
+            [Some(0), Some(0), Some(5), Some(5), Some(1), Some(1)],
+            "each byte is named by the packet that carried it"
+        );
+
+        let now = d.release_containers(1, 1);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 1,
+                // The InitSyn's bytes, before the keep-alive still held.
+                plaintext_bytes: init.len() as u64,
+                ..crate::ContainersReleased::default()
+            },
+            "the InitSyn, whose first byte came in packet 0"
+        );
+        assert_eq!(held(&d), 1, "the keep-alive carried in packet 1 stays");
+        assert_eq!(
+            (packet_of(&d, 4), packet_of(&d, 11)),
+            (None, Some(1)),
+            "the map lets go of what lies behind the message held"
+        );
+
+        let now = d.release_containers(2, 3);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 1,
+                // No message is held behind it, so no plaintext is let go of.
+                ..crate::ContainersReleased::default()
+            },
+            "the keep-alive goes by packet 1, not by packet 5 that filled the hole"
+        );
+        assert_eq!(held(&d), 0);
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        assert_eq!(d.containers_released().messages, 2);
     }
 
     /// The skipped-packet list is bounded by its own ceiling and counted

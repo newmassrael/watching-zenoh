@@ -3954,10 +3954,7 @@ mod link_stamps {
     #[test]
     fn the_keepalive_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(300));
         actions
             .link
@@ -3989,7 +3986,9 @@ mod link_stamps {
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         assert_eq!(
-            actions.link.stamps_while(&actions.link.lease_armed),
+            actions
+                .link
+                .stamps_while(crate::session_actions::LinkState::lease_armed),
             None,
             "the duty is lowered with them"
         );
@@ -4001,10 +4000,10 @@ mod link_stamps {
     fn a_duty_reads_the_stamps_only_while_it_is_armed() {
         let (actions, _link) = bundle();
         actions.link.fact_established_at(|slot| *slot = Some(7));
-        let armed = &actions.link.lease_armed;
-        armed.store(false, core::sync::atomic::Ordering::SeqCst);
+        let armed = crate::session_actions::LinkState::lease_armed;
+        actions.link.set_lease_armed(false);
         assert_eq!(actions.link.stamps_while(armed), None, "a lowered duty");
-        armed.store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(
             actions
                 .link
@@ -4013,6 +4012,60 @@ mod link_stamps {
             Some(Some(7)),
             "an armed one reads the row"
         );
+    }
+
+    /// Raising a duty and lowering it each have the link's due read anew: a raised duty brings a
+    /// deadline from none, a lowered one takes it away. The CONTROL is a read of the duty, which
+    /// leaves the held due. Turned red by a setter that leaves the held due, or a getter that
+    /// re-arms it.
+    #[test]
+    fn raising_and_lowering_a_duty_each_rearm_the_due() {
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        let hold = |due_ms| {
+            link.begin_due_read();
+            link.hold_due(due_ms);
+        };
+        hold(500);
+        assert!(
+            !link.lease_armed(),
+            "CONTROL: a new link runs no lease monitor"
+        );
+        assert_eq!(
+            link.held_due_ms(),
+            Some(500),
+            "CONTROL: a read leaves the held due"
+        );
+        link.set_lease_armed(true);
+        assert!(link.lease_armed());
+        assert_eq!(link.held_due_ms(), None, "the lease raised re-arms the due");
+        hold(500);
+        link.set_lease_armed(false);
+        assert!(!link.lease_armed());
+        assert_eq!(
+            link.held_due_ms(),
+            None,
+            "the lease lowered re-arms the due"
+        );
+        #[cfg(feature = "transport-keepalive")]
+        {
+            hold(500);
+            link.set_keepalive_armed(true);
+            assert!(link.keepalive_armed());
+            assert_eq!(
+                link.held_due_ms(),
+                None,
+                "the keepalive raised re-arms the due"
+            );
+            hold(500);
+            link.set_keepalive_armed(false);
+            assert!(!link.keepalive_armed());
+            assert_eq!(
+                link.held_due_ms(),
+                None,
+                "the keepalive lowered re-arms the due"
+            );
+        }
     }
 
     /// No stamp reads as none: the word that means none is never what a stamp is written as, so

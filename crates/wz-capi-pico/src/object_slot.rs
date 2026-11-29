@@ -59,8 +59,9 @@ pub(crate) enum Kind {
     Keyexpr = 13,
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.
     Encoding = 14,
-    /// A get the program issued, held until its last leg ends (`crate::get::GetPlace`).
-    #[cfg(feature = "query")]
+    /// A get the program issued or an advanced subscriber asked, held until its last leg ends
+    /// (`crate::get_row::GetRecord`).
+    #[cfg(any(feature = "query", feature = "advanced"))]
     Get = 15,
     /// A liveliness get the program issued, held as a get is.
     #[cfg(feature = "liveliness-get")]
@@ -79,7 +80,7 @@ pub(crate) enum Kind {
     /// (`crate::connectivity::ListenerPlace`).
     #[cfg(feature = "connectivity")]
     TransportEventsListener = 19,
-    /// An advanced publisher (`crate::advanced::AdvPubState`). Its number follows those the
+    /// An advanced publisher (`crate::advanced::AdvPubPlace`). Its number follows those the
     /// listeners and the watches take.
     #[cfg(feature = "advanced")]
     AdvancedPublisher = 20,
@@ -420,15 +421,15 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
             EntityKind::Querier,
             InSession::<Answering<crate::querier::QuerierState>>::LAYOUT,
         )),
-        #[cfg(feature = "query")]
+        #[cfg(any(feature = "query", feature = "advanced"))]
         Kind::Get => Some((
             EntityKind::PendingGet,
-            InSession::<crate::get::GetPlace>::LAYOUT,
+            InSession::<crate::get_row::GetRecord>::LAYOUT,
         )),
         #[cfg(feature = "liveliness-get")]
         Kind::LivelinessGet => Some((
             EntityKind::PendingLivelinessGet,
-            InSession::<crate::get::GetPlace>::LAYOUT,
+            InSession::<crate::get_row::GetRecord>::LAYOUT,
         )),
         Kind::MatchingListener => Some((
             EntityKind::MatchingListener,
@@ -450,7 +451,7 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
         #[cfg(feature = "advanced")]
         Kind::AdvancedPublisher => Some((
             EntityKind::AdvancedPublisher,
-            InSession::<crate::advanced::AdvPubState>::LAYOUT,
+            InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
         )),
         #[cfg(feature = "advanced")]
         Kind::AdvancedSubscriber => Some((
@@ -478,9 +479,20 @@ const LIVELINESS: [Option<Kind>; 2] = [
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "liveliness")))]
 const LIVELINESS: [Option<Kind>; 2] = [None, None];
 #[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
-const QUERIER: [Option<Kind>; 2] = [Some(Kind::Querier), Some(Kind::Get)];
+const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
-const QUERIER: [Option<Kind>; 2] = [None, None];
+const QUERIER: Option<Kind> = None;
+// An advanced subscriber's gets lie in the rows the program's do, so a build with either has them.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "query", feature = "advanced")
+))]
+const GET: Option<Kind> = Some(Kind::Get);
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "query", feature = "advanced"))
+))]
+const GET: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "liveliness-get"))]
 const LIVELINESS_GET: Option<Kind> = Some(Kind::LivelinessGet);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "liveliness-get")))]
@@ -521,7 +533,6 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
     let [token, liveliness_subscriber] = LIVELINESS;
-    let [querier, get] = QUERIER;
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     let [transport_events, link_events] = CONNECTIVITY;
     [
@@ -530,8 +541,8 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
         QUERYABLE,
         token,
         liveliness_subscriber,
-        querier,
-        get,
+        QUERIER,
+        GET,
         LIVELINESS_GET,
         Some(Kind::MatchingListener),
         DECL_WATCH,
@@ -732,19 +743,6 @@ pub(crate) unsafe fn hold_entity<T, K: KeptPast>(object: *const T) -> crate::ffi
 pub(crate) unsafe fn keep_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::KeptIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.keep()
-}
-
-/// The count of the entity whose object is at `object`, from which holds and keeps of its place are
-/// taken ([`crate::ffi::CountIn::keep`]) while its owner holds it: for what lies in the owner's
-/// object and keeps the place for what it hands out.
-///
-/// # Safety
-/// As [`count_in_entity`]; a hold or a keep is taken from the count only while the owner holds
-/// the place.
-#[cfg(feature = "advanced")]
-pub(crate) unsafe fn entity_count<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
-    // SAFETY: the caller's.
-    unsafe { count_of::<T, K>(object) }
 }
 
 /// A keep [`keep_entity`] made of the place of the entity whose object is at `object`, parted from
