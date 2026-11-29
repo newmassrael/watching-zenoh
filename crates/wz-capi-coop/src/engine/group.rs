@@ -2154,7 +2154,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         let table = unsafe { table.as_ref() };
         // SAFETY: a session is built under the session's lock with no step of the group under way,
         // so no handle of the table and no reader's reference to it is live.
-        let dispatcher = unsafe { table.prepare(config) };
+        let mut prepared = unsafe { table.prepare(config) };
+        // SAFETY: as above: nothing is handed out while the session is built.
+        let dispatcher = unsafe { prepared.exclusive() };
         // The last session's transport goes once its stop was made.
         self.run = None;
         #[cfg(feature = "connectivity")]
