@@ -208,7 +208,7 @@ impl AppHalf {
     }
 
     /// Whether the half is the one the faces of a node share.
-    #[cfg(feature = "interest-future")]
+    #[cfg(all(feature = "interest-future", feature = "declare-subscriber"))]
     fn is_shared(&self) -> bool {
         matches!(self, Self::Shared(_))
     }
