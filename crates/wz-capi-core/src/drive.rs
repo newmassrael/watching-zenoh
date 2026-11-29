@@ -1110,16 +1110,14 @@ async fn drive_face_on(
         }
         FaceDrive::PerFace => {
             // A face whose link its own thread can read steps its session there with no runtime
-            // of its own ([`pump_face`]); a node with a traffic policy has no seam for it in the
-            // pumped receive yet, and its faces keep the drive loop.
+            // of its own ([`pump_face`]), the node's ingress asked of each record its receive
+            // walks ([`PumpedSink`]), whether the node states a policy or not.
             #[cfg(unix)]
             let mut session = session;
             #[cfg(unix)]
-            if !shared.has_policy() {
-                if let Some(handed) = session.inbound.hand_over() {
-                    return drive_face(face, session, &shared, closing, on_up, &gate, Some(handed))
-                        .await;
-                }
+            if let Some(handed) = session.inbound.hand_over() {
+                return drive_face(face, session, &shared, closing, on_up, &gate, Some(handed))
+                    .await;
             }
             let own = gate.clone();
             run_on_own_thread(own, async move {
@@ -2195,6 +2193,43 @@ impl std::task::Wake for PumpWake {
     }
 }
 
+/// The sink a pumped face's receive reports to: each event to the face's session
+/// (`FaceHandle::dispatch`), and each record it walks asked of the node's ingress first, lent
+/// (`FaceHandle::admit`) or owned (`FaceHandle::admit_owned`), as the drive loop asks it of an
+/// owned batch. A face the registry no longer holds is handed nothing.
+#[cfg(unix)]
+struct PumpedSink<'a> {
+    held: Option<&'a crate::faces::FaceHandle>,
+}
+
+#[cfg(unix)]
+impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        if let Some(held) = self.held {
+            held.dispatch(event);
+        }
+    }
+
+    fn admit(
+        &mut self,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.held
+            .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
+                held.admit(record)
+            })
+    }
+
+    fn admit_owned(
+        &mut self,
+        message: &mut wz_session_core::network_message::NetworkMessage,
+        reliable: bool,
+    ) -> bool {
+        self.held
+            .is_none_or(|held| held.admit_owned(message, reliable))
+    }
+}
+
 /// What a pumped face's thread is given of its face beside its link and its machine
 /// ([`pump_face`]).
 #[cfg(unix)]
@@ -2264,10 +2299,8 @@ async fn pump_face(
                 // Held by this thread alone and let go of before the machine is handed back, so
                 // the registry's entry is the session's last holder when the face goes down.
                 let held = shared.face_handle(face);
-                let mut on_event = |event: IterationEvent<'_, '_>| {
-                    if let Some(held) = &held {
-                        held.dispatch(event);
-                    }
+                let mut on_event = PumpedSink {
+                    held: held.as_ref(),
                 };
                 let now = || clock.now_monotonic_ms();
                 let mut registered = None;
