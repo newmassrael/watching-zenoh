@@ -70,14 +70,13 @@ use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::serde_codec::z_deserialize;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 
 use super::options::AdvancedSubscriberOptions;
 use super::plans::{
-    parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource, GetParameters,
-    RecoveredView,
+    heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
+    GetParameters, RecoveredView,
 };
 use super::state::{
     Delivery, Miss, MissHandlers, OnSample, RecoveryRequest, SampleMissListener, SourceTag, State,
@@ -619,7 +618,7 @@ unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'
     else {
         return;
     };
-    let Ok(last_sn) = z_deserialize::<u32>(view.payload) else {
+    let Some(last_sn) = heartbeat_number(view.payload) else {
         return;
     };
     let now = shared.now_ms();

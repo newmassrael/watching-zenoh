@@ -529,6 +529,15 @@ pub enum AdvPublisherSource {
     Unidentified,
 }
 
+/// The last sequence number a heartbeat beacon carries: the four bytes `z_serialize::<u32>` writes
+/// (least significant first), as the publisher writes them in place (`heartbeat_payload`), so
+/// reading one needs no deserializer. `None` for a payload of any other length, which
+/// `z_deserialize::<u32>` refuses too: too short, or with bytes past the number.
+#[cfg(feature = "advanced-recovery")]
+pub fn heartbeat_number(payload: &[u8]) -> Option<u32> {
+    <[u8; 4]>::try_from(payload).ok().map(u32::from_le_bytes)
+}
+
 /// R311y84 — parse an `@adv` publisher token keyexpr
 /// `<base>/@adv/pub/<zid_hex>/<eid|uhlc>/_` back into its source shape, the wz
 /// analogue of zenoh's `ke_liveliness::parse`. Returns `None` only on a

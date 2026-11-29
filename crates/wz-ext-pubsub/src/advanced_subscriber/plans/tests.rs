@@ -372,3 +372,30 @@ fn a_recovered_view_reads_the_reply_where_it_lies() {
         "a sample copied out of the view keeps the encoding the view gives as parts"
     );
 }
+
+/// A heartbeat's number is read from the four bytes `z_serialize::<u32>` writes, as
+/// `z_deserialize::<u32>` reads them, and a payload of any other length carries none.
+///
+/// # Control
+///
+/// Reading the bytes most significant first reds the round trip; reading a prefix of a longer
+/// payload reds the last assertion.
+#[cfg(all(feature = "advanced-recovery", feature = "engine-host"))]
+#[test]
+fn a_heartbeat_number_is_read_as_the_serializer_writes_it() {
+    use wz_session_core::serde_codec::{z_deserialize, z_serialize};
+    for n in [0u32, 1, 0x0102_0304, u32::MAX] {
+        let payload = z_serialize(&n);
+        assert_eq!(heartbeat_number(&payload), Some(n));
+        assert_eq!(
+            z_deserialize::<u32>(&payload).ok(),
+            heartbeat_number(&payload)
+        );
+    }
+    assert_eq!(heartbeat_number(&[1, 2, 3]), None, "too short");
+    assert_eq!(
+        heartbeat_number(&[1, 2, 3, 4, 5]),
+        None,
+        "bytes past the number"
+    );
+}
