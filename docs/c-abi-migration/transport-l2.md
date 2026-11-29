@@ -396,6 +396,42 @@ machines it replaces, and those four are deleted, at the SCE pin move that gener
 3. The due seam's shape: the earliest pending delayed send as one value of the session's clock, and the
    entry that fires what has passed.
 
+## 6.9 TR2c read to the code: the second group transmit path is the MCU pump's
+
+The standalone emit is not only scaffolding. The MCU group pump (`crates/wz-session-mcu/src/group_drive.rs`
+@ `pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {`) sends in one
+of two forms: through a stage it was given (`staged`, which ends in `GroupTx`, a build with the heap and
+the push codec and no session slot), or by its own numbers and scratch buffer (`tx_sn`, `tx_scratch`,
+`tx_backlog`) through `multicast_tx_emit_offer`, which frames each datagram outside any transmit state:
+the heap form by `multicast_tx_emit`, the fixed-memory form by `multicast_tx_emit_lent`. The fixed-memory
+MCU node (`crates/wz-mcu-multicast-e2e/src/fixed.rs`) and every pump a holder starts without a stage
+(`wz_session_lwip::run_multicast_session`) take the second form. One transmit path for groups is the pump
+with one `GroupTx` in every build, which deletes:
+
+- `MulticastPump`'s `tx_sn`, `tx_scratch` and the unstaged drain, and the `staged: Option<..>` branch
+  (the pump always holds its transmit state);
+- `multicast_tx_emit`, `multicast_tx_emit_lent`, `multicast_tx_emit_offer`, `MulticastTxFrames` and
+  `MulticastTxPut`'s lent framing, and the tests that held those three framings to each other;
+- the JOIN's own read of `tx_sn` (`encode_join_into_slice(params, tx_sn, ..)`): the JOIN advertises
+  `GroupTx::advertise`, as the staged form already does.
+
+What it needs, in this order:
+
+1. A `GroupTx` the fixed-memory profile can hold: a `SessionRuntime` over the group's driver with no
+   heap, the driver lending its transmit slot (`tx-lend-only`), as a link's driver lends its own. The
+   group's driver implements the link driver's surface only in a build with the heap, the push codec and
+   no session slot today (the module `driver` of `group_drive`)
+   (`crates/wz-session-mcu/src/group_drive/driver.rs` @
+   `impl<T: GroupTransport, P: GroupTxPace> BoxedLinkDriver for GroupDriver<T, P> {`).
+2. The pump made with its transmit state on every profile, its pull seam drained through it
+   (`GroupTx::send_at_once`, a socket with no room a congestion answer the backlog holds today).
+3. The member simulator of the MCU end-to-end harness (`crates/wz-mcu-multicast-e2e/src/lib.rs` @
+   `multicast_tx_emit_offer(offer, &mut tx_sn, &peer, &mut scratch, &mut |datagram| {`) sending through a
+   `GroupTx` of its own, and the session-lwip tests likewise.
+4. The emit and its types deleted.
+
+Step 1 is a runtime-coop change of the group driver's no-heap surface; it is the step the rest waits on.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
