@@ -9991,6 +9991,25 @@
       "carry_forward_bullets": [
         "D22: the configure query on both profiles (VERBS, key grammar, the effect behind LifecycleNode::configure). D23: a sample carrying its link's proven zid, grants_anyone refused on secure images, the TLS admin images and the kit lane's REST write moved to declared writers."
       ]
+    },
+    "Round 4768": {
+      "decision_summary": "Keep a decision row's object detail in one place: a reset's generation and a write's digest are never named by one verb (ruling D22 left both in every row), so the row holds one Detail of either, and the generation as its eight bytes so the row is not aligned to eight.",
+      "changes_bullets": [
+        "wz-session-core lifecycle_monitor: Decided keeps detail: Detail (None, Generation, Digest) in place of generation: Option<u64> and digest: Option<[u8; 16]>; Generation holds a u64 as eight little-endian bytes; DecisionLine writes the same words as before.",
+        "deploy/session_slot_bytes.json: decision_ring_bytes of both admin images 272 to 252 (D22 at 273c9dce85 had made it 336 and left the record at 272, the Q.0s red another session found)."
+      ],
+      "verification_bullets": [
+        "wz-session-core --features alloc --lib, filter lifecycle and decision: 42 passed; wz-session-mcu --lib, filter decision: 4 passed.",
+        "clippy -D warnings, all targets: wz-session-core (with and without alloc), wz-session-mcu; cargo fmt --check.",
+        "scripts/lib/session_slot_bytes.py --write rebuilt both admin images with the probe: decision_ring_bytes 252 each, slot_bytes unchanged."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "D22: the configure query on both profiles (VERBS, key grammar, the effect behind LifecycleNode::configure). D23: a sample carrying its link's proven zid, grants_anyone refused on secure images, the TLS admin images and the kit lane's REST write moved to declared writers. The admin kit image's text row was not re-measured for this change."
+      ]
     }
   },
   "inventory_entries": {
