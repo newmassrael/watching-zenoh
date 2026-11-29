@@ -13202,6 +13202,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
+    // Out of line: each door that declares a subscriber calls this one order's making.
+    #[inline(never)]
     fn declare_subscriber_on_wire(
         &self,
         keyexpr: &str,
@@ -13393,6 +13395,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
+    // Out of line: each publisher's and querier's door calls this one order's making.
+    #[inline(never)]
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -13438,6 +13442,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Self::holds_back_in(&core.0, id)
     }
 
+    // Out of line: each door that ends a filter calls this one reading of its row.
+    #[inline(never)]
     fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
             self.unwatch(WatchedRow::Filter(handle));
