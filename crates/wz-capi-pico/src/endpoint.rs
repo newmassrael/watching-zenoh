@@ -116,7 +116,7 @@ impl<'a> PicoEndpoint<'a> {
     }
 
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "engine-tokio")))]
     pub(crate) fn text_len(&self, separator: &str) -> usize {
         let mut len = 0usize;
         self.write_text(separator, |piece| len = len.saturating_add(piece.len()));
