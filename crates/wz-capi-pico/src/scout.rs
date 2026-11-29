@@ -719,13 +719,10 @@ impl KeptHello {
         let text = core::ptr::addr_of_mut!((*at).text).cast::<u8>();
         let views = core::ptr::addr_of_mut!((*at).views).cast::<z_loaned_string_t>();
         let mut used = 0;
-        for k in 0..caps::SCOUT_HELLO_LOCATORS {
-            let bytes: &[u8] = match source.view(k) {
-                Some(view) if k < count => {
-                    crate::abi::view_bytes(view._start, view._len).unwrap_or(&[])
-                }
-                _ => &[],
-            };
+        // Over the hello's own count, not the build's bound: a loop over the bound is unrolled
+        // once per locator the build holds.
+        for k in 0..count {
+            let bytes = locator_bytes(source, k);
             let start = text.add(used);
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
             views.add(k).write(z_loaned_string_t {
@@ -735,6 +732,11 @@ impl KeptHello {
             // The locators fit the text together (the contract above), so no sum saturates.
             used = used.saturating_add(bytes.len());
         }
+        // No view past the count is read (the array lends the first `count`); each is left the
+        // empty string, all zero bits, in one write.
+        views
+            .add(count)
+            .write_bytes(0, caps::SCOUT_HELLO_LOCATORS.saturating_sub(count));
         text.add(used)
             .write_bytes(0, KEPT_HELLO_TEXT.saturating_sub(used));
         let array = core::ptr::addr_of_mut!((*at).array);
@@ -750,17 +752,31 @@ impl KeptHello {
     }
 }
 
+/// The bytes of the `k`th locator of `source`, none past its count: the one body every reader of
+/// a hello's locators for a kept copy calls, out of line, so each of their loops holds a call and
+/// not both kinds of the array's view.
+#[cfg(wz_process_pools)]
+#[inline(never)]
+fn locator_bytes(source: &StringArrayState, k: usize) -> &[u8] {
+    let Some(view) = source.view(k) else {
+        return &[];
+    };
+    // SAFETY: an entry's view reads its own bytes, and a lent view a string its lender keeps for
+    // as long as it lends the array (`StringArrayState::lent`).
+    unsafe { crate::abi::view_bytes(view._start, view._len) }.unwrap_or(&[])
+}
+
 /// A kept copy of `hello` in a slot of the pool of kept hellos, as the handle an owned hello
 /// holds; `None` when the pool has no free slot or the hello's locators do not fit one.
 #[cfg(wz_process_pools)]
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
     let source = hello.locators();
     let count = source.len();
-    let text: usize = (0..count)
-        .filter_map(|k| source.view(k))
-        .map(|view| view._len)
-        .sum();
-    if count > caps::SCOUT_HELLO_LOCATORS || text > KEPT_HELLO_TEXT {
+    if count > caps::SCOUT_HELLO_LOCATORS {
+        return None;
+    }
+    let text: usize = (0..count).map(|k| locator_bytes(source, k).len()).sum();
+    if text > KEPT_HELLO_TEXT {
         return None;
     }
     let slot = crate::object_slot::Slot::<KeptHello>::take(crate::object_slot::Kind::Hello)?;
@@ -1720,6 +1736,58 @@ mod tests {
             z_hello_drop(z_hello_move(&mut kept));
         }
         assert!(kept.handle.is_null());
+    }
+
+    /// A kept hello writes its own count of locators, each a view of its own text, and empties
+    /// the rest: the views past the count and the text past the locators are zero, whatever the
+    /// place held before.
+    ///
+    /// # Control
+    ///
+    /// Without the write of the views' tail, or of the text's, the place's `0xAA` stays there and
+    /// reds the comparison.
+    #[cfg(wz_process_pools)]
+    #[test]
+    fn a_kept_hello_writes_its_count_and_empties_the_rest() {
+        let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
+        let locators: Vec<String> = (0..count).map(|k| format!("tcp/h{k}:1")).collect();
+        let source = HelloState::new(z_id_t::from_wire(&[0x3C; 16]), 4, locators.clone());
+        let mut place = core::mem::MaybeUninit::<KeptHello>::uninit();
+        // SAFETY: the place is a `KeptHello`'s room, filled with a pattern and then written whole
+        // by `write_at`, which the locators fit; it does not move while the kept hello is read.
+        let kept = unsafe {
+            place
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xAA, core::mem::size_of::<KeptHello>());
+            KeptHello::write_at(place.as_mut_ptr(), &source, count);
+            place.assume_init_ref()
+        };
+        assert_eq!(kept.hello.zid.id, [0x3C; 16]);
+        assert_eq!(kept.hello.locators().len(), count);
+        let mut used = 0;
+        for (k, locator) in locators.iter().enumerate() {
+            let view = &kept.views[k];
+            // SAFETY: the view is one `write_at` wrote, of the kept hello's own text.
+            let bytes = unsafe { core::slice::from_raw_parts(view._start, view._len) };
+            assert_eq!(bytes, locator.as_bytes());
+            assert_eq!(
+                view._start,
+                kept.text[used..].as_ptr(),
+                "in the kept text, in order"
+            );
+            used += locator.len();
+        }
+        for view in &kept.views[count..] {
+            assert!(
+                view._start.is_null() && view._len == 0,
+                "a view past the count is empty"
+            );
+        }
+        assert!(
+            kept.text[used..].iter().all(|&b| b == 0),
+            "the text past the locators is zero"
+        );
     }
 
     /// A hello with more locators than a kept hello holds, or longer ones together, is refused
