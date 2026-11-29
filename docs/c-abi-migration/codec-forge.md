@@ -302,27 +302,6 @@ B2's owner, or after B2 has landed.
   final's over `TxSink` and `CountSink`, against one copy each over `Layout`), the client alike
   where it asks an Interest; receive Ir unchanged.
 
-- **RD1.** The admission rule is a chain hook, `ext_admit::Judging`: the generated read shows it
-  each entry right after reading it; an entry whose header the rule's screen passes is read past,
-  one it cannot pass is decoded from the shown bytes and judged by the rule's one body
-  (`judge_one`), and the verdict is the one `judge_entries` gives the chain (the first answer,
-  else the end of a chain against the carrier's space, admissible with no chain). It admits every
-  entry, so a decode error stays the decode's and a refusal is the verdict's, read after the
-  decode as before. A ResponseFinal is read as `ResponseFinalView::decode_with` with it
-  (`read_response_final`) and handed to the dispatch as the view (`WalkedRecord`,
-  `LentRecord`, `InPlaceRecord::response_final`; every consumer reads `request_id`, a `u32`
-  in both forms); `response_final_view_admission` is gone, and the stats class reads the chain's
-  QoS by the view's walk. A final whose chain is longer than the node's capacity is now read, as
-  the owned walk reads it, where the lent form refused it. Tests:
-  `ext_admit::tests::the_judging_hook_gives_the_verdict_the_rule_gives_the_chains_own_walk` (new;
-  red if the hook's `answer.is_none()` guard goes (a later offender would replace the first:
-  `0x9E, 0x1F` gives `0x1F`), if `judge_shown` answers nothing (`0x1F` admitted), or if
-  `chain` is not set (an unnamed carrier's chain would be admissible, not unjudged)); the lent
-  walk's `a_mandatory_extension_nobody_defines_refuses_each_control_kind_as_the_owned_walk_does`
-  and `declare::lent_tests::a_lent_response_final_ends_the_pending_get_as_the_owned_one_does` as
-  before. Expected: -100 to -400 B where a build reads finals (`rx-response` with
-  `rx-lent-control`), receive Ir of a final lower, of a data record unchanged.
-
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -364,12 +343,3 @@ Listed per step with the commit, in section 5.
   layout with the Interest writer alone), `--features declare-interest,tx-lend-only,transport-tx-lend --all-targets`
   and `--features codec-push,codec-response-final --all-targets`; the group's: `wz-capi-coop`
   with `--features group,app-transport --all-targets`.
-- RD1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-response-final,rx-response,rx-lent-control,rx-control,codec-declare,declare-final ext_admit::tests::the_judging_hook`
-  (1 test) and `... network_message::record_walk_tests::control::` (as before), and
-  `declare::lent_tests::a_lent_response_final_ends_the_pending_get_as_the_owned_one_does` in the
-  build that compiles `declare::lent_tests`; clippy of `wz-session-core` with
-  `--features codec-frame,codec-response-final,rx-response,rx-lent-control --all-targets` and
-  `--no-default-features --features storage-profile,session-multicast,codec-frame,codec-response-final,rx-response,rx-lent-control`
-  (no heap: `Judging` without `alloc`); the consumers of `InPlaceRecord::response_final`:
-  `wz-capi-coop` with `--features group,app-transport,query --all-targets`, `wz-session-mcu`
-  and `wz-runtime-coop` (default).
