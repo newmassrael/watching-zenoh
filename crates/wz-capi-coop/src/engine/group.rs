@@ -521,45 +521,6 @@ fn awaited_input(rx: &(dyn GroupReceive + 'static)) -> Option<WaitOn> {
     }
 }
 
-/// What a quiet read's run reads of one group under the session's lock (`GroupFace::in_run`).
-#[cfg(all(feature = "threads", not(wz_round)))]
-#[derive(Clone, Copy)]
-struct RunFacts {
-    /// The join owes the group's row its session (`GroupFace::take_seat`).
-    seat_owed: bool,
-    /// The join is still to ask the group for its members' keyexprs.
-    ask_owed: bool,
-    /// The group's last step read to its bound, so its socket may hold more.
-    holds_input: bool,
-    /// The group's session runs.
-    runs: bool,
-    /// What a read waits on for the group's datagrams.
-    input: Option<WaitOn>,
-    /// When the group must next be looked at (`GroupFace::due_us`).
-    due_us: Option<u64>,
-}
-
-/// Whether a group whose facts are `facts` stays in a quiet read's run at `now_us`: what the run
-/// waits on for its datagrams (none for a group waiting to be joined again) and when it is due,
-/// `u64::MAX` for never. `None` where only a whole read serves the group: its row owed its
-/// session, its join owed an ask, its socket may hold what its last step left, something of it
-/// due by `now_us` (its end to read, its first step, a write its stage holds, its beacon, its
-/// join again), or a running session over a stack that gives no wait for its input.
-#[cfg(all(feature = "threads", not(wz_round)))]
-fn run_entry(facts: RunFacts, now_us: u64) -> Option<(Option<WaitOn>, u64)> {
-    if facts.seat_owed || facts.ask_owed || facts.holds_input {
-        return None;
-    }
-    let due_us = facts.due_us.unwrap_or(u64::MAX);
-    if due_us <= now_us {
-        return None;
-    }
-    if !facts.runs {
-        return Some((None, due_us));
-    }
-    Some((Some(facts.input?), due_us))
-}
-
 /// The receive half where the group's session is a task: it is marked each time it hands the task
 /// a datagram, since the task takes one datagram a step, as the group's loop always has, so a
 /// group that took one may hold more, and the session's read steps it again at once rather than
@@ -763,6 +724,8 @@ pub(super) struct GroupJoining {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
     pub(super) join: GroupJoin,
+    /// The config's row the group is stated in, which a refusal of it names.
+    pub(super) row: usize,
     /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
     /// The half of the transport that receives, held apart from the half that sends.
@@ -844,6 +807,9 @@ where
 pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     face: HeldFace,
     join: GroupJoin,
+    /// The config's row the group is stated in: a group is found by its face's place, and named
+    /// by this row where it is refused.
+    row: usize,
     /// The group's session; `None` once the session's end was read ([`Self::take_outcome`]).
     #[cfg(wz_round)]
     task: Option<CoopLocalJoinHandle<MulticastOutcome>>,
@@ -863,7 +829,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     link: Option<FaceLink>,
     /// What this join owes the group's read slot, the row of the group's place in the read
     /// slots' table, until the holder of that slot takes it and builds the session there
-    /// (`CoopEngine::step_groups`).
+    /// (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     seat: Option<GroupSeat<K, C>>,
     /// What a read may wait for in the group's receive itself while the session runs
@@ -1017,6 +983,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let GroupJoining {
             face,
             join,
+            row,
             transport,
             receive,
             #[cfg(wz_round)]
@@ -1092,6 +1059,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let face = Self {
             face,
             join,
+            row,
             #[cfg(wz_round)]
             task: None,
             #[cfg(not(wz_round))]
@@ -1288,6 +1256,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         self.face.at()
     }
 
+    /// The config's row the group is stated in.
+    pub(super) fn row(&self) -> usize {
+        self.row
+    }
+
     /// What the session tells the group of its declarations.
     pub(super) fn declarations(&self) -> GroupDeclarations {
         self.join.declarations
@@ -1397,27 +1370,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         !self.has_ended() && self.awaited.is_some_and(|on| LinkWait::input(on) == *wait)
     }
 
-    /// Whether the group stays in a quiet read's run at `now_us` (`CoopEngine::read_quiet`),
-    /// read under the session's lock: what the run waits on for its datagrams, and when it is
-    /// due (`run_entry`). Nothing is taken: the marks a whole read answers stay for it.
-    #[cfg(all(feature = "threads", not(wz_round)))]
-    pub(super) fn in_run(&self, now_us: u64) -> Option<(Option<WaitOn>, u64)> {
-        let runs = !self.has_ended();
-        run_entry(
-            RunFacts {
-                seat_owed: self.seat.is_some(),
-                ask_owed: runs && self.keyexpr_ask_owed.get() && self.tx.announced(),
-                holds_input: self.holds_input(),
-                runs,
-                input: self.input,
-                due_us: self.due_us(),
-            },
-            now_us,
-        )
-    }
-
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::step_groups`).
+    /// builds the join's session in its row (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C>> {
         self.seat.take()
@@ -2310,7 +2264,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
 /// it with the session let go of while each record it read is handed out, and takes the session's
 /// lock for each record it dispatches. Its values are one thread's, shared with the group's face:
 /// where other threads reach the session (`threads`) the rest of a step is made under the
-/// session's lock (`CoopEngine::step_groups`), and so is its making and its leave; its receive
+/// session's lock (`CoopEngine::group_turn`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the holder builds it there from the seat the group's first join
@@ -2998,110 +2952,6 @@ mod side_tests {
             !awaits(&Waiting(true), &LinkWait::input(WaitOn::Socket(8))),
             "another socket's input"
         );
-    }
-
-    /// The facts of a group that runs over a stack that gives its input a wait, due at 900.
-    #[cfg(feature = "threads")]
-    fn running() -> RunFacts {
-        RunFacts {
-            seat_owed: false,
-            ask_owed: false,
-            holds_input: false,
-            runs: true,
-            input: Some(WaitOn::Socket(7)),
-            due_us: Some(900),
-        }
-    }
-
-    /// A group stays in a quiet read's run with its input and its due, a group waiting to be
-    /// joined again with its due alone, and either with nothing due with no bound; a group that
-    /// owes a whole read anything keeps the run from being entered or ends it. Turned red by a run
-    /// that keeps a group whose row owes its session, whose join owes its ask, whose socket may
-    /// hold more, which is due, or whose stack gives its input no wait (`run_entry`): each is
-    /// served by a whole read alone, which the run would wait past.
-    #[cfg(feature = "threads")]
-    #[test]
-    fn a_group_stays_in_a_quiet_run_only_while_it_owes_a_whole_read_nothing() {
-        let input = Some(WaitOn::Socket(7));
-        assert_eq!(run_entry(running(), 100), Some((input, 900)));
-        assert_eq!(
-            run_entry(
-                RunFacts {
-                    due_us: None,
-                    ..running()
-                },
-                100
-            ),
-            Some((input, u64::MAX)),
-            "a running group with nothing due"
-        );
-        let ended = RunFacts {
-            runs: false,
-            input: None,
-            ..running()
-        };
-        assert_eq!(
-            run_entry(ended, 100),
-            Some((None, 900)),
-            "a group waiting to be joined again, its join's time its due"
-        );
-        assert_eq!(
-            run_entry(
-                RunFacts {
-                    due_us: None,
-                    ..ended
-                },
-                100
-            ),
-            Some((None, u64::MAX)),
-            "a group that is joined no more"
-        );
-        for (refused, what) in [
-            (
-                RunFacts {
-                    seat_owed: true,
-                    ..running()
-                },
-                "a row owed its session",
-            ),
-            (
-                RunFacts {
-                    ask_owed: true,
-                    ..running()
-                },
-                "a join owed its ask",
-            ),
-            (
-                RunFacts {
-                    holds_input: true,
-                    ..running()
-                },
-                "a socket that may hold more",
-            ),
-            (
-                RunFacts {
-                    due_us: Some(100),
-                    ..running()
-                },
-                "a group due now",
-            ),
-            (
-                RunFacts {
-                    due_us: Some(0),
-                    ..running()
-                },
-                "a group due at once",
-            ),
-            (
-                RunFacts {
-                    input: None,
-                    ..running()
-                },
-                "a stack that gives no wait",
-            ),
-        ] {
-            assert_eq!(run_entry(refused, 100), None, "{what}");
-        }
     }
 
     /// A group whose waits keep what `kept` says in turn, whose clock reads `clock` in turn, whose

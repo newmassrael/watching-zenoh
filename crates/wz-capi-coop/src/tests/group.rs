@@ -491,10 +491,10 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     SessionDrive::close(&*first);
 }
 
-/// A put on an empty key is refused on the groups' leg as a face's leg refuses it, whatever face
+/// A put on an empty key is refused on the groups as a face's leg refuses it, whatever face
 /// the session has up: here none. The CONTROL is the put on a key, which the group takes. Turned
-/// red by a groups' leg that sends a key the session's tables name nothing by
-/// (`CoopEngine::publish_to_groups_on` without its refusal).
+/// red by a put on the groups that sends a key the session's tables name nothing by
+/// (`CoopEngine::put_on_faces` without its refusal of an empty key).
 #[test]
 fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     let network = Arc::new(Network::default());
@@ -509,14 +509,14 @@ fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     assert_eq!(
         member.publish_on_wire_all("", &WireKey::literal(), b"no-key", &remote),
         Err(wz_capi_port::FanoutError::ExceedsCapacity),
-        "an empty key is refused on the groups' leg"
+        "an empty key is refused on the groups"
     );
     SessionDrive::close(&*member);
 }
 
 /// A put of a member that dials nothing, whose dial role's face rests from the open, tries no
 /// face's send place: the face holds no link that is up, and the put goes to the group by the
-/// groups' leg alone. Turned red by a walk of the faces that tries a face at rest
+/// groups alone. Turned red by a walk of the faces that tries a face at rest
 /// (`CoopEngine::on_face_legs` without its look at `DirectFace::rests`).
 #[cfg(wz_face_places)]
 #[test]
@@ -594,6 +594,38 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
         "the marks stand after the reads"
     );
     SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
+/// A group joined at the open is the row of the face table at the place its tables name, holding
+/// no link of the faces' with its life `Idle`, and a put on the group moves no row: the group is a
+/// face row whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by
+/// a join that holds the group apart from the face table (`Core::join_groups` without its
+/// `place_face` of `Face::of_group`), a row placed elsewhere than its tables' place, or a row
+/// built with a link or a life past `Idle` (`Face::of_group`).
+#[test]
+fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let rows = first.group_face_rows();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the member's one group is one row of its face table"
+    );
+    let (place, named, rests) = rows[0];
+    assert!(place > 0, "CONTROL: the dial role's place holds no group");
+    assert_eq!(
+        place, named,
+        "the group's row lies at the place its tables name"
+    );
+    assert!(rests, "the group's row holds no link and its life is idle");
+    put(&first, "demo/group/rows", b"one");
+    assert_eq!(
+        first.group_face_rows(),
+        rows,
+        "a put on the group moves no row of the table"
+    );
     SessionDrive::close(&*first);
 }
 
@@ -1066,6 +1098,51 @@ mod mapped {
         let mut config: CoopConfig = member_config(member, GROUP);
         config.groups[0].declarations = GroupDeclarations::Mapped;
         open_member(network, member, config)
+    }
+
+    /// A key expression held on a group told the session's keyexprs is declared on the group by
+    /// the walk that declares it to the faces, from its row, and retracted from it by the walk
+    /// that retracts it from the faces once its last hold goes: each leaves one datagram of the
+    /// member's at once, the declaration naming the key. CONTROL: the declaration's datagram.
+    /// Turned red by a fan-out that tells the faces alone: the group arm of `Core::announce_row`
+    /// (no datagram at the hold) or of `Core::retract_at` (none at the let go) left out.
+    #[test]
+    fn a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks() {
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || -> Vec<Vec<u8>> {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect()
+        };
+        let before = sent().len();
+        let held = member
+            .acquire_keyexpr("demo/mapped/held")
+            .expect("a row is free");
+        let declared = sent();
+        assert_eq!(
+            declared.len() - before,
+            1,
+            "CONTROL: the declaration left at once"
+        );
+        assert!(
+            declared.last().is_some_and(|datagram| datagram
+                .windows(b"demo/mapped/held".len())
+                .any(|at| at == b"demo/mapped/held")),
+            "the declaration names the key"
+        );
+        held.release(&*member);
+        assert_eq!(
+            sent().len() - before,
+            2,
+            "and the retraction left once the last hold went"
+        );
+        SessionDrive::close(&*member);
     }
 
     /// Whether a datagram `member` sent carries `bytes`.
@@ -1775,10 +1852,9 @@ mod woken {
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
     /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
-    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a groups' leg that
-    /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_links`
-    /// without its plain put's groups' leg, `CoopEngine::put_plain_groups_leg`), which takes the
-    /// session twice, or by one that names the key in the session's tables.
+    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
+    /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_faces`
+    /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[cfg(not(wz_round))]
     #[test]
     fn a_bare_put_through_its_filter_reaches_the_group_the_plain_way() {
@@ -2212,7 +2288,7 @@ mod in_place {
     /// as one receive of a link's is read: a step of a group moves no face's link, and the read
     /// looks at the faces' lives once, which moves a link only where one is due or brought
     /// something. Turned red by a read that leaves the datagrams after the first to the next read
-    /// (a bound of one handed to the group's step in `CoopEngine::step_groups`), or by one that
+    /// (a bound of one handed to the group's step in `CoopEngine::group_turn`), or by one that
     /// moves the links once a datagram.
     #[test]
     fn a_burst_of_a_members_datagrams_moves_the_links_once() {
@@ -2313,7 +2389,7 @@ mod in_place {
     /// reading of the clock: each read turns the one face once and steps the group with no reading
     /// of its own, and each frame handed in is delivered by the read after it. CONTROL: the
     /// member's first put. Turned red by a walk that steps the group's row before the look in the
-    /// row before it, which reads the clock again for the group (`CoopEngine::step_group_row`
+    /// row before it, which reads the clock again for the group (`CoopEngine::group_turn`
     /// handed no reading), or by a read that makes no look while every face rests.
     #[cfg(not(wz_round))]
     #[test]
@@ -2366,6 +2442,74 @@ mod in_place {
             "the group stepped at the reading of the look before it"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
+    /// rows made at once with no wait: its walk looks at the dial role's face for the session's
+    /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
+    /// step sends the JOIN. CONTROL: the open's first turn of the row sent the first JOIN. Turned
+    /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
+    /// without its `read_faces`), or by a read whose walk passes the group's row over.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = open_member(&network, 1, config).expect("the member joins");
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "CONTROL: the open's first turn of the group's row"
+        );
+        let turns = member.takes.face_turns.load(SeqCst);
+        assert_eq!(
+            member.send_join_on_groups(),
+            Ok(1),
+            "the one group is asked"
+        );
+        assert_eq!(network.beacons_of(1), 2, "the JOIN left inside the call");
+        assert_eq!(
+            member.takes.face_turns.load(SeqCst) - turns,
+            1,
+            "by one read, whose walk looked at the dial role's face once"
+        );
+        SessionDrive::close(&*member);
+    }
+
+    /// A member whose group link is lost has its group moved on by the turns of the group's row:
+    /// the turn that steps the lost session reads its end, and the row's next turn joins the group
+    /// again, builds the new join's session in the row and steps it, whose first step sends its
+    /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
+    /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
+    /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_turn`):
+    /// the new join's session is then built and stepped a read later, and the second read sends no
+    /// JOIN.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.redial_ms = Some(0);
+        let member = open_member(&network, 1, config).expect("the member joins");
+        network.cut(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(
+            network.joins_of(1),
+            1,
+            "CONTROL: the read that finds the link lost reads the end and joins nothing yet"
+        );
+        let beacons = network.beacons_of(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(network.joins_of(1), 2, "the row's next turn joins again");
+        assert_eq!(
+            network.beacons_of(1) - beacons,
+            1,
+            "and steps the new join's session, which sends its first JOIN"
+        );
+        SessionDrive::close(&*member);
     }
 
     /// A read a callback of a group's record makes reads nothing, though the read under way holds

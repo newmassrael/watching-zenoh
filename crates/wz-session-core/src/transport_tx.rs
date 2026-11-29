@@ -1661,6 +1661,99 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         answer.room == crate::link::LinkRoom::Congested
     }
 
+    /// One message pushed on its conduit, from the take of the conduit's lock to the end of its
+    /// write: the one body a link's dispatch and a group's send both end in, as zenoh-pico's sends
+    /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says;
+    /// the frame is written by [`Self::write`] with `emit`, whose deadline is, where a wait for room
+    /// behind a holder is compiled (`tx-held-wait`), what that wait left of it.
+    ///
+    /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
+    /// blocking message, so a droppable one that waited for the lock would wait out a blocking
+    /// sender's whole wait; it tries the lock instead, as zenoh-pico's dropping send tries its
+    /// transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). It is
+    /// dropped only behind another sender: a holder that is not one (the writer's flush of what is
+    /// staged) lets go once it has written, and is waited for.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    pub(crate) fn push(
+        &self,
+        take: ConduitTake,
+        on: PushOn,
+        emit: FrameEmit,
+        body: &dyn crate::tx_buf::WireWrite,
+    ) -> Pushed {
+        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+        let left = core::cell::Cell::new(emit.deadline);
+        let write = |batch: &mut BatchTx| {
+            #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+            let emit = FrameEmit {
+                deadline: left.get(),
+                ..emit
+            };
+            self.write(batch, on.held, on.priority, on.reserved, emit, body)
+        };
+        let conduit = self.tx.conduits.conduit(on.priority);
+        let held_drop = match take {
+            ConduitTake::Wait => return Pushed::Written(R::with_mutex_mut(conduit, write)),
+            #[cfg(feature = "tx-probe")]
+            ConduitTake::Once => {
+                return match R::try_with_mutex_mut(conduit, write) {
+                    Some(pushed) => Pushed::Written(pushed),
+                    None => Pushed::NotTaken,
+                };
+            }
+            ConduitTake::Try(held_drop) => held_drop,
+        };
+        #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
+        let _ = held_drop;
+        let mut write = Some(write);
+        loop {
+            let taken =
+                R::try_with_mutex_mut(conduit, |batch| write.take().map(|write| write(batch)));
+            match taken {
+                Some(Some(pushed)) => return Pushed::Written(pushed),
+                // The write runs in the one call that takes the lock.
+                Some(None) => return Pushed::Written(Ok(UnicastPush::Congested)),
+                None => {}
+            }
+            #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+            if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+                let mut spent = left.get();
+                let full = self.congested_within(
+                    crate::reliability::Reliability::from_reliable_bool(emit.reliable),
+                    on.priority,
+                    false,
+                    &mut spent,
+                );
+                left.set(spent);
+                if full {
+                    return Pushed::Written(Ok(UnicastPush::Congested));
+                }
+                core::hint::spin_loop();
+                continue;
+            }
+            if crate::runtime_cell::FlagCell::load(
+                self.tx.conduits.sender_flag(on.priority),
+                core::sync::atomic::Ordering::Relaxed,
+            ) {
+                return Pushed::NotTaken;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
     /// One message on the conduit its sender holds (`batch`), from the lock on. The sender is
     /// marked inside the conduit for the whole of it, a wait for room included. One load of the
     /// windows decides whether the message joins the conduit's open frame (`held`: a reply under
@@ -3012,77 +3105,39 @@ impl<R: SessionRuntime> GroupTx<R> {
         if priority == Priority::Control {
             crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
         }
-        let deadline = core::cell::Cell::new(if reserved {
+        let deadline = if reserved {
             PushDeadline::covered(message.droppable, conf)
         } else {
             PushDeadline::new(message.droppable, conf)
-        });
-        let route = self.route();
-        let write = |batch: &mut BatchTx| {
-            route.write(
-                batch,
-                false,
-                priority,
-                reserved,
-                FrameEmit {
-                    ext_qos,
-                    sn: 0,
-                    reliable: message.reliable,
-                    mtu: self.limits.frame_budget,
-                    sn_mask: self.limits.sn_mask,
-                    max_reassembly_bytes: self.limits.max_reassembly_bytes,
-                    deadline: deadline.get(),
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload: message.worst_case_payload,
-                },
-                body,
-            )
         };
-        let conduit = self.tx.conduits.conduit(priority);
-        let pushed = if try_lock {
-            let mut write = Some(write);
-            loop {
-                let taken =
-                    R::try_with_mutex_mut(conduit, |batch| write.take().map(|write| write(batch)));
-                match taken {
-                    Some(Some(pushed)) => break pushed,
-                    // The write runs in the one call that takes the lock.
-                    Some(None) => break Ok(UnicastPush::Congested),
-                    None => {}
-                }
-                // Behind a holder, zenoh's profile asks the link for room out of the message's
-                // own deadline, without the lock, as the unicast dispatch does: none within it is
-                // a congestion drop, and room means the holder is about to let go. A group whose
-                // senders share one thread with the holder drops at once instead, which its owner
-                // says by the profile it gives the group.
-                #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-                if conf.held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                    let mut left = deadline.get();
-                    let full = route.congested_within(
-                        crate::reliability::Reliability::from_reliable_bool(message.reliable),
-                        priority,
-                        false,
-                        &mut left,
-                    );
-                    deadline.set(left);
-                    if full {
-                        break Ok(UnicastPush::Congested);
-                    }
-                    core::hint::spin_loop();
-                    continue;
-                }
-                // Dropped behind another sender only: a holder that is not one (a drain of the
-                // window) lets go once it has written, and is waited for.
-                if crate::runtime_cell::FlagCell::load(
-                    self.tx.conduits.sender_flag(priority),
-                    core::sync::atomic::Ordering::Relaxed,
-                ) {
-                    return Ok(PushOutcome::Held);
-                }
-                core::hint::spin_loop();
-            }
+        let route = self.route();
+        let take = if try_lock {
+            ConduitTake::Try(conf.held_drop)
         } else {
-            R::with_mutex_mut(conduit, write)
+            ConduitTake::Wait
+        };
+        let pushed = match route.push(
+            take,
+            PushOn {
+                priority,
+                held: false,
+                reserved,
+            },
+            FrameEmit {
+                ext_qos,
+                sn: 0,
+                reliable: message.reliable,
+                mtu: self.limits.frame_budget,
+                sn_mask: self.limits.sn_mask,
+                max_reassembly_bytes: self.limits.max_reassembly_bytes,
+                deadline,
+                #[cfg(not(feature = "tx-lend-only"))]
+                worst_case_payload: message.worst_case_payload,
+            },
+            body,
+        ) {
+            Pushed::Written(pushed) => pushed,
+            Pushed::NotTaken => return Ok(PushOutcome::Held),
         };
         // An express message takes what its conduit and the more urgent ones hold open with it.
         #[cfg(feature = "transport-batching")]
@@ -4565,6 +4620,77 @@ pub(crate) enum UnicastPush {
     /// sender that may not wait (`PushDeadline::probe`).
     #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
     Chain,
+}
+
+/// How a sender takes the lock of the conduit its message rides ([`TxRoute::push`]).
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Clone, Copy)]
+pub(crate) enum ConduitTake {
+    /// Wait for the lock: a message that may not be dropped, or one under room its sender holds.
+    Wait,
+    /// Try the lock until it is free. Behind another sender the message is not written, or, under
+    /// a queue profile that waits for room (`HeldDrop::WaitForRoom`, a build with the heap and
+    /// `tx-held-wait`), the link is asked for room within the message's deadline while the holder
+    /// writes: none is a congestion drop.
+    Try(crate::session_init_params::HeldDrop),
+    /// Try the lock once: a probe, which waits for nothing, so a held lane has no room for it.
+    /// Only a build with probes (`tx-probe`) has the arm.
+    #[cfg(feature = "tx-probe")]
+    Once,
+}
+
+/// The conduit a message is pushed on and how it joins it ([`TxRoute::push`]): its priority,
+/// whether it joins the conduit's open frame as a message of a window does (`held`), and whether
+/// its sender holds the room of its frames (`reserved`).
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct PushOn {
+    pub(crate) priority: Priority,
+    pub(crate) held: bool,
+    pub(crate) reserved: bool,
+}
+
+/// What a push came to ([`TxRoute::push`]).
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+pub(crate) enum Pushed {
+    /// The conduit's lock was taken and the message's write ran under it.
+    Written(Result<UnicastPush, crate::send_wire_error::SendWireError>),
+    /// The lock was not taken and nothing was written: another sender held it, or, for a probe,
+    /// anyone did.
+    NotTaken,
 }
 
 /// The per-frame context `TxRoute::emit_frame_or_fragments`
