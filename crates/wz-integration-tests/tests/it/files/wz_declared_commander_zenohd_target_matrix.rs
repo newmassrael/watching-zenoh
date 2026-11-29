@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{graceful_terminate, read_captured, ChildGuard};
 use wz_runtime_tokio_test_support::free_port;
 
@@ -648,7 +649,7 @@ fn listed_commander() -> Commander {
     let converted = Command::new("openssl")
         .args(["pkcs8", "-topk8", "-nocrypt", "-in"])
         .arg(&key)
-        .output()
+        .output_bounded()
         .unwrap_or_else(|why| panic!("openssl pkcs8 -in {key}: {why}"));
     assert!(
         converted.status.success(),
