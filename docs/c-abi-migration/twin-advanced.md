@@ -54,8 +54,20 @@ refused runs), and `retract_owner`, which retracts every row of one owner at onc
 Each engine holds one table and answers it through the port, as it answers its key arena and its
 place lender: `SessionEngine::ext_listeners(&self) -> Option<&ExtListenerRows>`, none by default.
 The cooperative engine writes it in its place with its locks made there (`init_at`, as
-`HandBack`), sized `MAX_ADVANCED_SUBSCRIBERS * MAX_SAMPLE_MISS_LISTENERS`; the tokio engine
-keeps it on its heap, made in place in its box. The port's `ext-listeners` feature builds it, and
+`HandBack`), sized `MAX_ADVANCED_SUBSCRIBERS * MAX_SAMPLE_MISS_LISTENERS` (8 x 4 = 32 rows by
+the catalogue's defaults, `deploy/wz-config.toml`), the same rows the subscribers' places hold now.
+
+**Read before writing it: the tokio engine's bound is open.** `MAX_ADVANCED_SUBSCRIBERS` is
+`binding_heap = "open"` and `on_heap = "advisory"` in the catalogue, where
+`MAX_SAMPLE_MISS_LISTENERS` is `binding_heap = "build"`: on the heap a session holds as many
+advanced subscribers as it is asked for, each with its four rooms. A table of 32 rows there would
+refuse the listeners of a ninth subscriber, which run now. So the tokio engine's table grows: rows
+in blocks of `MAX_SAMPLE_MISS_LISTENERS`, a block added under the table's lock when no row is free
+and never moved or freed while the table stands (a walk reads a row's callback unlocked, by its
+address), the blocks' list on the heap. The table is therefore one protocol over two storages, a
+fixed array lent with the engine's place and a list of blocks, chosen by the engine that makes it
+(`ExtListenerRows::fixed_in`, `ExtListenerRows::growing`); the walk, the retraction and the wait
+are one body over a row's address. The cooperative engine's form allocates nothing. The port's `ext-listeners` feature builds it, and
 each engine's `advanced` names that feature; an engine built without `advanced` answers none, and
 the door, built only with `advanced`, is refused nothing it could ask.
 
@@ -163,3 +175,14 @@ B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7
 
 | step | commit | what it does | tests |
 |---|---|---|---|
+| design | `1ebb645bc4` | this document | none (docs) |
+| connectivity's lock | `2452de7a5c` | `Listener`'s `KeptPast` gives `END` (`end_listener`), which drops the kept part where it lies as the place goes back: `Delivery`'s drop (a retire of an emptied gate) and the gate's lock's, so a kernel's lock is destroyed; the owner's release now takes `retire_answering`'s `END` branch for this kind, as it does for the advanced subscriber's | `connectivity::kept_tests::a_listeners_kept_part_is_dropped_where_it_lies_as_its_place_goes` (red if `END` is none, or `end_listener` forgets the part); the listener tests of the tokio engine (`closing_a_session_lets_its_listeners_go_with_no_lock_held` and the declare and undeclare counts) hold the give-back unchanged |
+
+Not written by this lane: AS6a, AS6b, AS8, AS9 and AS7. AS6a's storage (section 2, the tokio
+engine's open bound) was read after the design was first written, and the lane stopped there rather
+than write a table that refuses on the tokio engine what runs now. The order stays: AS6a's port
+table with its two storages and its tests, then the two engines' entries, then AS6b, each its own
+commit.
+
+Expected of the connectivity step (estimate), API twin: +30 to +60 B (`end_listener` and the
+`END` branch of the listener's give-back and of its owner's release); client case 0. Receive Ir 0.
