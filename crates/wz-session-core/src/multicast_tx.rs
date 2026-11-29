@@ -44,16 +44,15 @@ use alloc::vec::Vec;
 // R311y227 — the per-priority multicast conduit send-side band type, named by what a group
 // frames and counts: a build that frames no message names no band.
 #[cfg(any(
+    feature = "codec-push",
     all(
         feature = "alloc",
         any(
-            feature = "codec-push",
             feature = "codec-response",
             feature = "codec-response-final",
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
-    ),
-    all(feature = "codec-push", feature = "transport-tx-lend")
+    )
 ))]
 use crate::qos::Priority;
 
@@ -363,8 +362,9 @@ pub fn multicast_tx_emit(
 /// own QoS, the channel it rides, the most its body encodes to, and the encoder that writes the
 /// body where the frame is built. A message a writer writes from borrowed parts (a query's
 /// `lent_request::RequestWriter`) is pushed as this and is never an owned message, so it costs
-/// no allocation of its own.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+/// no allocation of its own. Named in a build with no allocator too, whose pull seam yields a
+/// borrowed Put ([`multicast_tx_offer_encoded`]).
+#[cfg(feature = "codec-push")]
 #[derive(Clone, Copy)]
 pub struct MulticastTxEncoded<'a> {
     /// The message before its body: its conduit and channel, its own QoS and the bound of its body
@@ -373,7 +373,7 @@ pub struct MulticastTxEncoded<'a> {
     /// The most the body encodes to.
     pub size: usize,
     /// The encoder of the network message the frame carries.
-    pub body: &'a crate::frame_encode::BodyEncoder<'a>,
+    pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     /// What the network counters take of the message once it is pushed: its own band and its
     /// class, read off the parts it is written from as the owned message of the same bytes is read
     /// (`multicast_tx_stats_class`).
@@ -1477,13 +1477,15 @@ pub fn multicast_tx_stats_class(
 /// congestion drop is known only after, and by then the item is on the wire or
 /// gone. Without `transport-stats` there is nothing to count and the tally is
 /// empty.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
+#[cfg(any(
+    feature = "codec-push",
+    all(
+        feature = "alloc",
+        any(
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
     )
 ))]
 #[derive(Clone, Copy)]
@@ -1494,18 +1496,21 @@ pub struct MulticastTxTally {
     class: crate::stats::NetworkStatsClass,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
+#[cfg(any(
+    feature = "codec-push",
+    all(
+        feature = "alloc",
+        any(
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
     )
 ))]
 impl MulticastTxTally {
     /// The tally of `item`, by its own band and class
     /// (`multicast_tx_stats_class`).
+    #[cfg(feature = "alloc")]
     pub fn of(item: &MulticastTxItem) -> Self {
         #[cfg(feature = "transport-stats")]
         {
@@ -1537,7 +1542,7 @@ impl MulticastTxTally {
     /// The tally of the reply `parts` describes, written from them with no owned `Response`, as
     /// [`Self::of`] reads the owned one the same parts build: on the reply's own band, by its
     /// class.
-    #[cfg(feature = "codec-response")]
+    #[cfg(all(feature = "alloc", feature = "codec-response"))]
     pub fn of_reply_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
         #[cfg(feature = "transport-stats")]
         {
@@ -1654,6 +1659,48 @@ pub fn multicast_tx_offer_put_literal<'a>(
     payload: &'a [u8],
 ) -> Option<MulticastTxOffer<'a>> {
     Some(MulticastTxPut::literal(keyexpr, payload))
+}
+
+/// `f` handed `offer`, what a group's pull seam yields, as a message lent for the call, which a
+/// group's transmit state sends as it sends every message (`transport_tx::GroupTx::send_at_once`):
+/// the owned item of the heap profile through its one writer ([`multicast_tx_item_encoded`]), or
+/// on a build with no allocator the borrowed Put, a publication on its band and channel with the
+/// default QoS a literal Put carries, written from the `Push` over the caller's key and bytes
+/// (`lent_push::literal_put`). `None` when the Put does not encode (a key past the protocol's
+/// `u16` length), with `f` not called. A build with no allocator counts nothing
+/// (`transport-stats` names the heap), so its tally reads nothing.
+#[cfg(feature = "codec-push")]
+pub fn multicast_tx_offer_encoded<R>(
+    offer: &MulticastTxOffer<'_>,
+    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+) -> Option<R> {
+    #[cfg(feature = "alloc")]
+    {
+        Some(multicast_tx_item_encoded(offer, f))
+    }
+    #[cfg(all(not(feature = "alloc"), feature = "transport-tx-lend"))]
+    {
+        let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
+        let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
+        let size = crate::tx_buf::encoded_len(&body);
+        Some(f(&MulticastTxEncoded {
+            outbound: crate::transport_tx::Outbound::publication(
+                offer.priority,
+                offer.reliable,
+                crate::sample::QosLevel::DEFAULT,
+                crate::transport_tx::size_hint(|| size),
+            ),
+            size,
+            body: &body,
+            tally: MulticastTxTally::new(offer.priority, crate::stats::NetworkStatsClass::unread()),
+        }))
+    }
+    // The owned item has no variant without the heap: the seam yields nothing.
+    #[cfg(all(not(feature = "alloc"), not(feature = "transport-tx-lend")))]
+    {
+        let _ = f;
+        match *offer {}
+    }
 }
 
 /// Why `multicast_tx_emit_lent` sent nothing.

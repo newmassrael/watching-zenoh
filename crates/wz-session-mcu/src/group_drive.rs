@@ -274,14 +274,30 @@ const fn quota_count(quota: wz_session_core::limit_binding::Quota) -> usize {
 ))]
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 
+// A group's transmit state with its reply quota, its drops and its JOIN, one body in every profile.
+// Total functions in release code (docs/c-abi-architecture.md, P6), as in the session core.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::arithmetic_side_effects
+    )
+)]
+mod tx_state;
+pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxPace};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
-// onto its group's pipeline: the heap profile's, over the Push items a session puts on its group.
+// onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-// Total functions in release code (docs/c-abi-architecture.md, P6), as in the session core.
 #[cfg_attr(
     not(test),
     deny(
@@ -301,21 +317,24 @@ mod stage;
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use stage::{GroupLink, GroupSender, GroupTxAnswers, GroupTxPace, GroupTxStage};
-// A group's send socket as the driver of the link its transmit state sends on, beside the link it
-// shares with the group's session task.
-#[cfg(all(
-    feature = "alloc",
-    not(feature = "session-slot"),
-    feature = "codec-push"
-))]
+pub use stage::{GroupLink, GroupSender, GroupTxStage};
+// A group's send socket as the driver of the link its transmit state sends on: reached through the
+// link the group's face shares, or through the transport its holder lends for a call.
 mod driver;
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use driver::{GroupDriver, HeldFrame};
+pub use driver::GroupDriver;
+pub use driver::{
+    FixedTx, GroupLinkDriver, GroupPort, HeldFrame, LentPort, FIXED_DATAGRAM_BYTES, FIXED_TX_BYTES,
+};
+// The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
+mod lent_tx;
+#[cfg(feature = "session-slot")]
+pub use lent_tx::TransmitPlace;
+pub use lent_tx::{AtOnce, GroupTransmit, LentDriver, LentRuntime, LentSink, LentStore};
 // What a group's holder and its session share, made as one value where the group is joined.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 mod shared;
