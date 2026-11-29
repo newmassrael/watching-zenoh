@@ -926,6 +926,10 @@ pub struct ComposeRow {
     unlent: Unlent,
 }
 
+// SAFETY: the row is a table of the lent policy, a `LentSeq` (`ZeroEmpty`) lent no row, and the
+// buffer of a room lent none is zero-sized.
+unsafe impl crate::bounded::ZeroEmpty for ComposeRow {}
+
 impl ComposeRow {
     /// A room whose row is lent from `arena`. Refused as [`Arena::lend`] refuses one row.
     ///

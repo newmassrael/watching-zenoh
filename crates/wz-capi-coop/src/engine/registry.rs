@@ -14,7 +14,7 @@
 //!   session's arena, which the open reserves one set for each face it may hold at once in, a set
 //!   built in its place as the first face takes it and a face giving it back, emptied, when it
 //!   goes. A set is built where the registry keeps it and never moved from there
-//!   (`FaceTables::rowless_in`).
+//!   (`FaceTables::rowless_over_zero`).
 //!
 //! What a peer writes by its own choice (its aliases, its declarations and the repeats of them,
 //! its interests) is not lent to each set at the bound of one peer: each kind of row lies in one
@@ -253,10 +253,10 @@ pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
 
 /// What the session holds for one face: what its peer wrote and what the session asked of it.
 ///
-/// A set is built where the registry keeps it (`Self::rowless_in`, or over the region's zero bytes
-/// `Self::rowless_over_zero`, then `Self::lend`) and is never moved from there: a face that comes
-/// takes a set where it lies and one that goes empties it there, its rows of the session's pools
-/// going back to them. A set holds a few words for each of its tables, and the session's tables
+/// A set is built where the registry keeps it (over its place's zero bytes,
+/// `Self::rowless_over_zero`, or where the tables take their memory on use `Self::rowless_in`; then
+/// `Self::lend`) and is never moved from there: a face that comes takes a set where it lies and one
+/// that goes empties it there, its rows of the session's pools going back to them. A set holds a few words for each of its tables, and the session's tables
 /// are placed once and not moved.
 /// Which face holds a set is the mark of its place in the registry's table of places, not the
 /// set's: a walk over the faces reads no set to learn whether a face holds it.
@@ -300,11 +300,12 @@ impl FaceTables {
     }
 
     /// A set for no face yet, written field by field into `place`, which is overwritten without
-    /// dropping what it held: tables of no rows, each refusing what is asked of it until
-    /// `Self::lend` lends it rows, or until the on-use form counts them (`counted`), the peer's
-    /// held to `limits`. Not inlined: the peer's tables, nearly all of the set, are written where
-    /// they lie by `init_in`, and of the set only its gets are a value in this frame.
-    #[cfg(any(wz_lent, wz_on_use))]
+    /// dropping what it held: tables of no rows, each refusing what is asked of it until the
+    /// on-use form counts them (`counted`), the peer's held to `limits`. Its tables are not
+    /// empty at zero bytes, so they are written. Not inlined: the peer's tables, nearly all of the
+    /// set, are written where they lie by `init_in`, and of the set only its gets are a value in
+    /// this frame.
+    #[cfg(wz_on_use)]
     #[inline(never)]
     fn rowless_in<'p>(place: &'p mut MaybeUninit<Self>, limits: &SessionLimits) -> &'p mut Self {
         let at = place.as_mut_ptr();
@@ -320,14 +321,15 @@ impl FaceTables {
         set
     }
 
-    /// A set for no face yet over the zero bytes of the region's place for it: its peer's tables
-    /// are left as those bytes, which are tables of the region policy holding no row, and held to
-    /// `limits`; the rest of the set is written as `rowless_in` writes it. The region's walk hands
-    /// the tables their rows and their key arena after.
+    /// A set for no face yet over the zero bytes of its place, the region's or a row of the lent
+    /// sets written zero (`push_unpeered`): its peer's tables are left as those bytes, which are
+    /// tables of the policy holding no row, and held to `limits`; the rest of the set is written
+    /// field by field. The region's walk, or `Self::lend`, hands the tables their rows and their
+    /// key arena after.
     ///
     /// # Safety
     /// `place` holds all zero bytes, and nothing else reaches it.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     #[inline(never)]
     unsafe fn rowless_over_zero<'p>(
         place: &'p mut MaybeUninit<Self>,
@@ -2376,10 +2378,13 @@ fn push_unpeered<'s>(
     keys: KeySpace,
     limits: &SessionLimits,
 ) -> Option<&'s mut FaceTables> {
-    // SAFETY: `rowless_in` writes a whole set into the row it is handed and cannot unwind.
+    // SAFETY: the row is written zero and then made a whole set by `rowless_over_zero`, whose
+    // peer's tables are those bytes (`ZeroEmpty`); neither unwinds, and nothing else reaches the
+    // row meanwhile.
     let set = unsafe {
         sets.push_in_place(|place| {
-            FaceTables::rowless_in(place, limits);
+            ptr::write_bytes(place.as_mut_ptr(), 0, 1);
+            FaceTables::rowless_over_zero(place, limits);
         })
     }?;
     set.peer.keep_keys_in(LentKeys::from(keys));
@@ -2989,6 +2994,45 @@ mod tests {
     fn the_dial_face_holds_peer_tables_lent_at_the_open() {
         let mut held = held(1);
         holds_one_final(face(&mut held.registry, DIAL_FACE));
+    }
+
+    /// A set of the lent form is written over its row's zero bytes, as the open writes it: its
+    /// peer's tables are those bytes, empty, and held to the session's limits before the open lends
+    /// them their rows. Turned red by a set whose peer is not held to `limits` (a quota left at
+    /// zero bytes admits nothing), or by lent peer tables that are not empty at zero bytes.
+    #[cfg(wz_lent)]
+    #[test]
+    fn a_lent_set_over_zero_bytes_holds_its_empty_peer_to_the_sessions_limits() {
+        use wz_session_core::limit_binding::Quota;
+        let mut limits = SessionLimits::BUILD;
+        if limits
+            .select_max_peer_keyexpr_aliases(Quota::at_most(2))
+            .is_err()
+        {
+            // A build whose limits keep the build's value alone states no other quota.
+            return;
+        }
+        let mut place = MaybeUninit::<FaceTables>::uninit();
+        // SAFETY: the row is written zero before the set is made over it, and is reached by this
+        // one reference alone.
+        let set = unsafe {
+            ptr::write_bytes(place.as_mut_ptr(), 0, 1);
+            FaceTables::rowless_over_zero(&mut place, &limits)
+        };
+        assert_eq!(
+            set.peer.subscribers.alias_quota().get(),
+            Quota::at_most(2),
+            "the peer's tables are held to the session's limits"
+        );
+        assert_eq!(set.peer.subscribers.alias_count(), 0);
+        assert_eq!(set.peer.remote_subscribers.declared_count(), 0);
+        assert_eq!(set.peer.finals.owed(), 0);
+        assert!(
+            !set.peer.finals.has_room(),
+            "a set the open lent no rows refuses a Final"
+        );
+        // SAFETY: the set was made whole and is dropped once, in place.
+        unsafe { place.assume_init_drop() };
     }
 
     /// The `Final`s the dial face's peer is owed are taken as a table of their own, and the face's
