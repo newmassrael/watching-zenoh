@@ -43,12 +43,12 @@
 //! What IS reproduced, and is what a peer's mode changes on the wire: whether it
 //! asks at all (above), and that its subscriber and queryable retractions name
 //! the key they were held on, which a client's do not
-//! (`EntityKey::retraction_naming_in`).
+//! (`keyexpr::retraction_names_key`).
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, KeyView, MatchId, MatchingSink, Refusal, WireKey,
+    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, KeyView, MatchId,
+    MatchingSink, Refusal, WireKey,
 };
-use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
@@ -56,7 +56,7 @@ use crate::matching::FilterListeners;
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::refusal::{refusal_code, Door};
+use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};
 use crate::session::{EngineHold, PicoSessionHandle};
 
@@ -122,48 +122,10 @@ pub(crate) struct WriteFilter {
 }
 
 impl WriteFilter {
-    /// Create the filter for an entity whose own key is `keyexpr`. `count_local` is pico's
-    /// `ctx->allow_local`: the session's own subscribers or queryables count too, which
-    /// they do for an entity whose destination admits session-local traffic in a build
-    /// with the local switch (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_write_filter_session_register`).
-    ///
-    /// `wire` is the key as the entity names it on the wire (`EntityKey::wire`): its own
-    /// declaration's id and the rest of the key, or the literal when nothing covers it. The
-    /// entity makes it once and keeps it for what it sends. The session's record of the filter
-    /// keeps the key and holds that declaration from here on.
-    ///
-    /// Refused with the code pico's filter answers for the cause ([`Door::WriteFilter`]): the
-    /// session holds no more, its table of the entity's filters at the limit it opened under or
-    /// no entity id left for the filter's Interest, or the session is closed. Nothing was sent.
-    ///
-    /// Beside the filter, its key as the session's record of it keeps it, valid until the filter
-    /// is undeclared.
-    pub(crate) fn declare(
-        session: PicoSession<'_>,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        count_local: bool,
-    ) -> Result<(Self, KeyView), ZResult> {
-        let engine = session.engine;
-        let ask = interest_ask(engine, session.mode, keyexpr, wire);
-        let declared = engine
-            .declare_write_filter(plane, keyexpr, wire, ask, count_local)
-            .map_err(|refused| refusal_code(refused, Door::WriteFilter))?;
-        Ok((
-            Self {
-                id: declared.id,
-                listeners: FilterListeners::default(),
-            },
-            declared.key,
-        ))
-    }
-
-    /// Declare a matching listener on this filter of `engine` (pico
-    /// `_z_matching_listener_register` on the entity's filter): `sink` is told whether what the
-    /// filter counts matches, now and each time that changes. The caller puts the listener on the
-    /// filter's list ([`Self::listeners`]), which retracts it with the filter.
+    /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
+    /// the entity's filter): `sink` is told whether what the filter counts matches, now and
+    /// each time that changes. The caller puts the listener on the filter's list
+    /// ([`Self::listeners`]), which retracts it with the filter.
     ///
     /// A listener the engine refuses is answered by its cause, with `sink` let go of.
     pub(crate) fn declare_matching_listener(
@@ -264,16 +226,20 @@ pub(crate) struct FilteredKey {
 }
 
 impl FilteredKey {
-    /// Declare the key `keyexpr` (`existing` when the caller's key is that declaration already),
-    /// take the entity's id, then declare its write filter on `plane`, `count_local` as
-    /// [`WriteFilter::declare`] reads it. That is pico's order: `_z_declare_publisher` and
-    /// `_z_declare_querier` declare the key and take the id
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`)
-    /// before the filter is made, whose Interest takes the next id and names the key's
-    /// declaration. The id is taken whether or not the build reports it, as a group the Interest
-    /// goes to reads the next. A session that has handed out every id refuses the entity with
-    /// `Z_ERR_GENERIC`, the code a refused declaration gets here; a refused key or filter answers
-    /// its own. One body for the publisher and the querier.
+    /// Declare the entity's key `keyexpr` (`existing` when the caller's key is that declaration
+    /// already), its id and its write filter on `plane`, by one request to the engine
+    /// ([`wz_capi_port::SessionEngine::declare_filtered`]), which keeps pico's order:
+    /// `_z_declare_publisher` and `_z_declare_querier` declare the key and take the id before the
+    /// filter is made, whose Interest takes the next id and names the key's declaration, and whose
+    /// record takes over the key's hold. `count_local` is pico's `ctx->allow_local`: the session's
+    /// own subscribers or queryables count too, which they do for an entity whose destination
+    /// admits session-local traffic in a build with the local switch
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_session_register`).
+    ///
+    /// Refused with nothing held or declared: a refused key at the key's door; a session that has
+    /// handed out every id with `Z_ERR_GENERIC`, the code a refused declaration gets here; a
+    /// refused filter with the code pico's filter answers for the cause ([`Door::WriteFilter`]).
+    /// One body for the publisher and the querier.
     #[cfg(any(
         feature = "query",
         all(test, not(feature = "engine-tokio"), feature = "peer")
@@ -314,27 +280,33 @@ impl FilteredKey {
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
     ) -> Result<(), ZResult> {
-        let key = crate::keyexpr::EntityKey::whole(session.engine, keyexpr, existing)?;
-        let eid = session.engine.next_entity_id().ok_or(Z_ERR_GENERIC)?;
-        #[cfg(not(feature = "unstable-api"))]
-        let _ = eid;
-        // The record of the filter holds the declaration: the wire form holds nothing.
-        let wire = key.wire();
-        let (filter, lent) = WriteFilter::declare(session, plane, keyexpr, &wire, count_local)?;
-        // The door's hold goes with `key`, the record's standing; the key is lent from the record,
-        // and an engine that keeps none refuses the entity, its filter undeclared.
-        drop(key);
-        if lent.is_absent() {
-            filter.retract(session.engine);
+        let engine = session.engine;
+        let declared = engine
+            .declare_filtered(FilteredRequest {
+                keyexpr,
+                held: existing.and_then(|existing| existing.held_on(engine)),
+                plane,
+                interest: interest_rule(session.mode),
+                count_local,
+            })
+            .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
+        let filter = WriteFilter {
+            id: declared.filter,
+            listeners: FilterListeners::default(),
+        };
+        // The key is lent from the filter's record, and an engine that keeps none refuses the
+        // entity, its filter undeclared.
+        if declared.key.is_absent() {
+            filter.retract(engine);
             return Err(Z_ERR_GENERIC);
         }
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {
             core::ptr::addr_of_mut!((*at).filter).write(filter);
-            core::ptr::addr_of_mut!((*at).key).write(lent);
-            core::ptr::addr_of_mut!((*at).wire).write(wire);
+            core::ptr::addr_of_mut!((*at).key).write(declared.key);
+            core::ptr::addr_of_mut!((*at).wire).write(declared.wire);
             #[cfg(feature = "unstable-api")]
-            core::ptr::addr_of_mut!((*at).eid).write(eid);
+            core::ptr::addr_of_mut!((*at).eid).write(declared.entity);
         }
         Ok(())
     }
@@ -394,24 +366,14 @@ impl FilteredKey {
     }
 }
 
-/// How the entity's Interest is put, or `None` for none — pico's rules, see the
-/// module doc. The key is lent from the entity's key and wire form.
-fn interest_ask<'a>(
-    shared: &EngineHold,
-    mode: WhatAmI,
-    keyexpr: &'a str,
-    wire: &'a WireKey,
-) -> Option<InterestAsk<'a>> {
-    let client = mode == WhatAmI::Client;
-    if !client && !shared.has_router_peer() {
-        return None;
+/// When the entity's write filter asks the peers — pico's rule by the session's role, see the
+/// module doc: a client always, aggregated; a peer only while a router is among its peers.
+fn interest_rule(mode: WhatAmI) -> InterestRule {
+    if mode == WhatAmI::Client {
+        InterestRule::Aggregated
+    } else {
+        InterestRule::WhileRouterPeer
     }
-    let (mapping_id, suffix) = wire.names_in(keyexpr);
-    Some(InterestAsk {
-        mapping_id,
-        suffix,
-        aggregate: client,
-    })
 }
 
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
@@ -446,6 +408,15 @@ mod tests {
         assert!(view.mode == session_mode(handle));
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// pico's rule of a filter's Interest by the session's role: a client asks always, for an
+    /// aggregated answer; a peer only while a router is among its peers. Turned red by the roles
+    /// read the other way round.
+    #[test]
+    fn a_clients_filter_asks_aggregated_and_a_peers_while_a_router_is_a_peer() {
+        assert_eq!(interest_rule(WhatAmI::Client), InterestRule::Aggregated);
+        assert_eq!(interest_rule(WhatAmI::Peer), InterestRule::WhileRouterPeer);
     }
 
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off

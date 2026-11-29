@@ -15,25 +15,13 @@ use crate::reply_sink::ReplySink;
 #[cfg(feature = "storage-profile")]
 use crate::slot_observer::{NoRequesters, Requesters};
 
-/// The faces of a session as its state reaches them: what each face's peer declared and the
-/// session's gets pending on it, which the engine's registry keeps.
+/// The faces of a session as its state reaches them: the session's gets pending on them, whose
+/// earliest deadline the engine's registry keeps. What a face's peer declared lies in the face's
+/// own record, which the engine hands its registry beside it.
 pub trait SessionFaces {
-    /// What the peer of face `face` declared goes with its link: its subscribers and queryables,
-    /// and its tokens, retracted as the round of deliveries takes each. Every get asked of it ends
-    /// too, as its peer can send no Final now: each entry of its tables of pending gets is
-    /// dropped, which says that leg's end.
-    fn lose_face(&mut self, face: u64);
-
     /// When the earliest get pending on any face is due. To write: the faces may keep a bound of
     /// it that an end of a get was not told to, which the read brings up to date ([`DueIndex`]).
     fn next_get_deadline_ms(&mut self) -> Option<u64>;
-
-    /// Retract the tokens the peers of lost links declared, a token at a time while `room` says
-    /// the round of deliveries takes its `Delete` now: whether none is owed any more. Faces that
-    /// keep no token owe none and ask no room.
-    fn retract_owed(&mut self, _room: &mut dyn FnMut() -> bool) -> bool {
-        true
-    }
 }
 
 /// A face's tables of pending gets, as their earliest deadline is read.
@@ -216,25 +204,6 @@ fn replay<I: DueIndex + ?Sized>(index: &mut I, leaf: usize) {
 mod tests {
     use super::*;
     use std::vec::Vec;
-
-    /// Faces that keep no token owe no retraction and ask the round for no room.
-    #[test]
-    fn faces_that_keep_no_token_owe_no_retraction() {
-        struct Tokenless;
-        impl SessionFaces for Tokenless {
-            fn lose_face(&mut self, _face: u64) {}
-
-            fn next_get_deadline_ms(&mut self) -> Option<u64> {
-                None
-            }
-        }
-        let mut asked = false;
-        assert!(Tokenless.retract_owed(&mut || {
-            asked = true;
-            false
-        }));
-        assert!(!asked, "no room asked");
-    }
 
     /// Tables of pending gets as a test states their earliest deadlines, and their index's rows.
     struct Tables {

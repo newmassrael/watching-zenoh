@@ -404,7 +404,7 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
         #[cfg(feature = "queryable")]
         Kind::Queryable => Some((
             EntityKind::Queryable,
-            InSession::<crate::query::QueryablePlace>::LAYOUT,
+            InSession::<crate::pubsub::SubscriberState>::LAYOUT,
         )),
         #[cfg(feature = "liveliness")]
         Kind::LivelinessToken => Some((

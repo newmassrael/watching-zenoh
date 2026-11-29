@@ -211,6 +211,7 @@ mod tests {
         fn a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams() {
             use crate::multicast::HostGroupTransport;
             use std::time::{Duration, Instant};
+            use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
 
             let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
             let read = WindowsUdpSocket::bind(loopback).expect("a reading socket");

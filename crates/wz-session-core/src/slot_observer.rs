@@ -1086,19 +1086,20 @@ pub trait QueryTables<Sink, Id> {
     #[cfg(feature = "query-queryable")]
     type QueryOwnPolicy: Storage;
 
-    /// The queryables, to read, where the tables keep them.
+    /// The queryables, to read: none of them where the tables keep none.
     #[cfg(feature = "query-queryable")]
-    fn queryables(&self) -> Option<&Self::Queryables>;
+    fn queryables(&self) -> &Self::Queryables;
 
-    /// The queryables to ask where the tables keep them, with our own id space beside them where
-    /// the tables hold the key expressions the session declared: a peer's query names its key
-    /// through the one while the other is asked, so the two are borrowed apart.
+    /// The queryables to ask, with our own id space beside them where the tables hold the key
+    /// expressions the session declared: a peer's query names its key through the one while the
+    /// other is asked, so the two are borrowed apart. Tables that keep no queryable hand queryables
+    /// of which none is reached, so a peer's query is ended as one no queryable answers.
     #[cfg(feature = "query-queryable")]
     fn queries_mut(
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, Self::QueryOwnPolicy>>,
-        Option<&mut Self::Queryables>,
+        &mut Self::Queryables,
     );
 }
 
@@ -1357,8 +1358,8 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::Que
     type QueryOwnPolicy = P;
 
     #[cfg(feature = "query-queryable")]
-    fn queryables(&self) -> Option<&QueryableRegistry<Q, P>> {
-        Some(&self.queryables)
+    fn queryables(&self) -> &QueryableRegistry<Q, P> {
+        &self.queryables
     }
 
     #[cfg(feature = "query-queryable")]
@@ -1366,11 +1367,11 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::Que
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, P>>,
-        Option<&mut QueryableRegistry<Q, P>>,
+        &mut QueryableRegistry<Q, P>,
     ) {
         (
             LocalSubscribers::own_space(&self.subscribers),
-            Some(&mut self.queryables),
+            &mut self.queryables,
         )
     }
 }
@@ -1450,14 +1451,16 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
 impl<F: RowCallbacks, P: Storage> QueryTables<F::Queryable, crate::session_tables::QueryableHandle>
     for SessionTables<F, P>
 {
+    // The queryables are rows of the one table of entities: tables that keep none hold no row of
+    // their kind, so a query reaches none of them.
     #[cfg(feature = "query-queryable")]
-    type Queryables = crate::session_tables::Queryables<F, P>;
+    type Queryables = crate::session_tables::OwnQueryables<F, P>;
     #[cfg(feature = "query-queryable")]
     type QueryOwnPolicy = P;
 
     #[cfg(feature = "query-queryable")]
-    fn queryables(&self) -> Option<&Self::Queryables> {
-        SessionTables::kept_queryables(self)
+    fn queryables(&self) -> &Self::Queryables {
+        SessionTables::queryables(self)
     }
 
     #[cfg(feature = "query-queryable")]
@@ -1465,15 +1468,10 @@ impl<F: RowCallbacks, P: Storage> QueryTables<F::Queryable, crate::session_table
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, P>>,
-        Option<&mut Self::Queryables>,
+        &mut Self::Queryables,
     ) {
         let (own, queryables) = SessionTables::queries_mut(self);
-        (
-            Some(own),
-            <F::QueryablePresence as crate::session_tables::Presence>::get_mut::<
-                crate::session_tables::Queryables<F, P>,
-            >(queryables),
-        )
+        (Some(own), queryables)
     }
 }
 
@@ -1486,9 +1484,11 @@ impl<F: RowCallbacks, P: Storage>
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessOwnPolicy = P;
 
+    // The liveliness subscribers are rows of the subscribers' one table: tables that keep none
+    // hold no row of their kind, so a peer's token reaches none of them.
     #[cfg(feature = "liveliness-subscriber")]
     fn liveliness_subscribers(&self) -> Option<&Self::LivelinessSubscribers> {
-        SessionTables::kept_liveliness_subscribers(self)
+        Some(SessionTables::liveliness_subscribers(self))
     }
 
     #[cfg(feature = "liveliness-subscriber")]
@@ -1499,12 +1499,7 @@ impl<F: RowCallbacks, P: Storage>
         Option<&mut Self::LivelinessSubscribers>,
     ) {
         let (own, subscribers) = SessionTables::liveliness_mut(self);
-        (
-            Some(own),
-            <F::LivelinessPresence as crate::session_tables::Presence>::get_mut::<
-                crate::session_tables::LivelinessSubscribers<F, P>,
-            >(subscribers),
-        )
+        (Some(own), Some(subscribers))
     }
 }
 
@@ -2300,9 +2295,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 #[cfg(feature = "declare-queryable")]
                 Criterion::Querier(c) => {
                     #[cfg(feature = "query-queryable")]
-                    let here = tables
-                        .queryables()
-                        .is_some_and(|queryables| c.matches_local(queryables));
+                    let here = c.matches_local(tables.queryables());
                     #[cfg(not(feature = "query-queryable"))]
                     let here = false;
                     here || others.answers(c)
@@ -2383,29 +2376,18 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         if taken.ahead.queries {
             return;
         }
+        // Tables that keep no queryable hand queryables none of which is reached, so a peer's query
+        // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
-        match queryables {
-            Some(queryables) => peers.queries.dispatch_record(
-                queryables,
-                cx,
-                record,
-                spaces,
-                &mut peers.replies,
-                &mut peers.finals,
-            ),
-            // Tables that keep no queryable still end a peer's query, as one no queryable answers.
-            None => peers.queries.dispatch_record(
-                &mut crate::session_tables::AbsentTable::<
-                    <K::Tables<P> as QueryTables<K::Queryable, K::QueryableId>>::Queryables,
-                >::new(),
-                cx,
-                record,
-                spaces,
-                &mut peers.replies,
-                &mut peers.finals,
-            ),
-        }
+        peers.queries.dispatch_record(
+            queryables,
+            cx,
+            record,
+            spaces,
+            &mut peers.replies,
+            &mut peers.finals,
+        );
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
@@ -2566,28 +2548,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         if !taken.ahead.queries {
             let (own, queryables) = self.tables.queries_mut();
             let spaces = peers.subscribers.mapping_spaces_over(own);
-            match queryables {
-                Some(queryables) => peers.queries.dispatch_iteration_event(
-                    queryables,
-                    cx,
-                    event,
-                    spaces,
-                    &mut peers.replies,
-                    &mut peers.finals,
-                ),
-                // Tables that keep no queryable still end a peer's query, as one no queryable
-                // answers.
-                None => peers.queries.dispatch_iteration_event(
-                    &mut crate::session_tables::AbsentTable::<
-                        <K::Tables<P> as QueryTables<K::Queryable, K::QueryableId>>::Queryables,
-                    >::new(),
-                    cx,
-                    event,
-                    spaces,
-                    &mut peers.replies,
-                    &mut peers.finals,
-                ),
-            }
+            peers.queries.dispatch_iteration_event(
+                queryables,
+                cx,
+                event,
+                spaces,
+                &mut peers.replies,
+                &mut peers.finals,
+            );
         }
         // A peer's token is resolved through both id spaces while the liveliness subscribers are
         // told, so the tables lend the two apart. A `Declare(DeclToken)` whose outer

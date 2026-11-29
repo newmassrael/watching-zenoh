@@ -32,7 +32,8 @@ use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
 
 use crate::group_transport::{
-    GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
+    EitherGroup, GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
+    SplitGroup,
 };
 use crate::session_drive::{LinkOpenError, WaitOn};
 
@@ -77,7 +78,7 @@ pub struct RawEthGroup<D> {
     device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
     routes: RethRoutes,
-    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
     receive: Option<RawEthReceive<D>>,
     /// What each frame is written into before it is sent.
     tx: Box<[u8]>,
@@ -208,10 +209,13 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
     fn frame_budget(&self) -> Option<u16> {
         Some(self.endpoint.frame_budget())
     }
+}
 
-    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
-        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
-        Some(receive)
+impl<D: RawEthDevice + 'static> SplitGroup for RawEthGroup<D> {
+    type Receive = RawEthReceive<D>;
+
+    fn split_receive(&mut self) -> Option<RawEthReceive<D>> {
+        self.receive.take()
     }
 }
 
@@ -249,18 +253,23 @@ impl<J, O> RawethJoiner<J, O> {
     }
 }
 
+// The two kinds of group are one closed type, each the joiner's own: a session holds either by
+// value and calls it with no table between.
 impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
+    type Transport = EitherGroup<J::Transport, RawEthGroup<O::Device>>;
+
     fn join(
         &self,
         group: &GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    ) -> Result<Self::Transport, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
-            return self.inner.join(group, rx);
+            return self.inner.join(group, rx).map(EitherGroup::Left);
         };
         let device = self.raweth.open(endpoint.interface())?;
-        let joined = RawEthGroup::new(device, endpoint.clone(), rx);
-        Ok(Box::new(joined.ok_or(LinkOpenError::Exhausted)?))
+        RawEthGroup::new(device, endpoint.clone(), rx)
+            .map(EitherGroup::Right)
+            .ok_or(LinkOpenError::Exhausted)
     }
 }
 
@@ -347,7 +356,7 @@ mod tests {
         )
     }
 
-    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> Box<dyn GroupTransport> {
+    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> impl SplitGroup {
         let group = parse_group_locator(endpoint).expect("a group endpoint");
         let mut joined = joiner(medium)
             .join(&group, GroupBuffer::Unsized)

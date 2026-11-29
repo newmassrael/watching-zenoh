@@ -441,6 +441,212 @@ called_while_held!(crate::sink::BoxedSink);
 #[cfg(feature = "storage-profile")]
 called_while_held!(crate::slot_observer::NoSink);
 
+// A kind a build keeps none of names its callback this type: no row of it is ever made, so the
+// variant that would hold one takes no room ([`Listener`]).
+impl RowCallback for core::convert::Infallible {
+    type Call = core::convert::Infallible;
+
+    const READS_ROW_IN_PLACE: bool = false;
+
+    fn begin(&self) -> Option<core::convert::Infallible> {
+        match *self {}
+    }
+
+    unsafe fn end(call: core::convert::Infallible) -> bool {
+        match call {}
+    }
+
+    fn retire(&self) -> bool {
+        match *self {}
+    }
+
+    fn drained(&self) -> bool {
+        match *self {}
+    }
+}
+
+/// The callback of a row of the session's one table of entities, its kind the variant: a
+/// subscriber's, handed samples; a liveliness subscriber's, handed a peer's tokens; the session's
+/// own liveliness token, which calls nothing; or a queryable's, asked queries. zenoh-pico keeps
+/// both subscriber kinds as one subscription row told apart by its kind
+/// (`vendor/zenoh-pico/src/session/subscription.c` @
+/// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`),
+/// so one table, one walk and one latch serve them. A build that keeps none of a kind names its
+/// type [`core::convert::Infallible`]: the variant takes no room and every arm that reads it is
+/// left out of the build.
+#[derive(Debug)]
+pub enum Listener<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+    /// A subscriber's.
+    Samples(S),
+    /// A liveliness subscriber's.
+    Tokens(L),
+    /// The session's own liveliness token: a callback no call is begun on.
+    Token(T),
+    /// A queryable's.
+    Queries(Q),
+}
+
+/// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerKind {
+    /// A subscriber.
+    Samples,
+    /// A liveliness subscriber.
+    Tokens,
+    /// The session's own liveliness token.
+    Token,
+    /// A queryable.
+    Queries,
+}
+
+impl<S, L, T, Q> Listener<S, L, T, Q> {
+    /// The row's kind.
+    pub fn kind(&self) -> ListenerKind {
+        match self {
+            Self::Samples(_) => ListenerKind::Samples,
+            Self::Tokens(_) => ListenerKind::Tokens,
+            Self::Token(_) => ListenerKind::Token,
+            Self::Queries(_) => ListenerKind::Queries,
+        }
+    }
+
+    /// The subscriber's callback; `None` for a row of another kind.
+    pub fn samples(&self) -> Option<&S> {
+        match self {
+            Self::Samples(callback) => Some(callback),
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The liveliness subscriber's callback; `None` for a row of another kind.
+    pub fn tokens(&self) -> Option<&L> {
+        match self {
+            Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The queryable's callback; `None` for a row of another kind.
+    pub fn queries(&self) -> Option<&Q> {
+        match self {
+            Self::Queries(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+        }
+    }
+
+    /// The subscriber's callback, to change; `None` for a row of another kind.
+    pub fn samples_mut(&mut self) -> Option<&mut S> {
+        match self {
+            Self::Samples(callback) => Some(callback),
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The liveliness subscriber's callback, to change; `None` for a row of another kind.
+    pub fn tokens_mut(&mut self) -> Option<&mut L> {
+        match self {
+            Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The queryable's callback, to change; `None` for a row of another kind.
+    pub fn queries_mut(&mut self) -> Option<&mut Q> {
+        match self {
+            Self::Queries(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+        }
+    }
+
+    /// The subscriber's callback, the row let go of; `None` for a row of another kind.
+    pub fn into_samples(self) -> Option<S> {
+        match self {
+            Self::Samples(callback) => Some(callback),
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The liveliness subscriber's callback, the row let go of; `None` for a row of another
+    /// kind.
+    pub fn into_tokens(self) -> Option<L> {
+        match self {
+            Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The queryable's callback, the row let go of; `None` for a row of another kind.
+    pub fn into_queries(self) -> Option<Q> {
+        match self {
+            Self::Queries(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+        }
+    }
+}
+
+/// A call begun on a row of the one table of entities ([`Listener`]), of the row's kind.
+pub enum ListenerCall<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+    /// A call of a subscriber's callback.
+    Samples(S),
+    /// A call of a liveliness subscriber's callback.
+    Tokens(L),
+    /// A call of a token's, of which none is begun.
+    Token(T),
+    /// A call of a queryable's callback.
+    Queries(Q),
+}
+
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
+    for Listener<S, L, T, Q>
+{
+    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call>;
+
+    const READS_ROW_IN_PLACE: bool = S::READS_ROW_IN_PLACE
+        || L::READS_ROW_IN_PLACE
+        || T::READS_ROW_IN_PLACE
+        || Q::READS_ROW_IN_PLACE;
+
+    fn begin(&self) -> Option<Self::Call> {
+        match self {
+            Self::Samples(callback) => callback.begin().map(ListenerCall::Samples),
+            Self::Tokens(callback) => callback.begin().map(ListenerCall::Tokens),
+            Self::Token(callback) => callback.begin().map(ListenerCall::Token),
+            Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
+        }
+    }
+
+    unsafe fn end(call: Self::Call) -> bool {
+        match call {
+            // SAFETY: the caller's, for the call of the kind it was begun as.
+            ListenerCall::Samples(call) => unsafe { S::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Tokens(call) => unsafe { L::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Token(call) => unsafe { T::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Queries(call) => unsafe { Q::end(call) },
+        }
+    }
+
+    fn retire(&self) -> bool {
+        match self {
+            Self::Samples(callback) => callback.retire(),
+            Self::Tokens(callback) => callback.retire(),
+            Self::Token(callback) => callback.retire(),
+            Self::Queries(callback) => callback.retire(),
+        }
+    }
+
+    fn drained(&self) -> bool {
+        match self {
+            Self::Samples(callback) => callback.drained(),
+            Self::Tokens(callback) => callback.drained(),
+            Self::Token(callback) => callback.drained(),
+            Self::Queries(callback) => callback.drained(),
+        }
+    }
+}
+
 /// The three values of a C closure (`call`, `context`, `drop`) and the latch of its calls, held
 /// by a row where it lies: the form a C program's callback takes in the tables, with no
 /// allocation. `Call` is the door's function pointer type, called by the door with arguments of
@@ -625,6 +831,139 @@ mod tests {
     fn ended<R: RowCallback>(_row: &R, call: R::Call) -> bool {
         // SAFETY: every row these tests end a call of stays where it was when the call began.
         unsafe { R::end(call) }
+    }
+
+    /// A callback whose calls a latch of one thread counts, tagged so a test tells the kinds apart;
+    /// a call names the row it was begun on.
+    #[derive(Default)]
+    struct Tagged {
+        tag: u8,
+        latch: LocalLatch,
+    }
+
+    impl RowCallback for Tagged {
+        type Call = *const Tagged;
+
+        const READS_ROW_IN_PLACE: bool = true;
+
+        fn begin(&self) -> Option<*const Tagged> {
+            self.latch.begin().then_some(core::ptr::from_ref(self))
+        }
+
+        unsafe fn end(call: *const Tagged) -> bool {
+            // SAFETY: the caller's: the row the call was begun on stays where it was.
+            unsafe { &*call }.latch.end()
+        }
+
+        fn retire(&self) -> bool {
+            self.latch.retire()
+        }
+
+        fn drained(&self) -> bool {
+            self.latch.drained()
+        }
+    }
+
+    /// A row of either kind of the one table of subscribers begins, ends and retires each call on
+    /// its own callback's latch, and its call is of its kind. The CONTROL is the subscriber's row,
+    /// whose callback is read as a subscriber's. Turned red by an arm of `Listener`'s calls that
+    /// reaches the other kind's callback, or a call begun as the other kind.
+    #[test]
+    fn a_listener_calls_and_retires_on_its_own_kind_alone() {
+        let samples = Listener::<Tagged, Tagged>::Samples(Tagged {
+            tag: 1,
+            ..Tagged::default()
+        });
+        let tokens = Listener::<Tagged, Tagged>::Tokens(Tagged {
+            tag: 2,
+            ..Tagged::default()
+        });
+        assert_eq!(
+            samples.samples().map(|callback| callback.tag),
+            Some(1),
+            "CONTROL: a subscriber's row holds a subscriber's callback"
+        );
+        assert!(samples.tokens().is_none());
+        assert_eq!(tokens.tokens().map(|callback| callback.tag), Some(2));
+        assert!(tokens.samples().is_none());
+        let call = tokens.begin().expect("a live row begins a call");
+        assert!(
+            matches!(call, ListenerCall::Tokens(_)),
+            "a liveliness subscriber's call is of its kind"
+        );
+        assert!(!tokens.retire(), "its call runs: not the retirer's");
+        assert!(!tokens.drained());
+        assert!(tokens.begin().is_none(), "a retired row begins no call");
+        assert!(
+            ended(&tokens, call),
+            "the last call of a retired row lets it go"
+        );
+        assert!(tokens.drained());
+        assert!(
+            samples.retire(),
+            "no call ran on the subscriber's row: its retirer lets it go"
+        );
+    }
+
+    /// A queryable's row of the one table of entities begins and retires its calls on its own
+    /// callback's latch, its call of its kind, and reads as no other kind. The CONTROL is a
+    /// subscriber's row beside it. Turned red by an arm of `Listener` that reads a queryable's
+    /// callback as another kind's, or a call begun as another kind.
+    #[test]
+    fn a_queryables_row_calls_on_its_own_kind_alone() {
+        let samples = Listener::<Tagged, Tagged, Tagged, Tagged>::Samples(Tagged {
+            tag: 1,
+            ..Tagged::default()
+        });
+        let queries = Listener::<Tagged, Tagged, Tagged, Tagged>::Queries(Tagged {
+            tag: 4,
+            ..Tagged::default()
+        });
+        assert_eq!(samples.queries().map(|callback| callback.tag), None);
+        assert_eq!(
+            samples.samples().map(|callback| callback.tag),
+            Some(1),
+            "CONTROL: a subscriber's row holds a subscriber's callback"
+        );
+        assert_eq!(queries.kind(), ListenerKind::Queries);
+        assert_eq!(queries.queries().map(|callback| callback.tag), Some(4));
+        assert!(queries.samples().is_none() && queries.tokens().is_none());
+        let call = queries.begin().expect("a live row begins a call");
+        assert!(
+            matches!(call, ListenerCall::Queries(_)),
+            "a queryable's call is of its kind"
+        );
+        assert!(!queries.retire(), "its call runs: not the retirer's");
+        assert!(
+            ended(&queries, call),
+            "the last call of a retired row lets it go"
+        );
+    }
+
+    /// Whether a call of `R` reads its row where it lies.
+    fn reads_in_place<R: RowCallback>() -> bool {
+        R::READS_ROW_IN_PLACE
+    }
+
+    /// A row of the one table of subscribers in a build that keeps no liveliness subscriber takes
+    /// the room of a subscriber's callback alone, and its calls read the row in place as that
+    /// callback's do. Turned red by a `Listener` laid out with a tag the absent kind does not need,
+    /// or by its `READS_ROW_IN_PLACE` dropping either kind's half.
+    #[test]
+    fn a_listener_of_a_kind_the_build_keeps_none_of_is_its_other_kind_alone() {
+        assert!(
+            reads_in_place::<Listener<Tagged, core::convert::Infallible>>(),
+            "a subscriber's callback that reads its row in place makes the row's do"
+        );
+        assert!(reads_in_place::<Listener<core::convert::Infallible, Tagged>>());
+        assert!(!reads_in_place::<
+            Listener<core::convert::Infallible, core::convert::Infallible>,
+        >());
+        assert_eq!(
+            core::mem::size_of::<Listener<Tagged, core::convert::Infallible>>(),
+            core::mem::size_of::<Tagged>(),
+            "the absent kind's variant takes no room"
+        );
     }
 
     /// A retired latch begins no call, and exactly one party is told it may let the row go: the

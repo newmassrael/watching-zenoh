@@ -18,16 +18,12 @@
 //! [`SessionParts`]: crate::session_state::SessionParts
 
 use core::cell::Cell;
-#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use core::ops::Deref;
 
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
 use crate::pending_get::SessionFaces;
 use crate::replay_pacing::ReplayPacing;
-#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use crate::round::{Owing, ReadRoom, Round, RoundCalls};
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
 
@@ -175,41 +171,10 @@ where
 }
 
 impl<P: SessionParts> SessionState<P> {
-    /// What the lost link of face `face` takes with it: every subscriber, queryable and token its
-    /// peer declared, so a matching status or a write filter that counted on one reads the session
-    /// as it now is, and every get asked of it, whose Final its peer can no longer send: each
-    /// pending leg's entry is dropped, which ends the leg ([`SessionFaces::lose_face`]).
-    pub fn lose_face(&mut self, face: u64) {
-        P::faces_mut(&mut self.registry).lose_face(face);
-    }
-
     /// When the earliest pending get is due: a query's or a liveliness snapshot's, on any face.
     /// To write, as the faces bring their bound of it up to date as they read it.
     pub fn next_get_deadline_ms(&mut self) -> Option<u64> {
         P::faces_mut(&mut self.registry).next_get_deadline_ms()
-    }
-}
-
-#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-impl<P, C> SessionState<P>
-where
-    P: SessionParts,
-    P::Lane: Deref<Target = Round<C>>,
-    C: RoundCalls,
-{
-    /// Retract the tokens the peers of lost links declared, as many as the round of deliveries
-    /// takes now, each a record that takes `room` of it, and tell the round whether any is still
-    /// owed: while one is, no link is read, so a token's `Delete` comes before anything a link
-    /// brings after its loss, and none is dropped.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, as the round's writer does ([`Round::has_room`]).
-    pub unsafe fn retract_owed(&mut self, room: ReadRoom) {
-        let round = &self.lane;
-        // SAFETY: the caller's contract.
-        let mut has_room = || unsafe { round.has_room(room) };
-        let done = P::faces_mut(&mut self.registry).retract_owed(&mut has_room);
-        round.owe(Owing::Retractions, !done);
     }
 }
 
@@ -277,55 +242,15 @@ mod tests {
 
     type Tables = SessionTables<NoCallbacks, Profile>;
 
-    /// A registry of the session's tables, which records what its faces are told.
+    /// A registry of the session's tables, whose faces' gets are due at 40 ms.
     #[derive(Default)]
     struct Registry {
         tables: Tables,
-        lost: std::vec::Vec<u64>,
-        /// The tokens of lost links still to be retracted.
-        owed_tokens: usize,
-        /// The round each token retracted is offered to, as a record of its `Delete`.
-        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-        retracts_into: Option<(TestLane, alloc::sync::Arc<crate::round::tests::Log>)>,
     }
 
-    /// The round of a test's session: a handle of a real one, of the calls the round's own tests
-    /// make, which the test owns.
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    type TestLane = crate::placed::PlacedRef<Round<crate::round::tests::Kept>>;
-
     impl SessionFaces for Registry {
-        fn lose_face(&mut self, face: u64) {
-            self.lost.push(face);
-        }
-
         fn next_get_deadline_ms(&mut self) -> Option<u64> {
             Some(40)
-        }
-
-        fn retract_owed(&mut self, room: &mut dyn FnMut() -> bool) -> bool {
-            while self.owed_tokens > 0 {
-                if !room() {
-                    return false;
-                }
-                #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-                if let Some((round, log)) = &self.retracts_into {
-                    let call = crate::round::tests::Call {
-                        row: 1,
-                        log: log.clone(),
-                    };
-                    let token = crate::declare::liveliness_sample::LivelinessSample {
-                        kind: crate::declare::liveliness_sample::LivelinessSampleKind::Delete,
-                        keyexpr: "t/1",
-                        token_id: 7,
-                    };
-                    // SAFETY: the test's thread is the round's one writer, as the session's lock
-                    // holder is, and it asked the round for the room first.
-                    unsafe { round.offer_liveliness(call, &token, None) };
-                }
-                self.owed_tokens -= 1;
-            }
-            true
         }
     }
 
@@ -369,8 +294,6 @@ mod tests {
     }
 
     tables_only!(Unwatched, (), ());
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    tables_only!(Rounds, (), TestLane);
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     tables_only!(Watched, WatchedPlane, ());
 
@@ -486,66 +409,12 @@ mod tests {
         }
     }
 
-    /// A lost face is told to the faces, once, which end the gets asked of it with what its peer
-    /// declared; the deadline of the gets left is read off them. Turned red by a loss the state
-    /// keeps a record of its own for, or one it does not hand the faces.
+    /// The deadline of the gets pending on the faces is read off the faces. Turned red by a state
+    /// that keeps a deadline of its own.
     #[test]
-    fn a_lost_face_is_the_faces_to_end_and_the_deadline_is_read_off_them() {
+    fn the_deadline_of_the_gets_is_read_off_the_faces() {
         let mut state = new_state::<Unwatched>();
-        state.lose_face(1);
-        assert_eq!(faces_told(&state).lost, [1]);
-        state.lose_face(2);
-        assert_eq!(faces_told(&state).lost, [1, 2]);
         assert_eq!(state.next_get_deadline_ms(), Some(40), "read off the faces");
-    }
-
-    /// What the faces of `state` were told, read back.
-    fn faces_told<P: SessionParts<Registry = Registry>>(state: &SessionState<P>) -> &Registry {
-        &state.registry
-    }
-
-    /// The state retracts the owed tokens the round of deliveries has room for, each a record of
-    /// it, and tells it one is still owed; a sealed round takes none; once the round was handed
-    /// out and takes the rest, none is owed.
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    #[test]
-    fn the_state_retracts_what_the_round_takes_and_says_what_is_owed() {
-        const OWED: usize = 64;
-        let round = crate::round::tests::round();
-        // SAFETY: the state and the registry use the handles only while `round`, declared first,
-        // lives, and nothing changes the round through its owner meanwhile.
-        let lane: TestLane = unsafe { round.share() };
-        let log = alloc::sync::Arc::new(crate::round::tests::Log::default());
-        let mut state = new_state_with::<Rounds>(lane);
-        state.registry.owed_tokens = OWED;
-        state.registry.retracts_into = Some((lane, log.clone()));
-        let one = ReadRoom { callbacks: 1 };
-        // SAFETY: the test's thread is the round's one writer, as the session's lock holder is.
-        unsafe { state.retract_owed(one) };
-        let left = faces_told(&state).owed_tokens;
-        assert!(left > 0 && left < OWED, "the round took some and not all");
-        assert!(state.lane.owes(), "one still owed: no link is read");
-        // SAFETY: as above.
-        unsafe { state.lane.seal() };
-        // SAFETY: as above.
-        unsafe { state.retract_owed(one) };
-        assert_eq!(
-            faces_told(&state).owed_tokens,
-            left,
-            "a sealed round takes none"
-        );
-        assert!(state.lane.owes());
-        assert!(state.lane.deliver());
-        assert_eq!(
-            log.handed().len(),
-            OWED - left,
-            "each token retracted is a record handed out"
-        );
-        state.registry.owed_tokens = 1;
-        // SAFETY: as above.
-        unsafe { state.retract_owed(one) };
-        assert_eq!(faces_told(&state).owed_tokens, 0);
-        assert!(!state.lane.owes(), "none owed");
     }
 
     /// The state numbers the session's entities by the ids its tables hand out, each once.

@@ -189,9 +189,7 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{
-    held_rows, registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES,
-};
+use crate::engine::{registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -295,8 +293,6 @@ pub enum ArenaPart {
     HandedLegs,
     DeclarationWatchers,
     PendingGets,
-    FaceTables,
-    HeldFaces,
     PeerTables,
     PeerAliasPool,
     PeerDeclarationPools,
@@ -402,8 +398,6 @@ impl ArenaPart {
             Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
             Self::DeclarationWatchers => ("declaration watchers", "MAX_DECL_OBSERVERS"),
             Self::PendingGets => ("pending gets", GETS),
-            Self::FaceTables => ("face tables", "MAX_FACES + 1"),
-            Self::HeldFaces => ("held faces", "MAX_FACES"),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
             Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
@@ -2635,25 +2629,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             pools,
             dial: shape.dial_role(),
         };
-        // The sets of face tables themselves, one for each face, in one table
-        // (`engine::registry::Registry::new`); what each set's tables hold is the rows after it. A
-        // build of the region's form holds its one set, its tables and their rows in its region.
-        #[cfg(wz_lent)]
-        if let Some(set_bytes) = registry_row_bytes(RowCount::FaceSets) {
-            self.put(ArenaPart::FaceTables, self.session.peers.sets(), set_bytes);
-        }
-        // Which face holds each place past the dial role's, a mark for each, where the registry
-        // describes the marks: a build that takes faces beside its dial role's. The dial role's
-        // face holds the first place for the table's life, which is no row
-        // (`engine::registry::HeldPlaces`).
-        #[cfg(wz_lent)]
-        if let Some(holder_bytes) = registry_row_bytes(RowCount::HeldSets) {
-            self.put(
-                ArenaPart::HeldFaces,
-                held_rows(self.session.peers.sets()),
-                holder_bytes,
-            );
-        }
+        // Each face's set is a column of its record in the face table, which the face table's rows
+        // carry (`engine::registry::FaceSet`): no table of sets or of marks is laid out apart. What
+        // each set's tables hold is the span of its place (`PeerTables`, `PendingGets`).
         // What the face holding each set names for a wait for its room, a place for each set
         // (`crate::engine::LinkRooms`); a build of the region's form holds its one set's place in
         // its region (`crate::engine::StatePlaces`).
@@ -2792,7 +2770,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn put_entities(&mut self) {
         // The session's one table set, holding the kinds moved onto it so far: the write filters,
         // the matching listeners and the Interests they hold among them.
-        let tables = self.sized(registry_bytes(&self.tables().counts()));
+        let tables = self.sized(registry_bytes(&crate::engine::CoopTables::row_counts(
+            &self.tables(),
+        )));
         self.put(ArenaPart::SessionTables, 1, tables);
         // The keys of those rows and of every other keyed row of the session, in one area that a
         // key takes a block of as long as it is held (`TableLender::keys`), not a row of

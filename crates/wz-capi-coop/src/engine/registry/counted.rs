@@ -3,96 +3,36 @@
 
 //! The registry of a session whose tables take their memory at their first row
 //! (`tables-on-use`): made by value at the open, each table counted from the limits the open
-//! resolved and holding no row, every key counted against the session's key budget. Its table of
-//! sets is counted to the sets the plan counts, one for each face the session may hold at once,
-//! and takes the rows of all of them at its first push, the dial face's set (or, for a session
-//! that dials nothing, a set of no rows for the dial face): the one memory the open takes for the
-//! sets. A face that comes later builds its set in a row taken then, its tables counted as the
-//! dial face's are (`adding::SpareSets`), so its attach takes nothing but its tables' first rows.
-//! No frame holds a set as a value of its own.
+//! resolved and holding no row, every key counted against the session's key budget. It keeps no
+//! table of sets: each face's set is built where the face's record lies as the face is made,
+//! counted as the plan counts a face's (`sets::SetSource`), so a face's coming takes nothing but
+//! its tables' first rows, and its going gives them back.
 
 use core::mem::ManuallyDrop;
 
-use wz_session_core::bounded::BoundedVec;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
-use wz_session_core::peer_tables::PeerRows;
 use wz_session_core::session_tables::TableRows;
-use wz_session_core::slot_observer::RequesterRows;
 
-use super::held::HeldPlaces;
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
 use super::DeclWatches;
-use super::{App, FaceTables, Gets, Registry};
-use crate::arena::{ArenaRefused, FacePeers, GetTables, MAX_FACE_SETS};
+#[cfg(feature = "local-queryable")]
+use super::Gets;
+use super::{App, Registry};
+use crate::arena::{ArenaRefused, FacePeers, GetTables};
 use crate::engine::RoundDelivery;
-use crate::RowPolicy;
-
-impl FaceTables {
-    /// Count a set of no rows where it lies: its gets of `gets` rows and its peer's tables of
-    /// `peer`, each taking its memory at its first row, every key counted against `keys`, the
-    /// session's key budget, and held to `limits`.
-    fn count_rows(
-        &mut self,
-        keys: BudgetKeys,
-        gets: RequesterRows,
-        peer: PeerRows,
-        limits: &SessionLimits,
-    ) {
-        self.gets = Gets::counted(keys, gets, limits);
-        self.peer.count_rows(keys, peer, limits);
-    }
-}
-
-/// Write a set of no rows taken in the next row of `sets`, held to `limits`, and hand it back:
-/// the first step of every set, whose tables are then counted ([`count_set`]). Each of its tables
-/// is as its default makes it, counted to the build's rows. `None` when `sets` holds every row
-/// it was counted, or when the allocator refuses the rows of `sets`, which the first push takes.
-fn push_rowless<'s>(
-    sets: &'s mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
-    limits: &SessionLimits,
-) -> Option<&'s mut FaceTables> {
-    // SAFETY: `rowless_in` writes a whole set into the row it is handed and cannot unwind.
-    unsafe {
-        sets.push_in_place(|place| {
-            FaceTables::rowless_in(place, limits);
-        })
-    }
-}
-
-/// Write a set at the end of `sets` and count its rows there: its gets of `gets` rows and its
-/// peer's tables of `peer`, every key counted against `keys`, held to `limits`. `None`, as
-/// [`push_rowless`] refuses.
-///
-/// Never inlined: the open calls it in a loop and a face that comes calls it again, and a loop
-/// whose first turn the compiler peels would carry the set's writing and counting twice.
-#[inline(never)]
-pub(super) fn count_set(
-    sets: &mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
-    keys: BudgetKeys,
-    gets: RequesterRows,
-    peer: PeerRows,
-    limits: &SessionLimits,
-) -> Option<()> {
-    push_rowless(sets, limits)?.count_rows(keys, gets, peer, limits);
-    Some(())
-}
 
 impl Registry {
-    /// A session that holds nothing and has been told nothing, with its dial face, made by value:
-    /// the application's tables of the rows `tables` counts, a set for each face `peers` counts
-    /// with `gets` rows of gets each and `peers`' rows of its peer's tables, and the session's own
-    /// gets where it answers its own, every table holding no row until its first and held to
-    /// `limits`, every key counted against `keys`, the session's key budget. The dial face's set
-    /// is built now (one of no rows for a session that dials nothing, `FacePeers::dial`), and
-    /// where faces are added beside the dial role's, the set of each other place when a face first
-    /// takes it. What the application's subscribers match goes to `delivery`. Refused when
-    /// `limits` admit more declaration watchers or watches than the build, or when the allocator
-    /// has no room for the rows of the table of sets or of the index of held sets, which the open
-    /// takes here.
+    /// A session that holds nothing and has been told nothing, made by value: the application's
+    /// tables of the rows `tables` counts, what builds each face's set of `gets` rows of gets and
+    /// `peers`' rows of its peer's tables as the face is made, and the session's own gets where it
+    /// answers its own, every table holding no row until its first and held to `limits`, every key
+    /// counted against `keys`, the session's key budget. What the application's subscribers match
+    /// goes to `delivery`. Refused when `limits` admit more declaration watchers or watches than
+    /// the build.
     pub(in crate::engine) fn counted(
         limits: &SessionLimits,
         keys: BudgetKeys,
@@ -102,36 +42,7 @@ impl Registry {
         delivery: RoundDelivery,
     ) -> Result<Self, ArenaRefused> {
         let app = App::counted(keys, tables, limits).map_err(ArenaRefused::Lend)?;
-        let sets_refused = ArenaRefused::NoMemory {
-            bytes: core::mem::size_of::<FaceTables>().saturating_mul(peers.sets()),
-        };
-        let mut sets = BoundedVec::<FaceTables, MAX_FACE_SETS, RowPolicy>::counted(peers.sets());
-        let holders = HeldPlaces::counted(peers.sets())?;
-        // A session that dials nothing holds a set of no rows for its dial face, first, and every
-        // other set is for the faces to come; otherwise the first set is the dial face's. That
-        // face never has a peer, so each of its tables is counted to no row: a table's default
-        // is counted to the build's.
-        if !peers.dial {
-            count_set(
-                &mut sets,
-                keys,
-                RequesterRows::default(),
-                PeerRows::default(),
-                limits,
-            )
-            .ok_or(sets_refused)?;
-        }
-        // Where faces are added beside the dial role's, the dial face's set is built now and the
-        // set of each other place when a face first takes it.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let built = usize::from(peers.dial).min(peers.tables);
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let built = peers.tables;
-        for _ in 0..built {
-            count_set(&mut sets, keys, gets.rows, peers.rows, limits).ok_or(sets_refused)?;
-        }
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let spares = super::adding::SpareSets::counted(keys, gets.rows, peers.rows, *limits);
+        let sets = super::sets::SetSource::counted(keys, gets.rows, &peers, *limits);
         #[cfg(feature = "local-queryable")]
         let local = Gets::counted(keys, gets.rows, limits);
         // The watches' events wait in the session's round where the build keeps one; a read that
@@ -156,14 +67,9 @@ impl Registry {
         Ok(Self {
             app: ManuallyDrop::new(app),
             delivery,
-            sets: ManuallyDrop::new(sets),
-            holders,
+            sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             owed: super::owed::Owed::counted(&peers, limits),
-            #[cfg(feature = "multicast-declarations")]
-            peer_aliases: limits.max_peer_keyexpr_aliases_held(),
-            #[cfg(any(feature = "listen", feature = "group"))]
-            spares,
             #[cfg(feature = "local-queryable")]
             local,
             #[cfg(any(
@@ -176,8 +82,6 @@ impl Registry {
             face_lookups: 0,
             #[cfg(test)]
             peer_looks: core::cell::Cell::new(0),
-            #[cfg(test)]
-            set_reads: core::cell::Cell::new(0),
             #[cfg(all(test, feature = "std"))]
             pushes: (0, 0, 0),
             #[cfg(all(test, feature = "std", feature = "query"))]
@@ -192,11 +96,17 @@ impl Registry {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
+    use super::super::test_faces::TestFaces;
+    #[cfg(any(feature = "listen", feature = "group"))]
+    use super::super::FaceTables;
+    use super::super::DIAL_FACE;
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use wz_session_core::on_use::KeyBudget;
+    use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::reply_stage::FinalStaging;
+    use wz_session_core::slot_observer::RequesterRows;
 
     /// Where a registry no session holds hands what its tables match.
     fn delivery() -> RoundDelivery {
@@ -228,7 +138,7 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
-        let registry = super::super::Registry::counted(
+        let mut registry = super::super::Registry::counted(
             &limits,
             keys,
             rows,
@@ -239,13 +149,29 @@ mod tests {
         .expect("the build's limits admit the build's watches");
         let tables = &registry.app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        assert_eq!(tables.subscribers().capacity(), rows.subscribers);
+        // The one table of entities holds the liveliness subscribers', the tokens' and the
+        // queryables' rows too.
+        let liveliness = if cfg!(feature = "liveliness") {
+            rows.liveliness_subscribers + rows.tokens
+        } else {
+            0
+        };
+        let queryables = if cfg!(feature = "queryable") {
+            rows.queryables
+        } else {
+            0
+        };
+        assert_eq!(
+            tables.subscribers().capacity(),
+            rows.subscribers + liveliness + queryables
+        );
         assert!(
             !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
             "no table of the application's took a row"
         );
-        assert_eq!(registry.sets.len(), 1, "the dial face's set");
-        let set = registry.sets.first().expect("the dial face's set");
+        assert_eq!(registry.face_places(), 1, "the dial face's place alone");
+        let mut faces = TestFaces::with_dial(&mut registry);
+        let set = faces.of(DIAL_FACE);
         assert_eq!(set.peer.finals.owed(), 0);
         assert_eq!(
             set.peer.finals.has_room(),
@@ -253,6 +179,7 @@ mod tests {
             "the Finals are counted rows only where the build answers queries"
         );
         assert_eq!(budget.counts().used, 0, "no key is counted yet");
+        drop(faces);
         drop(registry);
     }
 
@@ -294,15 +221,14 @@ mod tests {
         .expect("the limits admit the build's watches")
     }
 
-    /// Whether a subscriber the peer of face `id` declares on `key` is held in the face's set.
+    /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
+    /// declaration is dispatched.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn declares_on(registry: &mut Registry, id: super::super::FaceId, key: &str) -> bool {
+    fn declares_on(registry: &mut Registry, set: &mut FaceTables, key: &str) -> bool {
         use wz_session_core::declare_build::build_declare_subscriber;
-        let at = registry.held_at(id).expect("the registry holds the face");
-        let Registry { app, sets, .. } = registry;
-        let peer = &mut sets[at].peer;
+        let peer = &mut set.peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");
-        app.remote_subscribers.dispatch_declare(
+        registry.app.remote_subscribers.dispatch_declare(
             &mut peer.remote_subscribers,
             &declare.body,
             peer.subscribers.mapping_spaces(),
@@ -310,18 +236,15 @@ mod tests {
         peer.remote_subscribers.has_matching(key)
     }
 
-    /// A face added to an on-use registry takes the first free place, its set built there as the
-    /// place's first face comes and counted as the dial face's is, its peer's keys counted against
-    /// the session's budget; a face that goes leaves the set where it lies for the next face, and a
-    /// face past every place is refused. Only the dial face's set is built at the open (the
-    /// CONTROL). Turned red by a spare set built of rows that are not counted
-    /// (`SpareSets::build` with no `count_rows`, whose peer then holds no key), by sets built for
-    /// every place at the open, or by a set given back that is built again elsewhere.
+    /// A face added to an on-use session takes the first free place, its set built where its
+    /// record lies and counted as the dial face's is, its peer's keys counted against the
+    /// session's budget; a face that goes gives every key back with its record, and the next face
+    /// at its place is built a set of its own. Turned red by a set built of rows that are not
+    /// counted (`SetSource::build` with no `count_rows`, whose peer then holds no key), or by a
+    /// record that keeps its keys after it went.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
-    fn an_on_use_face_builds_its_set_at_its_places_first_face_and_gives_it_back() {
-        use super::super::adding::FacesFull;
-        use super::super::{DIAL_FACE, NO_FACE};
+    fn an_on_use_face_is_built_its_set_where_it_lies_and_gives_it_back_as_it_goes() {
         use wz_session_core::key_arena::block_bytes;
 
         let limits = SessionLimits::defaults();
@@ -330,22 +253,12 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let mut registry = many(&limits, keys, 3, true);
         assert_eq!(registry.face_places(), 3);
-        assert_eq!(
-            registry.sets.len(),
-            1,
-            "CONTROL: the dial face's set alone is built at the open"
-        );
-        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
-        let face = registry.add_face(5).expect("a place is free");
+        let mut faces = TestFaces::with_dial(&mut registry);
+        let face = faces.add(&mut registry, 5).expect("a place is free");
         assert_eq!(face.at(), 1);
-        assert_eq!(
-            registry.sets.len(),
-            2,
-            "its set built at its place's first face"
-        );
         let key = "demo/declared/k";
         assert!(
-            declares_on(&mut registry, 5, key),
+            declares_on(&mut registry, faces.of(5), key),
             "the set built for it holds what its peer declares"
         );
         assert_eq!(
@@ -353,29 +266,28 @@ mod tests {
             block_bytes(key.len()).expect("a short key"),
             "its peer's key counted against the session's budget"
         );
-        let lies_at: *const FaceTables = &registry.sets[1];
-        registry.remove_face(face);
-        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
-        assert_eq!(registry.sets.len(), 2, "the set stays where it lies");
-        let next = registry.add_face(6).expect("the place is free again");
+        faces.remove(&mut registry, face);
+        assert_eq!(budget.counts().used, 0, "its key went with its record");
+        let next = faces
+            .add(&mut registry, 6)
+            .expect("the place is free again");
         assert_eq!(next.at(), 1);
         assert!(
-            core::ptr::eq(&registry.sets[1], lies_at),
-            "the next face takes the same set"
+            !faces.of(6).peer.remote_subscribers.has_matching(key),
+            "the next face's set holds nothing of the last's"
         );
-        registry.add_face(7).expect("the last place");
-        assert_eq!(registry.sets.len(), 3);
-        assert_eq!(registry.add_face(8), Err(FacesFull), "past every place");
-        assert_eq!(registry.faces().count(), 3, "the dial face and two others");
+        assert!(declares_on(&mut registry, faces.of(6), key));
+        faces.add(&mut registry, 7).expect("the last place");
+        assert!(faces.add(&mut registry, 8).is_none(), "past every place");
+        drop(faces);
         drop(registry);
     }
 
-    /// A group's face on an on-use registry holds every member's aliases: its alias table, which
-    /// holds none yet, is counted to `GROUP_FACE_ALIASES` (`hold_member_aliases`), and once the
-    /// face goes it is counted back to a peer's, its rows given back, for the place's next face.
-    /// Turned red by a `limit_aliases_to` that recounts nothing on use, whose table then keeps a
-    /// peer's `MAX_PEER_KEYEXPR_ALIASES` rows, or by a set given back whose aliases keep the
-    /// group's count.
+    /// A group's face on an on-use session holds every member's aliases: its alias table, which
+    /// holds none yet, is counted to `GROUP_FACE_ALIASES` (`hold_member_aliases`), and the face
+    /// that takes its place after it is counted as one peer's, its set built anew. Turned red by a
+    /// `limit_aliases_to` that recounts nothing on use, whose table then keeps a peer's
+    /// `MAX_PEER_KEYEXPR_ALIASES` rows.
     #[cfg(feature = "multicast-declarations")]
     #[test]
     fn an_on_use_groups_face_counts_its_aliases_to_every_members() {
@@ -388,10 +300,11 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let mut registry = many(&limits, keys, 2, true);
-        let face = registry.add_face(5).expect("a place is free");
-        let peer_rows = registry.sets[1].peer.subscribers.alias_rows();
-        registry.hold_member_aliases(face);
-        let held = registry.sets[1].peer.subscribers.alias_rows();
+        let mut faces = TestFaces::with_dial(&mut registry);
+        let face = faces.add(&mut registry, 5).expect("a place is free");
+        let peer_rows = faces.of(5).peer.subscribers.alias_rows();
+        faces.of(5).hold_member_aliases();
+        let held = faces.of(5).peer.subscribers.alias_rows();
         if MaxPeerKeyexprAliasesHeld::select(Quota::at_most(GROUP_FACE_ALIASES)).is_err() {
             // A domain that states no such quota leaves the face at a peer's rows.
             assert_eq!(held, peer_rows);
@@ -401,24 +314,26 @@ mod tests {
             held >= GROUP_FACE_ALIASES,
             "the group's face has a row for every member's aliases"
         );
-        registry.remove_face(face);
+        faces.remove(&mut registry, face);
+        faces
+            .add(&mut registry, 6)
+            .expect("the place is free again");
         assert_eq!(
-            registry.sets[1].peer.subscribers.alias_rows(),
+            faces.of(6).peer.subscribers.alias_rows(),
             peer_rows,
             "the place's next face is counted as a peer's"
         );
+        drop(faces);
         drop(registry);
     }
 
-    /// An on-use session that dials nothing holds a set of no rows for its dial face, first, and
-    /// builds the first face that comes its set in the next place, counted. Turned red by a dial
-    /// face's set counted rows in a session that dials nothing, or by a registry that builds that
-    /// face no set at all, which leaves the first face that comes at the first place.
+    /// An on-use session that dials nothing builds its dial face a set of no rows, and the first
+    /// face that comes a counted one at the next place. Turned red by a dial face's set counted
+    /// rows in a session that dials nothing, or by a place count that leaves the face that comes
+    /// no place.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
-    fn an_on_use_session_that_dials_nothing_keeps_a_rowless_set_for_its_dial_face() {
-        use super::super::{DIAL_FACE, NO_FACE};
-
+    fn an_on_use_session_that_dials_nothing_builds_a_rowless_set_for_its_dial_face() {
         let limits = SessionLimits::defaults();
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
@@ -429,23 +344,20 @@ mod tests {
             2,
             "the dial face's place and the face to come"
         );
-        assert_eq!(registry.sets.len(), 1);
-        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE]));
+        let mut faces = TestFaces::with_dial(&mut registry);
         assert!(
-            !registry.sets[0].peer.finals.has_room(),
+            !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial face's set has no rows"
         );
-        let face = registry
-            .add_face(5)
+        let face = faces
+            .add(&mut registry, 5)
             .expect("the place kept for the face that comes");
         assert_eq!(face.at(), 1);
         assert!(
-            declares_on(&mut registry, 5, "demo/declared/one"),
+            declares_on(&mut registry, faces.of(5), "demo/declared/one"),
             "the face that comes takes a counted set"
         );
-        let dial = registry.held(DIAL_FACE);
-        registry.remove_face(dial);
-        assert_eq!(registry.faces().count(), 2, "the dial face stays");
+        drop(faces);
         drop(registry);
     }
 
@@ -453,13 +365,11 @@ mod tests {
     /// counted, and retracted in the order the faces went, each face's in ascending id; while they
     /// hold the rows a new face would need, the face is refused as one past the session's faces is,
     /// and admitted again once they are retracted. With nothing owed two faces are admitted (the
-    /// CONTROL). Turned red by an admission that `add_face` does not ask (`Owed::admits_face`), by
+    /// CONTROL). Turned red by an admission that counts no face held (`Registry::admits_face`), by
     /// tokens dropped as their face goes rather than owed, or by a retraction in another order.
     #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     #[test]
     fn an_on_use_registry_owes_the_tokens_of_faces_that_went_and_admits_faces_while_they_fit() {
-        use super::super::adding::FacesFull;
-        use super::super::{DIAL_FACE, NO_FACE};
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -476,6 +386,7 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let mut registry = many(&limits, keys, 3, true);
+        let mut faces = TestFaces::with_dial(&mut registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
         registry
@@ -499,21 +410,16 @@ mod tests {
             .map_err(|refused| refused.why)
             .expect("the subscriber is declared");
         let subscribed = budget.counts().used;
-        registry
-            .add_face(5)
-            .expect("CONTROL: nothing is owed, so the face is admitted");
-        registry
-            .add_face(6)
-            .expect("CONTROL: nothing is owed, so the face is admitted");
+        for id in [5, 6] {
+            assert!(
+                registry.admits_face(&faces),
+                "CONTROL: nothing is owed, so the face is admitted"
+            );
+            faces.add(&mut registry, id).expect("a free place");
+        }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let at = registry.held_at(id).expect("the registry holds the face");
-            let Registry {
-                app,
-                delivery,
-                sets,
-                ..
-            } = &mut registry;
-            let peer = &mut sets[at].peer;
+            let Registry { app, delivery, .. } = &mut registry;
+            let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
@@ -537,9 +443,9 @@ mod tests {
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
-            registry.lose_tokens(id);
-            let face = registry.held(id);
-            registry.remove_face(face);
+            registry.lose_tokens(&mut faces, id);
+            let face = faces.held(id);
+            faces.remove(&mut registry, face);
         }
         assert_eq!(
             registry.owed.len(),
@@ -551,15 +457,16 @@ mod tests {
             held_keys,
             "the keys of the tokens owed stay counted"
         );
-        assert_eq!(
-            registry.add_face(7),
-            Err(FacesFull),
+        assert!(
+            !registry.admits_face(&faces),
             "the tokens owed hold the rows a new face would need"
         );
-        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
         #[cfg(wz_round)]
         {
-            assert!(registry.retract_owed(&mut || true), "every token retracted");
+            assert!(
+                registry.retract_owed(&mut faces, &mut || true),
+                "every token retracted"
+            );
             // SAFETY: this thread is the round's one writer.
             unsafe { registry.delivery.round.seal() };
             assert!(registry.delivery.round.deliver(), "the retractions");
@@ -569,7 +476,7 @@ mod tests {
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while registry.take_lost_token(&mut news) {
+            while registry.take_lost_token(&mut faces, &mut news) {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
@@ -580,7 +487,7 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(!registry.retracting(), "every token retracted");
+            assert!(!registry.retracting(&faces), "every token retracted");
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -598,9 +505,11 @@ mod tests {
             subscribed,
             "every owed key's bytes back with its row"
         );
-        registry
-            .add_face(7)
-            .expect("with nothing owed, a face is admitted again");
+        assert!(
+            registry.admits_face(&faces),
+            "with nothing owed, a face is admitted again"
+        );
+        drop(faces);
         drop(registry);
     }
 }

@@ -120,13 +120,21 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
     let received = Arc::new(AtomicUsize::new(0));
     let declares = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                assert_eq!(sample.payload(), b"hello");
-                received.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let received = received.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        assert_eq!(sample.payload(), b"hello");
+                        received.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
         router.seen(|s| s.declares) > declares
@@ -296,8 +304,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     for part in [
         "session tables",
         "key arena",
-        "face tables",
-        "held faces",
         "peer tables",
         "owed tokens",
         "room places",

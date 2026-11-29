@@ -125,14 +125,16 @@ where
     let into = Arc::clone(&heard);
     session.call(move |engine| {
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 pattern,
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(read(sample));
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(read(sample));
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
     });

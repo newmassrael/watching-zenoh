@@ -61,7 +61,15 @@ fn declare(
     sink: SubscriberSink,
 ) -> Result<wz_capi_port::EntityRow, Refusal> {
     engine
-        .declare_subscriber_on_wire(key, WireKey::literal(), Locality::Any, None, sink)
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
+        )
         .map(|declared| declared.id)
 }
 
@@ -75,10 +83,10 @@ fn a_subscribers_callback_is_dropped_once_on_undeclare() {
     let id = declare(&engine, "demo/drop/a", counts.subscriber_sink()).expect("declared");
     assert_eq!(counts.callbacks_dropped(), 0, "a declared callback is held");
     assert_eq!(engine.subscriber_rows(), 1, "the subscriber is one row");
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(engine.subscriber_rows(), 0, "its row is taken out");
     assert_eq!(counts.callbacks_dropped(), 1);
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(
         counts.callbacks_dropped(),
         1,
@@ -98,8 +106,8 @@ fn a_subscribers_callback_is_dropped_once_on_close() {
     assert_eq!(counts.callbacks_dropped(), 0, "both callbacks are held");
     SessionDrive::close(&*engine);
     assert_eq!(counts.callbacks_dropped(), 2);
-    engine.undeclare_subscriber(first);
-    engine.undeclare_subscriber(second);
+    engine.undeclare_entity(first);
+    engine.undeclare_entity(second);
     assert_eq!(
         counts.callbacks_dropped(),
         2,
@@ -177,13 +185,15 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
             let _held = &guard;
         });
         assert!(engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 "demo/drop/q",
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                sink
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink
+                }
             )
             .is_ok());
     }
@@ -194,7 +204,15 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
             let _held = &guard;
         });
         assert!(engine
-            .declare_liveliness_subscriber_on_wire("demo/drop/l", WireKey::literal(), false, sink)
+            .declare_entity_on_wire(
+                "demo/drop/l",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink
+                }
+            )
             .is_ok());
     }
     assert_eq!(counts.callbacks_dropped(), 0, "the callbacks are held");
@@ -288,14 +306,22 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
     };
     let declare = |key: &str, counts: &Counts| {
         engine
-            .declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink(counts))
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: sink(counts),
+                },
+            )
             .map(|declared| declared.id)
     };
 
     let undeclared = Counts::default();
     let id = declare("demo/drop/l1", &undeclared).expect("a row is free");
     assert_eq!(undeclared.callbacks_dropped(), 0);
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(undeclared.callbacks_dropped(), 1);
 
     let held = Counts::default();
@@ -334,20 +360,22 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
     };
     let declare = |key: &str, counts: &Counts| {
         engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 key,
                 WireKey::literal(),
-                false,
-                Locality::Remote,
                 None,
-                sink(counts),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: sink(counts),
+                },
             )
             .map(|declared| declared.id)
     };
 
     let undeclared = Counts::default();
     let id = declare("demo/drop/q1", &undeclared).expect("a row is free");
-    engine.undeclare_queryable(id);
+    engine.undeclare_entity(id);
     assert_eq!(undeclared.callbacks_dropped(), 1);
 
     let held = Counts::default();
@@ -400,7 +428,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                 called.fetch_add(1, Ordering::SeqCst);
                 let both = ids.lock().unwrap().take();
                 if let Some(both) = both {
-                    undeclaring.undeclare_queryable(both[1 - me]);
+                    undeclaring.undeclare_entity(both[1 - me]);
                 }
                 out.reply_keyed(query.keyexpr(), b"one")
                     .expect("a reply on the query's own key");
@@ -409,13 +437,15 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     };
     let declare = |me: usize| {
         engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 "demo/drop/owed",
                 WireKey::literal(),
-                false,
-                Locality::Remote,
                 None,
-                sink(me),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: sink(me),
+                },
             )
             .expect("a row is free")
             .id
@@ -481,17 +511,20 @@ fn a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_
             called.fetch_add(1, Ordering::SeqCst);
             let both = ids.lock().unwrap().take();
             if let Some(both) = both {
-                undeclaring.undeclare_subscriber(both[1 - me]);
+                undeclaring.undeclare_entity(both[1 - me]);
             }
         })
     };
     let declare = |me: usize| {
         engine
-            .declare_liveliness_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/drop/**",
                 WireKey::literal(),
-                false,
-                sink(me),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: sink(me),
+                },
             )
             .expect("a row is free")
             .id

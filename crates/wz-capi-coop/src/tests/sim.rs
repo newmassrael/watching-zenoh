@@ -878,6 +878,10 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
 
     type Dial = Dialled<Self::Pump, crate::LinkCount>;
 
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
@@ -1187,6 +1191,10 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     type Pump = SimPump;
 
     type Dial = PlannedDial;
+
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -2455,10 +2463,13 @@ type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
 
+/// The port a stand-in listens on: one of its links' own ports.
+type StandInListener = <StandInLinks as SessionLinks<OneTask>>::Listener;
+
 /// A stand-in listening for the stream it starts its session over: its listener, who it is, and
 /// the draws and the clock its session takes.
 struct StandInListening {
-    listener: Box<dyn LinkListener<StandInPump, OneTask>>,
+    listener: StandInListener,
     node: StandInNode,
     entropy: SeededEntropy,
     clock: SetClock,
@@ -2818,14 +2829,16 @@ fn counting_subscriber<L: CoopLinks + 'static>(
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     received
@@ -3641,16 +3654,18 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "demo/q/**",
             WireKey::literal(),
-            false,
-            Locality::Remote,
             None,
-            wz_capi_port::QueryableSink::shared(move |query, out, _| {
-                out.reply_keyed(query.keyexpr(), b"one")
-                    .expect("a reply on the query's own key");
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                    out.reply_keyed(query.keyexpr(), b"one")
+                        .expect("a reply on the query's own key");
+                }),
+            },
         )
         .expect("the engine has queryables in this build");
     sim.steps_until(&engine, 0, "the stand-in to see the queryable", || {

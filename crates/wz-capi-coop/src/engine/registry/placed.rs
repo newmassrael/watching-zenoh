@@ -5,8 +5,8 @@
 //! region (`crate::region::StateRegion`) instead of lent from an arena: the registry, the rows of
 //! the application's tables, of the one face's set and of the session's own gets, each table placed
 //! over its rows by the region's one walk (`place_region`). A build of this form takes no face
-//! beside its dial role's (`listen` and `group` lay their arena out at the open), so the registry
-//! holds one set, the dial face's, always held by it.
+//! beside its dial role's (`listen` and `group` lay their arena out at the open), so the region
+//! holds one set, which the dial role's face's record holds from the open on (`FaceSet::placed`).
 //!
 //! The registry lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handle lets the registry go before
@@ -42,8 +42,8 @@ unsafe impl ZeroEmpty for FaceTableRows {}
 struct RegistryRows {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
-    /// The sets, written field by field where they lie before the region is placed, then counted
-    /// by the registry's table of them.
+    /// The sets, written field by field where they lie before the region is placed, then held by
+    /// their faces' records (`Self::dial_set`).
     sets: [MaybeUninit<FaceTables>; FACE_SETS],
     set_rows: [FaceTableRows; FACE_SETS],
     #[cfg(feature = "local-queryable")]
@@ -79,7 +79,6 @@ impl RegistryRegion {
                 RegistryRowsAt {
                     app: rows.wrapping_add(offset_of!(RegistryRows, app)),
                     tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
-                    sets,
                     #[cfg(feature = "local-queryable")]
                     local: rows.wrapping_add(offset_of!(RegistryRows, local)),
                 },
@@ -132,9 +131,9 @@ impl RegistryRegion {
 
     /// Make the placed registry region at `at` the session's registry and hand back its handle:
     /// what the application's subscribers match goes to `delivery`, the application's tables are
-    /// held to `tables` and every table to `limits`, and the set written by
-    /// [`Self::write_parts`] is counted as the dial face's. Refused, the registry left unmade and
-    /// `delivery` dropped, when `limits` admit more declaration watches than the build.
+    /// held to `tables` and every table to `limits`. The set written by [`Self::write_parts`] is
+    /// the dial role's face's (`Self::dial_set`). Refused, the registry left unmade and `delivery`
+    /// dropped, when `limits` admit more declaration watches than the build.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` that [`Self::write_parts`] wrote and the region's walk
@@ -165,9 +164,9 @@ impl RegistryRegion {
         ))]
         let decl_watches = DeclWatches::under(limits)?;
         // SAFETY: the caller's contract. Every field of the registry is written here or holds its
-        // empty value already: the application's tables, the sets' table and the count of the
-        // faces' writes at zero bytes, each set and the session's own gets by `write_parts`, and
-        // the delivery and the watches here, each once, whole, before the registry is read.
+        // empty value already: the application's tables and the count of the faces' writes at zero
+        // bytes, the session's own gets by `write_parts`, and the delivery and the watches here,
+        // each once, whole, before the registry is read.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             ptr::write(addr_of_mut!((*registry).delivery), delivery);
@@ -176,11 +175,26 @@ impl RegistryRegion {
                 feature = "declarations-synced-event"
             ))]
             ptr::write(addr_of_mut!((*registry).decl_watches), decl_watches);
-            (*addr_of_mut!((*registry).sets)).assume_held(FACE_SETS);
             let mut held = RegionField::new(NonNull::new_unchecked(registry));
             held.app.limit_to(limits);
             held.app.tables.limit_to(tables);
             Ok(held)
+        }
+    }
+}
+
+impl RegistryRegion {
+    /// The one face's set of the registry region at `at`: the dial role's face's, which its record
+    /// holds from the open on (`FaceSet::placed`).
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
+    /// then placed.
+    pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceTables> {
+        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
+        // null either, and the set is the first of the sets' rows.
+        unsafe {
+            NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FaceTables>())
         }
     }
 }
@@ -260,9 +274,10 @@ mod tests {
     }
 
     /// Placed, the region's registry holds the application's tables at the rows the plan of the
-    /// build's client counts, its one set placed and not yet counted, and the set's tables held
-    /// to the build's limits. Turned red by a line of the registry's description at the wrong
-    /// offset, by rows of a count the plan does not lend, or by a set counted before it is bound.
+    /// build's client counts, and its one set lies placed where the dial role's face's record finds
+    /// it (`dial_set`), its tables held to the build's limits. Turned red by a line of the
+    /// registry's description at the wrong offset, by rows of a count the plan does not lend, or by
+    /// a `dial_set` that names another place than the set's.
     #[test]
     fn a_placed_registry_holds_the_rows_the_builds_plan_counts() {
         let shape =
@@ -276,22 +291,21 @@ mod tests {
         let registry = unsafe {
             addr_of!((*StateRegion::registry_at(block.0).as_ptr()).registry).cast::<Registry>()
         };
-        // SAFETY: the application's part and the sets' table, fields of the placed registry, each
-        // a value at its empty or placed state, referenced alone and not written.
-        let (app, sets) = unsafe { (&*addr_of!((*registry).app), &*addr_of!((*registry).sets)) };
+        // SAFETY: the application's part, a field of the placed registry, a value at its placed
+        // state, referenced alone and not written.
+        let app = unsafe { &*addr_of!((*registry).app) };
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        assert_eq!(tables.subscribers().capacity(), rows.subscribers);
-        assert!(tables.subscribers().is_empty());
+        // A region lays the one table of entities out at the build's bound of every kind the
+        // session core's features lay out, each kind held to its own bound when the registry is
+        // bound: a region is sized as the build compiles, not as one session's limits read.
         assert_eq!(
-            sets.len(),
-            0,
-            "the set is counted when the registry is bound"
+            tables.subscribers().capacity(),
+            wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
+        assert!(tables.subscribers().is_empty());
         // SAFETY: the set's row, written by `write_parts` and placed, read and not written.
-        let set = unsafe {
-            &*addr_of!((*StateRegion::registry_at(block.0).as_ptr()).rows.sets).cast::<FaceTables>()
-        };
+        let set = unsafe { RegistryRegion::dial_set(StateRegion::registry_at(block.0)).as_ref() };
         assert_eq!(set.peer.finals.owed(), 0);
         assert_eq!(
             set.peer.finals.has_room(),

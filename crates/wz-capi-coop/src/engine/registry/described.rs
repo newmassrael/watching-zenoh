@@ -9,9 +9,8 @@
 //! `GetLegs::places`); these join them at the offsets the registry and a set keep them at, so
 //! where a table lies and how many rows it is lent is one fact, read by both forms.
 //!
-//! A plan walks the registry's own lines and the dial face's set at the open, and the set of each
-//! other place when a face first takes it (`adding::SpareSets`), so the pages of the places no face
-//! takes stay unwritten.
+//! A plan walks the registry's own lines at the open, and each face's set when the face is made in
+//! its place's span (`sets::SetSource`), so the pages of the places no face takes stay unwritten.
 //!
 //! A set describes no reply stage: this engine's queryable answers outside the session's lock into
 //! a stage of its own (`crate::arena`'s `peer_rows`), so a face's stage holds no row in either
@@ -43,7 +42,6 @@ use wz_session_core::session_tables::SESSION_TABLE_LINES;
 use wz_session_core::slot_observer::RequesterRows;
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-use super::held::HeldPlaces;
 #[cfg(feature = "query")]
 use super::Gets;
 use super::{App, FaceTables, Peer, Registry};
@@ -157,9 +155,8 @@ impl FaceTables {
 
     /// The bytes of an arena a set of `gets` and `peer` rows takes where it is lent
     /// (`Self::lend`): its description's lines summed, and the row its peer's side composes keys
-    /// in. `None` past the address space. Read where sets are built after the open
-    /// (`adding::SpareSets`).
-    #[cfg(any(feature = "listen", feature = "group", test))]
+    /// in. `None` past the address space. The span of each place a face's set is lent its rows
+    /// from (`sets::SetSource`).
     pub(super) const fn arena_bytes(gets: RequesterRows, peer: PeerRows) -> Option<usize> {
         match (
             seq_bytes(Self::LINES.seq_lines(), &Self::counts(gets, peer)),
@@ -229,21 +226,6 @@ pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
     }
 }
 
-/// The sets the registry's table of them has room for: the build's bound, under which a plan lends
-/// a set for each face its config admits, or the one set a region of the build's shape lays out.
-#[cfg(wz_lent)]
-const SET_ROOM: usize = crate::arena::MAX_FACE_SETS;
-#[cfg(not(wz_lent))]
-const SET_ROOM: usize = super::FACE_SETS;
-
-/// The lines of the table of the places' marks (`HeldPlaces::LINES`): one where the form may
-/// keep marks past the dial role's place, none in a region's, whose one set its dial role's face
-/// holds.
-#[cfg(wz_lent)]
-pub(super) const HELD_LINES: usize = 1;
-#[cfg(not(wz_lent))]
-pub(super) const HELD_LINES: usize = 0;
-
 /// The line of the tokens the faces that went still owe, in a build whose faces go.
 #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
 const OWED_LINES: usize = 1;
@@ -257,10 +239,10 @@ const LOCAL_LINES: usize = GET_LINES;
 const LOCAL_LINES: usize = 0;
 
 /// The lines of the registry's own description (`Registry::places`), at most: the application's
-/// lists' and tables', the sets' table's, the index's, the owed tokens' and the session's own
-/// gets'.
+/// lists' and tables', the owed tokens' and the session's own gets'. Each face's set is the face's
+/// record's, described by the set's own lines where it lies (`FaceTables::places`).
 pub(super) const REGISTRY_LINES: usize =
-    SLOT_OBSERVER_LINES + SESSION_TABLE_LINES + 1 + HELD_LINES + OWED_LINES + LOCAL_LINES;
+    SLOT_OBSERVER_LINES + SESSION_TABLE_LINES + OWED_LINES + LOCAL_LINES;
 
 /// Where a region keeps the rows of each part of the registry's own description, from the start of
 /// what the description describes. A plan keeps none: it lends each line the arena's next span and
@@ -270,8 +252,6 @@ pub(super) struct RegistryRowsAt {
     pub(super) app: usize,
     /// The application's tables' rows (a `SessionRows`).
     pub(super) tables: usize,
-    /// The sets' rows.
-    pub(super) sets: usize,
     /// The session's own gets' rows.
     #[cfg(feature = "local-queryable")]
     pub(super) local: usize,
@@ -283,7 +263,6 @@ impl RegistryRowsAt {
     const LENT: Self = Self {
         app: 0,
         tables: 0,
-        sets: 0,
         #[cfg(feature = "local-queryable")]
         local: 0,
     };
@@ -292,12 +271,9 @@ impl RegistryRowsAt {
 impl Registry {
     /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
     /// application's lists' lines and its tables' (the session's own tokens among their rows), the
-    /// sets' table's, a set for each face a plan counts (`RowCount::FaceSets`), the marks of which
-    /// face holds each place past the dial role's where the form keeps them (`RowCount::HeldSets`),
-    /// the tokens owed by the faces that went where faces go, and the session's own gets' where it
-    /// answers its own; and
-    /// the handle each keeps to the key arena. A set's own lines are the set's description
-    /// (`FaceTables::places`), walked where the set lies.
+    /// tokens owed by the faces that went where faces go, and the session's own gets' where it
+    /// answers its own; and the handle each keeps to the key arena. A set's own lines are the set's
+    /// description (`FaceTables::places`), walked where the set lies.
     pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
         let app = at.wrapping_add(offset_of!(Self, app));
         let lines = RegionLines::EMPTY
@@ -305,18 +281,6 @@ impl Registry {
             .with(
                 &CoopTables::places(app.wrapping_add(offset_of!(App, tables)), rows.tables),
                 0,
-            )
-            .seq(
-                SeqPlace::of::<FaceTables>(
-                    at.wrapping_add(offset_of!(Self, sets)),
-                    rows.sets,
-                    SET_ROOM,
-                )
-                .counted(RowCount::FaceSets),
-            )
-            .with(
-                &HeldPlaces::LINES,
-                at.wrapping_add(offset_of!(Self, holders)),
             );
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         let lines = lines.seq(super::owed::Owed::place(
@@ -347,7 +311,7 @@ pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {
 }
 
 /// The bytes of one row of the table of the registry's own description that `count` lends (the
-/// sets', the index of their holders', the tokens owed): what a plan reports as that table's row.
+/// tokens owed): what a plan reports as that table's row.
 /// None where the build describes no table of that count.
 #[cfg(wz_lent)]
 pub(crate) const fn registry_row_bytes(count: RowCount) -> Option<usize> {
