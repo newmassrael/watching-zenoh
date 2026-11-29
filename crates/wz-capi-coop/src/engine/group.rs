@@ -152,6 +152,10 @@ pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource> {
     // The join goes first, then what its handles reached, the row in its own order, then the
     // member table.
     held: core::cell::UnsafeCell<Option<(usize, GroupFace<K, C>)>>,
+    /// The place of the group's session, where the read steps it, which the group's read slot
+    /// alone reaches (`GroupPump`), across the group's joins.
+    #[cfg(not(wz_round))]
+    place: core::cell::UnsafeCell<GroupPlace<SessionLink>>,
     row: GroupRow<K, C>,
     members: MemberPlace,
 }
@@ -165,6 +169,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupSlot<K, C> {
         // place is made where it lies, as a `MaybeUninit` of its own type.
         unsafe {
             core::ptr::addr_of_mut!((*at).held).write(core::cell::UnsafeCell::new(None));
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).place)
+                .write(core::cell::UnsafeCell::new(GroupPlace::empty()));
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             MemberPlace::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).members)
@@ -209,6 +216,13 @@ impl<K: ?Sized + DynSink, C: ClockSource> SlotRef<K, C> {
     /// The row's member table.
     fn members(&self) -> &MemberPlace {
         &self.slot().members
+    }
+
+    /// The place of the group's session in the row, which the group's read slot alone reaches.
+    #[cfg(not(wz_round))]
+    fn place(&self) -> core::ptr::NonNull<GroupPlace<SessionLink>> {
+        // SAFETY: an `UnsafeCell`'s pointer is never null.
+        unsafe { core::ptr::NonNull::new_unchecked(self.slot().place.get()) }
     }
 }
 
@@ -2091,11 +2105,11 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupReads<K, C> {
 #[cfg(not(wz_round))]
 impl<T> GroupPlace<T> {
     /// A place that holds no session yet.
-    fn empty() -> alloc::boxed::Box<Self> {
-        alloc::boxed::Box::new(Self {
+    const fn empty() -> Self {
+        Self {
             table: None,
             run: None,
-        })
+        }
     }
 
     /// Whether the place holds a session: from a build to the next leave.
@@ -2331,8 +2345,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the holder builds it there from the seat the group's first join
 /// owed the row, a session that ended is let go of with the place kept (`Self::let_go`), and each
-/// join again builds its session in the same place (`Self::rejoin`). The slot is one heap place
-/// and a few handles.
+/// join again builds its session in the same place (`Self::rejoin`). The place lies in the group's
+/// row of the session's table of groups; the slot holds handles.
 #[cfg(not(wz_round))]
 pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static> {
     runtime: CoopRuntime<C>,
@@ -2342,7 +2356,9 @@ pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static> {
     /// The word of the group's row of the read slots, which each join's session is lent for its
     /// due and the row takes back as the session is let go (`Self::let_go`).
     row_due: core::ptr::NonNull<LinkWord>,
-    place: alloc::boxed::Box<GroupPlace<SessionLink>>,
+    /// The place of the group's session, in the group's row of the session's table of groups,
+    /// which this slot alone reaches.
+    place: core::ptr::NonNull<GroupPlace<SessionLink>>,
     reads: GroupReads<K, C>,
     /// What each record is handed out with: the group's face, the sink of its replies, and the
     /// generation a member's query is answered under.
@@ -2370,8 +2386,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             slot,
         } = seat;
         seed.due = Some(Self::due_lend(row_due));
-        let mut place = GroupPlace::empty();
-        place.build(seed);
+        let mut place = slot.place();
+        // SAFETY: the place lies in the group's row, which outlives the slot, and this slot is the
+        // group's one, the place's one holder.
+        unsafe { place.as_mut() }.build(seed);
         let pump = Self {
             runtime,
             clock,
@@ -2422,7 +2440,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             slot,
         } = seat;
         seed.due = Some(Self::due_lend(self.row_due));
-        self.place.build(seed);
+        self.place_mut().build(seed);
         self.withdraw_from_face();
         self.reads = reads;
         self.records = records;
@@ -2432,7 +2450,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
 
     /// Whether the group's receive half waits in its receive (`Self::await_input`).
     pub(super) fn awaits_input(&self) -> bool {
-        self.place.receive().is_some_and(|rx| rx.awaits_input())
+        self.place().receive().is_some_and(|rx| rx.awaits_input())
     }
 
     /// Wait in the group's receive, for at most `timeout_us` of the session's clock past its
@@ -2441,7 +2459,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// Whether one was kept.
     pub(super) fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool {
         let runtime = &self.runtime;
-        let Some(rx) = self.place.receive_mut() else {
+        // SAFETY: as `Self::place_mut`.
+        let Some(rx) = unsafe { self.place.as_mut() }.receive_mut() else {
             return false;
         };
         rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
@@ -2449,12 +2468,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
 
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
-        self.place.read_to_bound()
+        self.place().read_to_bound()
     }
 
     /// Whether the slot holds a session a read steps: from a join to the session's end.
     pub(super) fn holds_session(&self) -> bool {
-        self.place.holds()
+        self.place().holds()
     }
 
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds
@@ -2462,8 +2481,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// with it: it holds the transport's socket and receive buffer (or, for a transport whose
     /// halves are one, the transport itself), which the next join claims again.
     pub(super) fn let_go(&mut self) {
-        self.place.leave();
+        self.place_mut().leave();
         self.take_due_back();
+    }
+
+    /// The place of the group's session, which this slot alone reaches.
+    fn place(&self) -> &GroupPlace<SessionLink> {
+        // SAFETY: the place lies in the group's row, which outlives the slot, and this slot is
+        // its one holder, so no exclusive reference to it is live while the slot is borrowed.
+        unsafe { self.place.as_ref() }
+    }
+
+    /// [`Self::place`], to step or change.
+    fn place_mut(&mut self) -> &mut GroupPlace<SessionLink> {
+        // SAFETY: as `Self::place`, the slot borrowed alone.
+        unsafe { self.place.as_mut() }
     }
 
     /// Take the row's word back from the session let go of: it holds no due, and nothing the
@@ -2495,7 +2527,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             step: GroupStep {
                 runtime,
                 clock,
-                place,
+                // SAFETY: as `Self::place_mut`, the place's field borrowed alone for the lend.
+                place: unsafe { place.as_mut() },
                 reads,
             },
             notes: GroupNotes { reads },
@@ -2521,10 +2554,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             now_us,
         );
         // A stopped step reads nothing: its sink adds no record walk to the sink table's.
-        if let Some(outcome) =
-            self.place
-                .step(turn, reasm, &mut wz_session_core::driver_loop::Unread)
-        {
+        // SAFETY: as `Self::place_mut`; the turn borrows the slot's other fields alone.
+        let place = unsafe { self.place.as_mut() };
+        if let Some(outcome) = place.step(turn, reasm, &mut wz_session_core::driver_loop::Unread) {
             self.reads.end_with(outcome);
         }
         self.take_due_back();
@@ -2535,6 +2567,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> Drop for GroupPump<K, C> {
     fn drop(&mut self) {
         self.withdraw_from_face();
+        // The session goes with the slot, as the place's one holder: what its transport holds of
+        // the stack's goes back before the stack's own tables do.
+        self.place_mut().leave();
     }
 }
 
@@ -3987,8 +4022,8 @@ mod place_tests {
 
     /// The session's table of groups holds a row for each group its config states, made at the
     /// open, holding no join until one is held in it: a handle on a row reaches the row's member
-    /// table, which no session built yet, and a row past the table is none; a table that holds no
-    /// join lets none go. Turned red by a table that makes no row (`GroupTable::filled`), hands one
+    /// table, which no session built yet, and the row's one place of its session, which holds
+    /// none; a row past the table is none; a table that holds no join lets none go. Turned red by a table that makes no row (`GroupTable::filled`), hands one
     /// past its rows (`GroupTable::slot`), or reads a row holding no join as a group.
     #[test]
     fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
@@ -4024,6 +4059,16 @@ mod place_tests {
         assert!(
             unsafe { first.members().read() }.is_none(),
             "no session built the row's member table yet"
+        );
+        // SAFETY: read on this thread, which no read slot of the row steps.
+        assert!(
+            !unsafe { first.place().as_ref() }.holds(),
+            "the row's place holds no session before a read slot builds one"
+        );
+        assert_eq!(
+            table.slot(0).map(|again| again.place()),
+            Some(first.place()),
+            "every handle on the row reaches its one place"
         );
         assert_eq!(table.placed().count(), 0, "no row holds a join yet");
         assert!(table.placed_mut(0).is_none());
