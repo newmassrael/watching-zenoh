@@ -264,13 +264,53 @@ impl<V, const N: usize> Default for FixedIdMap<V, N> {
     }
 }
 
+impl<V, const N: usize> FixedIdMap<V, N> {
+    /// The place of the row of `id`, read by the one scan every inline table shares
+    /// ([`place_of_id`]), handed the bytes of a row and where its id lies in it.
+    fn place_of(&self, id: u64) -> Option<usize> {
+        place_of_id(
+            self.rows.as_ptr().cast::<u8>(),
+            self.rows.len(),
+            core::mem::size_of::<(u64, V)>(),
+            core::mem::offset_of!((u64, V), 0),
+            id,
+        )
+    }
+}
+
+/// The place among the `len` rows of `stride` bytes from `first` of the one whose id, a `u64` at
+/// `id_at` in the row, is `id`. One body for every value type of an inline id table
+/// ([`FixedIdMap`]), where each type's search compiled a loop of its own into its caller.
+#[inline(never)]
+fn place_of_id(
+    first: *const u8,
+    len: usize,
+    stride: usize,
+    id_at: usize,
+    id: u64,
+) -> Option<usize> {
+    (0..len).find(|&at| {
+        // SAFETY: the caller's: `first` is the first of `len` rows of `stride` bytes, each holding
+        // a value whose id, a `u64` aligned as its type is, lies at `id_at`; `at` is below `len`.
+        let held = unsafe {
+            first
+                .add(at.wrapping_mul(stride).wrapping_add(id_at))
+                .cast::<u64>()
+                .read()
+        };
+        held == id
+    })
+}
+
 impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
     fn find(&self, id: u64) -> Option<&V> {
-        self.rows.iter().find(|(k, _)| *k == id).map(|(_, v)| v)
+        let at = self.place_of(id)?;
+        self.rows.get(at).map(|(_, v)| v)
     }
 
     fn find_mut(&mut self, id: u64) -> Option<&mut V> {
-        self.rows.iter_mut().find(|(k, _)| *k == id).map(|(_, v)| v)
+        let at = self.place_of(id)?;
+        self.rows.get_mut(at).map(|(_, v)| v)
     }
 
     fn bind(&mut self, id: u64, value: V) -> Result<Option<V>, CapacityFull<V>> {
@@ -283,7 +323,7 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
         value: V,
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
-        if let Some((_, held)) = self.rows.iter_mut().find(|(k, _)| *k == id) {
+        if let Some(held) = self.find_mut(id) {
             return Ok(Some(core::mem::replace(held, value)));
         }
         if !admits(self.rows.len().saturating_add(1)) {
@@ -303,7 +343,7 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
     }
 
     fn unbind(&mut self, id: u64) -> Option<V> {
-        let at = self.rows.iter().position(|(k, _)| *k == id)?;
+        let at = self.place_of(id)?;
         Some(self.rows.remove(at).1)
     }
 
@@ -665,12 +705,16 @@ impl<V, const N: usize> CountedIdMap<V, N> {
         true
     }
 
-    /// Where `id` lies among the rows.
+    /// Where `id` lies among the rows: the one scan every inline table shares (`place_of_id`).
     fn position(&self, id: u64) -> Option<usize> {
-        self.rows
-            .as_slice()
-            .iter()
-            .position(|(held, _)| *held == id)
+        let rows = self.rows.as_slice();
+        place_of_id(
+            rows.as_ptr().cast::<u8>(),
+            rows.len(),
+            core::mem::size_of::<(u64, V)>(),
+            core::mem::offset_of!((u64, V), 0),
+            id,
+        )
     }
 
     /// Count a NEW id refused, and hand its value back.
@@ -746,13 +790,7 @@ impl<V, const N: usize> IdMap<V> for CountedIds<'_, V, N> {
         value: V,
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
-        if let Some((_, held)) = self
-            .table
-            .rows
-            .as_mut_slice()
-            .iter_mut()
-            .find(|(held, _)| *held == id)
-        {
+        if let Some(held) = self.find_mut(id) {
             return Ok(Some(core::mem::replace(held, value)));
         }
         let count = self.table.rows.as_slice().len().saturating_add(1);
@@ -1622,6 +1660,33 @@ mod tests {
             "the head is two counters and the count of refusals"
         );
         assert!(size_of::<PooledIdMap<KeyRef, N>>() < size_of::<FixedIdMap<KeyRef, N>>());
+    }
+
+    /// An inline table finds its ids by the one scan every value type shares, handed the bytes of a
+    /// row and where its id lies in it: a value whose alignment may move the id past the row's start
+    /// is found, rebound, and taken out by its id alone. Turned red by a scan that reads the id at
+    /// another place or steps by another stride.
+    #[test]
+    fn an_inline_table_finds_its_ids_wherever_its_rows_keep_them() {
+        let mut table: FixedIdMap<u128, 4> = FixedIdMap::new();
+        for id in [5u64, 9, 2] {
+            assert!(table.bind(id, u128::from(id) << 70).is_ok());
+        }
+        assert_eq!(table.find(9), Some(&(9u128 << 70)));
+        assert_eq!(table.find(7), None);
+        assert_eq!(
+            table.bind(2, 1).ok(),
+            Some(Some(2u128 << 70)),
+            "rebound in its row"
+        );
+        assert_eq!(table.unbind(5), Some(5u128 << 70));
+        assert_eq!(
+            table
+                .entries()
+                .map(|(id, value)| (id, *value))
+                .collect::<std::vec::Vec<_>>(),
+            [(9, 9u128 << 70), (2, 1)]
+        );
     }
 
     fn fill(table: &mut FixedIdMap<u32, 3>, from: u64, to: u64) {
