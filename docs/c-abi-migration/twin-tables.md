@@ -172,6 +172,28 @@ links no group and moves 0; receive Ir 0.
   `declaration_of` that reads another table or drops a queryable's completeness); the standing
   `tests::group` legs, which tell a group every declared kind through the one body.
 
+### 4.3 T4's declare side, and T6 read against the code
+
+- T4 declare: a write filter is `EntityAsk::WriteFilter` of `SessionTables::declare_entity`
+  (its row in the Interests' table, holding the declaration its key is named by, the form's
+  `prefix`; one asking nothing spends its id there, given back on a refusal) and
+  `EntityOrder::WriteFilter` of `declare_entity_on_wire`, each order carrying its kind's wire
+  key. Test: `session_tables::tests::a_write_filter_is_declared_by_the_one_declaration`.
+- The matching listeners stay on `matching_declared`: no `DeclaredRow` names a listener (it is
+  not a table told to the peers), a listener on a filter tells no link anything, and the twin
+  links one of the two declarations (`declare_matching_listener` is `key-matching-listener`'s),
+  so folding them saves nothing there.
+- T6, the peers' tables: `RemoteSubscriberTable` and `RemoteQueryableTable` are two copies of
+  one sequence (`apply_declared`, `apply_undeclared`, the view and owned dispatch) that differ
+  in the row (a key, or a key and its completeness), the criterion (`PublisherCriterion`,
+  `QuerierCriterion`), the reach (`declared_reaches`, `declared_answers`) and the Declare
+  variants they read. Generic code over a kind would be written out once per kind again; one body
+  needs one row type (a key and its completeness, which a subscriber's leaves unset) and one
+  criterion, in `wz-session-core`, which the tokio engine reads too. That is a design step
+  before any code. `Registry::new` already lends every table of its own by one walk of its
+  description (`lend_region` over `Self::LINES`); what of its 5,028 B is per kind is to be read
+  off the explain run by owner before a step is written for it.
+
 ## 5. What this lane does not change
 
 The tokio engine's half (`c-abi-l3-tables.md` section 7, E6b of the plan), the peer's own rows
