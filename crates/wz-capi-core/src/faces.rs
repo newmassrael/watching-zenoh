@@ -4414,9 +4414,11 @@ impl SharedSession {
         // form (`shared-key-ids`).
         #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
         session.actions().note_requests(&event);
-        // Read before the event is handed on: of the events a face's drive reports, only
-        // the lease check of a wake is due the sweeps below.
-        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        // Read before the event is handed on: of the events a face's drive reports, only a
+        // wake is due the sweeps below: the lease check of the drive loop's wake, or the
+        // application wake a pumped face's step raises at its earliest get's deadline. A frame
+        // cannot have expired a get.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_) | IterationEvent::AppWake);
         let receiving = ReceivingFrom::enter(session);
         session.dispatch_iteration_event(event);
         drop(receiving);
@@ -12973,10 +12975,13 @@ mod dispatch_wake_tests {
     use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
-    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
-    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
-    /// The get's deadline is a millisecond away and the test waits well past it before either
-    /// event, so no clock reading decides what the assertions read.
+    /// A pending get past its deadline is swept at the face's application wake, which a pumped
+    /// face's step raises at its earliest get's deadline, and not by a frame that arrives before
+    /// it: a frame cannot have expired a get. The get's deadline is a millisecond away and the
+    /// test waits well past it before either event, so no clock reading decides what the
+    /// assertions read. The lease check's wake sweeps too, which the face handle's test holds.
+    /// Red on a dispatch that sweeps at the lease check alone (`deadline_wake` in
+    /// `SharedSession::dispatch_on`).
     #[tokio::test]
     async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
@@ -13014,11 +13019,11 @@ mod dispatch_wake_tests {
         );
         assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
 
-        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        shared.dispatch(face, IterationEvent::AppWake);
         assert_eq!(
             finals.load(Ordering::SeqCst),
             1,
-            "the wake sweeps the get whose deadline passed"
+            "the application wake sweeps the get whose deadline passed"
         );
     }
 

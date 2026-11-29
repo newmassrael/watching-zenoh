@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use wz_session_core::drive::SessionEngine;
-use wz_session_core::driver_loop::EventSink;
+use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::link::{LostCause, RxFrame};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::unicast_rx::RxReassembly;
@@ -159,6 +159,11 @@ impl<R: RxReassembly> FacePump<R> {
         let waited = link.wait_unit(wait_ms);
         // The time of the turn is when the link returned, which what it read is stamped with.
         let now_ms = now();
+        // The host's own deadline (its earliest get) is the application layer's: told as the
+        // transport tells its own, before the unit, so a due get is swept whatever ended the wait.
+        if extra_ms.is_some_and(|at| at <= now_ms) {
+            on_event.event(IterationEvent::AppWake);
+        }
         let mut turn = self
             .transport
             .begin_input(&self.actions, now_ms, &mut *on_event);
@@ -178,7 +183,7 @@ impl<R: RxReassembly> FacePump<R> {
 mod tests {
     use super::*;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent;
-    use crate::session_glue::{new_session_engine, IterationEvent};
+    use crate::session_glue::new_session_engine;
     use crate::test_fixtures::handshaking_actions_with_params;
     use std::collections::VecDeque;
     use wz_runtime_tokio_test_support::fixture_params_with_zid;
@@ -261,6 +266,24 @@ mod tests {
         let mut events = |_: IterationEvent<'_, '_>| {};
         assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
         assert_eq!(driver.frame_count(), 1, "the session answered the InitSyn");
+    }
+
+    /// The host's deadline, once reached, is told as the application wake, once a step, and a
+    /// deadline still ahead is not. Red on a step that leaves the host's deadline to the
+    /// transport's timers (`FacePump::step`'s `AppWake`), which raise nothing at it.
+    #[test]
+    fn a_host_deadline_reached_is_told_as_the_application_wake() {
+        let (mut pump, _driver) = listening(0x02);
+        let mut link = Scripted::default();
+        let mut wakes = 0;
+        let mut events = |event: IterationEvent<'_, '_>| {
+            if matches!(event, IterationEvent::AppWake) {
+                wakes += 1;
+            }
+        };
+        assert!(pump.step(&mut link, &|| 5, Some(6), &mut events).is_none());
+        assert!(pump.step(&mut link, &|| 5, Some(5), &mut events).is_none());
+        assert_eq!(wakes, 1, "told at the deadline and not before it");
     }
 
     /// A link that is gone is told to the session, whose machine leaves the handshake, and the
