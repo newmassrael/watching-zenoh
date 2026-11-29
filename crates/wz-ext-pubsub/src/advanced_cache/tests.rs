@@ -143,12 +143,26 @@ fn query(params: Option<&'static [u8]>) -> BorrowedQuery<'static> {
 /// now the byte string a real zenoh advanced subscriber sends — `;`-separated
 /// and terminated by the bare `_anyke` flag.
 #[test]
-fn param_value_extracts_selectors() {
-    let zenoh_shaped = b"_sn=10..20;_max=5;_anyke";
-    assert_eq!(param_value(Some(zenoh_shaped), "_sn"), Some("10..20"));
-    assert_eq!(param_value(Some(zenoh_shaped), "_max"), Some("5"));
-    assert_eq!(param_value(Some(b"_sn=10..20"), "_max"), None);
-    assert_eq!(param_value(None, "_sn"), None);
+fn cache_params_extracts_selectors() {
+    let zenoh_shaped = cache_params(Some(b"_sn=10..20;_max=5;_anyke"));
+    assert_eq!(zenoh_shaped.sn, Some("10..20"));
+    assert_eq!(zenoh_shaped.max, Some("5"));
+    assert_eq!(zenoh_shaped.time, None);
+    assert_eq!(cache_params(Some(b"_sn=10..20")).max, None);
+    assert_eq!(cache_params(None).sn, None);
+}
+
+/// The three parameters are read in one walk, each its key's first occurrence as upstream's
+/// `find` gives it, and a list that is not UTF-8 carries none. Turned red by a walk that lets a
+/// later occurrence overwrite the first, or one that reads a key out of a list it cannot read.
+#[test]
+fn cache_params_take_each_keys_first_occurrence() {
+    let read = cache_params(Some(b"_time=[now(-1s)..];_max=2;_sn=3..;_max=9;_sn=7"));
+    assert_eq!(read.time, Some("[now(-1s)..]"));
+    assert_eq!(read.max, Some("2"));
+    assert_eq!(read.sn, Some("3.."));
+    let unread = cache_params(Some(b"_max=2;\xff"));
+    assert_eq!((unread.sn, unread.max, unread.time), (None, None, None));
 }
 
 #[test]
