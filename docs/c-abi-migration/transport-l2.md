@@ -181,6 +181,91 @@ Each step names its measurement point in its commit report: both cases built at 
 transport area and the case totals, and the receive Ir of one Push on the client for TR3 to TR5. No
 budget or ratchet is raised by any step.
 
+## 6.1 TR1 as built and measured
+
+`3b19beef73`: `TxRoute::push` (`crates/wz-session-core/src/transport_tx.rs` @ `pub(crate) fn push(`) takes
+the conduit's lock as the message's class asks (`ConduitTake`: wait, try behind a sender, one try for a
+probe) and writes; the link's dispatch and `GroupTx::send_within` both end in it. Main measured twin
+612,057 (-585 against the base's 612,642) and client 178,615 (+117 against 178,498). The client's growth
+had two causes the code shows: the probe's arm was compiled wherever the heap is (`alloc` and
+`session-unicast`), though only a build with probes (`tx-probe`, off in both cases) makes one; and the
+message's deadline crossed the call as a cell and was copied back into the frame's emit, though only a
+wait for room behind a holder (`tx-held-wait`, off in both cases) spends it. `4481600332` compiles the
+probe's arm with `tx-probe` alone and passes the deadline as the frame's own value, a cell only under
+`tx-held-wait`. Expected: client back to 178,498 or under, twin no higher than 612,057.
+
+## 6.2 TR4 read against the code: what of the lease job waits on a ruling
+
+The twin's lease row (L) is already under zenoh-pico's (2,229 against 2,457); the excess is the client's
+(2,215 against 666), and it is three things:
+
+1. **The handshake's deadline per state** (`crates/wz-session-core/src/transport_timers.rs` @
+   `handshake: HandshakeDeadlineTracker,`), where zenoh-pico has one connect deadline in straight-line
+   code. The owner ruled on 2026-11-25 that when the link's machine merges into the session's, each
+   waiting state owns its step deadline as a delayed event of the chart and the composite opening state
+   owns the open bound: so this tracker leaves with TR6, into the chart, and not before.
+2. **An exact lease.** wz expires a link a lease after its last receipt
+   (`crates/wz-session-core/src/drive.rs` @ `pub(crate) fn lease_deadlines<`), as zenoh does; zenoh-pico
+   sets a flag on receipt and judges it once a lease
+   (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(`),
+   so it expires between one and two leases after the last receipt. The exact form needs the receipt
+   stamp, the read of the stamps and the cache that keeps the receive from reading them
+   (`TransportTimers`' `ReadUnder`); the flag form needs a store per receipt and one periodic judge, and
+   is what one lease job over links and group members alike would be (a member's sweep is the same
+   judge, `crates/wz-session-core/src/multicast_dispatch.rs` @ `pub fn sweep_with(`). Which form a
+   preset keeps is a behaviour on the wire, so it is the owner's (section 6.4).
+3. **The keep-alive tick** (`judge_keepalive`), already zenoh-pico's `_transmitted` rule.
+
+So TR4 is not built ahead of the ruling: built in the exact form it would be undone by the flag form, and
+built in the flag form it would change behaviour without one. Once ruled, TR4 is the lease as a delayed
+event of the merged chart (flag form) or the lease's due as a column the driver lane's one wait reads
+(exact form); both delete `ReadUnder` and the member's own sweep walk.
+
+## 6.3 TR2 read against the code: one outbound message, two transports
+
+The twin-sessions lane's R4 (tip `4d64aabae9`) settles a group's records through the face sink and keeps
+`GroupTxStage` and `MulticastReplySink::send_reply_parts` as the group's transmit; the sender set is this
+lane's. Read at the code, both transports already hand their walk the same five things per message, built
+twice:
+
+| | the link (`session_actions.rs`) | the group (`multicast_tx.rs`, `group_drive/stage.rs`) |
+|---|---|---|
+| conduit and channel | `Conduit::new(priority, reliable)` per `dispatch_*_at` | `MulticastTxFraming` then `FrameMeta` (`MulticastTxMeta::group_message`) |
+| congestion and express | `QosLevel` read off the message | the framing's `droppable`, `express` |
+| size bound | `size_hint(..)` | `MulticastTxEncoded::size` (`encoded_size`, `multicast_tx_bytes`) |
+| stats class | `NetworkStatsClass::..` | `MulticastTxTally` |
+| body | `as_encoder(&encode_body)` | `ItemBody`, `ReplyBody`, a closure per kind |
+
+The one sender set is one value, `Outbound<'a> { conduit, qos, size, class, body }`, made by one
+constructor per kind (push, declare, interest, request, response, final, OAM) in the session core, sent by
+the link's dispatch (`dispatch_network_message_at` takes it) and by the group's transmit state
+(`GroupTx::send` takes it; droppable and express are read off its `qos` as the link reads them). Steps:
+
+- TR2a: `Outbound` and its constructors; the link's `dispatch_*_at` become calls of them. Test: the
+  link's frame of each kind is the bytes it was (the existing frame tests), and an `Outbound` of each kind
+  names the conduit, congestion and class the old sender did.
+- TR2b: `GroupTx::send` takes an `Outbound`; `GroupTxStage::push_encoded`, `admit_reply_body` and the
+  callers in `crates/wz-capi-coop/src/engine/group.rs` (20 sites), `registry.rs` (5), `replies.rs`,
+  `crates/wz-session-mcu/src/group_drive.rs` and `slot_group.rs` make `Outbound`s; `MulticastTxEncoded`,
+  `MulticastTxFraming`, `MulticastTxMeta`, `MulticastTxTally` and the per-kind `multicast_tx_*` encoders
+  go.
+- TR2c: `MulticastTxItem` (the owned queue's item) and the tokio group loop's `multicast_tx_emit`, the
+  last owned form.
+
+## 6.4 The ruling TR4 and TR6 need (one question for the owner)
+
+The owner ruled on 2026-11-25 that the link's machine merges into the session's with each waiting state
+owning its deadline as a delayed event and the opening state owning the open bound. The one transport
+machine then also needs: **should the lease and the keep-alive be delayed events of that one chart in
+zenoh-pico's flag form (a receipt sets a flag, a periodic `lease` event expires the link if the flag is
+clear and clears it otherwise, so a silent peer is expired between one and two leases after its last
+receipt; a keep-alive is sent each quarter lease the line was silent), for every preset, or only for the
+zenoh-pico preset with the zenoh presets keeping today's exact expiry one lease after the last receipt
+(kept outside the chart as a due column of the face) - and should a multicast member's lease and the
+group's JOIN beacon be the same events on the member's and the group's rows of that chart, so that one
+compiled transport machine serves a unicast link and a group alike?** The answer fixes TR4's form (section
+6.2) and whether TR6 compiles one transport machine or two.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
