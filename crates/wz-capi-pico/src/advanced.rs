@@ -1609,15 +1609,19 @@ unsafe fn declare_subscriber_state(
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback; and the place goes back with the last of the handle, the listeners' handles
-/// and the closures.
+/// inside a callback, where without `advanced-miss-self-retract` it waits for the listener rows'
+/// lock as zenoh-pico's waits for its subscriber's; and the place goes back with the last of the
+/// handle, the listeners' handles and the closures.
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
 unsafe fn free_advanced_subscriber(state: *mut AdvSubState) {
     (*state).subscriber.assume_init_drop();
     if let Some(rows) = listener_rows(state) {
+        #[cfg(feature = "advanced-miss-self-retract")]
         rows.retract_owner(owner_of(state), !crate::ffi::InCallback::here());
+        #[cfg(not(feature = "advanced-miss-self-retract"))]
+        rows.retract_owner(owner_of(state));
     }
     crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
@@ -1641,8 +1645,9 @@ fn fire_miss(rows: &ExtListenerRows, owner: usize, miss: &Miss) {
         nb: miss.nb(),
     };
     let event = core::ptr::from_ref(&value).cast::<c_void>();
-    // Called with the rows UNLOCKED (`each`), so a listener that undeclares itself from inside
-    // its own callback does not deadlock, and with nothing copied out of them.
+    // Nothing is copied out of the rows. With `advanced-miss-self-retract` each is called with
+    // the rows unlocked (`each`), so a listener may undeclare itself from inside its own callback;
+    // without it with the rows locked, as zenoh-pico calls its miss handlers.
     rows.each(owner, &mut |listener| {
         let (call, context) = (listener.function(), listener.context());
         let Some(_in_callback) = crate::ffi::InCallback::enter() else {
@@ -1971,7 +1976,10 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
             // happens.
             let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
             if let Some(rows) = listener_rows(state) {
+                #[cfg(feature = "advanced-miss-self-retract")]
                 rows.retract(row_of(row), !crate::ffi::InCallback::here());
+                #[cfg(not(feature = "advanced-miss-self-retract"))]
+                rows.retract(row_of(row));
             }
             drop(kept);
             (*listener)._this = ze_owned_sample_miss_listener_t::null_value();

@@ -5,12 +5,21 @@
 //! on one of its entities (the advanced subscriber's sample-miss listeners), each a row keyed by its
 //! owner, which the table holds and walks without reading the event it hands them.
 //!
-//! The calls of a row are counted under the table's lock, and a row's callback is written only while
-//! no call reads it, so a call reads it unlocked and a listener may retract itself from inside its
-//! own call. A row retracted while a call runs it is let go of by the last such call; the retraction
-//! waits for that unless its caller says it is made from inside a callback, where the call it would
-//! wait for may be its own (zenoh-pico's undeclare returns once its callback is finished,
-//! `_z_sync_group_wait`).
+//! How a row's calls stand beside its retraction is a build switch, `ext-listeners-reentrant`. With
+//! it, the calls of a row are counted under the table's lock, and a row's callback is written only
+//! while no call reads it, so a call reads it unlocked and a listener may retract itself from inside
+//! its own call. A row retracted while a call runs it is let go of by the last such call; the
+//! retraction waits for that unless its caller says it is made from inside a callback, where the
+//! call it would wait for may be its own.
+//!
+//! Without it the rows are held as zenoh-pico holds its miss handlers: a walk calls them with the
+//! table's lock held, as zenoh-pico calls them with its subscriber's lock held
+//! (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+//! `static inline void __unsafe_ze_advanced_subscriber_trigger_miss_handler_callbacks(`), and a
+//! retraction takes that lock, so one made on another thread returns once the walk is done, and no
+//! call is counted. A retraction or a declaration made from inside a call of the same table waits
+//! for the lock its own walk holds, as zenoh-pico's undeclare does (its lock is not recursive);
+//! a program that asks for that names the switch.
 //!
 //! A table lent with an engine's place holds a fixed number of rows ([`EXT_LISTENER_ROWS`]) and
 //! refuses one past them; a table of an engine whose entities are bounded on its heap only by what
@@ -25,7 +34,9 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::caps::{MAX_ADVANCED_SUBSCRIBERS, MAX_SAMPLE_MISS_LISTENERS};
 
-use crate::os::{condvar_in, mutex_in, Condvar, Mutex, MutexGuard};
+#[cfg(feature = "ext-listeners-reentrant")]
+use crate::os::{condvar_in, Condvar};
+use crate::os::{mutex_in, Mutex, MutexGuard};
 use crate::CDrop;
 
 /// The rows a table holds in its own place: as many as the session's advanced subscribers may each
@@ -140,8 +151,10 @@ struct RowState {
     taken: usize,
     owner: usize,
     /// The calls reading the row's callback now.
+    #[cfg(feature = "ext-listeners-reentrant")]
     calls: usize,
     /// Retracted: no call starts on it, and the last one running lets its callback go.
+    #[cfg(feature = "ext-listeners-reentrant")]
     leaving: bool,
 }
 
@@ -152,14 +165,30 @@ impl RowState {
             seq: 0,
             taken,
             owner: 0,
+            #[cfg(feature = "ext-listeners-reentrant")]
             calls: 0,
+            #[cfg(feature = "ext-listeners-reentrant")]
             leaving: false,
+        }
+    }
+
+    /// Whether the row is retracted and waits for its last call; never without the count, where a
+    /// retraction frees the row at once.
+    fn is_leaving(&self) -> bool {
+        #[cfg(feature = "ext-listeners-reentrant")]
+        {
+            self.leaving
+        }
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        {
+            false
         }
     }
 }
 
 /// One row: its state, read and written under the table's lock, and its callback, read by the calls
-/// the state counts and written only while none does.
+/// the state counts and written only while none does, or, without the count, read and written under
+/// the lock alone.
 struct Row {
     state: UnsafeCell<RowState>,
     listener: UnsafeCell<Option<ExtListener>>,
@@ -184,20 +213,22 @@ struct Book {
     /// its own, so a walk that reads a row by its address keeps reading it while the list grows.
     blocks: Vec<Box<[Row]>>,
     /// The retractions waiting for a running call, which a test reads to know one is held there.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ext-listeners-reentrant"))]
     waiting: usize,
 }
 
 /// The listener rows of one session; see the module doc.
 pub struct ExtListenerRows {
     book: Mutex<Book>,
+    #[cfg(feature = "ext-listeners-reentrant")]
     vacated: Condvar,
     rows: [Row; EXT_LISTENER_ROWS],
 }
 
 // SAFETY: a row's state is read and written under the book's lock alone; its callback is read only
-// by calls the state counts and written only while none does, under the lock; a callback is called
-// and let go of from any thread (`ExtListener`'s `Sync`).
+// by calls the state counts and written only while none does, under the lock, or without the count
+// read and written under the lock alone; a callback is called and let go of from any thread
+// (`ExtListener`'s `Sync`).
 unsafe impl Sync for ExtListenerRows {}
 
 impl ExtListenerRows {
@@ -218,10 +249,11 @@ impl ExtListenerRows {
                     next_seq: 1,
                     grows,
                     blocks: Vec::new(),
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "ext-listeners-reentrant"))]
                     waiting: 0,
                 })
             });
+            #[cfg(feature = "ext-listeners-reentrant")]
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
             addr_of_mut!((*at).rows).write(core::array::from_fn(|_| Row::vacant()));
         }
@@ -310,7 +342,9 @@ impl ExtListenerRows {
                 seq,
                 taken,
                 owner,
+                #[cfg(feature = "ext-listeners-reentrant")]
                 calls: 0,
+                #[cfg(feature = "ext-listeners-reentrant")]
                 leaving: false,
             };
             taken
@@ -318,25 +352,37 @@ impl ExtListenerRows {
         Ok(ExtRow::of(index, taken))
     }
 
-    /// Retract the row `row` names, if it still does: its callback goes now when no call runs it,
-    /// else with the last call, which this waits for when `wait` is set (the caller is not inside a
-    /// callback).
-    pub fn retract(&self, row: ExtRow, wait: bool) {
-        let book = self.book.lock();
-        let Some(at) = self.row_at(&book, row.index()) else {
-            return;
-        };
+    /// The row `row` names, if it still does, read with the lock `book` is held under.
+    fn named(&self, book: &Book, row: ExtRow) -> Option<*const Row> {
+        let at = self.row_at(book, row.index())?;
         // SAFETY: the row stays while the table does; its state is read under the lock.
         let state = unsafe { *(*at).state.get() };
-        if state.seq == 0 || ExtRow::of(row.index(), state.taken) != row {
-            return;
-        }
-        self.leave(book, at, wait);
+        (state.seq != 0 && ExtRow::of(row.index(), state.taken) == row).then_some(at)
     }
 
-    /// Retract every row of `owner`, and when `wait` is set wait for each call still running one of
-    /// them, a row already leaving included: the owner goes, and no row of it outlives it.
-    pub fn retract_owner(&self, owner: usize, wait: bool) {
+    /// Retract the row `row` names, if it still does. With the count its callback goes now when no
+    /// call runs it, else with the last call, which this waits for when `wait` is set (the caller is
+    /// not inside a callback); without it the callback goes now, the lock taken once no walk holds
+    /// it.
+    pub fn retract(&self, row: ExtRow, #[cfg(feature = "ext-listeners-reentrant")] wait: bool) {
+        let book = self.book.lock();
+        let Some(at) = self.named(&book, row) else {
+            return;
+        };
+        #[cfg(feature = "ext-listeners-reentrant")]
+        self.leave(book, at, wait);
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        self.leave(book, at);
+    }
+
+    /// Retract every row of `owner`, and with the count, when `wait` is set, wait for each call
+    /// still running one of them, a row already leaving included: the owner goes, and no row of it
+    /// outlives it.
+    pub fn retract_owner(
+        &self,
+        owner: usize,
+        #[cfg(feature = "ext-listeners-reentrant")] wait: bool,
+    ) {
         let mut index = 0usize;
         loop {
             let book = self.book.lock();
@@ -350,13 +396,17 @@ impl ExtListenerRows {
             // SAFETY: the row stays while the table does; its state is read under the lock.
             let state = unsafe { *(*at).state.get() };
             if state.seq != 0 && state.owner == owner {
+                #[cfg(feature = "ext-listeners-reentrant")]
                 self.leave(book, at, wait);
+                #[cfg(not(feature = "ext-listeners-reentrant"))]
+                self.leave(book, at);
             }
         }
     }
 
     /// Mark the row at `at`, held, leaving, its callback let go of now when no call reads it, else
     /// waited for when `wait` is set, until the row is free or another declaration's.
+    #[cfg(feature = "ext-listeners-reentrant")]
     fn leave(&self, mut book: MutexGuard<'_, Book>, at: *const Row, wait: bool) {
         // SAFETY: the row stays while the table does; its state is written under the lock held.
         let state = unsafe { &mut *(*at).state.get() };
@@ -388,9 +438,25 @@ impl ExtListenerRows {
         }
     }
 
+    /// Free the row at `at`, held, and let go of its callback once the lock `book` is released.
+    #[cfg(not(feature = "ext-listeners-reentrant"))]
+    fn leave(&self, book: MutexGuard<'_, Book>, at: *const Row) {
+        // SAFETY: the row stays while the table does; a walk reads its callback only with the lock
+        // held, which this holds, and both parts are written under it.
+        let listener = unsafe {
+            let state = &mut *(*at).state.get();
+            *state = RowState::vacant(state.taken);
+            (*(*at).listener.get()).take()
+        };
+        drop(book);
+        // The callback's drop runs unlocked, as it may reach the session.
+        drop(listener);
+    }
+
     /// Call `call` with each row of `owner` as the walk reaches it, in the order they were declared,
     /// the lock not held during a call: a row retracted during the walk and not reached yet is not
     /// called, and one declared during it is not either.
+    #[cfg(feature = "ext-listeners-reentrant")]
     pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
         let end = self.book.lock().next_seq;
         let mut from = 1u64;
@@ -428,8 +494,40 @@ impl ExtListenerRows {
         }
     }
 
+    /// Call `call` with each row of `owner`, in the order they were declared, the lock held across
+    /// the walk and its calls, so no row is retracted or declared while it runs.
+    #[cfg(not(feature = "ext-listeners-reentrant"))]
+    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+        let book = self.book.lock();
+        let mut from = 1u64;
+        loop {
+            let mut next: Option<(u64, *const Row)> = None;
+            for index in 0..Self::len(&book) {
+                let Some(row) = self.row_at(&book, index) else {
+                    break;
+                };
+                // SAFETY: the row stays while the table does; its state is read under the lock.
+                let state = unsafe { *(*row).state.get() };
+                let due = state.seq >= from && state.owner == owner;
+                if due && next.is_none_or(|(seq, _)| state.seq < seq) {
+                    next = Some((state.seq, row));
+                }
+            }
+            let Some((seq, row)) = next else {
+                return;
+            };
+            // SAFETY: the lock is held across the call, so no retraction writes the callback while
+            // it reads it.
+            if let Some(listener) = unsafe { (*(*row).listener.get()).as_ref() } {
+                call(listener);
+            }
+            from = seq.saturating_add(1);
+        }
+    }
+
     /// A call of the row at `at` returned: the last call of a retracted row lets its callback go and
     /// frees the row.
+    #[cfg(feature = "ext-listeners-reentrant")]
     fn leave_call(&self, at: *const Row) {
         let book = self.book.lock();
         // SAFETY: the row stays while the table does; its state is written under the lock.
@@ -447,6 +545,7 @@ impl ExtListenerRows {
 
     /// The row at `at` is gone, its callback let go of: it is free, and a retraction waiting for it
     /// returns.
+    #[cfg(feature = "ext-listeners-reentrant")]
     fn vacate(&self, at: *const Row) {
         {
             let _book = self.book.lock();
@@ -460,7 +559,7 @@ impl ExtListenerRows {
     }
 
     /// The retractions waiting now for a call of a row they retracted.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ext-listeners-reentrant"))]
     fn waiting(&self) -> usize {
         self.book.lock().waiting
     }
@@ -472,7 +571,7 @@ impl ExtListenerRows {
             .filter_map(|index| self.row_at(&book, index))
             // SAFETY: the rows stay while the table does; their states are read under the lock.
             .map(|row| unsafe { *(*row).state.get() })
-            .filter(|state| state.seq != 0 && state.owner == owner && !state.leaving)
+            .filter(|state| state.seq != 0 && state.owner == owner && !state.is_leaving())
             .count()
     }
 }

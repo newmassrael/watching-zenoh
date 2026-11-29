@@ -127,6 +127,7 @@ default = [
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",
+    "advanced-miss-self-retract",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -809,6 +810,15 @@ advanced-node-clock = ["wz-capi-core?/advanced-node-clock", "wz-node-time?/time-
 # as zenoh-pico's does and links none of the grammar. The tokio engine's cache reads the grammar
 # whatever is named.
 advanced-time-grammar = []
+# `advanced-miss-self-retract`: a sample-miss listener may be undeclared from inside a callback,
+# its own included, which zenoh-pico's may not: zenoh-pico calls its miss handlers with its
+# subscriber's lock held and its undeclare takes that lock
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
+# nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
+# are then called with their lock held and count no call (`wz-capi-port`'s
+# `ext-listeners-reentrant`).
+advanced-miss-self-retract = ["wz-capi-port/ext-listeners-reentrant"]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be
