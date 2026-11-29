@@ -494,3 +494,166 @@ holder stands to be removed; AS7's +2,523 B came from adding one.
 (a) and (b) are the session's own mechanisms and serve every kind, so they are built ahead of S5b.
 (c) and the count's removal are S5b, written on the entity table's row kind after u1 K1 and K3. Until
 then the lodge's 1,136 B are the count zenoh-pico pays too.
+
+## 10. Rows D and U4: one kept-sample form, one owner of the subscriber's part, the rest by part
+
+Design for rows D (S5, B8) and U4 of the byte plan. Nothing here was built or measured by this
+section; the figures are main's per-body dump of the twin at `1c87ea4763` (whole bodies over every
+area), or estimates named as such.
+
+### 10.1 The reading
+
+The advanced bodies of that dump (a symbol or owner naming `advanced` or `ext_pubsub`) sum to
+46,787 B. The parts this section prices:
+
+| part | bodies (B) | zenoh-pico's for the same job (B) |
+|---|---|---|
+| kept samples: write and read | `RecordRing::write` 928, `held` 849, `pop_tail` 277, `oldest_of` 256; `keep` inlined in `Block::publish`, `place` inlined in `Outlet::hold` 1,141 | `_z_sample_copy` (base, not counted), `_ze_advanced_cache_add` 166, `lru_cache.c` 1,527 |
+| the cache's answer | `answer_cache` 3,404 (the walk, the replies and the time filter inlined), its closure 379, `param_value` 603, `selector_u32` 429 | `_ze_advanced_cache_query_handler` 1,617 and its parsers |
+| the sample walk | `State::admit` 2,269, `drain_timestamped` 1,567, `hold_sequenced` 908, `flush_sequenced` 906, `hold_timestamped` 564, `Outlet::find` 528, `hand_on` 323 | `__unsafe_ze_advanced_subscriber_handle_sample` 2,732 and its flushes |
+| the subscriber's host | `on_late_publisher` 1,477, `Finish::run` 1,022, `on_heartbeat` 959, `ask` 951, `issue_get` 809, `periodic_job` 577, `on_live` 403, `on_reply` 298, `end_get` 280, the drop glue of `GetCancel` 229 and `Rows` 145 | the liveliness callback 1,099, the heartbeat callback 811, `run_query` 737, the periodic handler 783 |
+| the declarations | `declare_subscriber_state` 4,140, `ze_declare_advanced_publisher` 3,889, `drop_advanced_subscriber` 1,077 | `ze_declare_advanced_subscriber` 2,612 + 583, `ze_declare_advanced_publisher` 2,030 |
+| the put | `Block::publish` 2,353, `ze_advanced_publisher_put` 578 | `ze_advanced_publisher_put` 470 over `_z_publisher_put_impl` |
+
+### 10.2 B8: one kept-sample form
+
+**The ruling** (delegated to main, 2026-11-30): one kept-sample representation shared by the
+advanced cache's ring and the subscriber's held-back samples, at the shape zenoh-pico keeps, and no
+second form.
+
+**zenoh-pico's shape.** One `_z_sample_t`, copied by `_z_sample_copy` into the cache's ring
+(`vendor/zenoh-pico/include/zenoh-pico/collections/advanced_cache.h` @ `_z_sample_ring_t _cache;`)
+and into each source's sorted map of held samples
+(`vendor/zenoh-pico/include/zenoh-pico/api/advanced_subscriber.h` @
+`_z_uint32__z_sample_sortedmap_t _pending_samples;`, filled at
+`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_sample_copy(new_sample, sample)`),
+read back as the sample the callback takes and the reply sends
+(`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `res = _z_query_reply_sample(query, sample, &opt);`).
+One copy in, one sample read back, one reply of it.
+
+**wz now.** The store is already one: a record of `advanced_cache::ring`, the cache's in the
+session's ring, the held-back samples in the subscriber's own span. Around it the form is spelled
+twice:
+
+- two writers: `RecordRing::keep` from a `SampleBody` and the stamps a put hands it, and
+  `RecordRing::place` from a `SampleView`, each with its own loop for room and its own
+  `Stamps`;
+- two readers: `held` into `Held`, which the answer walks through the `HeldSamples` trait object
+  (`OwnedRecords`) and re-spells as a reply field by field, and `view_at` into `RecordView`, the
+  `SampleView` the subscriber hands on;
+- outside the nostd images, a second form: `CachedSample` on the heap (`cache-heap`: the tokio
+  engine, the zenoh-c ABI, the Rust API), and the machine's owned `Sample` (`State::ingest`,
+  `Delivery::Held`).
+
+**The form.** A kept sample is a record. It is copied in by one body from a `SampleView` (the
+`_z_sample_copy` of the shape), read back as one `SampleView` (`RecordView`), and a cache replies
+it by one body from that view (the `_z_query_reply_sample` of the shape). What differs between
+the cache and the hold-back is the room each may take, which is an argument, not a form.
+
+**Two placements, kept.** The records stay in two spans: the session's ring under the engine's
+lock of it (the caches), and each subscriber's span under its machine's lock (the hold-back). One
+span for both was read and refused:
+
+1. A cache's keep takes room from the ring's oldest record whatever its owner, so that a sample
+   no longer than the ring is always kept (`CacheStore::check_room` promises it before the put
+   takes a number). A held-back sample cannot give its room: taken, it would be lost with its
+   order, where the machine now hands on what it holds before it gives up a wait
+   (`hold_timestamped`). Either the cache's promise or the hold-back's would break.
+2. A held record is handed on where it lies. In the session's ring it would be handed with the
+   ring's lock held, and an application callback that puts on an advanced publisher with a cache
+   takes that lock again.
+
+zenoh-pico meets neither, because each of its kept samples is an allocation of its own; the two
+spans are the no-heap form of that heap.
+
+**Steps.**
+
+| step | change | deletes | twin (est.) |
+|---|---|---|---:|
+| B8a | one writer: `RecordRing::keep(owner, &dyn SampleView, room)`, `room` a bound of the owner's records (a cache: its own oldest past `max_samples`, then the ring's oldest of any owner) or the spare room alone (the hold-back: dead records at the tail); `record_bytes` of a view; the put hands its cache a view of what it sent (`SentSample`: the put's parts and the stamps it went out with) through `SampleKeep` | the body-and-stamps path of `keep`, `place`, the second `Stamps` | -300 to -700 |
+| B8b | one reader, one reply: the answer walks the owner's records as `RecordView`s and replies each through one body from the view (`reply_kept`) | `Held` as the answer's type, `HeldSamples`, `OwnedRecords`, `each_of`, the field-by-field reply | -400 to -900 |
+| B8c | no second form: the heap cache keeps each sample as a record in a box of its own, written by B8a's writer and read by `RecordView`, its `Retained` beside the box; the machine takes recovered samples as views only | `CachedSample`, `Held::of`, `HeapSamples`, `SampleBody::to_cached`, `State::ingest`, `Delivery::Held`; the callers of `cache_sample` (`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c`) hand a view | 0 (neither nostd image links the heap form) |
+
+Tests (`wz-ext-pubsub`): a record written from a view reads back through `RecordView` field by
+field, payload, attachment, encoding, both stamps, QoS and reliability (red if the writer and the
+reader disagree on any field); a cache's bound lets its own oldest go and then the ring's oldest of
+another owner, while the spare-room keep refuses rather than take a live record (red if the two
+rooms are one policy); a cache's answer replies the records it holds oldest first through the one
+reply body with the cache's QoS (red if the reply re-reads a field the view does not give). B8c's
+tests: the heap cache's answer equals the ring cache's for the same samples (red if the two
+placements answer differently).
+
+### 10.3 S5, read against P11
+
+**What the plan asks**: the per-source column under the session's lock, the subscriber's own lock
+gone (9.1).
+
+**What the code and the principles say.** The machine calls the application's callback inside the
+walk, in order, and holds its lock across the call, so a sample of the same subscriber from a
+second face waits behind it: that lock is what keeps one subscriber's samples in order across
+faces. zenoh-pico keeps the same lock for the same reason
+(`vendor/zenoh-pico/include/zenoh-pico/api/advanced_subscriber.h` @ `z_owned_mutex_t _mutex;`,
+the callbacks made under `_ze_advanced_subscriber_state_lock_mutex_if_not_cancelled`). The
+session's lock cannot be it: P11 and section 3's L3 call a callback with no session lock held, so
+that a callback that calls the session (a put, a get, an undeclare) does not deadlock.
+
+So the column can lie under the session's lock only if its decisions are made under it and its
+deliveries after it goes, still in order. That is a delivery turn per subscriber row: the walk
+runs under the session's lock; a walk that finds no delivery under way takes the turn and, with the
+lock let go, hands on what the walk decided and then what later walks left in the row's span; a
+walk that finds the turn taken leaves its samples in the span for the holder. It needs the engine's
+hand-off of a record (U1's `RecordHand`) to know an advanced row kind, and it is a new engine
+protocol to buy the lock's sites (est. 400 to 800 B). **Not taken here**: it waits on U1's S1 and
+is main's call against that cost.
+
+**What S5 does now (S5a): one owner and one count of the subscriber's part.** The part every
+callback, get and job of a subscriber shares (`Shared`: the machine under its one lock, the token,
+the gets' rows) is lodged in the subscriber's place and counted twice: by the lodge
+(`wz_capi_port::lodge::Strong`, `WeakRef`) and by the place, whose `core_hold` keeps it open
+until the lodge gives the part back (`let_go_core`). S5a makes the place's count the one count of
+the part where the host lends it a place: the lodge's lent form takes the count of the place it is
+lent (hold and let go, the place's `hold_entity` and its drop), so a `Strong` of a lent part is a
+hold of its place and a `WeakRef` a keep. Deletes: `core_hold` and `let_go_core`, the lodge's own
+counters for a lent part and their drop glue. The boxed form (the zenoh-c ABI) keeps the lodge's
+counters. Est. -600 to -1,200 on the twin.
+
+Tests: a subscriber's part stands while a get's callback or a job holds it after the handle went,
+and the place goes back once the last of them lets go (red if the place goes with the handle, or
+stays after the last hold); a part declared and refused part way gives its place back (red if the
+refusal leaves a hold).
+
+### 10.4 U4: the rest by part
+
+Each row is read again on main's explain after the steps before it; none is promised before it is
+read by line.
+
+| step | body now | what is in it | change | twin (est.) |
+|---|---|---|---|---:|
+| U4a | `Block::publish` 2,353 | `publish_sample` inlined with the room check, the stamps, the options' fold and the cache's keep | after B8a the keep is one out-of-line call into the ring's writer, and the stamps are the put's own (the plain put's `with_timestamp`/`with_source_info`) | -400 to -800 |
+| U4b | `answer_cache` 3,404, `param_value` 603, `selector_u32` 429 | three walks of the selector for `_sn`, `_max` and `_time`, two walks of the records | the three parameters read in one walk of the selector, as zenoh-pico's `_z_query_params_next` loop; the count and the replies over B8b's one walk | -300 to -700 |
+| U4c | `ze_declare_advanced_publisher` 3,889 | the door's validation and place, `Block::begin` and `declare_rest` inlined (the `@adv` key checked at the widest id and written again with the publisher's, the cache's rows, the token, the beacon's publisher, its `Arc<Sequenced>` and its job) | one out-of-line declaration over the options; the beacon's job holds a keep of the publisher's place (the `answer_cache` pattern) in place of an `Arc` and its `Weak` | -800 to -1,500 |
+| U4d | `declare_subscriber_state` 4,140, `drop_advanced_subscriber` 1,077 | the place, the closure's count, the lent core and its hold, the miss registry, the host's `declare_in` | after S5a, re-read: what is left over zenoh-pico's 3,195 is the declaration's own sequence | -500 to -1,200 |
+| U4e | `State::admit` 2,269 and the walks of 10.1 (about 4,800) | the held records found by walks of the ring (`find`, `first`) inlined at each arm | one out-of-line search of an owner's next held record, which the sequenced and timestamped arms share | -400 to -900 |
+| U4f | `on_late_publisher` 1,477, `on_heartbeat` 959 | the `@adv` key parsed and the get issued inline in each | one body that turns a publisher's key into a get, shared by both callbacks | -300 to -700 |
+
+### 10.5 What this section reaches, and the gap
+
+Sum of the ranges: B8 -700 to -1,600, S5a -600 to -1,200, U4 -2,700 to -5,800: about -4,000 to
+-8,600 on the twin, against the plan's -20,450 for D and U4. The plan priced D as removing the
+held-back samples' and the cache's record form (about 6,000 and 6,700 over zenoh-pico's sorted maps
+and heap ring, `twin-doors.md` 7.5); the owner's ruling keeps the ring as the form both share, and
+10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5's
+delivery turn (10.3) is the one step left that this lane can name past these, and it waits on U1.
+The rest of the step's excess stands as 5.2 and 9.4 wrote it.
+
+The client links no advanced body; every step here is expected to leave
+`pico-client-coop-nostd` unchanged.
+
+### 10.6 Order and the files each step touches
+
+B8a, B8b (`wz-ext-pubsub`: `advanced_cache.rs`, `advanced_cache/ring.rs`,
+`advanced_subscriber/state.rs`, `advanced_publisher.rs`; `wz-capi-pico/src/advanced_block.rs`), then
+U4a, U4b (the same files), S5a (`wz-capi-port/src/lodge.rs`, `wz-ext-pubsub/src/advanced_subscriber/host.rs`,
+`wz-capi-pico/src/advanced.rs`), U4c, U4d, U4e, U4f, and B8c last (`wz-runtime-tokio`,
+`wz-zenoh`, `wz-capi-c` as well). Every code step is written on the integration branch's tip, which
+moved `host.rs` and `advanced.rs` (the declaring request).
