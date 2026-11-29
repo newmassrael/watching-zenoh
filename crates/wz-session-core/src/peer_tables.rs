@@ -438,7 +438,7 @@ type DeclarationKind = Keyed<crate::id_map::PeerDeclaration<Lent>>;
 
 /// The kind of row of the repeats of the peer's subscribers or queryables.
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
-type RepeatKind = crate::row_pool::Seq<(u64, u64)>;
+type RepeatKind = Keyed<u64>;
 
 impl PeerPoolRows {
     /// The bytes the aliases' pool takes in an arena: none without `peer-row-pools`, whose tables
