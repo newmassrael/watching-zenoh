@@ -3279,6 +3279,42 @@ mod facts_lock {
         assert!(actions.fragmentation_markers_negotiated());
     }
 
+    /// The rule a fragment is staged under is written into the receive state when the Open is
+    /// admitted, from the level the facts hold then, in the admission's one hold: none before,
+    /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
+    /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
+    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
+    #[test]
+    fn the_fragment_rule_is_written_when_the_open_is_admitted() {
+        use crate::session_actions::OpenAckAdmission;
+        let (actions, _link) = bundle();
+        actions.fact_negotiated_patch(|slot| *slot = Some(u8::MAX));
+        assert!(
+            !actions.rx_fragment_markers(),
+            "no Open admitted, no rule written"
+        );
+        actions.fact_awaiting_open_ack(|slot| *slot = true);
+        let mut admitted = None;
+        let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, Ok(None))));
+        assert_eq!(admitted, Some(OpenAckAdmission::Taken));
+        assert_eq!(holds, 1, "the rule is read in the admission's hold");
+        assert!(
+            actions.rx_fragment_markers(),
+            "the admitted Open wrote the settled level's rule"
+        );
+        actions.fact_negotiated_patch(|slot| *slot = Some(crate::extpatch::NO_PATCH));
+        assert!(
+            actions.rx_fragment_markers(),
+            "written once: a later write of the facts does not reach it"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert!(!actions.rx_fragment_markers(), "a reopen clears it");
+        }
+    }
+
     /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
     /// and is none before the peer's zid is known.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]

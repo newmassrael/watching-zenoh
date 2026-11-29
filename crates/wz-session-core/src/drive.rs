@@ -3461,33 +3461,28 @@ where
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
-    // The negotiated patch level (whether the Router enforces the chain markers), the peer's
-    // caps (for the SN ring) and the chain key's peer half, read in one hold of the facts and
-    // copied out first: the Router delivers a completed chain from inside the ingest, and what
-    // the delivery dispatches must not run under the facts' lock. The Router keys a chain on at
-    // most this many bytes of the zid.
-    // A Router whose key keeps no peer reads none.
+    // The chain key's peer half, for a Router whose key keeps one, copied out of the facts first:
+    // the Router delivers a completed chain from inside the ingest, and what the delivery
+    // dispatches must not run under the facts' lock. The Router keys a chain on at most this many
+    // bytes of the zid. A Router whose key keeps no peer takes no lock for it.
     let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
-    let (markers_negotiated, caps, peer_len) = actions.with_facts(|facts| {
-        let zid: &[u8] = if P::KEYED {
-            facts.handshake.inbound_peer_zid.as_deref().unwrap_or(&[])
-        } else {
-            &[]
-        };
-        for (to, from) in peer.iter_mut().zip(zid) {
-            *to = *from;
-        }
-        (
-            facts.handshake.fragmentation_markers(),
-            facts.handshake.inbound_peer_init_caps,
-            zid.len().min(peer.len()),
-        )
-    });
-    // Armed from the negotiated patch level, as the copying loop's report arms it,
-    // and bounded by the session's configuration the same way.
-    reasm.set_fragmentation_markers(markers_negotiated);
+    let peer_len = if P::KEYED {
+        actions.fact_inbound_peer_zid(|zid| {
+            let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
+            for (to, from) in peer.iter_mut().zip(zid) {
+                *to = *from;
+            }
+            zid.len().min(crate::reassembly_dispatch::PEER_KEY_MAX)
+        })
+    } else {
+        0
+    };
+    // What the handshake settled, read off the receive state the admitted Open wrote it in, as
+    // the copying loop's report reads it: the markers rule and the SN ring; and the session's
+    // configured message bound.
+    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
-    let sn_mask = actions.sn_mask_for(caps);
+    let sn_mask = actions.rx_ring();
     let mut dropped_by_decode = None;
     let ingest_outcome = reasm.ingest_keeping(
         ReassemblyFragment {
@@ -4731,27 +4726,22 @@ fn report_fragment_outcome<R, T, const SLOTS: usize, const CAP: usize, S, P, F, 
     // `config.patch.has_fragmentation_markers()` per fragment
     // (`unicast/universal/rx.rs:155`); wz reads the settled session value,
     // which is why this is a bool write and not a negotiation.
-    // The negotiated patch level, the peer's caps (for the SN ring) and its zid (the chain key's
-    // peer half), read in one hold of the facts and copied out: the ingest drives the slot's
-    // machine and decodes a completed chain, neither of which runs under the facts' lock.
-    // A Router whose key keeps no peer reads none.
-    let (markers_negotiated, caps, peer) = actions.with_facts(|facts| {
-        (
-            facts.handshake.fragmentation_markers(),
-            facts.handshake.inbound_peer_init_caps,
-            if P::KEYED {
-                facts.handshake.inbound_peer_zid
-            } else {
-                None
-            },
-        )
-    });
-    reasm.set_fragmentation_markers(markers_negotiated);
+    // The settled level is the receive state's, written when the Open was admitted, read here
+    // under no lock with the ring the SN gates hold. The peer's zid (the chain key's peer half)
+    // is copied out of the facts: the ingest drives the slot's machine and decodes a completed
+    // chain, neither of which runs under the facts' lock. A Router whose key keeps no peer reads
+    // none.
+    let peer = if P::KEYED {
+        actions.fact_inbound_peer_zid(|zid| *zid)
+    } else {
+        None
+    };
+    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
     // The session's `transport/link/rx/max_message_size`, from its own
     // configuration rather than the host's Router construction, so every host
     // that drives a unicast session applies it.
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
-    let sn_mask = actions.sn_mask_for(caps);
+    let sn_mask = actions.rx_ring();
     let mut completed: Option<DriverLoopOutcome> = None;
     // ARCHITECTURE section 9.3 -- the completed chain is LENT out of the
     // arena when it can be, so the reassembled message is decoded where its
