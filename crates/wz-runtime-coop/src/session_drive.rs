@@ -79,6 +79,54 @@ use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 
+/// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
+/// write or waits for a receive buffer. A face keeps its link behind this table alone
+/// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
+/// the rest of [`SessionDatagramLink`] (the copying receive among it) is reached by no table. Every
+/// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
+pub trait LinkFacts {
+    /// [`SessionDatagramLink::holds_input`].
+    fn fact_holds_input(&self) -> bool;
+
+    /// [`SessionDatagramLink::owes_write`].
+    fn fact_owes_write(&self) -> bool;
+
+    /// [`SessionDatagramLink::owes_write_if_free`].
+    fn fact_owes_write_if_free(&self) -> Option<bool>;
+
+    /// [`SessionDatagramLink::waits_for_buffer`].
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_waits_for_buffer(&self) -> bool;
+
+    /// [`SessionDatagramLink::write_owed_now`].
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_write_owed_now(&self);
+}
+
+impl<T: SessionDatagramLink> LinkFacts for T {
+    fn fact_holds_input(&self) -> bool {
+        self.holds_input()
+    }
+
+    fn fact_owes_write(&self) -> bool {
+        self.owes_write()
+    }
+
+    fn fact_owes_write_if_free(&self) -> Option<bool> {
+        self.owes_write_if_free()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_waits_for_buffer(&self) -> bool {
+        self.waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_write_owed_now(&self) {
+        self.write_owed_now();
+    }
+}
+
 /// What the drive loop needs from a network stack: advance its input path,
 /// and hand over the next inbound datagram.
 ///
@@ -86,7 +134,7 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 /// [`wz_session_core::link::BoxedLinkDriver`], which lives inside the
 /// session's action bundle and is reached by the FSM action methods, not by
 /// the loop. One object usually implements both.
-pub trait SessionDatagramLink {
+pub trait SessionDatagramLink: LinkFacts {
     /// Advance the stack's input path by one pass. A stack the loop must
     /// pump (lwIP `NO_SYS`, polled from this thread) does its work here; one
     /// whose input runs on its own thread or ISR does nothing.
@@ -1104,6 +1152,11 @@ pub trait DynLink: SessionDatagramLink + 'static {
     fn into_dyn<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
+
+    /// `link` read behind the table of [`LinkFacts`] alone, as a face keeps it.
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N>;
 }
 
 /// A link of a type of its own is read behind its type's table.
@@ -1114,6 +1167,13 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
         link.into_link()
     }
+
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+    }
 }
 
 /// A link already read behind the table is read so as it is.
@@ -1123,6 +1183,14 @@ impl DynLink for dyn SessionDatagramLink {
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
         link
+    }
+
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+        // SAFETY: the closure is the upcasting coercion of the pointer it is handed to the
+        // link's supertrait.
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
     }
 }
 

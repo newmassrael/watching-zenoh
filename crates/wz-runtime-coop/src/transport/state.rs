@@ -53,15 +53,16 @@ use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, DynLink, LinkOpenError, LinkWait,
-    OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
-    SessionRole, SharedPump, WaitOn,
+    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
+    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
+    SharedPump, WaitOn,
 };
 use crate::session_runtime::{EntropyCount, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
+use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 
@@ -74,6 +75,9 @@ type LinkRuntime<T> =
 /// stack's own type where its set of links is closed, the driver's trait where it is open
 /// (`SharedPump::Sink`).
 type SinkOf<T> = <PumpOf<T> as SharedPump<CountOf<T>>>::Sink;
+
+/// The word a link's due lies in, over the transport of `T` (`wz_session_core::due_word`).
+pub type DueWordOf<T> = <<T as TransportFaces>::Lock as LockKind>::Word;
 
 /// What the pump of a link's session over the transport of `T` is built of, reading the link
 /// through `P` and sending through the type of the link's sink.
@@ -351,6 +355,9 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// the face the link serves, which no other face's pump looks in, so a pump reaches its own
     /// face's Router alone while another thread steps another face's.
     pub lend: RouterLend<RouterOf<T>, T::RouterPlace>,
+    /// The word of the owner's row the link keeps its due in, where the owner reads its links'
+    /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
+    pub due: Option<DueLend<DueWordOf<T>>>,
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): the
@@ -477,6 +484,7 @@ impl<T: TransportFaces> TransportState<T> {
         clock: LinkTime<T>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
+        due: Option<DueLend<DueWordOf<T>>>,
     ) -> Result<LinkHandle<T>, TransportRefusal> {
         let write = |at: *mut ActionsCellOf<T>| {
             // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing, so
@@ -492,6 +500,11 @@ impl<T: TransportFaces> TransportState<T> {
                     params,
                     clock,
                     |halves| {
+                        // The link keeps its due in its owner's row where the owner lends one.
+                        let halves = match due {
+                            Some(due) => halves.lend_due(due),
+                            None => halves,
+                        };
                         halves.write(link, kernel);
                         Ok::<_, core::convert::Infallible>((
                             PlacedRef::of_place(NonNull::new_unchecked(link)),
@@ -796,12 +809,17 @@ impl<T: TransportFaces> TransportState<T> {
         K::Dispatch: EventSink + 'static,
     {
         let local = making.local;
-        let built = self.build_wire(calls, face, opened, role, endpoint, making)?;
+        let opened_as = OpenedAs {
+            face,
+            role,
+            endpoint,
+        };
+        let built = self.build_wire(calls, opened, opened_as, making, None)?;
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
         Ok(Wire::new(
             built.session,
             task,
-            <K::Link as DynLink>::into_dyn(built.link),
+            built.link,
             built.input_wait,
             built.room_wait,
         ))
@@ -825,13 +843,13 @@ impl<T: TransportFaces> TransportState<T> {
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
         let runtime = making.local.runtime().retyped();
-        let OpenedAs {
-            face,
-            role,
-            endpoint,
-        } = opened_as;
-        let built = self.build_wire(calls, face, opened, role, endpoint, making)?;
-        let PumpPlace { place, end, lend } = place;
+        let PumpPlace {
+            place,
+            end,
+            lend,
+            due,
+        } = place;
+        let built = self.build_wire(calls, opened, opened_as, making, due)?;
         let pump = self
             .place_link(place, runtime, built.fields, lend)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
@@ -839,7 +857,7 @@ impl<T: TransportFaces> TransportState<T> {
             wire: Wire::new(
                 built.session,
                 end,
-                <K::Link as DynLink>::into_dyn(built.link),
+                built.link,
                 built.input_wait,
                 built.room_wait,
             ),
@@ -855,12 +873,16 @@ impl<T: TransportFaces> TransportState<T> {
     fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
-        face: FaceId,
         opened: OpenedOf<T>,
-        role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
+        opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
+        due: Option<DueLend<DueWordOf<T>>>,
     ) -> Result<WireBuilt<T, K>, TransportRefusal> {
+        let OpenedAs {
+            face,
+            role,
+            endpoint,
+        } = opened_as;
         let OpenedLink { sink, pump } = opened;
         let WireMaking {
             params,
@@ -871,7 +893,7 @@ impl<T: TransportFaces> TransportState<T> {
         } = making;
         // The link's actions and their halves lie in one cell of the session's table: a link made
         // after the open takes no memory of the heap for them.
-        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint)?;
+        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint, due)?;
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a
         // source that is dry now is not a link to accept. One that holds each accept itself

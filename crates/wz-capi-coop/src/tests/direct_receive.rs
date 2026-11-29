@@ -1222,9 +1222,10 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     });
 }
 
-/// A read turns every face of the session's table once, after one wait: the dial role's (unless
+/// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `DirectFace::rests`), and each past it whose row holds a face, and no
-/// row that holds none. A client that took no face turns its dial role's face alone, whatever rows
+/// row that holds none; each turned whole, or stepped with no look where its last look found it
+/// quiet (`CoopEngine::quiet_step`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
@@ -1245,13 +1246,17 @@ fn a_read_turns_every_face_once() {
             rows >= faces,
             "CONTROL: the table keeps a row for each face it turns"
         );
-        let before = engine.takes.face_turns.load(Ordering::SeqCst);
+        // A face is reached by a whole turn or by a step with no look.
+        let reached = || {
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            let quiet = engine.takes.quiet_steps.load(Ordering::SeqCst);
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            let quiet = 0;
+            engine.takes.face_turns.load(Ordering::SeqCst) + quiet
+        };
+        let before = reached();
         let _ = SessionDrive::read(&*engine, false);
-        assert_eq!(
-            engine.takes.face_turns.load(Ordering::SeqCst) - before,
-            faces,
-            "one turn of each face"
-        );
+        assert_eq!(reached() - before, faces, "one turn of each face");
     });
 }
 

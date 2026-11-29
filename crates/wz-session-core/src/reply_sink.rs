@@ -496,8 +496,9 @@ pub fn timeout_reply(rid: crate::wire_id::RequestId) -> BorrowedReply<'static> {
 /// deadline ends the get, in place of handing [`timeout_reply`] unconditionally.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DeadlineTold {
-    /// [`timeout_reply`], then the end, as zenoh and zenoh-c tell it (`api/session.rs`, the
-    /// get's timeout task calls back `Err(ReplyError::new("Timeout", Encoding::ZENOH_STRING))`).
+    /// [`timeout_reply`], then the end, as zenoh and zenoh-c tell it: the get's timeout task
+    /// calls back an error reply (`zenoh/src/api/session.rs` @
+    /// `Err(ReplyError::new("Timeout", Encoding::ZENOH_STRING))`).
     #[default]
     Reply,
     /// The end alone, with no reply, as zenoh-pico ends a get at its deadline: the pending query
