@@ -2357,8 +2357,8 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
     assert_eq!(
         tables.subscribers().capacity(),
-        rows.subscribers + rows.liveliness_subscribers,
-        "one table is lent both kinds' rows"
+        rows.entity_rows(),
+        "one table is lent every kind's rows"
     );
     for (n, key) in [(1, "a/b"), (2, "a/c")] {
         tables
@@ -2402,6 +2402,78 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
         "past its kind's bound, a subscriber's row standing free"
     );
     assert!(tables.liveliness_subscribers().get(live.handle).is_some());
+}
+
+/// The session's own tokens are rows of the one table of entities, of a kind of their own: each
+/// held to its own bound there, reached by no sample's walk and no peer token's fan, read back as
+/// a token through a word of any of the table's names, and undeclared through such a word as a
+/// token, its retraction read off its row. The CONTROL is the subscriber on the same key, which a
+/// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
+/// `subscriber_kind_has_room` counting another kind's rows for a token, by a walk of the samples or
+/// of a peer's tokens that does not pass a token's row by, or by `undeclare_row` handing a token
+/// back as another kind.
+#[test]
+fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let sub = tables
+        .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound")
+        .handle;
+    let token = tables
+        .declare_token("t/a", KeyForm::default())
+        .expect("under the tokens' bound");
+    assert_eq!(
+        tables.declare_token("t/b", KeyForm::default()),
+        Err(RegisterError::TableFull),
+        "past the tokens' bound, a row of the table standing free"
+    );
+    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert_eq!(
+        DeclaredRow::of(token.handle).row,
+        tables
+            .slots_of(DeclaredTable::Subscribers)
+            .nth_live(1)
+            .expect("the token's row follows the subscriber's"),
+        "one table holds the subscriber and the token"
+    );
+    let reached: Vec<SubscriberHandle> = tables
+        .subscribers_for("t/a", false)
+        .map(|(handle, _)| handle)
+        .collect();
+    assert_eq!(
+        reached,
+        [sub],
+        "CONTROL: a sample reaches the subscriber alone"
+    );
+    {
+        use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+            .fire_matching("t/a", false, |_, _| {});
+        assert_eq!(told, 0, "a peer's token reaches no token of the session's");
+    }
+    let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
+    assert_eq!(tokens, [token.handle]);
+    assert!(
+        tables.tokens().get(sub.tag()).is_none(),
+        "a subscriber's row is no token"
+    );
+    let word = DeclaredRow {
+        table: DeclaredTable::Subscribers,
+        row: DeclaredRow::of(token.handle).row,
+    };
+    assert_eq!(
+        tables.entity_of(word).map(|(id, _)| id),
+        None,
+        "named as a subscriber, no subscriber"
+    );
+    let undeclared = tables
+        .undeclare_row(word)
+        .expect("a walk of the table's slots undeclares a token");
+    assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
+    assert_eq!(undeclared.id, token.id);
+    assert!(!tables.tokens().holds_slot(token.handle));
 }
 
 #[test]
@@ -5002,7 +5074,7 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredTable::LivelinessSubscribers,
     ]
     .map(|table| tables.slots_of(table).len());
-    assert_eq!(lens, [1, 8, 3, 4, 5, 8]);
+    assert_eq!(lens, [1, 13, 3, 4, 13, 13]);
     let last = [
         DeclaredRow::of(keyexpr.handle),
         DeclaredRow::of(subscribers[1].handle),
@@ -5011,8 +5083,10 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredRow::of(tokens[4]),
         DeclaredRow::of(lives[5]),
     ];
-    // The last liveliness subscriber is the eighth row of the subscribers' one table.
-    let ranks = [0, 1, 2, 3, 4, 7];
+    // The tokens and the liveliness subscribers are rows of the subscribers' one table of entities,
+    // declared after the two subscribers: the last token the seventh row, the last liveliness
+    // subscriber the thirteenth.
+    let ranks = [0, 1, 2, 3, 6, 12];
     for (declared, rank) in last.into_iter().zip(ranks) {
         let slots = tables.slots_of(declared.table);
         assert_eq!(slots.rank_of(declared.row), Some(rank));
@@ -5764,6 +5838,7 @@ fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
         .map(|call| match call {
             crate::row_callback::ListenerCall::Samples(call)
             | crate::row_callback::ListenerCall::Tokens(call) => call.call,
+            crate::row_callback::ListenerCall::Token(call) => match *call {},
         })
         .collect()
 }

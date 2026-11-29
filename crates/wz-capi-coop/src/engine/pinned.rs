@@ -351,6 +351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         }
                         #[cfg(not(feature = "liveliness"))]
                         ListenerCall::Tokens(call) => match call {},
+                        // A token's row begins no call.
+                        ListenerCall::Token(call) => match call {},
                     };
                 }
                 if whole {

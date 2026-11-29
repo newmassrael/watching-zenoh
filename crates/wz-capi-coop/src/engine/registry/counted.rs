@@ -239,9 +239,9 @@ mod tests {
         .expect("the build's limits admit the build's watches");
         let tables = &registry.app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        // The subscribers' one table holds the liveliness subscribers' rows too.
+        // The one table of entities holds the liveliness subscribers' and the tokens' rows too.
         let liveliness = if cfg!(feature = "liveliness") {
-            rows.liveliness_subscribers
+            rows.liveliness_subscribers + rows.tokens
         } else {
             0
         };

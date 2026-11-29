@@ -62,6 +62,7 @@ use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
+use wz_session_core::row_callback::ListenerKind;
 // The trait of the one send that reads it, the initial interest's Final.
 use wz_session_core::named_key::NamedKey;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
@@ -83,15 +84,13 @@ const ORDER: &[DeclaredTable] = &[
     DeclaredTable::Interests,
     #[cfg(feature = "queryable")]
     DeclaredTable::Queryables,
-    #[cfg(feature = "liveliness")]
-    DeclaredTable::Tokens,
 ];
 
 /// The table of [`ORDER`] whose slots hold the rows of `table`: the subscribers' for a liveliness
-/// subscriber, whose row is one of that table's, so its place is its rank among them.
+/// subscriber and a token, whose rows are that table's, so a row's place is its rank among them.
 fn lap_of(table: DeclaredTable) -> DeclaredTable {
     match table {
-        DeclaredTable::LivelinessSubscribers => DeclaredTable::Subscribers,
+        DeclaredTable::LivelinessSubscribers | DeclaredTable::Tokens => DeclaredTable::Subscribers,
         other => other,
     }
 }
@@ -715,18 +714,25 @@ enum Declared<'t> {
 #[inline(never)]
 fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
     let bits = declared.row;
-    let (id, key, complete) = match declared.table {
+    let (kind, id, key, complete) = match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
             return Some(Declared::Keyexpr(row.id(), row.key()));
         }
-        // One table holds both kinds of subscriber: a liveliness subscriber's row is told as its
-        // Interest, with the tokens alive now when it asked for them.
-        DeclaredTable::Subscribers | DeclaredTable::LivelinessSubscribers => {
+        // One table holds every kind of entity but the queryables, whichever of their names the
+        // word gives: the row's kind is read off the row. A liveliness subscriber's row is told as
+        // its Interest, with the tokens alive now when it asked for them.
+        DeclaredTable::Subscribers
+        | DeclaredTable::LivelinessSubscribers
+        | DeclaredTable::Tokens => {
             let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
-            #[cfg(feature = "liveliness")]
-            {
-                if let Some(row) = row.liveliness() {
+            let kind = match row.callback().kind() {
+                ListenerKind::Samples => DeclaredKind::Subscriber,
+                #[cfg(feature = "liveliness")]
+                ListenerKind::Token => DeclaredKind::Token,
+                #[cfg(feature = "liveliness")]
+                ListenerKind::Tokens => {
+                    let row = row.liveliness()?;
                     return Some(Declared::Ask {
                         id: row.id(),
                         key: row.key().as_str(),
@@ -734,8 +740,11 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
                         history: row.history(),
                     });
                 }
-            }
-            (row.id(), row.key(), false)
+                // A kind the build keeps no row of.
+                #[cfg(not(feature = "liveliness"))]
+                ListenerKind::Tokens | ListenerKind::Token => return None,
+            };
+            (kind, row.id(), row.key(), false)
         }
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
@@ -745,20 +754,12 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => {
             let row = tables.queryables().get(Handle::from_bits(bits)?)?;
-            (row.id(), row.key(), row.complete())
-        }
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::Tokens => {
-            let row = tables.tokens().get(Handle::from_bits(bits)?)?;
-            (row.id(), row.key(), false)
+            (DeclaredKind::Queryable, row.id(), row.key(), row.complete())
         }
         // A kind the build keeps no table of holds no row.
         #[cfg(not(feature = "queryable"))]
         DeclaredTable::Queryables => return None,
-        #[cfg(not(feature = "liveliness"))]
-        DeclaredTable::Tokens => return None,
     };
-    let kind = entity_kind(declared.table)?;
     Some(match tables.named(key) {
         Some(key) => Declared::Entity {
             kind,

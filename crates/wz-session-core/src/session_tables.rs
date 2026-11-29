@@ -86,7 +86,7 @@ use crate::query::any_local_queryable;
 use crate::query::stage_queryable_interest;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
-use crate::row_callback::{Listener, RowCallback};
+use crate::row_callback::{Listener, ListenerKind, RowCallback};
 use crate::sink::RowAccess;
 use crate::slot_map::{
     Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
@@ -268,15 +268,23 @@ pub const FILTER_ROWS: usize = caps::MAX_PUBLISHERS
 /// row of either kind a row of the one table, as zenoh-pico keeps both kinds as one subscription
 /// row (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`).
-pub const SUBSCRIBER_ROWS: usize =
-    caps::MAX_SUBSCRIPTIONS.saturating_add(if LIVELINESS_ROWS_BUILT {
+pub const SUBSCRIBER_ROWS: usize = caps::MAX_SUBSCRIPTIONS
+    .saturating_add(if LIVELINESS_ROWS_BUILT {
         caps::MAX_LIVELINESS_SUBSCRIPTIONS
+    } else {
+        0
+    })
+    .saturating_add(if TOKEN_ROWS_BUILT {
+        caps::MAX_LOCAL_TOKENS
     } else {
         0
     });
 
 /// Whether the build lays a liveliness subscriber's rows out in the subscribers' one table.
 const LIVELINESS_ROWS_BUILT: bool = cfg!(any(test, feature = "liveliness-subscriber"));
+
+/// Whether the build lays the session's own tokens' rows out in the one table of entities.
+const TOKEN_ROWS_BUILT: bool = cfg!(any(test, feature = "liveliness-token"));
 
 /// The build's bound of the pending gets: a query's each and, where the build asks for liveliness
 /// snapshots (`liveliness-get`), a snapshot's each, every get of either kind a row of the one
@@ -404,6 +412,14 @@ pub trait Presence: sealed::Presence {
 
     /// The value `record` holds, taken out of it.
     fn take<T>(record: Self::Record<T>) -> T;
+
+    /// The callback of a row of a kind that calls nothing (the session's own token): `()` where
+    /// the kind is kept, and a type of no value where it is not, so a row's variant of it takes no
+    /// room ([`Listener::Token`]).
+    type Uncalled: RowCallback + fmt::Debug;
+
+    /// That callback, where the kind is kept; `None` where it is not, which refuses the row.
+    fn uncalled() -> Option<Self::Uncalled>;
 }
 
 /// A value of a kind a build keeps none of ([`Presence::Record`]): none is ever made, and it
@@ -494,6 +510,12 @@ impl Presence for Present {
     fn take<T>(record: T) -> T {
         record
     }
+
+    type Uncalled = ();
+
+    fn uncalled() -> Option<()> {
+        Some(())
+    }
 }
 
 /// A kind the tables keep none of: its table is [`AbsentTable`].
@@ -568,6 +590,12 @@ impl Presence for Absent {
 
     fn take<T>(record: Unkept<T>) -> T {
         record.absurd()
+    }
+
+    type Uncalled = core::convert::Infallible;
+
+    fn uncalled() -> Option<core::convert::Infallible> {
+        None
     }
 }
 
@@ -1046,25 +1074,6 @@ impl<Key, Cb> QueryableRow<Key, Cb> {
     /// Its callback, the row let go of.
     pub fn into_callback(self) -> Cb {
         self.callback
-    }
-}
-
-/// A liveliness token of the session's.
-#[derive(Debug)]
-pub struct TokenRow<Key> {
-    id: EntityId,
-    key: EntityKey<Key>,
-}
-
-impl<Key> TokenRow<Key> {
-    /// Its entity id.
-    pub fn id(&self) -> EntityId {
-        self.id
-    }
-
-    /// Its key.
-    pub fn key(&self) -> &EntityKey<Key> {
-        &self.key
     }
 }
 
@@ -1584,8 +1593,11 @@ pub type Keyexprs<P> = SlotMap<
 >;
 /// The callback of a row of the subscribers' one table of a build's tables: a subscriber's or a
 /// liveliness subscriber's, the kind its variant.
-pub type SubscriberCallback<F> =
-    Listener<<F as RowCallbacks>::Subscriber, <F as RowCallbacks>::LivelinessSubscriber>;
+pub type SubscriberCallback<F> = Listener<
+    <F as RowCallbacks>::Subscriber,
+    <F as RowCallbacks>::LivelinessSubscriber,
+    <<F as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+>;
 /// A row of the subscribers' one table of a build's tables.
 pub type Subscriber<F, P> = SubscriberRow<<P as Storage>::Key, SubscriberCallback<F>>;
 /// The subscribers' one table: the subscribers and the liveliness subscribers.
@@ -1598,8 +1610,6 @@ pub type Queryables<F, P> = SlotMap<kind::Queryable, Queryable<F, P>, { caps::MA
 /// table itself, or nothing.
 pub type QueryablesKept<F, P> =
     <<F as RowCallbacks>::QueryablePresence as Presence>::Table<Queryables<F, P>>;
-/// The liveliness tokens' table where the tables keep one.
-pub type TokensKept<F, P> = <<F as RowCallbacks>::LivelinessPresence as Presence>::Table<Tokens<P>>;
 /// The write filters' table where the tables keep one.
 pub type WriteFiltersKept<F, P> =
     <<F as RowCallbacks>::FilterPresence as Presence>::Table<WriteFilters<P>>;
@@ -1609,9 +1619,39 @@ pub type MatchingListenersKept<F, P> =
 /// The pending gets' table where the tables keep one.
 pub type PendingGetsKept<F, P> =
     <<F as RowCallbacks>::GetPresence as Presence>::Table<PendingGets<F, P>>;
-/// The liveliness tokens' table.
-pub type Tokens<P> =
-    SlotMap<kind::Token, TokenRow<<P as Storage>::Key>, { caps::MAX_LOCAL_TOKENS }, P>;
+/// The session's own liveliness tokens: the rows of the one table of entities whose callback is a
+/// token's ([`Listener::Token`]), read as a table of their own, each named by a handle of its kind,
+/// as the liveliness subscribers are ([`LivelinessSubscribers`]).
+#[repr(transparent)]
+pub struct OwnTokens<F: RowCallbacks, P: Storage>(Subscribers<F, P>);
+
+impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
+    /// The tokens of `table`.
+    fn of(table: &Subscribers<F, P>) -> &Self {
+        // SAFETY: `Self` is `repr(transparent)` over the table, so the two share one layout.
+        unsafe { &*core::ptr::from_ref(table).cast::<Self>() }
+    }
+
+    /// The token `handle` names, while it stands.
+    pub fn get(&self, handle: TokenHandle) -> Option<&Subscriber<F, P>> {
+        self.0
+            .get(handle.tag())
+            .filter(|row| row.callback.kind() == ListenerKind::Token)
+    }
+
+    /// Every token standing, in the table's order.
+    pub fn iter(&self) -> impl Iterator<Item = (TokenHandle, &Subscriber<F, P>)> + '_ {
+        self.0
+            .iter()
+            .filter(|(_, row)| row.callback.kind() == ListenerKind::Token)
+            .map(|(handle, row)| (handle.tag(), row))
+    }
+
+    /// Whether the table still holds the row `handle` names in a slot.
+    pub fn holds_slot(&self, handle: TokenHandle) -> bool {
+        self.0.holds_slot(handle.tag())
+    }
+}
 /// The liveliness subscribers: the rows of the subscribers' one table whose callback is a
 /// liveliness subscriber's ([`Listener::Tokens`]), read as a table of their own, each named by a
 /// handle of its kind. A view over the table, of its layout, so a fan of a peer's tokens is handed
@@ -1714,6 +1754,18 @@ impl TableRows {
             .saturating_add(self.key_listeners)
     }
 
+    /// The one table of entities: a subscriber's row each and, where the build lays them out, a
+    /// liveliness subscriber's each and a token's each, under [`SUBSCRIBER_ROWS`].
+    pub const fn entity_rows(&self) -> usize {
+        let live = if LIVELINESS_ROWS_BUILT {
+            self.liveliness_subscribers
+        } else {
+            0
+        };
+        let tokens = if TOKEN_ROWS_BUILT { self.tokens } else { 0 };
+        self.subscribers.saturating_add(live).saturating_add(tokens)
+    }
+
     /// The gets' one table: a query's row each and a snapshot's, under [`PENDING_GET_ROWS`].
     pub const fn pending_gets(&self) -> usize {
         self.pending_queries.saturating_add(self.pending_snapshots)
@@ -1809,6 +1861,7 @@ impl GetBounds {
 struct SubscriberBounds {
     inverted_samples: usize,
     inverted_tokens: usize,
+    inverted_own: usize,
 }
 
 impl SubscriberBounds {
@@ -1816,6 +1869,7 @@ impl SubscriberBounds {
     const UNBOUND: Self = Self {
         inverted_samples: 0,
         inverted_tokens: 0,
+        inverted_own: 0,
     };
 
     /// The bounds `rows` gives.
@@ -1823,16 +1877,16 @@ impl SubscriberBounds {
         Self {
             inverted_samples: !rows.subscribers,
             inverted_tokens: !rows.liveliness_subscribers,
+            inverted_own: !rows.tokens,
         }
     }
 
-    /// The bound of the rows of a liveliness subscriber when `tokens`, else of a subscriber, and
-    /// that kind's build bound.
-    fn of_kind(self, tokens: bool) -> (usize, usize) {
-        if tokens {
-            (!self.inverted_tokens, caps::MAX_LIVELINESS_SUBSCRIPTIONS)
-        } else {
-            (!self.inverted_samples, caps::MAX_SUBSCRIPTIONS)
+    /// The bound of the rows of `kind`, and that kind's build bound.
+    fn of_kind(self, kind: ListenerKind) -> (usize, usize) {
+        match kind {
+            ListenerKind::Samples => (!self.inverted_samples, caps::MAX_SUBSCRIPTIONS),
+            ListenerKind::Tokens => (!self.inverted_tokens, caps::MAX_LIVELINESS_SUBSCRIPTIONS),
+            ListenerKind::Token => (!self.inverted_own, caps::MAX_LOCAL_TOKENS),
         }
     }
 }
@@ -2047,6 +2101,7 @@ impl<F: RowCallbacks> TakenRow<F> {
         match callback {
             Listener::Samples(callback) => Self::Subscriber(callback),
             Listener::Tokens(callback) => Self::LivelinessSubscriber(callback),
+            Listener::Token(_) => Self::Token,
         }
     }
 }
@@ -2278,7 +2333,6 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What holds each kind of row of the subscribers' table to its own bound.
     subscriber_bounds: SubscriberBounds,
     queryables: QueryablesKept<F, P>,
-    tokens: TokensKept<F, P>,
     write_filters: WriteFiltersKept<F, P>,
     /// What holds a plane's write filters to its own bound in the table the two planes share.
     plane_bounds: PlaneBounds,
@@ -2304,17 +2358,13 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
 #[cfg(feature = "liveliness-token")]
 impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for SessionTables<F, P> {
     fn each_token(&self, each: &mut dyn FnMut(u64, &str)) {
-        for (_, row) in self
-            .kept_tokens()
-            .into_iter()
-            .flat_map(|tokens| tokens.iter())
-        {
+        for (_, row) in self.tokens().iter() {
             each(u64::from(row.id), text(&row.key.key));
         }
     }
 
     fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
-        self.kept_tokens()?
+        self.tokens()
             .iter()
             .find(|(_, row)| u64::from(row.id) == token_id)
             .map(|(_, row)| text(&row.key.key))
@@ -2432,27 +2482,6 @@ impl<Key: KeyBacking, Cb: RowCallback> KeyedRow for QueryableRow<Key, Cb> {
     }
 }
 
-impl<Key: KeyBacking> Entity for TokenRow<Key> {
-    fn entity_id(&self) -> EntityId {
-        self.id
-    }
-    fn key_holds(&self) -> HeldKeyexprs {
-        self.key.holds()
-    }
-    fn retire(&self) -> bool {
-        true
-    }
-    fn drained(&self) -> bool {
-        true
-    }
-}
-
-impl<Key: KeyBacking> KeyedRow for TokenRow<Key> {
-    fn row_key(&self) -> RowKey {
-        self.key.lent()
-    }
-}
-
 /// A row whose undeclaration reads its retraction off it ([`Retracting`]): what it was keyed by,
 /// and what the caller drops and the key the retraction holds once the row leaves the tables.
 trait RetractedEntity: Entity {
@@ -2486,18 +2515,6 @@ impl<Key: KeyBacking, Cb: RowCallback> RetractedEntity for QueryableRow<Key, Cb>
     }
     fn into_parts(self) -> (Cb, Key) {
         (self.callback, self.key.key)
-    }
-}
-
-/// A token's row hands back no callback, none being called: only its key, to its retraction.
-impl<Key: KeyBacking> RetractedEntity for TokenRow<Key> {
-    type Key = Key;
-    type Callback = ();
-    fn entity_key(&self) -> &EntityKey<Key> {
-        &self.key
-    }
-    fn into_parts(self) -> ((), Key) {
-        ((), self.key.key)
     }
 }
 
@@ -2952,7 +2969,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscribers: SlotMap::new(),
             subscriber_bounds: SubscriberBounds::UNBOUND,
             queryables: <F::QueryablePresence as Presence>::empty::<Queryables<F, P>>(),
-            tokens: <F::LivelinessPresence as Presence>::empty::<Tokens<P>>(),
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
             matching: <F::FilterPresence as Presence>::empty::<MatchingListeners<F, P>>(),
@@ -3002,27 +3018,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     const LIVELINESS_ROWS: bool =
         <F::LivelinessPresence as Presence>::KEPT && LIVELINESS_ROWS_BUILT;
 
-    /// The rows of the subscribers' one table `rows` gives: a subscriber's each and, where the
-    /// tables keep liveliness subscribers, a liveliness subscriber's each.
+    /// Whether the one table of entities holds the session's own tokens' rows: where the tables
+    /// keep tokens and the build lays their rows out.
+    const TOKEN_ROWS: bool = <F::LivelinessPresence as Presence>::KEPT && TOKEN_ROWS_BUILT;
+
+    /// Whether the one table of entities holds rows of a kind besides the subscribers'.
+    const OTHER_ROWS: bool = Self::LIVELINESS_ROWS || Self::TOKEN_ROWS;
+
+    /// The rows of the one table of entities `rows` gives: a subscriber's each and, where the
+    /// tables keep them, a liveliness subscriber's each and a token's each.
     fn subscriber_rows(rows: &TableRows) -> usize {
-        let tokens = if Self::LIVELINESS_ROWS {
+        let live = if Self::LIVELINESS_ROWS {
             rows.liveliness_subscribers
         } else {
             0
         };
-        rows.subscribers.saturating_add(tokens)
+        let tokens = if Self::TOKEN_ROWS { rows.tokens } else { 0 };
+        rows.subscribers.saturating_add(live).saturating_add(tokens)
     }
 
-    /// Whether a row of a liveliness subscriber when `tokens`, else of a subscriber, is under its
-    /// own bound in the subscribers' one table: the rows of its kind it holds are fewer than the
-    /// bound the session's open gave, and, on a policy that enforces one, than the kind's build
-    /// bound. Tables that keep no liveliness subscriber hold subscribers alone, under the table's
-    /// own rows.
-    fn subscriber_kind_has_room(&self, tokens: bool) -> bool {
-        if !Self::LIVELINESS_ROWS {
-            return !tokens;
+    /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
+    /// its kind it holds are fewer than the bound the session's open gave, and, on a policy that
+    /// enforces one, than the kind's build bound. Tables that keep no row of a kind besides the
+    /// subscribers' hold subscribers alone, under the table's own rows.
+    fn subscriber_kind_has_room(&self, kind: ListenerKind) -> bool {
+        let kept = match kind {
+            ListenerKind::Samples => true,
+            ListenerKind::Tokens => Self::LIVELINESS_ROWS,
+            ListenerKind::Token => Self::TOKEN_ROWS,
+        };
+        if !kept {
+            return false;
         }
-        let (bound, built) = self.subscriber_bounds.of_kind(tokens);
+        if !Self::OTHER_ROWS {
+            return true;
+        }
+        let (bound, built) = self.subscriber_bounds.of_kind(kind);
         let bound = if P::ENFORCES_CAPACITY {
             bound.min(built)
         } else {
@@ -3031,7 +3062,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let held = self
             .subscribers
             .iter()
-            .filter(|(_, row)| row.callback.tokens().is_some() == tokens)
+            .filter(|(_, row)| row.callback.kind() == kind)
             .count();
         held < bound
     }
@@ -3069,11 +3100,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscribers.limit_to(Self::subscriber_rows(rows));
         if let Some(queryables) = self.kept_queryables_mut() {
             queryables.limit_to(rows.queryables);
-        }
-        if let Some(table) =
-            <F::LivelinessPresence as Presence>::get_mut::<Tokens<P>>(&mut self.tokens)
-        {
-            table.limit_to(rows.tokens);
         }
         if let Some(table) =
             <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
@@ -3373,7 +3399,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         origin: Locality,
         form: KeyForm,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(false);
+        let room = self.subscriber_kind_has_room(ListenerKind::Samples);
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
@@ -3538,15 +3564,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
     ) -> Result<Declared<kind::Token>, RegisterError> {
         // Tables that keep no token have no room for one.
-        let tokens = <F::LivelinessPresence as Presence>::get_mut::<Tokens<P>>(&mut self.tokens)
-            .ok_or(RegisterError::TableFull)?;
-        Declaring {
+        let uncalled =
+            <F::LivelinessPresence as Presence>::uncalled().ok_or(RegisterError::TableFull)?;
+        let room = self.subscriber_kind_has_room(ListenerKind::Token);
+        let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
             next_entity: Some(&mut self.next_entity),
         }
-        .declare(tokens, key, form, (), |id, key, ()| TokenRow { id, key })
-        .map_err(|refused| refused.why)
+        .admit_if(room, &mut self.subscribers, key, form)?;
+        let declared = place.put(|id, key| SubscriberRow {
+            facts: KeyFacts::of(key.as_str()),
+            id,
+            key,
+            origin: Locality::Any,
+            history: false,
+            history_complete: Cell::new(false),
+            callback: Listener::Token(uncalled),
+        });
+        Ok(Declared {
+            handle: declared.handle.tag(),
+            id: declared.id,
+            key: declared.key,
+        })
     }
 
     /// Undeclare the liveliness token `handle` names, as a subscriber is
@@ -3557,8 +3597,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: TokenHandle,
     ) -> Option<RetractedUndeclared<(), P::Key>> {
-        let tokens = <F::LivelinessPresence as Presence>::get_mut::<Tokens<P>>(&mut self.tokens)?;
-        undeclare_retracted(tokens, &mut self.keyexprs, handle)
+        // A handle of a row of another kind undeclares nothing here.
+        self.tokens().get(handle)?;
+        let undeclared = self.undeclare_listener(handle.tag())?;
+        Some(Undeclared {
+            id: undeclared.id,
+            taken: undeclared.taken.map(|_| ()),
+            keyexpr: undeclared.keyexpr,
+            named: undeclared.named,
+            retraction: undeclared.retraction,
+        })
     }
 
     /// Declare a liveliness subscriber on `key`, asking for the tokens alive now with `history`.
@@ -3570,7 +3618,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::LivelinessSubscriber,
     ) -> Result<Declared<kind::LivelinessSubscriber>, Refused<F::LivelinessSubscriber>> {
         // Tables that keep no liveliness subscriber have no room for one.
-        let room = self.subscriber_kind_has_room(true);
+        let room = self.subscriber_kind_has_room(ListenerKind::Tokens);
         let admitted = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
@@ -3630,7 +3678,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 Some((found.id, found.key.holds()))
             }
             DeclaredTable::Queryables => entity_facts(self.kept_queryables(), row),
-            DeclaredTable::Tokens => entity_facts(self.kept_tokens(), row),
+            DeclaredTable::Tokens => {
+                let found = self.tokens().get(row.handle()?)?;
+                Some((found.id, found.key.holds()))
+            }
             DeclaredTable::LivelinessSubscribers => {
                 let found = self.liveliness_subscribers().get(row.handle()?)?;
                 Some((found.id, found.key.holds()))
@@ -3652,9 +3703,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // One table holds both kinds of subscriber: the row's callback says which it is,
             // whichever of the two names its word gives, so a walk of the table's slots
             // undeclares every row it finds.
-            DeclaredTable::Subscribers | DeclaredTable::LivelinessSubscribers => {
+            DeclaredTable::Subscribers
+            | DeclaredTable::LivelinessSubscribers
+            | DeclaredTable::Tokens => {
                 let handle = SubscriberHandle::from_bits(row.row)?;
-                let tokens = self.subscribers.get(handle)?.callback.tokens().is_some();
+                let tokens = self.subscribers.get(handle)?.callback.kind() == ListenerKind::Tokens;
                 let undeclared = self.undeclare_listener(handle)?;
                 Some(Undeclared {
                     id: undeclared.id,
@@ -3669,10 +3722,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             DeclaredTable::Queryables => Some(
                 self.undeclare_queryable(row.handle()?)?
                     .taking(TakenRow::Queryable),
-            ),
-            DeclaredTable::Tokens => Some(
-                self.undeclare_token(row.handle()?)?
-                    .taking(|()| TakenRow::Token),
             ),
             DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
         }
@@ -3707,7 +3756,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 })
             }
             DeclaredTable::Tokens => {
-                let found = self.kept_tokens()?.get(row.handle()?)?;
+                let found = self.tokens().get(row.handle()?)?;
                 Some(EntityDeclaration {
                     id: found.id,
                     key: &found.key,
@@ -4727,10 +4776,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn tokens_for<'a>(
         &'a self,
         key: &'a str,
-    ) -> impl Iterator<Item = (TokenHandle, &'a TokenRow<P::Key>)> + 'a {
-        self.kept_tokens()
-            .into_iter()
-            .flat_map(|tokens| tokens.iter())
+    ) -> impl Iterator<Item = (TokenHandle, &'a Subscriber<F, P>)> + 'a {
+        self.tokens()
+            .iter()
             .filter(move |(_, row)| keyexpr_intersects(text(&row.key.key), key))
     }
 
@@ -5069,9 +5117,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         )
     }
 
-    /// The liveliness tokens, as the tables keep them.
-    pub fn tokens(&self) -> &TokensKept<F, P> {
-        &self.tokens
+    /// The session's own liveliness tokens: the rows of the one table of entities of their kind,
+    /// none where the tables keep no token.
+    pub fn tokens(&self) -> &OwnTokens<F, P> {
+        OwnTokens::of(&self.subscribers)
     }
 
     /// The liveliness subscribers: the rows of the subscribers' one table of their kind, none
@@ -5100,26 +5149,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn slots_of(&self, table: DeclaredTable) -> Slots<'_> {
         match table {
             DeclaredTable::Keyexprs => self.keyexprs.slots(),
-            // One table holds both kinds of subscriber, so either names its slots.
-            DeclaredTable::Subscribers | DeclaredTable::LivelinessSubscribers => {
-                self.subscribers.slots()
-            }
+            // One table holds every kind of entity but the queryables, so each names its slots.
+            DeclaredTable::Subscribers
+            | DeclaredTable::LivelinessSubscribers
+            | DeclaredTable::Tokens => self.subscribers.slots(),
             DeclaredTable::Interests => {
                 self.kept_write_filters().map_or(Slots::NONE, |t| t.slots())
             }
             DeclaredTable::Queryables => self.kept_queryables().map_or(Slots::NONE, |t| t.slots()),
-            DeclaredTable::Tokens => self.kept_tokens().map_or(Slots::NONE, |t| t.slots()),
         }
-    }
-
-    /// The liveliness tokens' table, where the tables keep one.
-    pub fn kept_tokens(&self) -> Option<&Tokens<P>> {
-        <F::LivelinessPresence as Presence>::get::<Tokens<P>>(&self.tokens)
-    }
-
-    /// The liveliness tokens' table, to write, where the tables keep one.
-    pub fn kept_tokens_mut(&mut self) -> Option<&mut Tokens<P>> {
-        <F::LivelinessPresence as Presence>::get_mut::<Tokens<P>>(&mut self.tokens)
     }
 
     /// The write filters' table, where the tables keep one.
@@ -5165,10 +5203,6 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
             .field("keyexprs", &self.keyexprs)
             .field("subscribers", &self.subscribers)
             .field("queryables", &self.kept_queryables())
-            .field(
-                "tokens",
-                &<F::LivelinessPresence as Presence>::get::<Tokens<P>>(&self.tokens),
-            )
             .field(
                 "write_filters",
                 &<F::FilterPresence as Presence>::get::<WriteFilters<P>>(&self.write_filters),
@@ -5255,9 +5289,6 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             queryables: <F::QueryablePresence as Presence>::counted::<
                 Queryables<F, crate::bounded::OnUse>,
             >(rows.queryables),
-            tokens: <F::LivelinessPresence as Presence>::counted::<Tokens<crate::bounded::OnUse>>(
-                rows.tokens,
-            ),
             write_filters: <F::FilterPresence as Presence>::counted::<
                 WriteFilters<crate::bounded::OnUse>,
             >(rows.write_filters()),
@@ -5287,8 +5318,8 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 unsafe impl<F: RowCallbacks> ZeroEmpty for SessionTables<F, Region> {}
 
 /// The lines a region's description holds for one [`SessionTables`] of the region policy, at most:
-/// two for each of its seven tables, one for its held replies; and its one key arena handle.
-pub const SESSION_TABLE_LINES: usize = 15;
+/// two for each of its six tables, one for its held replies; and its one key arena handle.
+pub const SESSION_TABLE_LINES: usize = 13;
 
 /// The rows of a [`SessionTables`] of a policy a description places, which a region lays out beside
 /// the tables: each table's [`SlotRows`] at the build's bound of it, none of a kind the build keeps
@@ -5302,9 +5333,6 @@ pub struct SessionRows<F: RowCallbacks, P: LaidOut = Region> {
     subscribers: SlotRows<Subscriber<F, P>, SUBSCRIBER_ROWS>,
     queryables: <F::QueryablePresence as Presence>::Table<
         SlotRows<Queryable<F, P>, { caps::MAX_QUERYABLES }>,
-    >,
-    tokens: <F::LivelinessPresence as Presence>::Table<
-        SlotRows<TokenRow<<P as Storage>::Key>, { caps::MAX_LOCAL_TOKENS }>,
     >,
     write_filters: <F::FilterPresence as Presence>::Table<
         SlotRows<WriteFilterRow<<P as Storage>::Key>, FILTER_ROWS>,
@@ -5334,12 +5362,8 @@ impl TableRows {
         RowCounts::NONE
             .with(RowCount::Keyexprs, self.keyexprs)
             .with(RowCount::Subscribers, self.subscribers)
-            .with(
-                RowCount::SubscribersWithLiveliness,
-                self.subscribers.saturating_add(self.liveliness_subscribers),
-            )
+            .with(RowCount::EntityRows, self.entity_rows())
             .with(RowCount::Queryables, self.queryables)
-            .with(RowCount::Tokens, self.tokens)
             .with(RowCount::WriteFilters, self.write_filters())
             .with(RowCount::MatchingListeners, self.matching_listeners)
             .with(RowCount::PendingGets, self.pending_gets())
@@ -5357,8 +5381,8 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
     pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The subscribers' one table is lent a liveliness subscriber's rows too where the tables
         // keep them, and a subscriber's alone where they keep none.
-        let subscriber_rows = if Self::LIVELINESS_ROWS {
-            RowCount::SubscribersWithLiveliness
+        let subscriber_rows = if Self::OTHER_ROWS {
+            RowCount::EntityRows
         } else {
             RowCount::Subscribers
         };
@@ -5385,15 +5409,6 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
                     rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, queryables)),
                 ),
                 RowCount::Queryables,
-            ));
-        }
-        if <F::LivelinessPresence as Presence>::KEPT {
-            lines = lines.seqs(&counted(
-                <Tokens<P>>::places(
-                    at.wrapping_add(core::mem::offset_of!(Self, tokens)),
-                    rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, tokens)),
-                ),
-                RowCount::Tokens,
             ));
         }
         if <F::FilterPresence as Presence>::KEPT {

@@ -465,89 +465,117 @@ impl RowCallback for core::convert::Infallible {
     }
 }
 
-/// The callback of a row of the session's one table of subscribers, its kind the variant: a
-/// subscriber's, handed samples, or a liveliness subscriber's, handed a peer's tokens. zenoh-pico
-/// keeps both kinds as one subscription row told apart by its kind
+/// The callback of a row of the session's one table of entities, its kind the variant: a
+/// subscriber's, handed samples; a liveliness subscriber's, handed a peer's tokens; or the
+/// session's own liveliness token, which calls nothing. zenoh-pico keeps both subscriber kinds as
+/// one subscription row told apart by its kind
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`),
-/// so one table, one walk and one latch serve both. A build that keeps no liveliness subscriber
-/// names `L` [`core::convert::Infallible`]: the variant takes no room and every arm that reads it
-/// is left out of the build.
+/// so one table, one walk and one latch serve them. A build that keeps none of a kind names its
+/// type [`core::convert::Infallible`]: the variant takes no room and every arm that reads it is
+/// left out of the build.
 #[derive(Debug)]
-pub enum Listener<S, L> {
+pub enum Listener<S, L, T = core::convert::Infallible> {
     /// A subscriber's.
     Samples(S),
     /// A liveliness subscriber's.
     Tokens(L),
+    /// The session's own liveliness token: a callback no call is begun on.
+    Token(T),
 }
 
-impl<S, L> Listener<S, L> {
-    /// The subscriber's callback; `None` for a liveliness subscriber's.
+/// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerKind {
+    /// A subscriber.
+    Samples,
+    /// A liveliness subscriber.
+    Tokens,
+    /// The session's own liveliness token.
+    Token,
+}
+
+impl<S, L, T> Listener<S, L, T> {
+    /// The row's kind.
+    pub fn kind(&self) -> ListenerKind {
+        match self {
+            Self::Samples(_) => ListenerKind::Samples,
+            Self::Tokens(_) => ListenerKind::Tokens,
+            Self::Token(_) => ListenerKind::Token,
+        }
+    }
+
+    /// The subscriber's callback; `None` for a row of another kind.
     pub fn samples(&self) -> Option<&S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) => None,
+            Self::Tokens(_) | Self::Token(_) => None,
         }
     }
 
-    /// The liveliness subscriber's callback; `None` for a subscriber's.
+    /// The liveliness subscriber's callback; `None` for a row of another kind.
     pub fn tokens(&self) -> Option<&L> {
         match self {
-            Self::Samples(_) => None,
             Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) => None,
         }
     }
 
-    /// The subscriber's callback, to change; `None` for a liveliness subscriber's.
+    /// The subscriber's callback, to change; `None` for a row of another kind.
     pub fn samples_mut(&mut self) -> Option<&mut S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) => None,
+            Self::Tokens(_) | Self::Token(_) => None,
         }
     }
 
-    /// The liveliness subscriber's callback, to change; `None` for a subscriber's.
+    /// The liveliness subscriber's callback, to change; `None` for a row of another kind.
     pub fn tokens_mut(&mut self) -> Option<&mut L> {
         match self {
-            Self::Samples(_) => None,
             Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) => None,
         }
     }
 
-    /// The subscriber's callback, the row let go of; `None` for a liveliness subscriber's.
+    /// The subscriber's callback, the row let go of; `None` for a row of another kind.
     pub fn into_samples(self) -> Option<S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) => None,
+            Self::Tokens(_) | Self::Token(_) => None,
         }
     }
 
-    /// The liveliness subscriber's callback, the row let go of; `None` for a subscriber's.
+    /// The liveliness subscriber's callback, the row let go of; `None` for a row of another
+    /// kind.
     pub fn into_tokens(self) -> Option<L> {
         match self {
-            Self::Samples(_) => None,
             Self::Tokens(callback) => Some(callback),
+            Self::Samples(_) | Self::Token(_) => None,
         }
     }
 }
 
-/// A call begun on a row of the one table of subscribers ([`Listener`]), of the row's kind.
-pub enum ListenerCall<S, L> {
+/// A call begun on a row of the one table of entities ([`Listener`]), of the row's kind.
+pub enum ListenerCall<S, L, T = core::convert::Infallible> {
     /// A call of a subscriber's callback.
     Samples(S),
     /// A call of a liveliness subscriber's callback.
     Tokens(L),
+    /// A call of a token's, of which none is begun.
+    Token(T),
 }
 
-impl<S: RowCallback, L: RowCallback> RowCallback for Listener<S, L> {
-    type Call = ListenerCall<S::Call, L::Call>;
+impl<S: RowCallback, L: RowCallback, T: RowCallback> RowCallback for Listener<S, L, T> {
+    type Call = ListenerCall<S::Call, L::Call, T::Call>;
 
-    const READS_ROW_IN_PLACE: bool = S::READS_ROW_IN_PLACE || L::READS_ROW_IN_PLACE;
+    const READS_ROW_IN_PLACE: bool =
+        S::READS_ROW_IN_PLACE || L::READS_ROW_IN_PLACE || T::READS_ROW_IN_PLACE;
 
     fn begin(&self) -> Option<Self::Call> {
         match self {
             Self::Samples(callback) => callback.begin().map(ListenerCall::Samples),
             Self::Tokens(callback) => callback.begin().map(ListenerCall::Tokens),
+            Self::Token(callback) => callback.begin().map(ListenerCall::Token),
         }
     }
 
@@ -557,6 +585,8 @@ impl<S: RowCallback, L: RowCallback> RowCallback for Listener<S, L> {
             ListenerCall::Samples(call) => unsafe { S::end(call) },
             // SAFETY: as above.
             ListenerCall::Tokens(call) => unsafe { L::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Token(call) => unsafe { T::end(call) },
         }
     }
 
@@ -564,6 +594,7 @@ impl<S: RowCallback, L: RowCallback> RowCallback for Listener<S, L> {
         match self {
             Self::Samples(callback) => callback.retire(),
             Self::Tokens(callback) => callback.retire(),
+            Self::Token(callback) => callback.retire(),
         }
     }
 
@@ -571,6 +602,7 @@ impl<S: RowCallback, L: RowCallback> RowCallback for Listener<S, L> {
         match self {
             Self::Samples(callback) => callback.drained(),
             Self::Tokens(callback) => callback.drained(),
+            Self::Token(callback) => callback.drained(),
         }
     }
 }
