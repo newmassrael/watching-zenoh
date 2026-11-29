@@ -276,15 +276,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let sample = news.sample();
         let mut fan = PinnedFanOut::token(sample.keyexpr, news.historical());
         let mut calls = PinnedSubscribers::<CoopRows>::new_static();
-        let whole = if past_close {
-            let mut guard = self.core.lock();
-            tables_mut(&mut guard.0.session.registry).pin_subscribers(&mut fan, &mut calls)
-        } else {
-            let Some(mut held) = self.live() else {
-                return;
-            };
-            tables_mut(&mut held.0.session.registry).pin_subscribers(&mut fan, &mut calls)
+        let Some(mut held) = self.pin_hold(past_close) else {
+            return;
         };
+        let whole = tables_mut(&mut held.0.session.registry).pin_subscribers(&mut fan, &mut calls);
+        drop(held);
         self.hand_pinned(calls, whole, Handed::Token(sample), &mut fan, past_close);
     }
 
@@ -323,6 +319,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: &mut PinnedFanOut<'_>,
         past_close: bool,
     ) -> usize {
+        // Only a lost link's token retractions are handed past the session's end, so a build
+        // without liveliness walks no row past it and keeps no such path.
+        let past_close = cfg!(feature = "liveliness") && past_close;
         let mut reached: usize = 0;
         let mut drained = false;
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
@@ -367,21 +366,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // Room for a call on every row of a kind the table can hold, so only a table past
                 // its build's bound would leave rows to pin again.
-                whole = if past_close {
-                    let mut guard = self.core.lock();
-                    tables_mut(&mut guard.0.session.registry).pin_subscribers(fan, &mut calls)
-                } else {
-                    let Some(mut held) = self.live() else {
-                        break;
-                    };
-                    tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls)
+                let Some(mut held) = self.pin_hold(past_close) else {
+                    break;
                 };
+                whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
             }
             if drained {
                 self.let_go_of_drained_rows(DeclaredTable::Subscribers);
             }
         });
         reached
+    }
+
+    /// The session's state for one pin of a walk: as [`Self::live`] hands it, `None` once the
+    /// session is closed, or past the session's end when `past_close` (a build without liveliness
+    /// hands nothing past it). One hold for every pin, so a walk pins its rows at one place.
+    fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C>> {
+        if !(cfg!(feature = "liveliness") && past_close) {
+            return self.live();
+        }
+        Some(LiveCore {
+            core: core::mem::ManuallyDrop::new(self.core.lock()),
+        })
     }
 }
 

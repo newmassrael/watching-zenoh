@@ -715,9 +715,10 @@ enum Declared<'t> {
 }
 
 /// The declaration `declared` names, read off its row in `tables`: `None` for a row that names
-/// none. Out of line and generic over nothing, so the row is read by one body whichever link's
-/// actions the declaration is then sent through.
-#[inline(never)]
+/// none. Generic over nothing, so a build that sends through several links' actions reads the row
+/// by one body whichever it sends through; a build of one link's has one caller, which it is left
+/// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
+/// more and no copy fewer.
 fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
     let bits = declared.row;
     let (kind, id, key, complete) = match declared.table {
