@@ -13329,7 +13329,7 @@ mod plane_half_tests {
                 .local_session()
                 .observer()
                 .guard()
-                .read_app(|app_half| app_half.liveliness_subscribers.len())
+                .read_app(|app_half| app_half.liveliness_subscribers.slot_count())
         };
         let before = rows();
         let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
