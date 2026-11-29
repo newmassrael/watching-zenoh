@@ -2604,8 +2604,7 @@ pub struct QueryPeer {
     shm: crate::extshm::ShmReceiveState,
 }
 
-// SAFETY: no requester is all zero bytes; the face's link is unnamed (an `Option` of a byte, tag
-// zero); the size bounds are `Limited` (`ZeroEmpty`, a bound of
+// SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
 // nothing until the session states them); no refusal is a zero count; the policy value is a
 // `ZeroOption` of none, read as the build's default; the shared-memory state is `ZeroEmpty`.
 unsafe impl crate::bounded::ZeroEmpty for QueryPeer {}

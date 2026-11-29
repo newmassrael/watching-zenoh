@@ -161,8 +161,11 @@ impl LinkRestriction {
 /// registered on a face its set does not name, and this holds no byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FaceLink {
+    /// `0` for a link with no slot, else the slot's number and one. A byte whose zero is the
+    /// unnamed link, so tables that are empty at zero bytes hold an unnamed face; an
+    /// `Option<LinkSlot>` would leave the zero bytes' meaning to the compiler's layout.
     #[cfg(feature = "shared-application-half")]
-    slot: Option<LinkSlot>,
+    code: u8,
 }
 
 impl FaceLink {
@@ -170,13 +173,28 @@ impl FaceLink {
     /// unrestricted row admits it.
     pub const UNNAMED: Self = Self {
         #[cfg(feature = "shared-application-half")]
-        slot: None,
+        code: 0,
     };
 
     /// The link of `slot`, `None` for a face the engine could not number.
     #[cfg(feature = "shared-application-half")]
     pub const fn of(slot: Option<LinkSlot>) -> Self {
-        Self { slot }
+        match slot {
+            // A slot is below `LINK_SLOTS` (64), so its number and one fits the byte.
+            Some(slot) => Self {
+                code: slot.get().wrapping_add(1),
+            },
+            None => Self::UNNAMED,
+        }
+    }
+
+    /// The slot of the link, `None` for an unnamed one.
+    #[cfg(feature = "shared-application-half")]
+    pub const fn slot(self) -> Option<LinkSlot> {
+        match self.code.checked_sub(1) {
+            Some(n) => LinkSlot::new(n),
+            None => None,
+        }
     }
 }
 
@@ -214,7 +232,7 @@ impl RowLinks {
     pub const fn admits(self, face: FaceLink) -> bool {
         #[cfg(feature = "shared-application-half")]
         {
-            self.links.allows(face.slot)
+            self.links.allows(face.slot())
         }
         #[cfg(not(feature = "shared-application-half"))]
         {
@@ -330,6 +348,21 @@ mod tests {
         assert!(RowLinks::ANY.admits(FaceLink::UNNAMED));
         assert_eq!(RowLinks::default(), RowLinks::ANY);
         assert_eq!(FaceLink::default(), FaceLink::UNNAMED);
+    }
+
+    /// Tables that are empty at zero bytes hold a face's link at zero bytes: that must read as the
+    /// unnamed link, and every slot must come back as itself.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_zero_byte_is_the_unnamed_link_and_each_slot_is_kept() {
+        // SAFETY: `FaceLink` is one `u8` under this feature, valid at every byte value.
+        let zeroed: FaceLink = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, FaceLink::UNNAMED);
+        assert_eq!(zeroed.slot(), None);
+        assert_eq!(FaceLink::of(None), FaceLink::UNNAMED);
+        for n in 0..LINK_SLOTS {
+            assert_eq!(FaceLink::of(slot(n)).slot(), slot(n), "slot {n}");
+        }
     }
 
     #[cfg(feature = "shared-application-half")]

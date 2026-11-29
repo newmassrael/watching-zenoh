@@ -3255,7 +3255,7 @@ pub const SUBSCRIBER_PEER_LINES: usize = 2;
 // its sequence of no rows, each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
-// the face's link is unnamed (an `Option` of a byte, tag zero);
+// the face's link is unnamed (`FaceLink`'s zero byte);
 // the memory of the keys' subscribers keeps no answer (`MatchEntry` with `kept` false);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
 // its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
