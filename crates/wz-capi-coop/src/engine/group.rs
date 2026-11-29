@@ -79,17 +79,12 @@ use {
     wz_runtime_coop::CoopTime,
     wz_session_core::chain_staging::ChainStaging,
     wz_session_core::driver_loop::EventSink,
-    wz_session_core::due_word::{DueLend, DueWord},
-    wz_session_core::handshake_encode::encode_multicast_close_into_slice,
-    wz_session_core::link::LostCause,
-    wz_session_core::multicast_dispatch::TableRef,
-    wz_session_core::multicast_rx::{
-        dispatch_multicast_inbound_kept, sweep_multicast_kept, GroupDatagram, GroupResume,
-        GroupWalk,
-    },
+    wz_session_core::due_word::DueLend,
+    wz_session_core::group_step::{GroupHost, StepInput, StepParts},
+    wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
     wz_session_core::reassembly_dispatch::ReassemblyDispatcher,
-    wz_session_mcu::group_drive::{perform_link_duties, GroupTxAnswers},
+    wz_session_mcu::group_drive::GroupTxAnswers,
 };
 
 #[cfg(not(wz_round))]
@@ -1794,36 +1789,109 @@ struct GroupPlace<T> {
     run: Option<GroupRun<T>>,
 }
 
-/// One session of a group, beside its dispatcher in the group's place: its
-/// parameters, its transport, the cells of its join as the session holds them (the JOIN its face
-/// asks, the meter it spaces what it receives on), the group's stage as it reads it, where the walk
-/// of a datagram the transport keeps stopped, and its one due: its beacon, its members' first lapse
-/// and its chains' first deadline.
+/// One session of a group, beside its dispatcher in the group's place: its parameters, its
+/// transport, the cells of its join as the session holds them (the JOIN its face asks, the meter it
+/// spaces what it receives on), the group's stage as it reads it, and what the session core's one
+/// step body keeps between its steps.
 #[cfg(not(wz_round))]
 struct GroupRun<T> {
     params: MulticastParams,
     transport: T,
     shared: GroupShared<'static>,
     stage: &'static dyn GroupTxAnswers,
-    resume: Option<GroupResume>,
-    /// When the session's last JOIN left, on the clock's epoch: the stamp its beacon is due a
-    /// `join_interval_ms` after, as a link's keep-alive is due after what it last sent. `None`
-    /// while a JOIN is owed at once: a session not yet stepped, or one the face asked for one.
-    beaconed_ms: Option<u64>,
-    /// The session's one due, on the clock's epoch, as its last reading of its deadlines held it:
-    /// the first of its beacon, its members' first lapse and its chains' first deadline. A
-    /// receipt moves a lapse only later and writes nothing here; what may bring a deadline earlier
-    /// (a member admitted or restating its lease, a JOIN asked, a chain begun, a datagram kept)
-    /// re-arms it to be read anew at the next step, as a link's lease and keep-alive due is held,
-    /// in the word of the group's row the read slot lends it, which the group's wait reads.
-    due: DueWord<LinkWord>,
-    /// The transport did not open as the session's link: the first step reports the loss.
-    lost_at_open: bool,
-    /// Whether the last step's reads ended on their bound, where the socket may hold more.
-    read_to_bound: bool,
+    /// What the session keeps between its steps, which the session core's one step body steps
+    /// ([`wz_session_core::group_step::GroupStep`]): when its last JOIN left, its one due, held in
+    /// the word of the group's row the read slot lends it, which the group's wait reads, where the
+    /// walk of a datagram the transport keeps stopped, and whether its link did not open.
+    step: SessionStep,
     /// Whether the session has not stepped yet: the Router its first step is lent may still hold
     /// the chains of the members of a session before it, whose keys are this one's members' again.
     fresh: bool,
+}
+
+/// The state the session core's one step body keeps for a group's session between its steps.
+#[cfg(not(wz_round))]
+type SessionStep = wz_session_core::group_step::GroupStep<LinkWord, GroupResume>;
+
+/// A group's transport as the session core's one step body uses it.
+#[cfg(not(wz_round))]
+struct StepLink<'a, T: ?Sized>(&'a mut T);
+
+#[cfg(not(wz_round))]
+impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for StepLink<'_, T> {
+    fn open(&mut self) -> bool {
+        self.0.open()
+    }
+
+    fn close(&mut self) {
+        self.0.close();
+    }
+
+    fn service(&self) {
+        self.0.service();
+    }
+
+    fn carrier_up(&self) -> bool {
+        self.0.carrier_up()
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        self.0.send_to_group(datagram);
+    }
+
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        self.0.recv_with(f)
+    }
+
+    fn keeps_input(&self) -> bool {
+        self.0.keeps_input()
+    }
+
+    fn keep(&mut self) {
+        self.0.keep();
+    }
+}
+
+/// The group's stage as the host of the one step body: everything the group sends leaves through
+/// the stage on the thread that sends it, so the step sends nothing of the host's but the frame the
+/// socket refused and the JOIN the stage states, and reads no pull seam.
+#[cfg(not(wz_round))]
+struct StageHost(&'static dyn GroupTxAnswers);
+
+#[cfg(not(wz_round))]
+impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for StageHost {
+    fn offer_held<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        _link: &mut L,
+        _stats: &R,
+    ) -> bool {
+        self.0.offer_held()
+    }
+
+    // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a batch
+    // window's open frames are handed to the driver first, so it advertises their numbers as well.
+    fn write_join<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut L,
+        _params: &MulticastParams,
+        stats: &R,
+    ) {
+        self.0.write_join(&mut |join| {
+            link.send_to_group(join);
+            stats.datagram_sent(join.len(), 1);
+            true
+        });
+    }
+
+    // What the stage holds, a batch window's open frames among them, leaves ahead of the Close.
+    fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        _link: &mut L,
+        _stats: &R,
+    ) {
+        self.0.batch_flush();
+        let _ = self.0.offer_held();
+    }
 }
 
 /// What one step of a group's session reads beside its place: the runtime's clock and the
@@ -1891,7 +1959,9 @@ impl<T> GroupPlace<T> {
 
     /// Whether the session's last step read to its bound; `false` while the place holds none.
     fn read_to_bound(&self) -> bool {
-        self.run.as_ref().is_some_and(|run| run.read_to_bound)
+        self.run
+            .as_ref()
+            .is_some_and(|run| run.step.read_to_bound())
     }
 
     /// Let go of the session the place holds, its transport with it, and keep the place and its
@@ -1929,18 +1999,13 @@ impl<T: GroupTransport> GroupPlace<T> {
         self.run = None;
         #[cfg(feature = "connectivity")]
         dispatcher.set_member_watch(watch);
-        let created = dispatcher.create();
-        let lost_at_open = !perform_link_duties(dispatcher, &mut transport, created);
+        let step = SessionStep::opened(dispatcher, &mut StepLink(&mut transport), due);
         self.run = Some(GroupRun {
             params,
             transport,
             shared,
             stage,
-            resume: None,
-            beaconed_ms: None,
-            due: DueWord::of(due),
-            lost_at_open,
-            read_to_bound: false,
+            step,
             fresh: true,
         });
     }
@@ -1979,194 +2044,43 @@ impl<T: GroupTransport> GroupPlace<T> {
         }
         reasm.set_max_message_bytes(run.params.link_rx.max_message_size);
         if run.shared.take_join_ask() {
-            run.beaconed_ms = None;
-            run.due.rearm();
+            run.step.ask_join();
         }
-        let outcome = run.step(&mut dispatcher, reasm, &turn, events);
-        match outcome {
-            // A datagram the transport keeps is read on at once, and a chain a member began since
-            // the due was held may come before it: either has the due read anew.
-            None if run.resume.is_some()
-                || run.due.held().is_some_and(|due_ms| reasm.due_ms() < due_ms) =>
-            {
-                run.due.rearm();
-            }
-            None => {}
-            Some(_) => {
-                reasm.abort_every();
-            }
-        }
-        outcome
-    }
-}
-
-#[cfg(not(wz_round))]
-impl<T: GroupTransport> GroupRun<T> {
-    /// One step: the stop, the carrier, the frame the stage's driver holds, the beacon, then up
-    /// to `turn.most` datagrams read, each walked into `events` as it is read, and, at the due,
-    /// the members' leases and the chains judged. The order is the MCU image's loop's over a stage
-    /// (`MulticastPump::step_reading`), whose comments say why each part stands where it does;
-    /// everything the group sends leaves through the stage on the thread that sends it, so no pull
-    /// seam is read and nothing is written here but the frame the socket refused, the beacon and
-    /// the Close.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
-        &mut self,
-        dispatcher: &mut TableRef<'_, GROUP_MEMBERS>,
-        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
-        turn: &GroupTurn<'_, C>,
-        events: &mut dyn EventSink,
-    ) -> Option<MulticastOutcome>
-    where
-        S: ChainStaging<SLOTS, CAP>,
-    {
-        if core::mem::take(&mut self.lost_at_open) {
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
-        }
-        let Self {
-            params,
-            transport,
-            #[cfg(feature = "resource-snapshot")]
-            shared,
-            stage,
-            resume,
-            beaconed_ms,
-            due,
-            read_to_bound,
-            ..
-        } = self;
         // The stage's counters are the group's: its sends are counted there by its walk, and what
         // the session receives and beacons is counted there too.
         #[cfg(feature = "transport-stats")]
-        let stats = stage.stats();
+        let stats = run.stage.stats();
         #[cfg(not(feature = "transport-stats"))]
         let stats = &();
         // The low 32 bits of the microsecond clock: the meter reads spans modulo 2^32.
         #[cfg(feature = "resource-snapshot")]
-        let tapped =
-            wz_session_core::multicast_stats::IntervalTap::new(stats, Some(shared.meter()), || {
-                turn.runtime.clock().now_us() as u32
-            });
+        let tapped = wz_session_core::multicast_stats::IntervalTap::new(
+            stats,
+            Some(run.shared.meter()),
+            || turn.runtime.clock().now_us() as u32,
+        );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-
-        if !dispatcher.get().is_running() {
-            return Some(MulticastOutcome::Stopped);
+        let outcome = run.step.step(
+            StepInput {
+                params: &run.params,
+                now_ms: turn.clock.ms_at(turn.now_us),
+                most: turn.most,
+                stop: turn.stop.get(),
+            },
+            StepParts {
+                table: &mut dispatcher,
+                link: &mut StepLink(&mut run.transport),
+                host: &mut StageHost(run.stage),
+                chains: &mut *reasm,
+            },
+            events,
+            stats,
+        );
+        if outcome.is_some() {
+            reasm.abort_every();
         }
-        if turn.stop.get() {
-            // What the stage holds, a batch window's open frames among them, leaves ahead of the
-            // Close, as zenoh-pico sends its batch before a transport message.
-            stage.batch_flush();
-            let _ = stage.offer_held();
-            let mut dgram = [0u8; 2];
-            if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
-                .ok()
-                .and_then(|len| dgram.get(..len))
-            {
-                transport.send_to_group(close);
-                stats.datagram_sent(close.len(), 1);
-            }
-            transport.service();
-            // SAFETY: nothing is handed out while the session is stopped.
-            let table = unsafe { dispatcher.exclusive() };
-            let stopped = table.stop();
-            perform_link_duties(table, &mut *transport, stopped);
-            return Some(MulticastOutcome::Stopped);
-        }
-        if !transport.carrier_up() {
-            // SAFETY: nothing is handed out while the session is let go of.
-            let table = unsafe { dispatcher.exclusive() };
-            let lost = table.notify_link_lost();
-            perform_link_duties(table, &mut *transport, lost);
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
-        }
-
-        let now = turn.clock.ms_at(turn.now_us);
-        // The held due came: the deadlines are read anew at this step, the word marked as read so
-        // a re-arm meanwhile is not lost to the hold. Before it nothing is read.
-        let due_came = due.held().is_none_or(|due_ms| now >= due_ms);
-        if due_came {
-            due.begin_read();
-        }
-        let interval_ms = params.join_interval_ms;
-        let beacon_due =
-            move |beaconed: Option<u64>| beaconed.map_or(0, |at| at.saturating_add(interval_ms));
-        // The frame the socket refused goes first, and the beacon waits behind it: the beacon
-        // advertises the numbers the stage handed its driver, that frame's among them.
-        let full = stage.offer_held();
-        if due_came && now >= beacon_due(*beaconed_ms) && !full {
-            // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a
-            // batch window's open frames are handed to the driver first, so it advertises their
-            // numbers as well.
-            stage.write_join(&mut |join| {
-                transport.send_to_group(join);
-                stats.datagram_sent(join.len(), 1);
-                true
-            });
-            *beaconed_ms = Some(now);
-        }
-        transport.service();
-
-        let may_stop = transport.keeps_input();
-        let mut read: usize = 0;
-        while read < turn.most.get() {
-            let mut stopped = None;
-            let took = transport.recv_with(&mut |bytes, src| {
-                let walked_from = resume.take();
-                // A kept datagram walked on from where it stopped was counted at its first walk.
-                #[cfg(feature = "transport-stats")]
-                if walked_from.is_none() {
-                    stats.datagram_received(bytes.len());
-                }
-                stopped = dispatch_multicast_inbound_kept(
-                    dispatcher,
-                    reasm,
-                    params,
-                    GroupDatagram {
-                        bytes,
-                        src,
-                        now_ms: now,
-                    },
-                    GroupWalk {
-                        resume: walked_from,
-                        may_stop,
-                    },
-                    events,
-                    stats,
-                );
-            });
-            if let Some(stopped) = stopped {
-                transport.keep();
-                *resume = Some(stopped);
-                break;
-            }
-            if !took {
-                break;
-            }
-            read = read.saturating_add(1);
-        }
-        *read_to_bound = read == turn.most.get();
-        // A member admitted, or one that restated its lease, may lapse before the held due.
-        // SAFETY: the datagrams' records are all handed out by now.
-        if unsafe { dispatcher.exclusive() }.take_lapse_rearm() {
-            due.rearm();
-        }
-        // The members' leases and the chains are judged at the due, whatever this step read, as a
-        // link's lease is: a member heard since its lease was read lapses later, and the walk finds
-        // it so. Before the due nothing of them is read.
-        if !due_came {
-            return None;
-        }
-        // The members whose lease lapsed as they were last heard, and the chains past their
-        // deadline, go; what is left is held as the next due.
-        let lapse_ms =
-            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
-                '_,
-                '_,
-            >| {
-                events.event(event)
-            });
-        due.hold(beacon_due(*beaconed_ms).min(lapse_ms).min(reasm.due_ms()));
-        None
+        outcome
     }
 }
 
@@ -2999,6 +2913,7 @@ mod place_tests {
     use super::*;
     use wz_runtime_coop::reassembly_rx::{mcu_reassembly, CoopReassembly, Fragment, IngestOutcome};
     use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::link::LostCause;
     use wz_session_core::multicast_dispatch::multicast_chain_key;
     use wz_session_core::multicast_params::GroupJoinRule;
     use wz_session_core::policy::SessionPolicy;
@@ -3202,7 +3117,8 @@ mod place_tests {
     /// A member's lease is judged at its due whatever the step reads, as a link's is: a member that
     /// fell silent goes once a whole lease passed since it was heard, on a step that reads another
     /// member's datagram. The CONTROL is the step before its lease passed, which keeps both.
-    /// Turned red by a lease judged only on a step that read nothing (`GroupRun::step`).
+    /// Turned red by a lease judged only on a step that read nothing
+    /// (`group_step::GroupStep::step`).
     #[test]
     fn a_silent_members_lease_is_judged_at_its_due_on_a_step_that_reads_another() {
         let shell = Shell::new();
@@ -3242,6 +3158,51 @@ mod place_tests {
             [at_talking],
             "the silent member's lease passed at 5,001"
         );
+    }
+
+    /// A group's read asks its sink before each datagram, as before each record of one: a sink
+    /// that takes no other, as a session that closed takes none, leaves the socket's datagram
+    /// unread, and the read did not end on its bound. The CONTROL is the same datagram read by a
+    /// sink that takes it. Turned red by a read that receives before it asks
+    /// (`group_step::GroupStep::step`).
+    #[test]
+    fn a_groups_read_leaves_a_datagram_unread_once_its_sink_takes_no_other() {
+        struct Closed;
+
+        impl EventSink for Closed {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn takes_another(&mut self) -> bool {
+                false
+            }
+        }
+
+        let shell = Shell::new();
+        let beacon = member_beacon(&shell);
+        let from = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let members = member_place();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = join_cells();
+        let mut place = GroupPlace::empty();
+        place.build(GroupSessionSeed {
+            table: Rc::clone(&members),
+            ..seed(&wire, &shared)
+        });
+        wire.borrow_mut().inbound.push_back((beacon, from));
+        assert!(shell.step_into(&mut place, &mut Closed).is_none());
+        assert_eq!(
+            wire.borrow().inbound.len(),
+            1,
+            "the datagram stays in the socket"
+        );
+        assert!(!place.read_to_bound());
+        assert_eq!(table_of(&members).members().count(), 0);
+        assert!(shell.step(&mut place).is_none());
+        assert!(
+            wire.borrow().inbound.is_empty(),
+            "CONTROL: a sink that takes it reads it"
+        );
+        assert_eq!(table_of(&members).members().count(), 1);
     }
 
     /// The sink a step hands a member's arrival to reads the group's member table, as the face
@@ -3353,7 +3314,7 @@ mod place_tests {
     /// The due the session in `place` holds, in milliseconds on its clock: `None` while it is to
     /// be read anew, or the place holds no session.
     fn held_due(place: &GroupPlace<Socket>) -> Option<u64> {
-        place.run.as_ref().and_then(|run| run.due.held())
+        place.run.as_ref().and_then(|run| run.step.held_due_ms())
     }
 
     /// A session's due lies in the word its row lends it: the lend has it read at once, and the
@@ -3557,8 +3518,8 @@ mod place_tests {
     /// A stopped session tells the group it leaves with a Close after its beacon and releases its
     /// link; a link that did not open ends the session at its first step with nothing sent; a
     /// carrier that went away ends it with no Close. Turned red by a stop that sends no Close or
-    /// releases nothing (`GroupRun::step`), a first step that does not report the open's loss,
-    /// or a lost carrier that is not read.
+    /// releases nothing (`group_step::GroupStep::step`), a first step that does not report the
+    /// open's loss, or a lost carrier that is not read.
     #[test]
     fn a_stopped_session_sends_its_close_and_a_link_not_opened_or_gone_ends_it() {
         let shell = Shell::new();
