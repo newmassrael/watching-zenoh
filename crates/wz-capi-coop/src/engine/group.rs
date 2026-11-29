@@ -59,7 +59,7 @@ use wz_session_core::multicast_reply_sink::{
 };
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
-    multicast_tx_interest, multicast_tx_publication, GroupDeclare, MulticastTxEncoded,
+    multicast_tx_interest, multicast_tx_publication, GroupDeclare,
 };
 #[cfg(any(wz_round, feature = "connectivity", feature = "queryable"))]
 use wz_session_core::placed::PlacedRef;
@@ -70,6 +70,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::WireForm;
+use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(not(wz_round))]
@@ -907,7 +908,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     /// What is sent once the group's link was let go is lost with it. A batch window that holds
     /// the message hands it over at its flush.
-    fn push_lent(&self, message: &MulticastTxEncoded<'_>) -> PushOutcome {
+    fn push_lent(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         self.tx.push_encoded(message)
     }
 

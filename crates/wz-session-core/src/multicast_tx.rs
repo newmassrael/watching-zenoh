@@ -3,8 +3,8 @@
 
 //! What a multicast group's transmit state reads of the messages it sends: the items a pull seam
 //! or a producer hands over (`MulticastTxItem`, and the borrowed `MulticastTxPut` of a build with
-//! no allocator), how each is framed onto a group (`MulticastTxMeta`), written
-//! (`multicast_tx_item_body`), counted (`MulticastTxTally`) and handed on as a message lent for
+//! no allocator), how each is framed onto a group (`multicast_tx_outbound`), written
+//! (`multicast_tx_item_body`), counted (`multicast_tx_count`) and handed on as a message lent for
 //! the call (`multicast_tx_item_encoded`, `multicast_tx_offer_encoded`).
 //!
 //! Every group sends through its transmit state (`transport_tx::GroupTx`), which mints the
@@ -31,13 +31,10 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 // R311y227 — the per-priority multicast conduit send-side band type, named by what a group
-// frames and counts: a build that frames no message names no band.
-#[cfg(any(
+// publishes on a band of its publisher's: a build that publishes nothing names it qualified.
+#[cfg(all(
     feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
+    any(feature = "alloc", feature = "transport-tx-lend")
 ))]
 use crate::qos::Priority;
 
@@ -190,70 +187,11 @@ pub enum MulticastTxItem {
     },
 }
 
-/// R311y227 — the multicast send-side band clamp: the app / routing priority
-/// when the group negotiated `is_qos` under `transport-qos`, else
-/// [`Priority::DEFAULT`]. A build WITHOUT `transport-qos` has no per-priority
-/// conduit, so the band is always elided to DEFAULT — no non-DEFAULT frame can
-/// ride (the pico-faithful 2-channel default), and a non-qos / pico receiver
-/// never decodes an "Unknown priority" frame.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn effective_mcast_priority(priority: Priority, is_qos: bool) -> Priority {
-    #[cfg(feature = "transport-qos")]
-    {
-        if is_qos {
-            priority
-        } else {
-            Priority::DEFAULT
-        }
-    }
-    #[cfg(not(feature = "transport-qos"))]
-    {
-        let _ = (priority, is_qos);
-        Priority::DEFAULT
-    }
-}
-
-/// A message a group's producer pushes for the call without owning it: the network message's
-/// own QoS, the channel it rides, the most its body encodes to, and the encoder that writes the
-/// body where the frame is built. A message a writer writes from borrowed parts (a query's
-/// `lent_request::RequestWriter`) is pushed as this and is never an owned message, so it costs
-/// no allocation of its own. Named in a build with no allocator too, whose pull seam yields a
-/// borrowed Put ([`multicast_tx_offer_encoded`]).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
-))]
-#[derive(Clone, Copy)]
-pub struct MulticastTxEncoded<'a> {
-    /// The message before its body: its conduit and channel, its own QoS and the bound of its body
-    /// as the transport sizes a frame by it.
-    pub outbound: crate::transport_tx::Outbound,
-    /// The most the body encodes to.
-    pub size: usize,
-    /// The encoder of the network message the frame carries.
-    pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
-    /// What the network counters take of the message once it is pushed: its own band and its
-    /// class, read off the parts it is written from as the owned message of the same bytes is read
-    /// (`multicast_tx_stats_class`).
-    pub tally: MulticastTxTally,
-}
-
 /// The message `item` is before its body, bounded by `size`: framed as a link frames a message
 /// of its kind (`Outbound::publication`, `Outbound::own_band`, `Outbound::control`), its band
-/// mapped by the conduits of the group it is sent on (`group_conduit`). The one reading of an owned
-/// item's QoS on the transmit side, as a message written from its parts is read by the constructor
-/// its writer names.
+/// mapped by the conduits of the group it is sent on (`GroupTxLimits::conduit_of`). The one
+/// reading of an owned item's QoS on the transmit side, as a message written from its parts is
+/// read by the constructor its writer names.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -317,66 +255,6 @@ pub fn multicast_tx_outbound(
             true,
             size,
         ),
-    }
-}
-
-/// The conduit `message` mints on in a group of `params`: its band mapped by the group's
-/// conduits, as zenoh's one pipeline maps every message by the stages its transport was built with
-/// (`io/zenoh-transport/src/common/pipeline.rs` @
-/// `// If the queue is not QoS, it means that we only have one priority with index 0.`). The
-/// frame's `ext_qos` and channel are the group's transmit state's to write.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn group_conduit(
-    message: crate::transport_tx::Outbound,
-    params: &crate::multicast_params::MulticastParams,
-) -> Priority {
-    effective_mcast_priority(message.conduit.priority, params.is_qos)
-}
-
-/// The conduit a message mints on in a group, read off it once: what a group counts a message's
-/// drop against.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-#[derive(Clone, Copy)]
-pub struct MulticastTxMeta(Priority);
-
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-impl MulticastTxMeta {
-    /// How the lent `message` is framed onto a group of `params`.
-    #[cfg(feature = "codec-push")]
-    pub fn of_encoded(
-        message: &MulticastTxEncoded<'_>,
-        params: &crate::multicast_params::MulticastParams,
-    ) -> Self {
-        Self(group_conduit(message.outbound, params))
-    }
-
-    /// The conduit the message mints on: the lane its datagrams take.
-    pub fn conduit(self) -> Priority {
-        self.0
     }
 }
 
@@ -468,14 +346,13 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
 ))]
 pub fn multicast_tx_item_encoded<R>(
     item: &MulticastTxItem,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
     let size = multicast_tx_bytes(item);
-    f(&MulticastTxEncoded {
+    f(&crate::transport_tx::OutboundMessage {
         outbound: multicast_tx_outbound(item, crate::transport_tx::size_hint(|| size)),
-        size,
         body: &ItemBody(item),
-        tally: MulticastTxTally::of(item),
+        count: multicast_tx_count(item),
     })
 }
 
@@ -502,20 +379,19 @@ fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
     interest: &wz_codecs::lent::Interest<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
     let size = encoded_size(&body)?;
-    Some(f(&MulticastTxEncoded {
+    Some(f(&crate::transport_tx::OutboundMessage {
         // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).
         outbound: crate::transport_tx::Outbound::control(
             crate::sample::QosLevel::DEFAULT,
             true,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &body,
-        tally: MulticastTxTally::new(
+        count: crate::transport_tx::TxCount::new(
             Priority::DEFAULT,
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
         ),
@@ -535,7 +411,7 @@ pub fn multicast_tx_token_reply<R>(
     token_id: u64,
     keyexpr: &str,
     interest_id: u64,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     multicast_tx_declaration(
         GroupDeclare::TokenReply {
@@ -856,20 +732,19 @@ impl<'a> GroupDeclare<'a> {
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 pub fn multicast_tx_declaration<R>(
     declaration: GroupDeclare<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let declaration = declaration.parts()?;
     let size = encoded_size(&declaration)?;
     let qos = declaration.qos();
-    Some(f(&MulticastTxEncoded {
+    Some(f(&crate::transport_tx::OutboundMessage {
         outbound: crate::transport_tx::Outbound::control(
             qos,
             true,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &declaration,
-        tally: MulticastTxTally::new(
+        count: crate::transport_tx::TxCount::new(
             qos.priority(),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
         ),
@@ -886,7 +761,7 @@ pub fn multicast_tx_declaration<R>(
 ))]
 pub fn multicast_tx_declaration_reply<R>(
     reply: DeclarationReply<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     multicast_tx_declaration(GroupDeclare::Reply(reply), f)
 }
@@ -903,19 +778,18 @@ pub fn multicast_tx_declaration_reply<R>(
 pub fn multicast_tx_response_final<R>(
     request_id: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = crate::lent_control::ResponseFinalOf { request_id, qos };
     let size = encoded_size(&body)?;
-    Some(f(&MulticastTxEncoded {
+    Some(f(&crate::transport_tx::OutboundMessage {
         outbound: crate::transport_tx::Outbound::own_band(
             qos,
             true,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &body,
-        tally: MulticastTxTally::new(
+        count: crate::transport_tx::TxCount::new(
             qos.priority(),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
         ),
@@ -929,20 +803,19 @@ pub fn multicast_tx_response_final<R>(
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-response"))]
 pub fn multicast_tx_reply_parts<R>(
     parts: crate::reply_stage::ReplyParts<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
     let size = writer.encoded_len().ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
-    Some(f(&MulticastTxEncoded {
+    Some(f(&crate::transport_tx::OutboundMessage {
         outbound: crate::transport_tx::Outbound::own_band(
             parts.qos,
             true,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &body,
-        tally: MulticastTxTally::of_reply_parts(&parts),
+        count: multicast_tx_reply_count(&parts),
     }))
 }
 
@@ -954,7 +827,7 @@ pub fn multicast_tx_reply_parts<R>(
 pub fn multicast_tx_request<R>(
     writer: &crate::lent_request::RequestWriter<'_>,
     qos: crate::sample::QosLevel,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     // Counted by the writer's one layout laid out into nothing, as a link's get is.
@@ -963,15 +836,14 @@ pub fn multicast_tx_request<R>(
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Some(f(&MulticastTxEncoded {
+    Some(f(&crate::transport_tx::OutboundMessage {
         outbound: crate::transport_tx::Outbound::own_band(
             qos,
             true,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &body,
-        tally: MulticastTxTally::new(qos.priority(), class),
+        count: crate::transport_tx::TxCount::new(qos.priority(), class),
     }))
 }
 
@@ -985,7 +857,7 @@ pub fn multicast_tx_group_announcement<R>(
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Result<R, crate::send_wire_error::SendWireError> {
     use crate::send_wire_error::SendWireError;
     if !has_plane_of(what) {
@@ -1005,7 +877,7 @@ pub fn multicast_tx_group_retraction<R>(
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Result<R, crate::send_wire_error::SendWireError> {
     use crate::send_wire_error::SendWireError;
     let refused = SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
@@ -1075,7 +947,7 @@ pub fn multicast_tx_publication<R>(
     meta: &crate::metadata::PushMetadata,
     reliable: bool,
     priority: Priority,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Result<R, sce_forge_runtime::codec::CodecError> {
     #[cfg(feature = "pubsub-qos")]
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
@@ -1108,16 +980,15 @@ pub fn multicast_tx_publication<R>(
     );
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Ok(f(&MulticastTxEncoded {
+    Ok(f(&crate::transport_tx::OutboundMessage {
         outbound: crate::transport_tx::Outbound::publication(
             priority,
             reliable,
             qos,
             crate::transport_tx::size_hint(|| size),
         ),
-        size,
         body: &body,
-        tally: MulticastTxTally::new(priority, class),
+        count: crate::transport_tx::TxCount::new(priority, class),
     }))
 }
 
@@ -1323,95 +1194,47 @@ pub fn multicast_tx_stats_class(
     }
 }
 
-/// R2929 — what a multicast transport's counts need of a message, taken before
-/// the push consumes it: whether the message is then counted as sent or as a
-/// congestion drop is known only after, and by then the item is on the wire or
-/// gone. Without `transport-stats` there is nothing to count and the tally is
-/// empty.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
+/// R2929 — what a multicast transport's counts take of `item`, before the push consumes it:
+/// whether the message is then counted as sent or as a congestion drop is known only after, and by
+/// then the item is on the wire or gone. Its own band and class (`multicast_tx_stats_class`).
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token",
+        feature = "declare-subscriber"
+    )
 ))]
-#[derive(Clone, Copy)]
-pub struct MulticastTxTally {
+pub fn multicast_tx_count(item: &MulticastTxItem) -> crate::transport_tx::TxCount {
     #[cfg(feature = "transport-stats")]
-    priority: Priority,
-    #[cfg(feature = "transport-stats")]
-    class: crate::stats::NetworkStatsClass,
+    {
+        let (priority, class) = multicast_tx_stats_class(item);
+        crate::transport_tx::TxCount::new(priority, class)
+    }
+    #[cfg(not(feature = "transport-stats"))]
+    {
+        let _ = item;
+        crate::transport_tx::TxCount::new(
+            crate::qos::Priority::DEFAULT,
+            crate::stats::NetworkStatsClass::unread(),
+        )
+    }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
-))]
-impl MulticastTxTally {
-    /// The tally of `item`, by its own band and class
-    /// (`multicast_tx_stats_class`).
-    #[cfg(feature = "alloc")]
-    pub fn of(item: &MulticastTxItem) -> Self {
-        #[cfg(feature = "transport-stats")]
-        {
-            let (priority, class) = multicast_tx_stats_class(item);
-            Self { priority, class }
-        }
-        #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = item;
-            Self {}
-        }
-    }
-
-    /// The tally of a message a group's producer writes from its parts, with no owned message to
-    /// read: of `class` on its own band `priority`. A build without `transport-stats` keeps
-    /// neither, and its senders hand `NetworkStatsClass::unread`.
-    pub fn new(priority: Priority, class: crate::stats::NetworkStatsClass) -> Self {
-        #[cfg(feature = "transport-stats")]
-        {
-            Self { priority, class }
-        }
-        #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = (priority, class);
-            Self {}
-        }
-    }
-
-    /// The tally of the reply `parts` describes, written from them with no owned `Response`, as
-    /// [`Self::of`] reads the owned one the same parts build: on the reply's own band, by its
-    /// class.
-    #[cfg(all(feature = "alloc", feature = "codec-response"))]
-    pub fn of_reply_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
-        #[cfg(feature = "transport-stats")]
-        {
-            Self::new(
-                parts.qos.priority(),
-                crate::network_message::reply_parts_stats_class(parts),
-            )
-        }
-        #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = parts;
-            Self {}
-        }
-    }
-
-    /// The message's own band.
+/// What the counters take of the reply `parts` describes, written from them with no owned
+/// `Response`, as [`multicast_tx_count`] reads the owned one the same parts build: on the reply's
+/// own band, by its class.
+#[cfg(all(feature = "alloc", feature = "codec-response"))]
+pub fn multicast_tx_reply_count(
+    parts: &crate::reply_stage::ReplyParts<'_>,
+) -> crate::transport_tx::TxCount {
     #[cfg(feature = "transport-stats")]
-    pub fn priority(&self) -> Priority {
-        self.priority
-    }
-
-    /// The message's class.
-    #[cfg(feature = "transport-stats")]
-    pub fn class(&self) -> &crate::stats::NetworkStatsClass {
-        &self.class
-    }
+    let class = crate::network_message::reply_parts_stats_class(parts);
+    #[cfg(not(feature = "transport-stats"))]
+    let class = crate::stats::NetworkStatsClass::unread();
+    crate::transport_tx::TxCount::new(parts.qos.priority(), class)
 }
 
 // ─────────── the pull seam of a build with no allocator ───────────
@@ -1505,7 +1328,7 @@ pub fn multicast_tx_offer_put_literal<'a>(
 /// default QoS a literal Put carries, written from the `Push` over the caller's key and bytes
 /// (`lent_push::literal_put`). `None` when the Put does not encode (a key past the protocol's
 /// `u16` length), with `f` not called. A build with no allocator counts nothing
-/// (`transport-stats` names the heap), so its tally reads nothing.
+/// (`transport-stats` names the heap), so its count holds nothing.
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",
@@ -1515,7 +1338,7 @@ pub fn multicast_tx_offer_put_literal<'a>(
 ))]
 pub fn multicast_tx_offer_encoded<R>(
     offer: &MulticastTxOffer<'_>,
-    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     #[cfg(feature = "alloc")]
     {
@@ -1530,16 +1353,18 @@ pub fn multicast_tx_offer_encoded<R>(
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
         let size = crate::tx_buf::encoded_len(&body);
-        Some(f(&MulticastTxEncoded {
+        Some(f(&crate::transport_tx::OutboundMessage {
             outbound: crate::transport_tx::Outbound::publication(
                 offer.priority,
                 offer.reliable,
                 crate::sample::QosLevel::DEFAULT,
                 crate::transport_tx::size_hint(|| size),
             ),
-            size,
             body: &body,
-            tally: MulticastTxTally::new(offer.priority, crate::stats::NetworkStatsClass::unread()),
+            count: crate::transport_tx::TxCount::new(
+                offer.priority,
+                crate::stats::NetworkStatsClass::unread(),
+            ),
         }))
     }
     // The owned item has no variant without the heap: the seam yields nothing.
@@ -1601,8 +1426,16 @@ mod qos_framing_tests {
         };
         let message = multicast_tx_outbound(&item, crate::transport_tx::size_hint(|| 0));
         assert!(message.conduit.reliable);
-        assert_eq!(group_conduit(message, &params(true)), Priority::Control);
-        assert_eq!(group_conduit(message, &params(false)), Priority::DEFAULT);
+        assert_eq!(
+            crate::transport_tx::GroupTxLimits::of_group(&params(true))
+                .conduit_of(message.conduit.priority),
+            Priority::Control
+        );
+        assert_eq!(
+            crate::transport_tx::GroupTxLimits::of_group(&params(false))
+                .conduit_of(message.conduit.priority),
+            Priority::DEFAULT
+        );
     }
 }
 
@@ -1676,7 +1509,11 @@ mod push_tests {
             "dropped as its congestion control says"
         );
         assert!(message.express(), "an express reply leaves at once");
-        assert_eq!(group_conduit(message, &params), Priority::DataHigh);
+        assert_eq!(
+            crate::transport_tx::GroupTxLimits::of_group(&params)
+                .conduit_of(message.conduit.priority),
+            Priority::DataHigh
+        );
     }
 
     /// Each kind of item is framed by what its kind reads its band off: a publication by its
@@ -1877,7 +1714,14 @@ mod push_tests {
         let mut bytes: Vec<u8> = Vec::new();
         body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
             .expect("the message encodes");
-        ((message, group_conduit(message, params)), bytes)
+        (
+            (
+                message,
+                crate::transport_tx::GroupTxLimits::of_group(params)
+                    .conduit_of(message.conduit.priority),
+            ),
+            bytes,
+        )
     }
 
     /// A message lent for the call is handed to a group's transmit state as the owned one is:
@@ -1891,15 +1735,14 @@ mod push_tests {
         let push = crate::push_build::build_push_literal("k", b"lent").unwrap();
         let body = crate::frame_encode::push_body(&push);
         let size = multicast_tx_bytes(&owned);
-        let lent = MulticastTxEncoded {
+        let lent = crate::transport_tx::OutboundMessage {
             outbound: crate::transport_tx::Outbound::own_band(
                 crate::declare_ext_qos::read_push_qos(&push),
                 true,
                 crate::transport_tx::size_hint(|| size),
             ),
-            size,
             body: &body,
-            tally: MulticastTxTally::of(&owned),
+            count: multicast_tx_count(&owned),
         };
         let by_owned = multicast_tx_item_body(&owned, |encode| {
             handed(owned_outbound(&owned), &params, encode)
@@ -1921,11 +1764,11 @@ mod push_tests {
             });
             assert!(!by_owned.1.is_empty(), "CONTROL: the item has bytes");
             #[cfg(feature = "transport-stats")]
-            let of_item = MulticastTxTally::of(item);
+            let of_item = multicast_tx_count(item);
             let by_lent = multicast_tx_item_encoded(item, |lent| {
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(
-                    (lent.tally.priority(), *lent.tally.class()),
+                    (lent.count.priority(), *lent.count.class()),
                     (of_item.priority(), *of_item.class())
                 );
                 handed(lent.outbound, &params, lent.body)
@@ -1968,11 +1811,11 @@ mod push_tests {
                 handed(owned_outbound(&owned), &params, encode)
             });
             #[cfg(feature = "transport-stats")]
-            let of_item = MulticastTxTally::of(&owned);
+            let of_item = multicast_tx_count(&owned);
             let by_lent = multicast_tx_response_final(7, qos, |lent| {
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(
-                    (lent.tally.priority(), *lent.tally.class()),
+                    (lent.count.priority(), *lent.count.class()),
                     (of_item.priority(), *of_item.class())
                 );
                 handed(lent.outbound, &params, lent.body)
@@ -2101,18 +1944,16 @@ mod group_declarations_written_from_parts {
                 let owned = crate::declare_build::build_group_retraction(what, 5, key)
                     .expect("an owned retraction");
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, size, framing) = multicast_tx_group_retraction(what, 5, key, |m| {
-                    (written(m.body), m.size, m.outbound)
-                })
-                .expect("a retraction written from its parts");
+                let (bytes, framing) =
+                    multicast_tx_group_retraction(what, 5, key, |m| (written(m.body), m.outbound))
+                        .expect("a retraction written from its parts");
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
-                assert_eq!(size, expected.len());
                 assert_eq!(
                     framing,
                     crate::transport_tx::Outbound::control(
                         crate::declare_ext_qos::read_declare_qos(&owned),
                         true,
-                        crate::transport_tx::size_hint(|| size),
+                        crate::transport_tx::size_hint(|| expected.len()),
                     )
                 );
                 compared += 1;
@@ -2167,18 +2008,16 @@ mod group_declarations_written_from_parts {
             ];
             for (declaration, owned) in cases {
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, size, framing) = multicast_tx_declaration(declaration, |m| {
-                    (written(m.body), m.size, m.outbound)
-                })
-                .expect("a declaration written from its parts");
+                let (bytes, framing) =
+                    multicast_tx_declaration(declaration, |m| (written(m.body), m.outbound))
+                        .expect("a declaration written from its parts");
                 assert_eq!(bytes, expected, "{id} {keyexpr:?}");
-                assert_eq!(size, expected.len(), "{id} {keyexpr:?}");
                 assert_eq!(
                     framing,
                     crate::transport_tx::Outbound::control(
                         crate::declare_ext_qos::read_declare_qos(&owned),
                         true,
-                        crate::transport_tx::size_hint(|| size),
+                        crate::transport_tx::size_hint(|| expected.len()),
                     )
                 );
                 compared += 1;
@@ -2283,19 +2122,17 @@ mod group_declarations_written_from_parts {
                     })
                     .expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-            let (bytes, size, framing) =
-                multicast_tx_token_reply(token_id, keyexpr, interest_id, |m| {
-                    (written(m.body), m.size, m.outbound)
-                })
-                .expect("a reply written from the borrowed one");
+            let (bytes, framing) = multicast_tx_token_reply(token_id, keyexpr, interest_id, |m| {
+                (written(m.body), m.outbound)
+            })
+            .expect("a reply written from the borrowed one");
             assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
-            assert_eq!(size, expected.len());
             assert_eq!(
                 framing,
                 crate::transport_tx::Outbound::control(
                     crate::declare_ext_qos::read_declare_qos(&owned),
                     true,
-                    crate::transport_tx::size_hint(|| size),
+                    crate::transport_tx::size_hint(|| expected.len()),
                 )
             );
         }
@@ -2362,24 +2199,23 @@ mod group_declarations_written_from_parts {
         for reply in answers(&long) {
             let owned = reply.owned().expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-            let (bytes, size, framing) =
-                multicast_tx_declaration_reply(reply, |m| (written(m.body), m.size, m.outbound))
+            let (bytes, framing) =
+                multicast_tx_declaration_reply(reply, |m| (written(m.body), m.outbound))
                     .expect("an answer written from its parts");
             assert_eq!(bytes, expected, "{reply:?}");
-            assert_eq!(size, expected.len(), "{reply:?}");
             assert_eq!(
                 framing,
                 crate::transport_tx::Outbound::control(
                     crate::declare_ext_qos::read_declare_qos(&owned),
                     true,
-                    crate::transport_tx::size_hint(|| size),
+                    crate::transport_tx::size_hint(|| expected.len()),
                 ),
                 "{reply:?}"
             );
             #[cfg(feature = "transport-stats")]
             {
-                let tally = multicast_tx_declaration_reply(reply, |m| m.tally).expect("an answer");
-                let of_item = MulticastTxTally::of(&MulticastTxItem::DeclareReply {
+                let tally = multicast_tx_declaration_reply(reply, |m| m.count).expect("an answer");
+                let of_item = multicast_tx_count(&MulticastTxItem::DeclareReply {
                     declare: alloc::boxed::Box::new(owned.clone()),
                 });
                 assert_eq!(
@@ -2418,7 +2254,7 @@ mod group_declarations_written_from_parts {
             for key in keys() {
                 let owned = crate::declare_build::build_group_announcement(what, 5, key)
                     .expect("an owned announcement");
-                let tally = multicast_tx_group_announcement(what, 5, key, |m| m.tally)
+                let tally = multicast_tx_group_announcement(what, 5, key, |m| m.count)
                     .expect("an announcement written from its parts");
                 assert_eq!(
                     (tally.priority(), *tally.class()),
@@ -2434,7 +2270,7 @@ mod group_declarations_written_from_parts {
         assert_eq!(compared, kinds().len() * keys().len());
 
         let interest = crate::lent_control::interest_final(9);
-        let tally = multicast_tx_interest(&interest, |m| m.tally).expect("an interest");
+        let tally = multicast_tx_interest(&interest, |m| m.count).expect("an interest");
         assert_eq!(
             (tally.priority(), *tally.class()),
             (
@@ -2446,7 +2282,7 @@ mod group_declarations_written_from_parts {
         #[cfg(feature = "liveliness-token")]
         {
             let tally =
-                multicast_tx_token_reply(9, "demo/token", 42, |m| m.tally).expect("a reply");
+                multicast_tx_token_reply(9, "demo/token", 42, |m| m.count).expect("a reply");
             assert_eq!(
                 (tally.priority(), *tally.class()),
                 (Priority::DEFAULT, declare)
@@ -2491,7 +2327,12 @@ mod group_publications_written_from_parts {
                 let bytes = written(message.body);
                 // Worked out from the parts where no body field rides, counted by the writer
                 // where one does: either way the bytes the frame carries.
-                assert_eq!(message.size, bytes.len(), "the size the push is asked with");
+                #[cfg(not(feature = "tx-lend-only"))]
+                assert_eq!(
+                    message.outbound.size,
+                    bytes.len(),
+                    "the size the push is asked with"
+                );
                 bytes
             },
         )
@@ -2558,7 +2399,7 @@ mod group_publications_written_from_parts {
 
     /// The band and the class a tally holds.
     #[cfg(feature = "transport-stats")]
-    fn read(tally: &MulticastTxTally) -> (Priority, crate::stats::NetworkStatsClass) {
+    fn read(tally: &crate::transport_tx::TxCount) -> (Priority, crate::stats::NetworkStatsClass) {
         (tally.priority(), *tally.class())
     }
 
@@ -2578,7 +2419,7 @@ mod group_publications_written_from_parts {
             meta,
             true,
             Priority::DataHigh,
-            |message| read(&message.tally),
+            |message| read(&message.count),
         )
         .expect("written from its parts")
     }
@@ -2586,7 +2427,7 @@ mod group_publications_written_from_parts {
     /// What the owned `push` queued on the band `DataHigh` is counted as.
     #[cfg(feature = "transport-stats")]
     fn owned_tally(push: crate::wire::PushOwned) -> (Priority, crate::stats::NetworkStatsClass) {
-        read(&MulticastTxTally::of(&MulticastTxItem::Push {
+        read(&multicast_tx_count(&MulticastTxItem::Push {
             push: Box::new(push),
             reliable: true,
             priority: Priority::DataHigh,
@@ -2723,7 +2564,7 @@ mod lent_get_tallies {
         let tally_of = |parts: GetParts<'_>| {
             let writer = crate::lent_request::RequestWriter::new(parts);
             multicast_tx_request(&writer, parts.query.qos, |m| {
-                (m.tally.priority(), *m.tally.class())
+                (m.count.priority(), *m.count.class())
             })
             .expect("written from its parts")
         };
@@ -2742,7 +2583,7 @@ mod lent_get_tallies {
                                 ..QueryParts::PLAIN
                             },
                         };
-                        let owned = MulticastTxTally::of(&MulticastTxItem::Request {
+                        let owned = multicast_tx_count(&MulticastTxItem::Request {
                             request: Box::new(parts.owned_request().expect("built")),
                         });
                         assert_eq!(
@@ -2797,13 +2638,13 @@ mod lent_get_tallies {
 #[cfg(all(test, feature = "transport-stats", feature = "codec-response"))]
 mod reply_tallies {
     use super::*;
-    use crate::qos::CongestionControl;
+    use crate::qos::{CongestionControl, Priority};
     use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
     use crate::sample::QosLevel;
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
 
     /// The band and the class a tally holds.
-    fn read(tally: &MulticastTxTally) -> (Priority, NetworkStatsClass) {
+    fn read(tally: &crate::transport_tx::TxCount) -> (Priority, NetworkStatsClass) {
         (tally.priority(), *tally.class())
     }
 
@@ -2813,7 +2654,7 @@ mod reply_tallies {
         let response = crate::query::QueryReply::from_parts(parts)
             .into_response()
             .expect("the owned reply");
-        read(&MulticastTxTally::of(&MulticastTxItem::Response {
+        read(&multicast_tx_count(&MulticastTxItem::Response {
             response: Box::new(response),
         }))
     }
@@ -2853,7 +2694,7 @@ mod reply_tallies {
                     let parts = parts(keyexpr, body, attachment);
                     let expected = owned(&parts);
                     assert_eq!(
-                        read(&MulticastTxTally::of_reply_parts(&parts)),
+                        read(&multicast_tx_reply_count(&parts)),
                         expected,
                         "{keyexpr}"
                     );
@@ -2869,7 +2710,7 @@ mod reply_tallies {
             0
         };
         assert_eq!(
-            read(&MulticastTxTally::of_reply_parts(&parts(
+            read(&multicast_tx_reply_count(&parts(
                 "@/a",
                 PartsBody::Put(b"answer"),
                 Some(&b"att"[..])
@@ -2896,7 +2737,7 @@ mod reply_tallies {
             declare: Box::new(crate::declare_build::build_declare_final_reply(7)),
         };
         assert_eq!(
-            read(&MulticastTxTally::of(&item)).1,
+            read(&multicast_tx_count(&item)).1,
             NetworkStatsClass::control(MessageLabel::Declare)
         );
     }

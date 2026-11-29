@@ -129,7 +129,7 @@ impl MulticastReply<'_> {
     #[inline(always)]
     pub fn encoded<R>(
         self,
-        f: impl FnOnce(&crate::multicast_tx::MulticastTxEncoded<'_>) -> R,
+        f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
     ) -> Option<R> {
         match self {
             #[cfg(feature = "codec-response")]
@@ -794,9 +794,9 @@ mod tests {
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_reply_written_where_it_lies_is_its_owned_items_message() {
-        use crate::multicast_tx::{multicast_tx_item_encoded, MulticastTxEncoded};
-        use crate::transport_tx::Outbound;
-        fn read(message: &MulticastTxEncoded<'_>) -> (Outbound, Vec<u8>) {
+        use crate::multicast_tx::multicast_tx_item_encoded;
+        use crate::transport_tx::{Outbound, OutboundMessage};
+        fn read(message: &OutboundMessage<'_>) -> (Outbound, Vec<u8>) {
             let mut bytes: Vec<u8> = Vec::new();
             message
                 .body

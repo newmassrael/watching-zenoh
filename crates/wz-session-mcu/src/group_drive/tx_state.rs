@@ -22,19 +22,19 @@ use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token"
-))]
-use wz_session_core::multicast_tx::{MulticastTxEncoded, MulticastTxTally};
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+use wz_session_core::transport_tx::{OutboundMessage, TxCount};
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",
@@ -103,7 +103,7 @@ pub trait GroupTxAnswers {
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    fn admit_reply(&self, message: &MulticastTxEncoded<'_>);
+    fn admit_reply(&self, message: &OutboundMessage<'_>);
 
     /// Hand every conduit's open frame to the driver, keeping the batch window open.
     #[cfg(feature = "transport-batching")]
@@ -256,18 +256,18 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         })
     }
 
-    /// One network message of `tally`'s class sent.
+    /// One network message of `count`'s class sent.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    pub(super) fn count_sent(&self, tally: &MulticastTxTally) {
+    pub(super) fn count_sent(&self, count: &TxCount) {
         #[cfg(feature = "transport-stats")]
-        self.tx.stats().network_message_sent(tally);
+        self.tx.stats().network_message_sent(count);
         #[cfg(not(feature = "transport-stats"))]
-        let _ = tally;
+        let _ = count;
     }
 
     /// One message of the session dropped on `conduit`.
@@ -286,7 +286,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             .admits(usize::from(self.driver.holds()).saturating_add(1))
     }
 
-    /// Send `message`, a reply whose body `body` writes, at once: counted as `tally` says once
+    /// Send `message`, a reply whose body `body` writes, at once: counted as `count` says once
     /// sent, and in the replies' drops when the quota or the socket refused it. A reply its codec
     /// refuses is neither.
     #[cfg(any(
@@ -299,14 +299,14 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         &self,
         message: wz_session_core::transport_tx::Outbound,
         body: &dyn wz_session_core::tx_buf::WireWrite,
-        tally: MulticastTxTally,
+        count: TxCount,
     ) {
         if !self.reply_slot() || !self.lead() {
             self.dropped.set(self.dropped.get().saturating_add(1));
             return;
         }
         match self.tx.send_at_once(message, body) {
-            Ok(PushOutcome::Pushed) => self.count_sent(&tally),
+            Ok(PushOutcome::Pushed) => self.count_sent(&count),
             Ok(PushOutcome::Congested | PushOutcome::Held) => {
                 self.dropped.set(self.dropped.get().saturating_add(1));
             }
@@ -378,8 +378,8 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    fn admit_reply(&self, message: &MulticastTxEncoded<'_>) {
-        self.admit_reply_body(message.outbound, message.body, message.tally);
+    fn admit_reply(&self, message: &OutboundMessage<'_>) {
+        self.admit_reply_body(message.outbound, message.body, message.count);
     }
 
     #[cfg(feature = "transport-batching")]
