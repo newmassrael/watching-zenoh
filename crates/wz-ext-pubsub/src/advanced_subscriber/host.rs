@@ -836,65 +836,49 @@ pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {
     id: EntityGlobalId,
 }
 
-/// How a host declares the four entities an advanced subscriber is made of on its engine, each
-/// with the callback the host hands it: the subscription on the subscriber's key, the
+/// Which of the four entities an advanced subscriber is made of a declaration is: what decides how a
+/// host names the entity's key on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityRole {
+    /// The subscription on the subscriber's own key.
+    Subscriber,
+    /// The heartbeat subscription on the publishers' `@adv` key derived from the subscriber's.
+    Heartbeat,
+    /// The late-publisher liveliness subscription on the publishers' `@adv` key, which asks for
+    /// the tokens already alive.
+    LatePublishers,
+    /// The detection token.
+    Token,
+}
+
+impl EntityRole {
+    /// The plane an engine that refuses this entity as not built lacks, as a refusal names it.
+    pub fn plane(self) -> &'static str {
+        match self {
+            Self::Subscriber | Self::Heartbeat => "the engine has no subscribers",
+            Self::LatePublishers | Self::Token => "the engine has no liveliness plane",
+        }
+    }
+}
+
+/// How a host declares the four entities an advanced subscriber is made of on its engine, by one
+/// entry with the entity's role and order as data, as the engine declares every kind by one entry
+/// ([`SessionEngine::declare_entity_on_wire`]): the subscription on the subscriber's key, the
 /// late-publisher liveliness subscription and the heartbeat subscription on the publishers' `@adv`
 /// key, and the detection token. An ABI declares them by its own plain declarations, so each entity
 /// names its key on the wire as that ABI's plain entry point does and the session's record of the
-/// entity holds what names it while the entity stands, in the background too. The provided
-/// methods declare each entity on its literal key ([`Literal`]).
+/// entity holds what names it while the entity stands, in the background too. The provided method
+/// declares each entity on its literal key ([`Literal`]).
 pub trait Declarer<E: EngineHolder> {
-    /// The subscription on `keyexpr`, the subscriber's own key, admitting traffic from `origin`.
-    fn subscriber(
+    /// The entity `order` asks for, in `role`, on `keyexpr`, its callback carried in `order`.
+    fn entity(
         &self,
         engine: &E,
         keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
+        role: EntityRole,
+        order: EntityOrder,
     ) -> Result<EntityRow, HostError> {
-        literal_subscription(engine, keyexpr, origin, sink)
-    }
-
-    /// The heartbeat subscription on `keyexpr`, the publishers' `@adv` key derived from the
-    /// subscriber's, admitting traffic from `origin`.
-    fn heartbeat(
-        &self,
-        engine: &E,
-        keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        literal_subscription(engine, keyexpr, origin, sink)
-    }
-
-    /// The late-publisher liveliness subscription on `keyexpr`, which asks for the tokens already
-    /// alive.
-    fn late_publishers(
-        &self,
-        engine: &E,
-        keyexpr: &str,
-        sink: LivelinessSink,
-    ) -> Result<EntityRow, HostError> {
-        engine
-            .declare_entity_on_wire(
-                keyexpr,
-                WireKey::literal(),
-                None,
-                EntityOrder::LivelinessSubscriber {
-                    history: true,
-                    sink,
-                },
-            )
-            .map(|declared| declared.id)
-            .map_err(HostError::of(NO_LIVELINESS))
-    }
-
-    /// The detection token on `keyexpr`.
-    fn token(&self, engine: &E, keyexpr: &str) -> Result<EntityRow, HostError> {
-        engine
-            .declare_entity_on_wire(keyexpr, WireKey::literal(), None, EntityOrder::Token)
-            .map(|declared| declared.id)
-            .map_err(HostError::of(NO_LIVELINESS))
+        literal_entity(engine, keyexpr, role, order)
     }
 }
 
@@ -904,28 +888,17 @@ pub struct Literal;
 
 impl<E: EngineHolder> Declarer<E> for Literal {}
 
-/// What a refusal of a liveliness entity says when the engine holds no liveliness plane.
-const NO_LIVELINESS: &str = "the engine has no liveliness plane";
-
-/// A subscription on `keyexpr`'s literal key, retracted by its id.
-fn literal_subscription<E: EngineHolder>(
+/// The entity `order` asks for, in `role`, on `keyexpr`'s literal key, retracted by its id.
+fn literal_entity<E: EngineHolder>(
     engine: &E,
     keyexpr: &str,
-    origin: Locality,
-    sink: SubscriberSink,
+    role: EntityRole,
+    order: EntityOrder,
 ) -> Result<EntityRow, HostError> {
     engine
-        .declare_entity_on_wire(
-            keyexpr,
-            WireKey::literal(),
-            None,
-            EntityOrder::Subscriber {
-                allowed_origin: origin,
-                sink,
-            },
-        )
+        .declare_entity_on_wire(keyexpr, WireKey::literal(), None, order)
         .map(|declared| declared.id)
-        .map_err(HostError::of("the engine has no subscribers"))
+        .map_err(HostError::of(role.plane()))
 }
 
 impl<E: EngineHolder> EngineSubscriber<E> {
@@ -1075,11 +1048,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         let mut rows = Rows::on(engine);
 
         // The live subscription.
-        let subscriber = declarer.subscriber(
+        let subscriber = declarer.entity(
             engine,
             base,
-            options.allowed_origin,
-            own_sink(&shared, on_live::<E>),
+            EntityRole::Subscriber,
+            EntityOrder::Subscriber {
+                allowed_origin: options.allowed_origin,
+                sink: own_sink(&shared, on_live::<E>),
+            },
         )?;
         rows.subscriber = Some(subscriber);
         // A subscription its session's close retracted at once names the null id, as
@@ -1132,7 +1108,15 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     Some(let_go::<E>),
                 )
             };
-            rows.late_publishers = Some(declarer.late_publishers(engine, keyexpr, sink)?);
+            rows.late_publishers = Some(declarer.entity(
+                engine,
+                keyexpr,
+                EntityRole::LatePublishers,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink,
+                },
+            )?);
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
@@ -1143,11 +1127,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 .finish()
                 .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
             if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
-                rows.heartbeat = Some(declarer.heartbeat(
+                rows.heartbeat = Some(declarer.entity(
                     engine,
                     keyexpr,
-                    options.allowed_origin,
-                    own_sink(&shared, on_heartbeat::<E>),
+                    EntityRole::Heartbeat,
+                    EntityOrder::Subscriber {
+                        allowed_origin: options.allowed_origin,
+                        sink: own_sink(&shared, on_heartbeat::<E>),
+                    },
                 )?);
             } else {
                 wz_session_core::diag_warn!(
@@ -1338,7 +1325,9 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     let ke = key
         .finish()
         .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
-    declarer.token(engine, ke).map(Some)
+    declarer
+        .entity(engine, ke, EntityRole::Token, EntityOrder::Token)
+        .map(Some)
 }
 
 /// The options every get of this subscriber carries: it reads each reply's timestamp (it is the

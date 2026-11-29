@@ -35,8 +35,8 @@ use super::super::options::{
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
-    Callbacks, Declarer, EngineSubscriber, GetRows, HostError, LentCore, Literal, RecoveryGet,
-    Shared, SubscriberCore, TakenRow,
+    Callbacks, Declarer, EngineSubscriber, EntityRole, GetRows, HostError, LentCore, Literal,
+    RecoveryGet, Shared, SubscriberCore, TakenRow,
 };
 use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{Lodging, Strong};
@@ -1249,22 +1249,22 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
 fn a_background_subscriber_retracts_nothing() {
     struct Aliased;
     impl Declarer<Arc<dyn SessionEngine>> for Aliased {
-        fn subscriber(
+        fn entity(
             &self,
             engine: &Arc<dyn SessionEngine>,
             keyexpr: &str,
-            origin: Locality,
-            sink: SubscriberSink,
+            role: EntityRole,
+            order: EntityOrder,
         ) -> Result<EntityRow, HostError> {
+            if role != EntityRole::Subscriber {
+                return Declarer::entity(&Literal, engine, keyexpr, role, order);
+            }
             engine
                 .declare_entity_on_wire(
                     keyexpr,
                     WireKey::aliased(5, Some("/data".into())),
                     None,
-                    EntityOrder::Subscriber {
-                        allowed_origin: origin,
-                        sink,
-                    },
+                    order,
                 )
                 .map(|declared| declared.id)
                 .map_err(HostError::Declined)
@@ -1312,15 +1312,15 @@ fn a_background_subscriber_retracts_nothing() {
     assert_eq!(script.events(), Vec::<String>::new());
 }
 
-/// Each entity is declared by its own method of the declarer the host is handed, in zenoh-pico's
+/// Each entity is declared in its own role through the declarer the host is handed, in zenoh-pico's
 /// order and on the key the host derives for it, and the identity is the subscription's.
 ///
 /// # Control
 ///
-/// Declaring the heartbeat subscription by the declarer's subscriber method, or the token on the
-/// literal path past the declarer, reds the list.
+/// Declaring the heartbeat subscription in the subscriber's role, or the token on the literal path
+/// past the declarer, reds the list.
 #[test]
-fn each_entity_is_declared_by_its_own_method_of_the_declarer() {
+fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     #[derive(Default)]
     struct Named(Mutex<Vec<(&'static str, String)>>);
     impl Named {
@@ -1329,42 +1329,21 @@ fn each_entity_is_declared_by_its_own_method_of_the_declarer() {
         }
     }
     impl Declarer<Arc<dyn SessionEngine>> for Named {
-        fn subscriber(
+        fn entity(
             &self,
             engine: &Arc<dyn SessionEngine>,
             keyexpr: &str,
-            origin: Locality,
-            sink: SubscriberSink,
+            role: EntityRole,
+            order: EntityOrder,
         ) -> Result<EntityRow, HostError> {
-            self.note("subscriber", keyexpr);
-            Declarer::subscriber(&Literal, engine, keyexpr, origin, sink)
-        }
-        fn heartbeat(
-            &self,
-            engine: &Arc<dyn SessionEngine>,
-            keyexpr: &str,
-            origin: Locality,
-            sink: SubscriberSink,
-        ) -> Result<EntityRow, HostError> {
-            self.note("heartbeat", keyexpr);
-            Declarer::heartbeat(&Literal, engine, keyexpr, origin, sink)
-        }
-        fn late_publishers(
-            &self,
-            engine: &Arc<dyn SessionEngine>,
-            keyexpr: &str,
-            sink: LivelinessSink,
-        ) -> Result<EntityRow, HostError> {
-            self.note("late_publishers", keyexpr);
-            Declarer::late_publishers(&Literal, engine, keyexpr, sink)
-        }
-        fn token(
-            &self,
-            engine: &Arc<dyn SessionEngine>,
-            keyexpr: &str,
-        ) -> Result<EntityRow, HostError> {
-            self.note("token", keyexpr);
-            Declarer::token(&Literal, engine, keyexpr)
+            let role_name = match role {
+                EntityRole::Subscriber => "subscriber",
+                EntityRole::Heartbeat => "heartbeat",
+                EntityRole::LatePublishers => "late_publishers",
+                EntityRole::Token => "token",
+            };
+            self.note(role_name, keyexpr);
+            Declarer::entity(&Literal, engine, keyexpr, role, order)
         }
     }
     let named = Named::default();
@@ -2495,5 +2474,23 @@ fn the_late_publisher_callback_is_a_count_of_the_subscriber() {
         Strong::strong_count(&subscriber.shared),
         held - 1,
         "letting the callback go let go of its count"
+    );
+}
+
+/// A role names the plane an engine that refuses its entity as not built lacks: the two
+/// subscriptions the subscriber plane, the late publishers' subscription and the token the
+/// liveliness plane. Turned red by a role mapped to the other plane's words, which a refusal then
+/// reports as the wrong missing plane.
+#[test]
+fn an_entity_role_names_the_plane_its_refusal_lacks() {
+    for role in [EntityRole::Subscriber, EntityRole::Heartbeat] {
+        assert_eq!(role.plane(), "the engine has no subscribers");
+    }
+    for role in [EntityRole::LatePublishers, EntityRole::Token] {
+        assert_eq!(role.plane(), "the engine has no liveliness plane");
+    }
+    assert_eq!(
+        HostError::of(EntityRole::Token.plane())(Refusal::NotBuilt),
+        HostError::Refused("the engine has no liveliness plane")
     );
 }

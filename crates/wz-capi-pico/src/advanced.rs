@@ -49,15 +49,14 @@ use core::ptr::NonNull;
 use core::time::Duration;
 
 use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
-use wz_capi_port::{EntityRow, LivelinessSink, SubscriberSink, WireKey};
+use wz_capi_port::{EntityOrder, EntityRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
-    AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, HistoryConfig,
-    HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig, SubscriberCore,
-    SubscriberDetection,
+    AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
+    HistoryConfig, HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig,
+    SubscriberCore, SubscriberDetection,
 };
-use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
@@ -1147,101 +1146,61 @@ impl PlainEntities {
         // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
         unsafe { declared_of(self.caller) }
     }
-
-    /// A subscription on `keyexpr` announced in `announced`, its own key's non-wild prefix
-    /// declared first and named by its retraction, as `crate::pubsub`'s subscriber door declares
-    /// one: one request to the engine, whose record holds both declarations from then on.
-    fn prefixed_subscription(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        announced: WireKey,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        let request = wz_capi_port::DeclareRequest {
-            keyexpr,
-            own: wz_capi_port::OwnPrefix::NonWild,
-            held: self
-                .existing()
-                .and_then(|existing| existing.held_on(engine)),
-            announced_on: Some(announced),
-            retracts_naming_key: retraction_names_key(self.mode),
-            order: wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: origin,
-                sink,
-            },
-        };
-        engine
-            .declare_entity(request)
-            .map(|declared| declared.id)
-            .map_err(|refused| declare_refused(refused, "the engine has no subscribers"))
-    }
 }
 
 impl Declarer<EngineHold> for PlainEntities {
-    fn subscriber(
+    fn entity(
         &self,
         engine: &EngineHold,
         keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
+        role: EntityRole,
+        order: EntityOrder,
     ) -> Result<EntityRow, HostError> {
-        // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
-        let announced = unsafe { wire_key_of(self.caller, EngineHold::as_ref(engine)) };
-        self.prefixed_subscription(engine, keyexpr, announced, origin, sink)
-    }
-
-    fn heartbeat(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        // SAFETY: as `subscriber`'s.
-        let announced =
-            unsafe { joined_wire_key_of(self.caller, keyexpr, EngineHold::as_ref(engine)) };
-        self.prefixed_subscription(engine, keyexpr, announced, origin, sink)
-    }
-
-    fn late_publishers(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        sink: LivelinessSink,
-    ) -> Result<EntityRow, HostError> {
-        // As `crate::liveliness`'s subscriber door: the whole key declared and announced on, its
-        // Interest ended by its id alone.
+        let session = EngineHold::as_ref(engine);
+        // Each as this crate's own door declares it: a subscription with its key's non-wild prefix
+        // declared first, announced on the caller's key (the heartbeat's joined to it) and named by
+        // its retraction; the late publishers' liveliness subscription on its whole key, its
+        // Interest ended by its id alone; the token by the token door.
+        let (own, announced_on, retracts_naming_key) = match role {
+            EntityRole::Token => {
+                return crate::liveliness::declare_token(
+                    PicoSession {
+                        engine,
+                        mode: self.mode,
+                    },
+                    keyexpr,
+                    self.existing(),
+                )
+                .map_err(entity_refused);
+            }
+            EntityRole::LatePublishers => (wz_capi_port::OwnPrefix::Whole, None, false),
+            EntityRole::Subscriber => (
+                wz_capi_port::OwnPrefix::NonWild,
+                // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
+                Some(unsafe { wire_key_of(self.caller, session) }),
+                retraction_names_key(self.mode),
+            ),
+            EntityRole::Heartbeat => (
+                wz_capi_port::OwnPrefix::NonWild,
+                // SAFETY: as the subscriber's.
+                Some(unsafe { joined_wire_key_of(self.caller, keyexpr, session) }),
+                retraction_names_key(self.mode),
+            ),
+        };
         let request = wz_capi_port::DeclareRequest {
             keyexpr,
-            own: wz_capi_port::OwnPrefix::Whole,
+            own,
             held: self
                 .existing()
                 .and_then(|existing| existing.held_on(engine)),
-            announced_on: None,
-            retracts_naming_key: false,
-            order: wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: true,
-                sink,
-            },
+            announced_on,
+            retracts_naming_key,
+            order,
         };
         engine
             .declare_entity(request)
             .map(|declared| declared.id)
-            .map_err(|refused| declare_refused(refused, "the engine has no liveliness plane"))
-    }
-
-    fn token(&self, engine: &EngineHold, keyexpr: &str) -> Result<EntityRow, HostError> {
-        crate::liveliness::declare_token(
-            PicoSession {
-                engine,
-                mode: self.mode,
-            },
-            keyexpr,
-            self.existing(),
-        )
-        .map_err(entity_refused)
+            .map_err(|refused| declare_refused(refused, role.plane()))
     }
 }
 
@@ -2367,6 +2326,11 @@ mod tests {
     #[cfg(feature = "engine-tokio")]
     use alloc::sync::Arc;
 
+    #[cfg(feature = "engine-tokio")]
+    use wz_capi_port::{LivelinessSink, SubscriberSink};
+    #[cfg(feature = "engine-tokio")]
+    use wz_session_core::locality::Locality;
+
     use super::*;
 
     /// The publisher-detection keyexpr is derived where every advanced subscriber derives it, and
@@ -2606,16 +2570,40 @@ mod tests {
             )
         };
         let subscription = entities
-            .subscriber(&engine, BASE, Locality::Any, samples)
+            .entity(
+                &engine,
+                BASE,
+                EntityRole::Subscriber,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: samples,
+                },
+            )
             .expect("the subscription declares");
         let late = entities
-            .late_publishers(&engine, &publishers, changes)
+            .entity(
+                &engine,
+                &publishers,
+                EntityRole::LatePublishers,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink: changes,
+                },
+            )
             .expect("the late-publisher subscription declares");
         let heartbeat = entities
-            .heartbeat(&engine, &publishers, Locality::Any, more_samples)
+            .entity(
+                &engine,
+                &publishers,
+                EntityRole::Heartbeat,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: more_samples,
+                },
+            )
             .expect("the heartbeat subscription declares");
         let token = entities
-            .token(&engine, DETECTION)
+            .entity(&engine, DETECTION, EntityRole::Token, EntityOrder::Token)
             .expect("the token declares");
         assert_eq!(
             declared(),
