@@ -329,6 +329,66 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
     });
 }
 
+/// The answer a callback puts to the sample it is handed leaves within the read that handed it the
+/// sample: once that read returns, turns of the world alone, with no read of the session after it,
+/// bring the answer to the router, as zenoh-pico's callback writes its answer in its put's own call.
+/// The CONTROL is the sample, handed once, and the put, which the session took. Turned red by a put
+/// from a callback held for a later read or handed to another thread rather than written on the
+/// link in its own call (`CoopEngine::wait_leg` and the link's send), which turns of the world
+/// alone never bring to the router.
+#[test]
+fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(sim.config());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let answered: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/ping", WireKey::literal(), Locality::Any, None, {
+                let heard = heard.clone();
+                let answered = answered.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    heard.fetch_add(1, Ordering::SeqCst);
+                    if let Some(engine) = session.upgrade() {
+                        let sent = engine
+                            .publish_on_wire_all(
+                                "demo/pong",
+                                &WireKey::literal(),
+                                sample.payload(),
+                                &PublishOptions::put(),
+                            )
+                            .is_ok();
+                        answered.lock().unwrap().push(sent);
+                    }
+                })
+            })
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        router.send(Command::Push("demo/ping", b"p"));
+        sim.reads_until(&engine, "the sample", || heard.load(Ordering::SeqCst) >= 1);
+        sim.turns_until(
+            "the answer at the router with no read after the sample's",
+            || router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/pong")),
+        );
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the sample was handed once"
+        );
+        assert_eq!(
+            *answered.lock().unwrap(),
+            [true],
+            "CONTROL: the session took the put"
+        );
+    });
+}
+
 /// A read a callback makes reads no record of the link: no callback runs inside another, the read
 /// answers that the session is open, and every record of the frame is handed out once, in order,
 /// by the read that was under way. Turned red by a read from inside a callback that receives
