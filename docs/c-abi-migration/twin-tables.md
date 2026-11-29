@@ -194,6 +194,51 @@ links no group and moves 0; receive Ir 0.
   description (`lend_region` over `Self::LINES`); what of its 5,028 B is per kind is to be read
   off the explain run by owner before a step is written for it.
 
+### 4.4 T6 designed: the peers' declarations, one row, one body
+
+What is written twice today, in `declare/subscriber.rs` and `declare/queryable.rs`: the peer's
+side (`RemoteSubscriberPeer`, `RemoteQueryablePeer`: the declared rows, the quotas, the counts,
+the key handle, the epoch, the repeats) and the application's side (`RemoteSubscriberTable`,
+`RemoteQueryableTable`: the observers and the matching watches), with `apply_declared`,
+`apply_undeclared`, the owned and the lent dispatch and the re-evaluation once per kind. The
+twin's two `dispatch_iteration_event_with_local` bodies are 4,876 B (section 2), the client's
+1,182.
+
+The structure, in `wz-session-core` (`declare/remote.rs`), which the tokio engine reads too:
+
+| part | what it is | what it replaces |
+|---|---|---|
+| `DeclKind` | `Subscriber`, `Queryable`: a value. It names the Declare variants a table reads, the slots its rows and repeats are lent (`PeerSlot`), and whether a final ends the peer's first declarations | the two copies of each body |
+| `PeerDeclaration<P>` (`id_map`) | the one row: a key and its completeness; a subscriber's is `false`, as the kind fixes it | `KeyText<P>` for subscribers, `DeclaredQueryable<P>` for queryables |
+| `Criterion` | `Publisher(PublisherCriterion)`, `Querier(QuerierCriterion)`: the watch key and the argument of the local half | two watch lists' key types |
+| `declared_reach(rows, criterion)` | one function: a publisher is reached by an intersecting row, a querier answered as `declared_answers_for` reads it | `declared_reaches`, `declared_answers` |
+| `RemoteDeclPeer<P>`, `RemoteDeclTable<D, U, P, M>` | the one peer side and the one application side; every body takes the kind as an argument | the two pairs of structs |
+
+The kind is passed, not stored: a region's tables are made by zeroing (`ZeroEmpty`), and a zero
+kind would be one kind for both. `RemoteSubscriberPeer` / `RemoteQueryablePeer` and the two
+tables stay as names, each a field-less wrapper of the one type that passes its kind; their
+methods forward and inline, so each body has one instance per storage policy, not per kind. No
+code is generic over the kind.
+
+Steps:
+
+| step | what | expected (twin) | expected (client) | receive Ir |
+|---|---|---:|---:|---|
+| T6a | the one row, criterion, reach and the two sides above; subscribers' rows take `PeerDeclaration` (`PeerSpaces`, `PeerPools`, `decl_end`) | sessions -2,000 to -2,600 (4,876 to about 2,600, and the wrappers' adapters of the local half) | -100 to -500 | 0: a data record leaves at `record.declare()` as before; a Declare reads the kind once |
+| T6b | the observer's fan (`SlotObserverOf`) and the tokio session hand the one table a `&dyn Fn(&Criterion)` local half and call it by kind, so the adapters go | -150 to -400 | 0 to -100 | 0 |
+| T6c | `Registry::new`'s plan per kind as one row set (`TableRows`), read first off owner's explain run | to be priced from that run | | 0 |
+
+T6a's cost in memory: a subscriber's row carries the completeness byte, up to 8 B more per row
+with its padding (a pooled `KeyedSlot`), counted by the plan as before. Behaviour unchanged: a
+subscriber's completeness is always `false`, so the repeats and the withdrawal compare what they
+compared; only a subscriber table ends its first declarations on the initial interest's final.
+
+Tests (T6a): `declare::remote::tests::one_table_reads_only_its_kinds_declarations` (red: an arm of
+`DeclKind::declaration` that reads the other kind's variant), and
+`a_querier_is_answered_by_completeness_and_a_publisher_by_intersection` (red: `declared_reach`'s
+publisher arm reading the completeness, or its querier arm dropping it); the standing subscriber
+and queryable tests, which every declaration now runs through.
+
 ## 5. What this lane does not change
 
 The tokio engine's half (`c-abi-l3-tables.md` section 7, E6b of the plan), the peer's own rows
