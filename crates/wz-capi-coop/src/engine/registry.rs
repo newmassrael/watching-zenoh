@@ -251,6 +251,14 @@ pub(super) type Peer = PeerTables<RowPolicy>;
 #[cfg(not(wz_round))]
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
 
+/// The lifetimes a [`Lent`] lends for, named in a build where no variant holds a borrow: the
+/// session's (`'s`) and the frame's (`'f`), in which a lent reply is invariant.
+#[cfg(all(
+    not(wz_round),
+    any(feature = "query", feature = "queryable", feature = "liveliness")
+))]
+type LentFor<'s, 'f> = core::marker::PhantomData<(&'s (), fn(&'f ()) -> &'f ())>;
+
 /// What the one hand-off of a lent record reads it into under the session's lock
 /// ([`Registry::lend_record`]), by the record's kind. A Push is read apart
 /// ([`Registry::lend_push`]): its room is the subscribers', which takes no key on the lent policy,
@@ -264,7 +272,7 @@ pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
 pub(super) enum Lent<'s, 'f> {
     /// Nothing to hand: a kind the hand-off does not read, a record its plane takes nothing of,
     /// or a face the session no longer holds.
-    Nothing(core::marker::PhantomData<(&'s (), fn(&'f ()) -> &'f ())>),
+    Nothing(LentFor<'s, 'f>),
     /// A record the lent form does not represent: its owned projection is handed instead.
     #[cfg(any(feature = "query", feature = "queryable"))]
     Owed,
