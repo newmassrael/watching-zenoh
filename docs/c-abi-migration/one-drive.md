@@ -459,3 +459,10 @@ group lane). Test: `tests::listen::an_established_faces_row_holds_its_links_due`
 
 T3a (`1aa7e0b989`): the face table's places may lie in rows another table keeps
 (`LentRows`); the records' move into the read's rows (T3b) follows.
+
+The lend ends with the link (`wz_session_core::due_word::end_lend`): each lend marks the word's
+high bits, every write of a link is a compare that holds only under its own lend's mark, and the
+row's slot takes the word back as it lets the link go (`DirectSlot::drop_pump`), so a link let
+go of, whatever still holds its halves (the session's record of it, a close sent later), writes
+its old row's word no more. Tests: `due_word::tests::a_link_let_go_writes_its_rows_word_no_more`,
+`tests::listen::a_rows_due_word_holds_no_due_once_its_link_is_let_go`.

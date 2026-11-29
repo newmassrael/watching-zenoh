@@ -1535,6 +1535,10 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// (`CoopEngine::quiet_step`). `None` while no pump is written.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     input_on: Option<wz_runtime_coop::session_drive::WaitOn>,
+    /// The due word of the face whose slot this is (`DirectFace::due_word`), which the slot takes
+    /// back as it lets the face's link go (`Self::drop_pump`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    row_due: NonNull<LinkWord>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
@@ -1607,6 +1611,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
         self.pump_due_us = u64::MAX;
+        // The lend of the row's due word ends with the link: whatever still holds the link's
+        // halves writes the word no more. Under the slot, which the row's link is stepped under,
+        // and in the confined form under the session's lock, as every reach of a link's values is.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        // SAFETY: the word lies in the face whose slot this is, where it stays for the slot's
+        // life (`DirectFace::init_at`).
+        wz_session_core::due_word::end_lend(unsafe { self.row_due.as_ref() });
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             self.input_on = None;
@@ -2041,6 +2052,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                             any(feature = "listen", feature = "group")
                         ))]
                         input_on: None,
+                        #[cfg(any(feature = "listen", feature = "group"))]
+                        row_due: NonNull::new_unchecked(addr_of_mut!((*at).due_word.0)),
                     }))
                 },
             );
@@ -5031,11 +5044,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .direct
             .walked()
             .filter(|face| face.site.facts().read().established)
-            .map(|face| {
-                wz_session_core::runtime_cell::WordCell::load(&face.due_word.0, Ordering::Acquire)
-            })
+            .map(|face| wz_session_core::due_word::wait_due_ms(&face.due_word.0))
             .collect();
         words
+    }
+
+    /// The due word of every row the reads walk, as a wait reads it.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    pub(crate) fn row_due_words(&self) -> Vec<u64> {
+        // A cell word is read under the session's lock (`RowWord`).
+        let _core = self.core.lock();
+        self.direct
+            .walked()
+            .map(|face| wz_session_core::due_word::wait_due_ms(&face.due_word.0))
+            .collect()
     }
 
     /// How many faces their last look found quiet (`DirectFace::quiet`).

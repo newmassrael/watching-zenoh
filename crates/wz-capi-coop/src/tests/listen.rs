@@ -1448,6 +1448,44 @@ fn an_established_faces_row_holds_its_links_due() {
     });
 }
 
+/// The lend of a row's due word ends with its link: once the client closes and the listener lets
+/// the link go, every row's word holds no due, though the link's halves may still be held, so a
+/// write of the link let go of would show here. CONTROL: an established face's row holds its
+/// link's due before the close. Turned red by a slot that lets its link go and keeps the lend
+/// (`DirectSlot::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
+/// under each seed of `SEEDS`.
+#[cfg(not(wz_round))]
+#[test]
+fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        assert!(
+            listener
+                .row_due_words()
+                .iter()
+                .any(|word| *word != wz_session_core::due_word::NO_DUE),
+            "CONTROL: a row holds its link's due"
+        );
+        SessionDrive::close(&*client);
+        let mut reads = 0;
+        while !listener.established_due_words().is_empty() || listener.faces_up() != 0 {
+            assert!(reads < READS, "the listener let the link go");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        assert!(
+            listener
+                .row_due_words()
+                .iter()
+                .all(|word| *word == wz_session_core::due_word::NO_DUE),
+            "every row took its word back: {:?}",
+            listener.row_due_words()
+        );
+    });
+}
+
 /// A peer's declaration a step with no look reads is looked at by the read task's next read with
 /// no wait: the declaration moves a count the bookkeeping follows, which only a look settles, so
 /// that read makes a wait of no time and turns the face whole. The client declares a subscriber
