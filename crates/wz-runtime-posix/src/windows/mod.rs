@@ -693,7 +693,8 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             ),
             // Not a socket that takes bytes: the send that follows answers.
             wz_runtime_coop::session_drive::WaitOn::AppLink(_)
-            | wz_runtime_coop::session_drive::WaitOn::Wake(_) => true,
+            | wz_runtime_coop::session_drive::WaitOn::Wake(_)
+            | wz_runtime_coop::session_drive::WaitOn::Event(_) => true,
         }
     }
 

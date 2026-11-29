@@ -655,8 +655,9 @@ impl AppWaits {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
             WaitOn::Wake(_) => return self.wake.take_woken(),
-            // A socket is not this transport's: [`LinkWaits::wait`] bounds the wait at a look.
-            WaitOn::Socket(_) => return false,
+            // A socket or an event is not this transport's: [`LinkWaits::wait`] bounds the wait at
+            // a look.
+            WaitOn::Socket(_) | WaitOn::Event(_) => return false,
         };
         let interest = LinkInterest {
             input: true,
@@ -682,7 +683,9 @@ impl LinkWaits for AppWaits {
         if on.is_empty() {
             return;
         }
-        let foreign = on.iter().any(|wait| matches!(wait.on, WaitOn::Socket(_)));
+        let foreign = on
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
         let timeout_ms = if foreign {
             timeout_ms.min(1)
         } else {
@@ -3263,6 +3266,20 @@ mod tests {
         let waits = AppWaits::new(Arc::clone(&transport));
         let started = Instant::now();
         waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// An event object a socket of another stack sets is not this transport's either: the wait
+    /// ends within a look. Turned red by a `foreign` that names sockets alone, which would sleep
+    /// the whole timeout on an event.
+    #[cfg(feature = "host-lock")]
+    #[test]
+    fn a_wait_on_an_event_of_another_stack_is_a_look() {
+        use std::time::{Duration, Instant};
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let started = Instant::now();
+        waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

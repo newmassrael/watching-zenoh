@@ -373,6 +373,9 @@ pub enum WaitOn {
     /// A wake the stack made for a session ([`LinkWaits::wake`]): ready once its waker is woken
     /// from any thread, and made quiet again by the wait that finds it so.
     Wake(usize),
+    /// An event object a socket's readiness sets (a Windows socket's under `WSAEventSelect`):
+    /// ready while it is set. A stack whose sockets set none cannot name it.
+    Event(usize),
 }
 
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
