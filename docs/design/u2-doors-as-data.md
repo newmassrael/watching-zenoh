@@ -175,6 +175,18 @@ joins the table once `TokenState` is a `SubscriberState` place (E3's one store),
 then. `declare_queryable_on`'s second caller, the advanced publisher's cache, keeps its entry and passes its
 own sink.
 
+**On doors-g's handle model** (`doors-g-1130` `d7bea9a038`, `docs/c-abi-migration/doors-g.md` section 10).
+D1 is written against its names and lands after doors-g's P1a, which deletes `fill_subscriber_place`,
+`settle_subscriber`, `SubscriberState` and `TokenState`. The owned block becomes `EntityHandle { engine, row }`,
+with word 0 still the handle word, so `TypeFacts` and `obj_check` stay as they are. The family body then is
+validate, adopt the closure, the prologue, `declare_entity(DeclareRequest)`, then
+`entity_handle::write_entity_handle(block, engine, declared.id)`. A refusal writes nothing and a background
+door writes no handle. `EntityFacts` loses its place column. The retire rows' releases become the one
+`entity_handle::release_entity_handle` as each kind moves: subscriber, liveliness subscriber, queryable and
+token in P1a, publisher in P1b, querier in P1c (after U6), the matching and connectivity listeners in P1d.
+The order builder stays the facts' one function pointer.
+
+
 ## 5. What stays hand-written, and why
 
 - **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
