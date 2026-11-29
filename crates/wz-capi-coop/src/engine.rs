@@ -483,7 +483,7 @@ use {
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
-    wz_session_core::reply_sink::{timeout_reply, ReplyView},
+    wz_session_core::reply_sink::{DeadlineTold, ReplyView},
     wz_session_core::session_tables::{GetEnd, GetKind, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
@@ -4918,6 +4918,8 @@ struct LegAsk<'a> {
     /// first leg, which every leg is held with, so its legs time out in one sweep; `None` for a get
     /// that waits with no timeout.
     deadline_ms: Option<u64>,
+    /// How the get's caller is told that its deadline ended it, which its row keeps.
+    told: DeadlineTold,
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
     /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
     callback: Option<ReplyCallback>,
@@ -9821,11 +9823,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 continue;
             }
+            // How the get's caller is told of its deadline is the get's own, kept in its row: a
+            // get told silently ends with the drop of its callback alone.
             let timeout = match end {
                 GetEnd::TimedOut => tables
-                    .pending_gets()
-                    .contains(handle)
-                    .then(|| wz_session_core::session_tables::request_of(handle))
+                    .timeout_reply_of(handle)
                     .zip(tables.begin_reply(handle).map(GetCall::new)),
                 GetEnd::Answered | GetEnd::Standing => None,
             };
@@ -9837,8 +9839,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             registry.forget_get(handle);
             drop(core);
             current = None;
-            if let Some((rid, call)) = timeout {
-                self.make_get_call(call, &timeout_reply(rid));
+            if let Some((reply, call)) = timeout {
+                self.make_get_call(call, &reply);
                 handed = true;
             }
             // The callback of a row no call held is handed back here and dropped with no lock
@@ -12061,6 +12063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             callback: Some(callback),
             get,
             deadline_ms: None,
+            told: opts.deadline_told(),
         };
         // The asker's own leg ends in the hold of the get's last leg, so the issue takes no hold of
         // its own to end it, but only for a get no token can cancel: the issue reads a fan after
@@ -12438,6 +12441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             wz_session_core::query_mode::ConsolidationMode::None,
                             1,
                             deadline_ms,
+                            DeadlineTold::Reply,
                             row,
                         );
                         match begun {
@@ -12563,6 +12567,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     ask.consolidation,
                     1,
                     deadline_ms.unwrap_or(u64::MAX),
+                    ask.told,
                     row,
                 );
                 match begun {

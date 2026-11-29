@@ -1461,6 +1461,9 @@ pub struct PendingGetRow<Key, Cb> {
     /// `u64::MAX` for a get that waits with no deadline.
     deadline: u64,
     end: GetEnd,
+    /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
+    /// alignment leaves beside the row's other small columns.
+    told: crate::reply_sink::DeadlineTold,
     /// Which bound it counts against, where the table holds more than one kind.
     #[cfg(feature = "liveliness-get")]
     kind: GetKind,
@@ -1523,6 +1526,11 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// Whether it still takes replies, or how it ended.
     pub fn end(&self) -> GetEnd {
         self.end
+    }
+
+    /// How its caller is told that its deadline ended it.
+    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
+        self.told
     }
 
     /// Its callback.
@@ -4109,14 +4117,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Begin a get of `kind` whose replies pass `accept`, consolidated by `mode` over every
     /// leg, owed a Final by each of its `legs`, ending unanswered at `deadline` (`u64::MAX` for
-    /// never): its row and the request id every leg's query carries. A caller that issues the legs
-    /// one at a time begins it with one, its own, which it ends once it has issued them
-    /// ([`Self::add_leg`]).
+    /// never), which its caller is told of as `told` says: its row and the request id every leg's
+    /// query carries. A caller that issues the legs one at a time begins it with one, its own,
+    /// which it ends once it has issued them ([`Self::add_leg`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
     /// key (`KeyexprTooLong` past what a row holds, `TableFull` when the key arena has no room),
     /// and the callback is handed back.
+    // Each parameter is a column of the row it begins, which the caller reads off the get.
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_get(
         &mut self,
         kind: GetKind,
@@ -4124,6 +4134,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mode: crate::query_mode::ConsolidationMode,
         legs: u16,
         deadline: u64,
+        told: crate::reply_sink::DeadlineTold,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
         if !self.has_room_for_get(kind) {
@@ -4152,6 +4163,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             legs,
             deadline,
             end: GetEnd::Standing,
+            told,
             #[cfg(feature = "liveliness-get")]
             kind,
             callback,
@@ -4350,6 +4362,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.ended_gets = self.ended_gets.saturating_add(1);
         self.raise_get_due(deadline);
         true
+    }
+
+    /// What the get `handle` names is handed for the deadline that ended it, after what it held and
+    /// before its end: zenoh's timeout reply for a get told by reply, none for one told silently
+    /// ([`crate::reply_sink::DeadlineTold`]), nor for a get its deadline did not end or a handle
+    /// that names no get.
+    pub fn timeout_reply_of(
+        &self,
+        handle: PendingGetHandle,
+    ) -> Option<crate::reply_sink::BorrowedReply<'static>> {
+        let row = self.kept_pending_gets()?.get(handle)?;
+        if row.end != GetEnd::TimedOut {
+            return None;
+        }
+        row.told.reply(request_of(handle))
     }
 
     /// Whether a get ended by its answer or its deadline is still to be handed out and retired:

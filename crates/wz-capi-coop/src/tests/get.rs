@@ -435,6 +435,35 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
     });
 }
 
+/// A get told of its deadline silently, as zenoh-pico's get is, ends at its deadline with the drop
+/// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
+/// open, and the query, which went out; the get told by reply is
+/// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the deliveries handing an ended
+/// get's timeout without reading how its row says it is told.
+#[test]
+fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts =
+            remote_get().with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent);
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        let (issued, leg) = ask(&engine, "demo/g/silent", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "half the deadline", || {
+            since(&sim, asked) >= 150_000
+        });
+        assert!(!ended(&leg), "CONTROL: open before its deadline");
+        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
+        let took = since(&sim, asked);
+        assert!(took >= 300_000, "ended early: {took} us");
+        let replies = leg.lock().unwrap().replies.clone();
+        assert!(replies.is_empty(), "{replies:?}");
+        assert_eq!(router.seen(|s| s.queries), 1, "the query went out");
+    });
+}
+
 /// A get asked between two reads of a session whose reads wait long ends at its deadline, and a
 /// later get asked before it bounds the wait after it: the legs held lower the ledger a read's
 /// wait reads, and the service that sweeps the first settles it to the deadline left. The read
