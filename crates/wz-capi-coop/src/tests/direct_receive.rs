@@ -423,7 +423,7 @@ fn a_run_of_pushes_that_owes_nothing_settles_no_face() {
         let settled = engine.settles();
         router.send(Command::PushBatch("demo/in", COUNT));
         sim.reads_until(&engine, "the batch", || {
-            heard.load(Ordering::SeqCst) >= 1 + usize::from(COUNT)
+            heard.load(Ordering::SeqCst) > usize::from(COUNT)
         });
         sim.rest(&engine);
         assert_eq!(

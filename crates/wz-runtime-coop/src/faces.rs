@@ -2173,6 +2173,9 @@ impl<F, D> Place<F, D> for TablePlace<F, D> {
         })
     }
 
+    // Out of line: a face is taken out where it lies (`FaceRows::free`, a cut of the walk, a
+    // place's drop) through this one body, whose drop of the face is the face's whole record.
+    #[inline(never)]
     fn clear(&mut self) -> bool {
         // The next face at the place holds no dial.
         Dial::let_go_in(&mut self.row);
