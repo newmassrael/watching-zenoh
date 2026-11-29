@@ -221,29 +221,6 @@ impl<T> Shared<T> {
         Self { at }
     }
 
-    /// [`Self::placed`], the value written by `make` in the place it is handed, where it stays:
-    /// as a value that names itself is made, and one that holds a lock made where it stays, never
-    /// in a frame on its way.
-    ///
-    /// # Safety
-    /// As [`Self::placed`]'s; `make` writes a whole `T` at the place it is handed, and nothing
-    /// is read through that place until this returns, as it holds no value before.
-    pub unsafe fn placed_with(
-        at: NonNull<u8>,
-        memory: NonNull<Kept>,
-        make: impl FnOnce(NonNull<T>),
-    ) -> Self {
-        let held = at.cast::<Held<T>>().as_ptr();
-        // SAFETY: the caller's: `at` is valid for a `Held<T>`, so the place of its value lies
-        // inside it and is not null; no reference to the unwritten value is made.
-        let value_at = unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*held).value)) };
-        make(value_at);
-        // SAFETY: the caller's: the count is live, and `at` is free for the head of a `Held<T>`,
-        // whose value `make` wrote.
-        unsafe { place_head(at.cast(), memory, Self::last_placed) };
-        Self { at: at.cast() }
-    }
-
     /// The count this value is held by: what a holder that keeps only a pointer to it retains and
     /// releases ([`Kept::retain`], [`Kept::release`]).
     pub fn kept(this: &Self) -> NonNull<Kept> {
@@ -370,10 +347,13 @@ impl<T> Deref for Shared<T> {
     }
 }
 
-/// Memory of the heap for one held value of `T`, its head written and its value not yet: what an
-/// owner that is not to be refused once it has begun takes first ([`Self::try_new`]), and makes
-/// its value in where it stays ([`Self::made`]), a value of the heap as [`Shared::try_boxed`]
-/// makes one. A claim let go of before its value is made gives its memory back and drops nothing.
+/// Memory for one held value of `T`, its head written and its value not yet: of the heap
+/// ([`Self::try_new`]), or a place in memory a count keeps ([`Self::placed`]). What an owner that
+/// is not to be refused once it has begun takes first, writes its value in where it stays, part by
+/// part where it is made of many, at [`Self::value`], so a value that names its own place or holds
+/// a lock made where it stays is never whole in a frame on its way, and holds with
+/// [`Self::written`]. A claim let go of before its value is written gives its memory, or its
+/// count of the memory, back and drops nothing.
 pub struct SharedClaim<T> {
     at: NonNull<Held<T>>,
 }
@@ -385,31 +365,49 @@ impl<T> SharedClaim<T> {
         Some(Self { at: head.cast() })
     }
 
-    /// The value `make` writes in the claimed memory, where it stays: the value is dropped by its
-    /// last holder and its memory given back after it.
+    /// The place at `at` in memory `memory` keeps, a count of which it takes, for one held `T`
+    /// not yet written: what [`Shared::placed`] writes a value it is handed in.
     ///
     /// # Safety
-    /// `make` writes a whole `T` at the place it is handed, and nothing is read through that
-    /// place until this returns, as it holds no value before.
-    pub unsafe fn made(self, make: impl FnOnce(NonNull<T>)) -> Shared<T> {
+    /// As [`Shared::placed`]'s.
+    pub unsafe fn placed(at: NonNull<u8>, memory: NonNull<Kept>) -> Self {
+        // SAFETY: the caller's: the count is live, and `at` is free for the head of a `Held<T>`.
+        unsafe { place_head(at.cast(), memory, Shared::<T>::last_placed) };
+        Self { at: at.cast() }
+    }
+
+    /// Where the value is written: inside the claimed memory, after its head. Nothing is read
+    /// through it until the value is written whole.
+    pub fn value(&self) -> NonNull<T> {
+        // SAFETY: `at` holds a `Held<T>` whose head is written, this claim's alone, so the place
+        // of its value lies inside it and is not null; no reference to the unwritten value is made.
+        unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*self.at.as_ptr()).value)) }
+    }
+
+    /// The first holder of the value written at [`Self::value`], where it stays: the value is
+    /// dropped by its last holder, and its memory, or the count of it, given back after it.
+    ///
+    /// # Safety
+    /// A whole `T` was written at [`Self::value`].
+    pub unsafe fn written(self) -> Shared<T> {
         let at = self.at;
         // The memory is the value's from here: the claim's own drop gives none of it back.
         core::mem::forget(self);
-        let held = at.as_ptr();
-        // SAFETY: `at` holds a `Held<T>` whose head `box_head` wrote, this claim's alone, so the
-        // place of its value lies inside it and is not null; no reference to the unwritten value
-        // is made.
-        let value_at = unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*held).value)) };
-        make(value_at);
         Shared { at }
     }
 }
 
 impl<T> Drop for SharedClaim<T> {
     fn drop(&mut self) {
-        // SAFETY: the claim holds the memory `box_head` allocated for `Shared::<T>::layout`, whose
-        // value was never written: given back once, here, and nothing reaches it after.
-        unsafe { free_boxed(self.at.cast(), Shared::<T>::layout()) };
+        // SAFETY: the claim's head is written and its value never was: the memory `box_head`
+        // allocated for `Shared::<T>::layout` (no memory named), or the count of the memory the
+        // place lies in (`place_head`), is given back once, here, and nothing reaches it after.
+        unsafe {
+            match ptr::addr_of!((*self.at.as_ptr()).head.memory).read() {
+                None => free_boxed(self.at.cast(), Shared::<T>::layout()),
+                memory => give_back(memory),
+            }
+        }
     }
 }
 
@@ -539,23 +537,15 @@ mod tests {
         let drops = Cell::new(0);
         let mut room = MaybeUninit::<[u64; 16]>::uninit();
         let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
-        let handed = Cell::new(None);
         // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
-        let made = unsafe {
-            Shared::placed_with(
-                NonNull::from(&mut room).cast(),
-                memory,
-                |at: NonNull<Counted<'_>>| {
-                    handed.set(Some(at));
-                    at.as_ptr().write(Counted(&drops));
-                },
-            )
-        };
-        assert_eq!(
-            handed.get(),
-            Some(Shared::as_ptr(&made)),
-            "made where it lies"
-        );
+        let claim =
+            unsafe { SharedClaim::<Counted<'_>>::placed(NonNull::from(&mut room).cast(), memory) };
+        let handed = claim.value();
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { handed.as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above.
+        let made = unsafe { claim.written() };
+        assert_eq!(handed, Shared::as_ptr(&made), "made where it lies");
         drop(made);
         assert_eq!(drops.get(), 1);
         // SAFETY: the memory's own holder lets go, its last.
@@ -637,19 +627,12 @@ mod tests {
     fn a_claimed_value_is_made_where_its_claim_lies_and_dropped_by_its_last_holder() {
         let drops = Cell::new(0);
         let claim = SharedClaim::<Counted<'_>>::try_new().expect("the heap has room");
-        let handed = Cell::new(None);
-        // SAFETY: the maker writes a whole value at the place it is handed.
-        let made = unsafe {
-            claim.made(|at: NonNull<Counted<'_>>| {
-                handed.set(Some(at));
-                at.as_ptr().write(Counted(&drops));
-            })
-        };
-        assert_eq!(
-            handed.get(),
-            Some(Shared::as_ptr(&made)),
-            "made where it lies"
-        );
+        let handed = claim.value();
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { handed.as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above.
+        let made = unsafe { claim.written() };
+        assert_eq!(handed, Shared::as_ptr(&made), "made where it lies");
         let held = made.clone();
         drop(made);
         assert_eq!(drops.get(), 0, "a holder is left");
@@ -682,14 +665,57 @@ mod tests {
             "nothing was made, so nothing was dropped"
         );
         let claim = SharedClaim::<Noted>::try_new().expect("the heap has room");
-        // SAFETY: the maker writes a whole value at the place it is handed.
-        let made = unsafe { claim.made(|at: NonNull<Noted>| at.as_ptr().write(Noted)) };
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { claim.value().as_ptr().write(Noted) };
+        // SAFETY: written whole just above.
+        let made = unsafe { claim.written() };
         drop(made);
         assert_eq!(
             NOTED_DROPS.load(core::sync::atomic::Ordering::SeqCst),
             1,
             "CONTROL: a made value is dropped by its last holder"
         );
+    }
+
+    /// A claim of a place in counted memory takes a count of the memory, and let go of before its
+    /// value is written gives that count back and drops no value; the CONTROL, a value written and
+    /// held, keeps the count until its last holder lets go. Turned red by a claim's drop that frees
+    /// a place it did not allocate, keeps the memory's count, or drops the value it never held.
+    #[test]
+    fn a_placed_claim_let_go_of_before_its_value_is_written_gives_its_count_back() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        let count = || {
+            // SAFETY: the memory is live until the end of the test.
+            unsafe { memory.as_ref() }.count.load(Ordering::Relaxed)
+        };
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let claim =
+            unsafe { SharedClaim::<Counted<'_>>::placed(NonNull::from(&mut room).cast(), memory) };
+        assert_eq!(count(), 2, "the claim holds a count of the memory");
+        drop(claim);
+        assert_eq!(count(), 1, "given back by the claim let go of");
+        assert_eq!(
+            drops.get(),
+            0,
+            "nothing was written, so nothing was dropped"
+        );
+        // SAFETY: as above.
+        let claim =
+            unsafe { SharedClaim::<Counted<'_>>::placed(NonNull::from(&mut room).cast(), memory) };
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { claim.value().as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above.
+        let held = unsafe { claim.written() };
+        assert_eq!(count(), 2, "CONTROL: a written value keeps its count");
+        drop(held);
+        assert_eq!(drops.get(), 1, "CONTROL: dropped once, by its last holder");
+        assert_eq!(count(), 1, "its last holder gives the count back");
+        // SAFETY: the memory's own holder lets go, its last.
+        unsafe { Kept::release(memory) };
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
     }
 
     /// What the memory's last count does where another test reads `GIVEN_BACK`: nothing.

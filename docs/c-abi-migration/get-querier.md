@@ -136,3 +136,96 @@ those of section 1 within a few instructions.
   (`step_pump` 155, `TransportTimers::next_due_ms` 116, `DirectSlot::tell_facts` 85).
 - **Entry** after Q1 (about 580 against 295): `get_inner`'s own 207 (the moved options taken,
   adopted and lent as `GetMoved`, `GetHeld`, `GetAsk`), `Lender::lend_into` 73.
+
+## 8. Steps Q4 to Q8: the rest of the excess
+
+Read in main's run of `cd4e64b41a` itself, `host-20261128T132214-3441178` (P 11,827, W 11,857),
+the callgrind files of n=1200 past n=200, by function and by call arc. Estimates as in section 4.
+
+**G-Q4. A get's last leg is counted and its asker's own leg ended, in one hold.** The row is begun
+with one leg, the asker's, which keeps it standing while the legs are issued; each leg is counted
+beside it (`SessionTables::add_leg`, a look at the row), and the hold of the last leg ends the
+asker's (`CoopEngine::end_asker_in`: `SessionTables::end_leg`, a second look, and the ended gets
+noted). A get of one peer adds one and takes one off in the same hold: `end_asker_in` 52 and the
+look of `add_leg` 18 in the register stage. Seven looks at the get's row by its handle a get
+(`find_lent_row` 18 each): `hold_leg`'s, `end_asker_in`'s, `Registry::admit_reply`'s and
+`admit_to`'s, the Final's `end_leg`, the deliver pass's `begin_reply` and `retire_get`. The Final's,
+the deliver pass's and the retirement's are a look each in a hold of their own; the other four are
+two pairs.
+
+**G-Q5. A reply's get is looked at twice under one hold.** `Registry::admit_reply` finds the get the
+reply's id names (`SessionTables::pending_query`: a look, then whether the row is a query's), and
+`admit_to` hands the handle to `SessionTables::admit_reply`, which looks again; a reply let through
+looks a third time to begin its call (`begin_reply`). `Registry::admit_reply` own 56 and its look
+18 in the reply stage.
+
+**G-Q6. An answered get is forgotten on every face.** The deliver pass retires an ended get and then
+walks every face's table of legs and the session's own for legs of it (`Registry::forget_get` 66).
+A get ends answered only when its last leg ended, and every way a leg ends takes its entry out of
+its face's table first (`GetLegs::end_leg` at its Final, `end_every_leg` with its face,
+`forget_unsent_leg`, the session's own `end_local_leg`); only a get its deadline ended
+(`GetEnd::TimedOut`) can leave legs on a face.
+
+**G-Q7. The door moves what the options moved in three times.** `get_inner` own 207 (with
+`GetMoved::take` 52, `GetMoved::adopt` 51): the options' moved fields are taken into a `GetMoved`,
+moved into a `GetHeld` when the closure is adopted, and lent as a `GetAsk` built field by field
+from the shape and the held parts.
+
+**The read task's turn (executor +196).** `step_pump` 155, `TransportTimers::next_due_ms` 116,
+`DirectSlot::tell_facts` 85: step T3 of `query-heap.md` 6.3 (the pump's due kept between its
+services, the facts told only where they moved), which `turn-structure-1128` owns with T2. Read
+`open-next-1128` at `40aed25629`: it changes none of `engine/direct.rs` or
+`transport_timers.rs` (its diff is the region's plan and the lend of a table), and its note leaves
+T2 and T3 to the turn-structure lane. This lane changes the get's own path only and leaves the
+turn's body to that lane.
+
+| step | change | stages moved (estimate, per get) | bytes, `pico-api-coop-nostd` (estimate) |
+|---|---|---|---|
+| Q4 | the last leg takes the asker's own leg: a get's last leg, known in the hold that holds it, is not counted beside the asker's but is handed the asker's count, so the asker ends nothing; a row begun in that hold stands, and one begun in an earlier hold is looked at once (`SessionTables::get_stands`) where `add_leg` and `end_leg` looked twice | register -70 to -80 (`end_asker_in` 52, a look 18, `add_leg`'s write) | -20 to +20 |
+| Q5 | one look at a reply's get: `Registry::admit_reply` reads the handle off the reply's id with no look, and `SessionTables::admit_reply` looks once, refuses a row that is not a query's and begins the call of a reply let through on the row it looked at | reply -25 to -35 | -20 to -60 |
+| Q6 | an answered get is forgotten on no face: the deliver pass forgets the legs of a get its deadline ended alone | reply -66 | -10 to -30 |
+| Q7 | the door moves the options' parts once: `GetMoved` and `GetHeld` are one value, its closure adopted where it is taken, and the get's ask lent off it | entry -60 to -100, by the moves read after | -50 to -150 |
+| Q8 | the get's turn: T3 of `query-heap.md` 6.3, by its owner's order; taken here only if main hands it to this lane | executor -150 | tens |
+
+After Q4 to Q7: about 10,750 to 10,850 against zenoh-pico's 11,832, before the turn's lane.
+
+## 9. Follow-up: what a `Latest` get held back, at its deadline
+
+Not code yet; recorded so the preset's contract is decided once, by the owner of the pico preset.
+
+**zenoh-pico.** A get its deadline ends is dropped with every other pending query whose time has
+passed (`vendor/zenoh-pico/src/session/query.c` @
+`zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`),
+and the drop clears it: its dropper is called, and then the replies it held back are freed
+(`_z_pending_query_clear` @ `_z_pending_reply_slist_free(&pen_qry->_pending_replies);`), never
+handed to its callback. A `Latest` get hands what it held only at the Final of its last leg
+(`_z_trigger_query_reply_final` @
+`if (pen_qry->_consolidation == Z_CONSOLIDATION_MODE_LATEST && do_finalize) {`). So at a deadline a
+pico program sees its dropper alone, whatever replies had come.
+
+**wz.** A get its deadline ended hands what it held first, on both engines: the cooperative
+engine's deliver pass takes each held reply into its room and hands it before the get's end is
+read (`CoopEngine::hand_out_ended_gets`, `SessionTables::take_held_into`), and the tokio sink
+flushes before it tells the deadline (`ConsolidatingSink::on_timeout` calls `flush_latest`).
+`DeadlineTold::Silent`, which the pico door asks (`z_get`, `z_querier_get`,
+`z_liveliness_get`), takes away the timeout reply and nothing else, so the pico preset still
+differs from pico here: a `Latest` get with replies held at its deadline hands them, then ends.
+`reply_sink::tests::a_boxed_sink_tells_its_deadline_as_its_get_said` asserts the wz behaviour
+(`["held", "end"]` for a silent get).
+
+**The item.** Decide whether the pico preset forgets held replies at a deadline, as pico does, or
+keeps wz's delivery as an extension of the preset. Before deciding, read what upstream zenoh's own
+timeout does with a `Latest` query's held replies in the pinned checkout. If the preset follows
+pico:
+
+- how a deadline ends a get grows one field of what the get is asked with (`PendingGetAsk` in
+  `session_tables.rs`, `QueryOptions` and `LivelinessGetOptions` for the tokio engine), so no
+  signature grows with it; `DeadlineTold` is not overloaded to carry it, since a silent get's
+  timeout reply and its held replies are two choices;
+- the coop deliver pass forgets the held replies of a get that `GetEnd::TimedOut` ended and is
+  asked to, with no call made, and the tokio `ConsolidatingSink` drops its `Latest` hold on
+  that timeout in place of flushing it;
+- tests: a `Latest` get with two held keys, ended by its deadline, hands both and then its end
+  when asked as zenoh, and hands nothing before its dropper when asked as pico, on each engine;
+  the pico C door's test reads a `z_get` with `Z_CONSOLIDATION_MODE_LATEST` whose deadline
+  passes, its closure's `call` never run and its `drop` run once.

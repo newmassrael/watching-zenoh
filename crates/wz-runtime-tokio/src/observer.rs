@@ -18,4 +18,81 @@
 //! the struct (gated on `codec-push` next to the always-present
 //! `codec-declare` module gate in wz-session-core; the C1g lane runs it).
 
-pub use wz_session_core::observer::ApplicationLayerObserver;
+pub use wz_session_core::observer::{ApplicationLayerObserver, HalfLock};
+
+use std::sync::Arc;
+use wz_runtime_core::Runtime;
+use wz_session_core::deferred_fire::DeferredFireQueue;
+use wz_session_core::slot_observer::SlotObserver;
+
+/// The lock the faces of one node share their application half behind
+/// ([`ApplicationLayerObserver::sharing`]): a [`crate::sync::PlainMutex`], whose debug build
+/// checks that every thread takes it after the face's observer it holds (`sync::lock_order`).
+// SAFETY: `PlainMutex::with` runs its closure once, waiting for the lock, so `hold` runs `f` once.
+unsafe impl HalfLock for crate::sync::PlainMutex<SlotObserver> {
+    fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+        self.with(|half| f(half));
+    }
+}
+
+/// The application half the faces of one node share, and the one deferred queue it owns: every
+/// face stages its fires on that queue, each staging window under the half's lock, and a drain from
+/// any face takes its batch under the same lock, so the queue's order is the half's.
+pub struct SharedHalf<R: Runtime = crate::runtime_impl::TokioRuntime> {
+    lock: Arc<dyn HalfLock>,
+    fires: DeferredFireQueue<R>,
+}
+
+// Manual Clone: a derive would add the unwanted `R: Clone` bound.
+impl<R: Runtime> Clone for SharedHalf<R> {
+    fn clone(&self) -> Self {
+        Self {
+            lock: Arc::clone(&self.lock),
+            fires: self.fires.clone(),
+        }
+    }
+}
+
+impl<R: Runtime> SharedHalf<R> {
+    /// The lock the half is held behind, which each face's observer is opened over
+    /// ([`ApplicationLayerObserver::sharing`]).
+    pub fn lock(&self) -> Arc<dyn HalfLock> {
+        Arc::clone(&self.lock)
+    }
+
+    /// The half's deferred queue, which a session over the half stages on and drains
+    /// (`Session::over_shared_half`).
+    pub fn fires(&self) -> &DeferredFireQueue<R> {
+        &self.fires
+    }
+}
+
+/// A new application half, nothing registered and nothing staged, for the faces of one node to be
+/// opened over ([`ApplicationLayerObserver::sharing`], `Session::over_shared_half`).
+pub fn shared_half() -> SharedHalf {
+    SharedHalf {
+        lock: Arc::new(crate::sync::PlainMutex::new(SlotObserver::new())),
+        fires: DeferredFireQueue::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two observers opened over one half made here hold one set of registrations, and one made
+    /// alone holds its own. Red on a `shared_half` whose lock hands each caller a half of its own.
+    #[test]
+    fn faces_opened_over_one_shared_half_hold_one_registration() {
+        let limits = wz_session_core::limits::SessionLimits::defaults();
+        let half = shared_half();
+        let mut first = ApplicationLayerObserver::sharing(half.lock(), &limits);
+        let second = ApplicationLayerObserver::sharing(half.lock(), &limits);
+        let alone = ApplicationLayerObserver::with_limits(&limits);
+        first
+            .with_app(|app| app.subscribers.register("demo/shared", |_| {}))
+            .expect("a table of the build's bound has room");
+        assert_eq!(second.read_app(|app| app.subscribers.len()), 1);
+        assert_eq!(alone.read_app(|app| app.subscribers.len()), 0);
+    }
+}

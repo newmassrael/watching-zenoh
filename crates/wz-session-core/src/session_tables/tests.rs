@@ -6,6 +6,7 @@ use crate::bounded::{Static, ARENA_ALIGN};
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
+use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{CClosure, CallLatch};
 use crate::sink::RowAccess;
 use core::cell::Cell;
@@ -485,11 +486,14 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         .unwrap();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("g"),
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("g"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(4),
         )
         .unwrap();
@@ -1446,21 +1450,27 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     let mut tables = Tables::new();
     let first = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("k"),
-            ConsolidationMode::Latest,
-            2,
-            100,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("k"),
+                mode: ConsolidationMode::Latest,
+                legs: 2,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
             7,
         )
         .unwrap();
     let second = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            50,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 50,
+                told: DeadlineTold::Reply,
+            },
             8,
         )
         .unwrap();
@@ -1536,6 +1546,59 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert!(tables.pending_get(first.request).is_none());
 }
 
+/// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
+/// when it is told silently; neither is handed one while it stands, nor once its answer ended it.
+/// The row keeps how it is told. Turned red by `timeout_reply_of` reading anything but the row's
+/// column, or by `begin_get` not writing it.
+#[test]
+fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
+    let mut tables = Tables::new();
+    let mut begin = |told| {
+        tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: 50,
+                    told,
+                },
+                9,
+            )
+            .unwrap()
+    };
+    let replied = begin(DeadlineTold::Reply);
+    let silent = begin(DeadlineTold::Silent);
+    let answered = begin(DeadlineTold::Reply);
+    assert_eq!(
+        tables
+            .pending_get(silent.request)
+            .map(|(_, row)| row.deadline_told()),
+        Some(DeadlineTold::Silent)
+    );
+    assert!(
+        tables.timeout_reply_of(replied.handle).is_none(),
+        "CONTROL: a get that stands is handed no timeout"
+    );
+    assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
+    assert!(tables.time_out_get(replied.handle));
+    assert!(tables.time_out_get(silent.handle));
+    let told = tables
+        .timeout_reply_of(replied.handle)
+        .expect("a get told by reply is handed the timeout");
+    assert_eq!(told.rid, replied.request);
+    assert_eq!(told.payload, b"Timeout");
+    assert!(
+        tables.timeout_reply_of(silent.handle).is_none(),
+        "a get told silently is handed none"
+    );
+    assert!(
+        tables.timeout_reply_of(answered.handle).is_none(),
+        "a get its answer ended is handed none"
+    );
+}
+
 /// A get issued a leg at a time counts each leg its asker adds beside its own, and ends answered
 /// at the last of them.
 #[test]
@@ -1543,11 +1606,14 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
     let mut tables = Tables::new();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -1588,21 +1654,27 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     let mut tables = Tables::new();
     let gated = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("a/b"),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("a/b"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
     let any = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -1622,11 +1694,14 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     let mut tables = Tables::new();
     let first = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -1638,11 +1713,14 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     }
     let again = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -1673,11 +1751,14 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
     });
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("k"),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("k"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             5,
         )
         .unwrap_err();
@@ -1693,11 +1774,14 @@ fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() 
     let mut tables = latched_tables();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             latched(1),
         )
         .unwrap();
@@ -1736,11 +1820,14 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut begin = |callback| {
         tables
             .begin_get(
-                GetKind::Query,
-                ReplyAcceptance::Any,
-                ConsolidationMode::None,
-                1,
-                u64::MAX,
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
                 callback,
             )
             .unwrap()
@@ -1776,11 +1863,14 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let mut begin = |callback| {
         tables
             .begin_get(
-                GetKind::Query,
-                ReplyAcceptance::Any,
-                ConsolidationMode::None,
-                1,
-                u64::MAX,
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
                 callback,
             )
             .unwrap()
@@ -1812,11 +1902,14 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let mut held = latched_tables();
     let get = held
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             latched(1),
         )
         .unwrap();
@@ -1855,10 +1948,30 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     let mut tables = Tables::new();
     let latest = ConsolidationMode::Latest;
     let first = tables
-        .begin_get(GetKind::Query, ReplyAcceptance::Any, latest, 1, 0, 1)
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: latest,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
         .unwrap();
     let second = tables
-        .begin_get(GetKind::Query, ReplyAcceptance::Any, latest, 1, 0, 2)
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: latest,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            2,
+        )
         .unwrap();
     assert!(matches!(
         tables.admit_reply(first.handle, &reply("a", b"one")),
@@ -1909,21 +2022,27 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     let mut tables = latched_tables();
     let plain = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("a/b"),
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("a/b"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(4),
         )
         .unwrap();
     let latest = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::Latest,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::Latest,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(5),
         )
         .unwrap();
@@ -1978,11 +2097,14 @@ fn a_responses_id_names_its_query() {
     let mut tables = Tables::new();
     let query = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -2001,11 +2123,14 @@ fn a_responses_id_never_names_a_snapshot() {
     let mut tables = Tables::new();
     let snapshot = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -2027,11 +2152,14 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching(&long),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching(&long),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             6,
         )
         .unwrap_err();
@@ -2263,11 +2391,14 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     });
     let any = |tables: &mut Tables, kind, callback| {
         tables.begin_get(
-            kind,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             callback,
         )
     };
@@ -2304,11 +2435,14 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
     tables.limit_to(&rows());
     let snapshot = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .expect("a snapshot's row")
@@ -2353,11 +2487,14 @@ fn a_build_without_snapshots_holds_no_snapshot() {
     assert!(!tables.has_room_for_get(GetKind::Snapshot));
     let refused = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap_err();
@@ -2547,11 +2684,14 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     );
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             5,
         )
         .unwrap_err();
@@ -2572,11 +2712,14 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
         .is_ok());
     assert!(control
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply
+            },
             5
         )
         .is_ok());
@@ -2702,7 +2845,7 @@ fn a_retraction_names_what_its_declaration_stated() {
 ///
 /// Holding no declaration for a named retraction (`Declaring::declare` without `hold(named)`)
 /// reds the first `undeclare_keyexpr` (the program's release retracts it); releasing none in
-/// `undeclare_entity` reds `named`.
+/// `undeclare_slot` reds `named`.
 #[test]
 fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let mut tables = Tables::new();
@@ -2733,6 +2876,52 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     assert_eq!(tables.keyexpr_by_id(own.id), None);
 }
 
+/// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
+/// declarations it holds, the one its key is named by and its own, retracting each it held last,
+/// and hands its callback back.
+///
+/// # Control
+///
+/// Releasing only the declaration the key is named by in `undeclare_slot` reds `named`; an
+/// `into_parts` of the liveliness subscriber's row that kept its callback reds `taken`.
+#[test]
+fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
+    let mut tables = Tables::new();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let own = tables.declare_keyexpr("demo/l").unwrap();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: Some(own.handle),
+        retraction: Retraction::ById,
+    };
+    let live = tables
+        .declare_liveliness_subscriber("demo/l", true, form, 3)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(prefix.handle),
+        None,
+        "the row holds it"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+    let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
+    assert_eq!(undeclared.id, live.id);
+    assert_eq!(undeclared.taken, Some(3));
+    assert_eq!(undeclared.keyexpr, Some(prefix.id));
+    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(tables.keyexpr_by_id(prefix.id), None);
+    assert_eq!(tables.keyexpr_by_id(own.id), None);
+    assert!(
+        tables
+            .undeclare_liveliness_subscriber(live.handle)
+            .is_none(),
+        "a stale handle is undeclared once"
+    );
+}
+
 /// A subscriber's undeclaration names its retraction off the row it removes, against the row's own
 /// key, which it hands over with it: the declaration the retraction names is named by its id,
 /// though the row was its last holder and it went with the row. One retracted by its id alone
@@ -2740,7 +2929,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole; handing the retraction no key of the row that left names nothing.
 #[test]
 fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
@@ -2819,7 +3008,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole; handing the retraction no key of the row that left (`undeclare_retracted`) names
 /// nothing.
 #[test]
@@ -2899,7 +3088,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole, the declaration gone; handing the retraction no key of the row that left
 /// (`undeclare_retracted`) names nothing.
 #[test]
@@ -4885,9 +5074,12 @@ fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
     assert!(row.planned_put(7, "demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
+    let lent = row
+        .planned_put(7, elsewhere)
+        .expect("the key's bytes, wherever they lie");
     assert!(
-        row.planned_put(7, elsewhere).is_some(),
-        "the key's bytes, wherever they lie"
+        core::ptr::eq(lent.key().text(), elsewhere),
+        "the plan's key is named on the text the sender gave, not the row's"
     );
     assert!(
         !row.keep_plan(7, past),
@@ -6132,31 +6324,40 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     let mut tables = Tables::new();
     let answered = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            100,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
             7,
         )
         .unwrap();
     let timed = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            50,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 50,
+                told: DeadlineTold::Reply,
+            },
             8,
         )
         .unwrap();
     let cancelled = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            70,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 70,
+                told: DeadlineTold::Reply,
+            },
             9,
         )
         .unwrap();
@@ -6173,4 +6374,470 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     assert!(tables.owes_ended_get(), "one end is still owed");
     assert!(tables.retire_get(timed.handle).is_some());
     assert!(!tables.owes_ended_get(), "every end was handed out");
+}
+
+/// The facts of the entity a row names, read by its table: its id and the declarations it holds,
+/// as bits to compare.
+fn facts_of(
+    tables: &Tables,
+    row: DeclaredRow,
+) -> Option<(EntityId, Option<core::num::NonZeroU32>, bool)> {
+    tables
+        .entity_of(row)
+        .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
+}
+
+/// One undeclaration serves every kind of entity, the kind read off the row's table: each row is
+/// answered with its own id and its own callback, its hold of its prefix let go, and its table no
+/// longer holds it.
+///
+/// # Control
+///
+/// A row of a table that keeps no entity (a key expression's) is answered by nothing. An arm of
+/// `SessionTables::undeclare_row` that undeclared another kind's table, or wrapped the callback
+/// in another kind's variant, reds the `taken` line.
+#[test]
+fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
+    let mut tables = Tables::new();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let alone = tables.keyexprs().get(prefix.handle).unwrap().holds();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, form, 1)
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("demo/q", Locality::Any, true, form, 2)
+        .unwrap();
+    let token = tables.declare_token("demo/t", form).unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("demo/l", true, form, 3)
+        .unwrap();
+    let rows = [
+        DeclaredRow::of(sub.handle),
+        DeclaredRow::of(qbl.handle),
+        DeclaredRow::of(token.handle),
+        DeclaredRow::of(live.handle),
+    ];
+    let ids = [sub.id, qbl.id, token.id, live.id];
+    for (row, id) in rows.iter().zip(ids) {
+        assert_eq!(
+            facts_of(&tables, *row),
+            Some((id, Some(prefix.handle.to_bits()), false)),
+            "each row is read by its own table"
+        );
+        assert!(tables.holds_row(*row));
+    }
+    let keyexpr = DeclaredRow::of(prefix.handle);
+    assert!(tables.entity_of(keyexpr).is_none());
+    assert!(tables.undeclare_row(keyexpr).is_none());
+    let taken: Vec<(EntityId, u8, u32)> = rows
+        .iter()
+        .map(|row| {
+            let undeclared = tables.undeclare_row(*row).unwrap();
+            let (kind, callback) = match undeclared.taken.unwrap() {
+                TakenRow::Subscriber(n) => (0, n),
+                TakenRow::Queryable(n) => (1, n),
+                TakenRow::Token => (2, 0),
+                TakenRow::LivelinessSubscriber(n) => (3, n),
+                TakenRow::WriteFilter => (4, 0),
+            };
+            (undeclared.id, kind, callback)
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            (sub.id, 0, 1),
+            (qbl.id, 1, 2),
+            (token.id, 2, 0),
+            (live.id, 3, 3)
+        ]
+    );
+    for row in rows {
+        assert!(!tables.holds_row(row), "the row left its slot");
+        assert!(tables.entity_of(row).is_none());
+        assert!(
+            tables.undeclare_row(row).is_none(),
+            "a stale row is undeclared once"
+        );
+    }
+    assert_eq!(
+        tables.keyexprs().get(prefix.handle).unwrap().holds(),
+        alone,
+        "each kind let its hold go"
+    );
+}
+
+/// One declaration serves every kind of entity, the kind read off the ask: each is put in its own
+/// table, numbered in turn, and named by a row of that table with the key it keeps; a refusal
+/// hands back what the caller drops, of the kind it asked.
+///
+/// # Control
+///
+/// An arm of `SessionTables::declare_entity` that declared another kind reds the `tables` line;
+/// one that wrapped a refused callback in another kind's variant reds a `matches!` line.
+#[test]
+fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
+    let mut tables = Tables::new();
+    let asks = [
+        EntityAsk::Subscriber {
+            origin: Locality::Any,
+            callback: 1,
+        },
+        EntityAsk::Queryable {
+            origin: Locality::Any,
+            complete: true,
+            callback: 2,
+        },
+        EntityAsk::Token,
+        EntityAsk::LivelinessSubscriber {
+            history: false,
+            callback: 3,
+        },
+    ];
+    let declared: Vec<DeclaredEntity> = asks
+        .into_iter()
+        .map(|ask| {
+            tables
+                .declare_entity("demo/e", KeyForm::default(), ask)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        declared.iter().map(|d| d.row.table).collect::<Vec<_>>(),
+        [
+            DeclaredTable::Subscribers,
+            DeclaredTable::Queryables,
+            DeclaredTable::Tokens,
+            DeclaredTable::LivelinessSubscribers
+        ],
+        "tables"
+    );
+    assert_eq!(
+        declared.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    for d in &declared {
+        assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
+        // SAFETY: the row the key was read off stands.
+        assert_eq!(unsafe { d.key.text() }, "demo/e");
+    }
+    let mut fixed = SessionTables::<Calls, Static>::new();
+    let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
+    let refused = fixed
+        .declare_entity(
+            &long,
+            KeyForm::default(),
+            EntityAsk::Queryable {
+                origin: Locality::Any,
+                complete: false,
+                callback: 5,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprTooLong);
+    assert!(matches!(refused.callback, TakenRow::Queryable(5)));
+    let refused = fixed
+        .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprTooLong);
+    assert!(matches!(refused.callback, TakenRow::Token));
+}
+
+/// A write filter is declared by the one declaration of every kind: its row is in the Interests'
+/// table, holds the declaration its key is named by, and is numbered by its Interest, or by the id
+/// it spends when it asks nothing; a refused one spends none and hands back a filter's nothing.
+///
+/// # Control
+///
+/// An arm of `SessionTables::declare_entity` that put the filter in another table reds `table`;
+/// one that held the form's `own` in place of its `prefix` reds `held`; one that spent no id
+/// for a filter asking nothing reds `spent`; one that kept the id a refused filter took reds
+/// `given back`.
+#[test]
+fn a_write_filter_is_declared_by_the_one_declaration() {
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/f").unwrap();
+    let filter = |ask| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask,
+    };
+    let form = KeyForm {
+        prefix: Some(declared.handle),
+        ..KeyForm::default()
+    };
+    let asking = tables
+        .declare_entity("demo/f", form, filter(Some(InterestName::whole("demo/f"))))
+        .unwrap();
+    assert_eq!(asking.row.table, DeclaredTable::Interests, "table");
+    assert_eq!(asking.id, 1);
+    let handle: WriteFilterHandle = asking.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert_eq!(row.interest().map(|interest| interest.id), Some(asking.id));
+    assert_eq!(row.own(), Some(declared.handle), "held");
+    assert_eq!(asking.key.held, Some(declared.handle));
+    // SAFETY: the row the key was read off stands.
+    assert_eq!(unsafe { asking.key.text() }, "demo/f");
+
+    let quiet = tables
+        .declare_entity("demo/q", KeyForm::default(), filter(None))
+        .unwrap();
+    assert_eq!(quiet.id, 2, "spent");
+    let handle: WriteFilterHandle = quiet.row.handle().unwrap();
+    assert!(tables
+        .write_filters()
+        .get(handle)
+        .unwrap()
+        .interest()
+        .is_none());
+    let token = tables
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .unwrap();
+    assert_eq!(token.id, 3);
+
+    let mut fixed = SessionTables::<Calls, Static>::new();
+    let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
+    let refused = fixed
+        .declare_entity(&long, KeyForm::default(), filter(None))
+        .unwrap_err();
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    let token = fixed
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .unwrap();
+    assert_eq!(token.id, 1, "given back");
+}
+
+/// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
+/// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
+///
+/// # Control
+///
+/// An admission that took a quiet filter's id, or took it and gave it back, reds `quiet`; one
+/// that numbered no filter that asks nothing reds `an entity's`.
+#[test]
+fn a_quiet_filter_is_admitted_with_no_id_left() {
+    let mut tables = Tables::new();
+    tables.entity_ids_from(None);
+    assert!(
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "q", false, None, None)
+            .is_ok(),
+        "quiet"
+    );
+    assert_eq!(
+        tables
+            .declare_write_filter(Plane::Subscribers, "a", false)
+            .err(),
+        Some(RegisterError::IdsExhausted),
+        "asking"
+    );
+    let refused = tables
+        .declare_entity(
+            "e",
+            KeyForm::default(),
+            EntityAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                ask: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted, "an entity's");
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+}
+
+/// A write filter is admitted as every entity is: it holds the declaration its key is named by only
+/// where its key starts with that declaration's, and a count with no room refuses it, handing back
+/// a filter's nothing and keeping no id.
+///
+/// # Control
+///
+/// A filter that held a declaration its key does not start with reds `held`; one whose id was
+/// taken before its key's declaration was found to have room, and kept, reds `no id kept`.
+#[test]
+fn a_write_filter_is_admitted_as_every_entity_is() {
+    let mut tables = Tables::new();
+    let other = tables.declare_keyexpr("other").unwrap();
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/w",
+            false,
+            None,
+            Some(other.handle),
+        )
+        .unwrap();
+    assert_eq!(
+        tables.write_filters().get(filter.handle).unwrap().own(),
+        None,
+        "held"
+    );
+    assert_eq!(
+        tables.keyexprs().get(other.handle).map(|row| row.holds()),
+        Some(1),
+        "the declarer's alone"
+    );
+
+    let full = tables.declare_keyexpr("demo/full").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let next = tables.next_entity_id();
+    let refused = tables
+        .declare_entity(
+            "demo/full",
+            KeyForm {
+                prefix: Some(full.handle),
+                ..KeyForm::default()
+            },
+            EntityAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                ask: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    assert_eq!(tables.next_entity_id(), next, "no id kept");
+}
+
+/// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
+/// it and the listeners on it go too; a listener on an entity's filter ends none and leaves the
+/// filter standing.
+///
+/// # Control
+///
+/// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
+/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`.
+#[test]
+fn a_filter_and_a_listener_go_by_one_unwatch() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "w", false)
+        .unwrap();
+    let asked = filter.interest.expect("a new Interest").id;
+    let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Listener(listener)),
+        None,
+        "ends"
+    );
+    assert_eq!(
+        tables.ending_filter(WatchedRow::Filter(filter.handle)),
+        Some(filter.handle)
+    );
+    let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
+    assert_eq!(gone.interest_final, None);
+    assert!(gone.row.is_some());
+    assert!(
+        tables.write_filters().get(filter.handle).is_some(),
+        "stands"
+    );
+    let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
+    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
+    assert_eq!(gone.interest_final, Some(asked));
+    assert!(gone.row.is_none(), "a filter hands back no row of its own");
+    assert!(tables.write_filters().get(filter.handle).is_none());
+    assert!(
+        tables.matching_listeners().get(again).is_none(),
+        "its listeners went with it"
+    );
+    assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
+    assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
+}
+
+/// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
+/// until the last call ended and the row was let go: the one wait every kind's undeclaration
+/// reads.
+///
+/// # Control
+///
+/// `holds_row` read off the live rows alone (`Slots::rank_of`) answers false while the call
+/// runs, which reds the line marked "a call keeps it".
+#[test]
+fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
+    let mut tables = latched_tables();
+    let qbl = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(5))
+        .unwrap();
+    let row = DeclaredRow::of(qbl.handle);
+    let call = tables.begin_queryable(qbl.handle).unwrap();
+    let undeclared = tables.undeclare_row(row).unwrap();
+    assert!(undeclared.taken.is_none(), "a call of it runs");
+    assert!(tables.holds_row(row), "a call keeps it");
+    assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
+    assert!(ended::<CClosure<u32>>(call));
+    assert!(tables.release_queryable(qbl.handle).is_some());
+    assert!(!tables.holds_row(row));
+}
+
+/// What a peer is told of an entity is read off its row by one call for every kind: a
+/// subscriber's and a queryable's origin, a queryable's completeness, a token's origin as any.
+///
+/// # Control
+///
+/// A liveliness subscriber (told as its Interest), a key expression, and a row undeclared since
+/// answer nothing. An arm of `SessionTables::declaration_of` that read another kind's table, or
+/// dropped a queryable's completeness, reds the `told` line.
+#[test]
+fn every_declared_kind_is_told_as_its_row_states_it() {
+    use crate::declare_form::GroupDeclaration;
+    use std::string::String;
+    let mut tables = Tables::new();
+    let sub = tables
+        .declare_subscriber("t/s", Locality::Remote, KeyForm::default(), 1)
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("t/q", Locality::SessionLocal, true, KeyForm::default(), 2)
+        .unwrap();
+    let token = tables.declare_token("t/t", KeyForm::default()).unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("t/l", false, KeyForm::default(), 3)
+        .unwrap();
+    let keyexpr = tables.declare_keyexpr("t").unwrap();
+    let told = |tables: &Tables, row: DeclaredRow| {
+        tables.declaration_of(row).map(|declaration| {
+            (
+                declaration.id,
+                String::from(declaration.key.as_str()),
+                declaration.origin,
+                declaration.what,
+            )
+        })
+    };
+    assert_eq!(
+        [
+            told(&tables, DeclaredRow::of(sub.handle)),
+            told(&tables, DeclaredRow::of(qbl.handle)),
+            told(&tables, DeclaredRow::of(token.handle)),
+        ],
+        [
+            Some((
+                sub.id,
+                String::from("t/s"),
+                Locality::Remote,
+                GroupDeclaration::Subscriber
+            )),
+            Some((
+                qbl.id,
+                String::from("t/q"),
+                Locality::SessionLocal,
+                GroupDeclaration::Queryable { complete: true }
+            )),
+            Some((
+                token.id,
+                String::from("t/t"),
+                Locality::Any,
+                GroupDeclaration::Token
+            )),
+        ]
+    );
+    assert!(told(&tables, DeclaredRow::of(live.handle)).is_none());
+    assert!(told(&tables, DeclaredRow::of(keyexpr.handle)).is_none());
+    assert!(tables.undeclare_token(token.handle).is_some());
+    assert!(told(&tables, DeclaredRow::of(token.handle)).is_none());
 }

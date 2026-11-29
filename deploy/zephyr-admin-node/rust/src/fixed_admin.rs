@@ -12,6 +12,7 @@
 //! | the link's receive buffer, the frame being sent | `STORAGE.rx`, `STORAGE.tx`, claimed by the session's driver | [`RX`], [`TX`] bytes |
 //! | the observer, with the admin queryable and the config subscriber | [`install_observer`]'s `APP` | the registries' own capacities |
 //! | the commanders of each verb | [`COMMANDERS`], read from the build when it compiles | [`MAX_COMMANDERS`] a verb |
+//! | the counter of each commander of a sealed command | [`SEAL`], sized from the lists when the image is built | a slot per zid the lists name |
 //! | the host, the factory and the node | `STORAGE.run`, built once | [`RUN`] bytes, from the types' sizes |
 //!
 //! # What it takes, and from whom
@@ -24,6 +25,13 @@
 //! comma-separated list of lowercase hex zids): a verb with no list is commanded by nobody. There
 //! is no pipe on this image, so the lists are the whole authority, and an image built with none
 //! binds the verbs for no one.
+//!
+//! A verb may also arrive as a command sealed by a listed commander's key, in the query's attachment
+//! (decision D17): it is decided for the commander whose key signed it, whatever link carried it,
+//! once [`SEAL`] verified it with the channel library's ES256 and found it fresh. Every query that
+//! reaches the verbs and carries an attachment is read by that verifier (decision D25), and every
+//! reply to a command whose signature verified is sealed with the key of the node's identity, the
+//! one its secure channel proves, and bound to the command (decision D21).
 //!
 //! # What this build is
 //!
@@ -61,8 +69,8 @@ use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::zid_hex::write_zenoh_hex;
 use wz_session_core::WhatAmI;
 use wz_session_mcu::admin_fixed::{
-    host_admin_queryable_fixed_with_open, AdminHost, AdminSinks, FixedNodeIdentity,
-    FixedNodeStatus, Verbs,
+    distinct_commander_list, distinct_commanders, host_admin_queryable_fixed_with_open, AdminHost,
+    AdminSinks, FixedNodeIdentity, FixedNodeStatus, FixedSeal, InBandVerbs, SealStartRefused,
 };
 use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz_session_mcu::app_layer::{NoReplies, SlotApp, SlotDispatch};
@@ -71,6 +79,8 @@ use wz_session_mcu::run_arena::{run_bytes_needed, RunArena};
 use wz_session_mcu::slot_admin::AcceptingAdminNode;
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
+use wz_tls_mbedtls::channel::Identity;
+use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
 use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener};
 
 use crate::fixed_tls::{self, Stack};
@@ -256,11 +266,33 @@ macro_rules! commanders_of {
 
 /// The zids that may command each verb, read from the build when the image is compiled
 /// (`CONFIG_WZ_COMMANDERS_*`): a text that is not a list of lowercase hex zids, or names more than
-/// [`MAX_COMMANDERS`], stops the build. A verb with no list is commanded by nobody.
-static OPEN_LIST: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_OPEN");
-static CLOSE_LIST: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_CLOSE");
-static RESET_LIST: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_RESET");
-static STATUS_LIST: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_STATUS");
+/// [`MAX_COMMANDERS`], stops the build. A verb with no list is commanded by nobody. Constants, so
+/// the verifier of sealed commands is sized from them when the image is built; the node's policy
+/// borrows the statics.
+const OPEN_COMMANDERS: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_OPEN");
+const CLOSE_COMMANDERS: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_CLOSE");
+const RESET_COMMANDERS: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_RESET");
+const STATUS_COMMANDERS: CommanderList<MAX_COMMANDERS> = commanders_of!("WZ_COMMANDERS_STATUS");
+static OPEN_LIST: CommanderList<MAX_COMMANDERS> = OPEN_COMMANDERS;
+static CLOSE_LIST: CommanderList<MAX_COMMANDERS> = CLOSE_COMMANDERS;
+static RESET_LIST: CommanderList<MAX_COMMANDERS> = RESET_COMMANDERS;
+static STATUS_LIST: CommanderList<MAX_COMMANDERS> = STATUS_COMMANDERS;
+
+/// The four lists, one per verb, as the commanders of sealed commands are counted from them.
+macro_rules! commander_lists {
+    () => {
+        [
+            OPEN_COMMANDERS.as_slice(),
+            CLOSE_COMMANDERS.as_slice(),
+            RESET_COMMANDERS.as_slice(),
+            STATUS_COMMANDERS.as_slice(),
+        ]
+    };
+}
+
+/// How many commanders the node keeps a counter for, for their sealed commands: every zid the
+/// lists name, each once, so the window has a slot for each and for no other key (decision D19).
+const SEALED_COMMANDERS: usize = distinct_commanders(&commander_lists!());
 
 /// The one peer the build knows where to find (`CONFIG_WZ_PEER_NODE_ZID` and `_LOCATOR`): declared to
 /// the node's directory at start as a permanent hint, so an `open` for that zid has a locator to dial
@@ -275,10 +307,11 @@ const PEER_LOCATOR: &str = match option_env!("WZ_PEER_NODE_LOCATOR") {
 };
 
 /// The node's in-band verbs: the store its connect manager holds the nodes in, judged by the lists
-/// above. A `static` of its own, because it holds references and so does not start as zero bytes,
+/// above, and the verifier of the sealed commands a query may carry ([`SEAL`], handed over at
+/// start). A `static` of its own, because it holds references and so does not start as zero bytes,
 /// which is what keeps [`Storage`] in `.bss`. With `CONFIG_WZ_LIMIT_MAX_PEER_NODES` at its default
 /// of zero the node has no room to hold a peer, and `open` answers `refused` for that, by name.
-static OPEN: Verbs<StoreNode<Commanders>> = Verbs(StoreNode::new(
+static OPEN: InBandVerbs<StoreNode<Commanders>> = InBandVerbs::new(StoreNode::new(
     &STORAGE.peers,
     Commanders {
         open: OPEN_LIST.as_slice(),
@@ -288,9 +321,42 @@ static OPEN: Verbs<StoreNode<Commanders>> = Verbs(StoreNode::new(
     },
 ));
 
+/// The sealed commands the verbs may be asked with (decisions D17 and D21): ES256 by the secure
+/// channel's library, a slot for each commander the lists name (decision D19), started with the
+/// node's zid, the key of its identity, which seals the replies, and the echo of this start.
+static SEAL: FixedSeal<PsaEs256, PsaSigner<'static>, SEALED_COMMANDERS> =
+    FixedSeal::new(PsaEs256, distinct_commander_list(&commander_lists!()));
+
+/// Start verifying the sealed commands sent to the node whose identity is `identity`, sealing the
+/// replies to them with its key, and hand both to the verbs before their queryable is registered. A
+/// commander the node holds no counter for carries the echo drawn here, from the generator the
+/// secure channel's library draws its keys from, so a command sealed before this start is not taken
+/// again (RFC 8613, appendix B.1.2). A node whose identity is no P-256 key verifies nothing: it
+/// could answer no command it took.
+fn start_seal(identity: &'static Identity) -> Result<(), &'static core::ffi::CStr> {
+    let key = PsaSigner::new(identity)
+        .ok_or(c"wz: FAIL - the node's key cannot seal the replies to its sealed commands")?;
+    let echo = random_echo()
+        .ok_or(c"wz: FAIL - the node could not draw the echo of its sealed commands")?;
+    match SEAL.start(identity.zid(), key, echo) {
+        Ok(()) => {}
+        Err(SealStartRefused::WrongNode) => {
+            return Err(c"wz: FAIL - the key that seals the node's replies is not its zid's");
+        }
+        Err(SealStartRefused::Twice) => {
+            return Err(c"wz: FAIL - the verifier of the sealed commands was started twice");
+        }
+    }
+    if OPEN.verify_sealed_with(&SEAL) {
+        Ok(())
+    } else {
+        Err(c"wz: FAIL - the verifier of the sealed commands was handed over twice")
+    }
+}
+
 /// The registrations the node's observer holds, all closed types: the config-write subscriber and
 /// the admin queryable, which binds the in-band verbs.
-type Sinks = AdminSinks<1024, SESSIONS, Verbs<StoreNode<Commanders>>>;
+type Sinks = AdminSinks<1024, SESSIONS, InBandVerbs<StoreNode<Commanders>>>;
 
 /// What the node makes its sessions from: the entropy, the parameters and the application layer (the
 /// process-wide observer, with the node's own admin surface registered on it).
@@ -494,6 +560,11 @@ fn start() -> Result<Running, i32> {
     };
     channel.certificate_pem(log_args);
     let zid: DirectoryZid = channel.zid();
+    // The verbs verify a sealed command from their first query on.
+    if let Err(why) = start_seal(channel) {
+        log(why);
+        return Err(2);
+    }
 
     let mut zid_text: FixedText<33> = FixedText::new();
     write_zenoh_hex(&zid, &mut zid_text);

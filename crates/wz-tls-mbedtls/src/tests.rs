@@ -21,7 +21,7 @@ use crate::channel::{
 static LIBRARY: Mutex<()> = Mutex::new(());
 static STARTED: Once = Once::new();
 
-fn library() -> MutexGuard<'static, ()> {
+pub(crate) fn library() -> MutexGuard<'static, ()> {
     let guard = LIBRARY
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -282,9 +282,12 @@ fn the_host_build_holds_the_key_store_the_host_declares() {
 /// changed message, a changed signature, another key and a point off the curve verify nothing.
 #[cfg(feature = "es256")]
 mod es256 {
-    use super::library;
-    use crate::es256::{random_echo, PsaEs256};
-    use wz_command_seal::{Es256, Es256Signer, RingSigner};
+    use super::{library, pem_text};
+    use crate::channel::{
+        make_identity_der, Identity, PemLabel, MADE_CERT_DER_MAX, MADE_KEY_DER_MAX,
+    };
+    use crate::es256::{random_echo, PsaEs256, PsaSigner};
+    use wz_command_seal::{zid_of_point, Es256, Es256Signer, RingEs256, RingSigner};
 
     #[test]
     fn a_signature_ring_made_verifies_and_any_change_does_not() {
@@ -307,6 +310,43 @@ mod es256 {
         // CONTROL: the genuine signature still verifies after the refusals, so a refusal left no
         // key slot behind.
         assert!(PsaEs256.verify(&point, message, &signature));
+    }
+
+    /// The signer over an identity's key signs what `ring` and the library both verify under the
+    /// point it names, and that point names the identity's zid: a generated identity, which signs
+    /// with its own PSA key, and a parsed one, which signs with a copy made for the call. Red if a
+    /// node sealed its replies with a key other than the one its secure channel proves, or a
+    /// signature did not verify as ES256.
+    #[test]
+    fn an_identitys_signer_signs_es256_under_the_key_of_its_zid() {
+        let _library = library();
+        let generated = Identity::generate(c"CN=wz-test").expect("an identity");
+        let (mut cert, mut key) = ([0u8; MADE_CERT_DER_MAX], [0u8; MADE_KEY_DER_MAX]);
+        let (cert_der, key_der) =
+            make_identity_der(c"CN=wz-test", &mut cert, &mut key).expect("an identity is made");
+        let parsed = Identity::from_pem(
+            &pem_text(PemLabel::Certificate, cert_der),
+            &pem_text(PemLabel::EcPrivateKey, key_der),
+        )
+        .expect("the made identity reads back from its PEM");
+        let message = b"the Sig_structure of a sealed reply";
+        for identity in [&generated, &parsed] {
+            let signer = PsaSigner::new(identity).expect("a P-256 identity signs");
+            let point = signer.point();
+            assert_eq!(zid_of_point(&point), identity.zid(), "the key of its zid");
+            let signature = signer.sign(message).expect("signs");
+            assert!(RingEs256.verify(&point, message, &signature));
+            assert!(PsaEs256.verify(&point, message, &signature));
+            assert!(!RingEs256.verify(&point, b"another message", &signature));
+            // A second signature, after the first one's key slot was given back.
+            let again = signer.sign(message).expect("signs again");
+            assert!(RingEs256.verify(&point, message, &again));
+        }
+        assert_ne!(
+            PsaSigner::new(&generated).map(|signer| signer.point()),
+            PsaSigner::new(&parsed).map(|signer| signer.point()),
+            "two identities are two keys"
+        );
     }
 
     #[test]

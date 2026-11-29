@@ -15027,7 +15027,7 @@ layer_c1m_session_lwip() {
         --features adminspace-core,adminspace-write,session-slot,test-support \
         --test admin_open_query --quiet || return 1
     # Step 8 (D) of the same document -- the node that binds the verbs in band
-    # (`admin_fixed::Verbs` over a `StoreNode`, the features `lifecycle-close`, `lifecycle-reset` and
+    # (`admin_fixed::InBandVerbs` over a `StoreNode`, the features `lifecycle-close`, `lifecycle-reset` and
     # `lifecycle-status`): with all three, the table of close, reset and status asked as GETs on the
     # node's own keys, each at zero heap allocations, a pattern never a target of any verb, and the
     # capability document listing the four. The same file at the features above runs its six; with
@@ -21247,6 +21247,7 @@ layer_q_qemu_mcu_e2e() {
     )
     local probe_built=0
     local plane pmachine pcpu ptarget pbin
+    local -a pvalues
     for plane in "${probe_lanes[@]}"; do
         IFS=':' read -r pmachine pcpu ptarget <<< "$plane"
         if ! grep -q "^${ptarget}$" <<< "$installed"; then
@@ -21254,7 +21255,15 @@ layer_q_qemu_mcu_e2e() {
                 || fail=1
             continue
         fi
-        if cargo build --release \
+        # The limits the probe states (its tables are its stack), from the one table the
+        # no-allocator gate builds it by, so the build booted here is the build judged there.
+        if ! mapfile -t pvalues < <(python3 scripts/lib/no_allocator_link_gate.py \
+            --build-values --image mcu-noheap-probe --target "$ptarget"); then
+            echo "  Q.0.${pmachine} build mcu-noheap-probe ${ptarget} FAIL (its build values could not be read)" >&2
+            fail=1
+            continue
+        fi
+        if env "${pvalues[@]}" cargo build --release \
             --manifest-path deploy/mcu-noheap-probe/Cargo.toml \
             --target "$ptarget" --bin mcu-noheap-probe --quiet; then
             echo "  Q.0.${pmachine} build mcu-noheap-probe ${ptarget} OK (no global allocator)"
@@ -29740,7 +29749,9 @@ layer_qza_zephyr_admin_node_vs_zenohd() {
     # image that ships it. The same scenario the host witness runs (Layer Z, Zcmd) runs against the
     # admin image built with a tls listener and a commander list the leg makes (a P-256 key whose zid
     # the image lists for open, close and status), the verbs asked in band through a stock zenohd the
-    # commander's key dials the image with.
+    # commander's key dials the image with. D25 (section 5c): the same image verifies a command
+    # sealed by that key, the sealed scenario of the matrix file, so the filter runs 2: the passive
+    # hold and the sealed commands.
     local pw
     pw="$(mktemp -d)"
     bash scripts/zephyr-passive-witness.sh keys "$pw/keys" || fail=1
@@ -29748,7 +29759,7 @@ layer_qza_zephyr_admin_node_vs_zenohd() {
         qza-passive-west-build.log \
         -- -DEXTRA_CONF_FILE="overlays/qemu_admin_fixed_tls.conf;$pw/keys/commanders.conf"; then
         wz_test_args wz-integration-tests wz_declared_commander_zenohd_target_matrix zenohd_zephyr_image_
-        _runci_guarded_test Qza 1 env WZ_ZENOHD_BIN="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}" \
+        _runci_guarded_test Qza 2 env WZ_ZENOHD_BIN="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}" \
             WZ_ZEPHYR_PASSIVE_QEMU_ELF="$pw/zbuild/zephyr/zephyr.elf" \
             WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$pw/keys/commander.pem" \
             WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$pw/keys/commander.key" \

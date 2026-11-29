@@ -272,8 +272,14 @@ fn handshake_extent(msg: &[u8]) -> Option<usize> {
 /// network message handed up, attributed to its sender (see
 /// [`MulticastStatsRecorder`]); the datagram's bytes are the caller's to count,
 /// since it is the caller that read them. `&()` records nothing.
-pub fn dispatch_multicast_inbound<F, R, Grow: TableGrowth, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+pub fn dispatch_multicast_inbound<
+    F,
+    R,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     bytes: &[u8],
     src: SocketAddr,
@@ -311,8 +317,14 @@ where
 /// Heap profile only: a datagram that is shared is an [`RxBytes`], which is a `Vec` or a
 /// reference to one. The slot profile reads the datagram where the link wrote it.
 #[cfg(feature = "alloc")]
-pub fn dispatch_multicast_inbound_in<F, R, Grow: TableGrowth, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+pub fn dispatch_multicast_inbound_in<
+    F,
+    R,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     unit: &RxBytes,
     src: SocketAddr,
@@ -346,8 +358,15 @@ where
 ///
 /// `on_evict` is handed the pool-slot index of a member the walk drops, before
 /// the slot recycles; see [`dispatch_multicast_message`].
-fn walk_multicast_inbound<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+fn walk_multicast_inbound<
+    F,
+    R,
+    E,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -413,8 +432,15 @@ fn unwrap_batch(params: &MulticastParams, datagram: &[u8]) -> Option<alloc::vec:
 /// [`RxBytes`] that `bytes` was taken from; each message of the batch is handed
 /// to [`dispatch_multicast_message`] with the range of it that starts at that
 /// message.
-fn walk_multicast_batch<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+fn walk_multicast_batch<
+    F,
+    R,
+    E,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -434,7 +460,7 @@ where
         let msg = bytes.get(pos..).unwrap_or_default();
         #[cfg(feature = "alloc")]
         let msg_unit = origin.and_then(|unit| unit.subslice(pos..bytes.len()));
-        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS>(
+        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
             dispatcher,
             params,
             GroupDatagram {
@@ -493,8 +519,9 @@ fn dispatch_multicast_message<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -648,7 +675,7 @@ where
                                 );
                                 // Open-debt item 913 — and what it declared goes with it.
                                 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-                                retract_departed::<LENT, MAX_PEERS, _, _>(dispatcher, on_event);
+                                retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
                             }
                         }
                     }
@@ -891,8 +918,14 @@ struct FrameRead {
         not(feature = "multicast-ingress-gate")
     )
 ))]
-fn dispatch_multicast_frame_in_place<F, R, Grow: TableGrowth, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+fn dispatch_multicast_frame_in_place<
+    F,
+    R,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
     resume: Option<usize>,
     may_stop: bool,
@@ -931,21 +964,35 @@ where
         on_event.event(IterationEvent::MulticastSource(member));
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
-    let mut records = crate::multicast_dispatch::MemberRecords::of(dispatcher, src, on_event);
-    let walked = crate::driver_loop::walk_lent_payload(
+    let mut record = crate::network_message::new_record_buf();
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut counted = |record: &crate::network_message::RecordClass<'_>| {
+        if let Some(member) = &member {
+            stats.network_record_received(member.as_slice(), record.priority, &record.class);
+        }
+    };
+    let walk = crate::driver_loop::LentWalk::new(
         bytes.get(records_at..).unwrap_or_default(),
+        &mut record,
         reliable,
         sn,
         priority,
         may_stop,
-        &mut records,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        &mut |record: &crate::network_message::RecordClass<'_>| {
-            if let Some(member) = &member {
-                stats.network_record_received(member.as_slice(), record.priority, &record.class);
-            }
-        },
+        &mut counted,
     );
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    let walk = walk.with_member(dispatcher.member_scope(src));
+    let walked = on_event.walk_lent(walk);
     // Only a datagram a transport keeps is walked on from where the walk stopped.
     #[cfg(not(feature = "reassembly"))]
     let _ = walked;
@@ -982,8 +1029,9 @@ pub fn dispatch_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1021,8 +1069,9 @@ pub fn dispatch_multicast_inbound_reassembling_in<
     S,
     R,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&RxBytes>,
@@ -1065,8 +1114,9 @@ fn walk_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1121,8 +1171,9 @@ fn walk_multicast_batch_reassembling<
     S,
     R,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1146,7 +1197,7 @@ fn walk_multicast_batch_reassembling<
         let msg_unit = origin.and_then(|unit| unit.subslice(pos..bytes.len()));
         // A member the message drops takes its chains with it, aborted before
         // its slot index can be issued again, as the Close arm below does.
-        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS>(
+        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
             dispatcher,
             params,
             GroupDatagram {
@@ -1172,7 +1223,7 @@ fn walk_multicast_batch_reassembling<
             // the remainder, and a Close ended the peer that the bytes behind it
             // would otherwise re-admit.
             other => {
-                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, WHOLE_WALK_LENDS>(
+                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, WHOLE_WALK_LENDS, _>(
                     dispatcher,
                     reasm,
                     GroupDatagram {
@@ -1205,8 +1256,9 @@ fn reassembling_tail<
     R,
     Grow: TableGrowth,
     const LENT: bool,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     datagram: GroupDatagram<&[u8]>,
     next: MulticastRxNext,
@@ -1355,7 +1407,7 @@ fn reassembling_tail<
             });
             // Open-debt item 913 — and what it declared goes with it.
             #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-            retract_departed::<LENT, MAX_PEERS, _, _>(dispatcher, on_event);
+            retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
         }
     }
 }
@@ -1365,8 +1417,14 @@ fn reassembling_tail<
 /// hands the member's records, or as one owned batch. A heap build with the counters of
 /// `transport-stats` has both forms, one for each walk (see "What a build reads in place").
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-fn retract_departed<const LENT: bool, const MAX_PEERS: usize, Grow: TableGrowth, F>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+fn retract_departed<
+    const LENT: bool,
+    const MAX_PEERS: usize,
+    Grow: TableGrowth,
+    F,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     on_event: &mut F,
 ) where
     F: crate::driver_loop::EventSink + ?Sized,
@@ -1460,8 +1518,9 @@ pub fn dispatch_multicast_inbound_kept<
     S,
     R,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1557,8 +1616,16 @@ where
         )
     )
 ))]
-fn walk_kept<const MAX_PEERS: usize, const SLOTS: usize, const CAP: usize, S, R, Grow>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+fn walk_kept<
+    const MAX_PEERS: usize,
+    const SLOTS: usize,
+    const CAP: usize,
+    S,
+    R,
+    Grow,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1609,7 +1676,7 @@ where
         } else {
             // A member the message drops takes its chains with it, as in the walk of a whole
             // datagram.
-            dispatch_multicast_message::<_, _, _, _, MAX_PEERS, true>(
+            dispatch_multicast_message::<_, _, _, _, MAX_PEERS, true, _>(
                 dispatcher,
                 params,
                 GroupDatagram {
@@ -1627,7 +1694,7 @@ where
         match next {
             MulticastRxNext::Done => at = at.saturating_add(multicast_message_len(msg)?),
             other => {
-                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, true>(
+                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, true, _>(
                     dispatcher,
                     reasm,
                     GroupDatagram {
@@ -1662,8 +1729,9 @@ pub fn sweep_multicast_reassembling<
     const CAP: usize,
     S,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
@@ -1671,7 +1739,7 @@ pub fn sweep_multicast_reassembling<
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, WHOLE_WALK_LENDS>(
+    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, WHOLE_WALK_LENDS, W>(
         dispatcher, reasm, now_ms, on_event,
     );
 }
@@ -1687,8 +1755,9 @@ pub fn sweep_multicast_kept<
     const CAP: usize,
     S,
     Grow: TableGrowth,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
@@ -1696,7 +1765,7 @@ pub fn sweep_multicast_kept<
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true>(
+    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true, W>(
         dispatcher, reasm, now_ms, on_event,
     );
 }
@@ -1712,8 +1781,9 @@ fn sweep_reassembling<
     S,
     Grow: TableGrowth,
     const LENT: bool,
+    W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
@@ -1733,7 +1803,7 @@ fn sweep_reassembling<
     );
     // Open-debt item 913 — and what each expired member declared goes with it.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    retract_departed::<LENT, MAX_PEERS, _, _>(dispatcher, on_event);
+    retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
 }
 
 // What these read is the owned batch a heap build that does not lend decodes.

@@ -132,6 +132,13 @@ DECLARED: dict[str, tuple[str, str]] = {
         "installed-toolchain mode where cargo-sweep is present",
         "runs on a push through the pre-push hook, and by hand around a full run-ci.sh",
     ),
+    "scripts/host-bench/heap_sites.py": (
+        "runs each arm's router of an ap_matrix.py run under valgrind's massif, alone and under "
+        "the stream; no lane has the matrix's programs or a quiet host, and every judgement of "
+        "the read is its reader massif_sites.py's, whose selftest is a Layer C0 leg",
+        "run by hand, or through bx on a quiet host, as step H0 of "
+        "docs/c-abi-migration/query-heap.md (3.2) when the router's heap peak is read by site",
+    ),
     "scripts/install-mnemosyne-mcp.sh": (
         "installs the store's MCP server for agent sessions; no lane speaks MCP",
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",

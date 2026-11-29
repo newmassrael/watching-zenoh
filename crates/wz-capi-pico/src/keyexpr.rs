@@ -165,12 +165,12 @@ pub(crate) fn written_key(key: &str) -> Result<(), ZResult> {
 }
 
 /// The other half of the outbound key gate: `Z_ERR_INVALID` for a key in canon form that a
-/// zenoh-pico peer's canonizer aborts on. A build without the gate admits every key.
+/// zenoh-pico peer's canonizer aborts on. A build without the gate admits every key. The
+/// judgement and its switch are the session core's (`keyexpr_canon::outbound_key_gate`), which
+/// the extension doors read where it is too, so this maps its refusal to the ABI's code and
+/// decides nothing of its own.
 pub(crate) fn pico_safe_key(key: &str) -> Result<(), ZResult> {
-    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-        return Ok(());
-    }
-    wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(key).map_err(|_| Z_ERR_INVALID)
+    wz_session_core::keyexpr_canon::outbound_key_gate(key).map_err(|_| Z_ERR_INVALID)
 }
 
 /// The one judgement of a caller's key text that every door making, declaring or sending a key
@@ -1588,12 +1588,12 @@ pub unsafe extern "C" fn z_declare_keyexpr(
         if declared.is_null() {
             return Z_ERR_NULL;
         }
-        let state = match session_handle(zs) {
-            Some(s) => s,
-            None => return Z_ERR_NULL,
-        };
-        let literal = match outbound_keyexpr(keyexpr) {
-            Ok(key) => key,
+        let (state, literal) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
         // The key's place is taken before it is declared, so a full pool refuses the key and

@@ -257,7 +257,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick)
+        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick.into_shared())
             .ok_or(Refusal::TableFull)?;
         let id = self.engine.local_id();
         self.engine
@@ -766,7 +766,7 @@ impl SessionEngine for RouterState {
         _wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // A get limited to some links or addressed to one node is refused by that statement: the
         // router reads neither, and asking every link would widen it.
@@ -774,16 +774,18 @@ impl SessionEngine for RouterState {
         // The node keeps the query's options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // One leg: the node's own face asks, and the router routes the query to the queryables of
-        // every face and of the node itself. Its callback is let go when the query ends, which is
-        // the leg's end.
-        let callback = leg();
+        // every face and of the node itself. The leg holds a count of the get's callback, let go
+        // when the query ends, and this issue holds one until it returns, so the callback, and
+        // the fan its caller keeps with it, stand while the fan is read.
+        let callback = Arc::new(callback);
+        let leg = Arc::clone(&callback);
         let deliveries = self.engine.deliveries;
         let id = self
             .get_numbered(
                 keyexpr,
                 opts,
                 None,
-                Box::new(move |view| deliveries.within(|| callback.call(view))),
+                Box::new(move |view| deliveries.within(|| leg.call(view))),
                 Box::new(|| {}),
             )
             // The one way the node fails to ask: a query its codec cannot build.
@@ -803,16 +805,18 @@ impl SessionEngine for RouterState {
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // Refused when it states what the router does not read, as `get_on_wire` is.
         StatementNotHonoured::of_query(opts)?;
         // The node keeps the query's options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
-        // One leg, as `get_on_wire`'s: the node's own face asks, with the chunk as the value, and
-        // the router sends its descriptor to a face that negotiated shared memory and its bytes
-        // to any other (`RouterState::get_numbered_shm`).
-        let callback = leg();
+        // One leg, as `get_on_wire`'s, holding a count of the get's callback as it does: the
+        // node's own face asks, with the chunk as the value, and the router sends its descriptor
+        // to a face that negotiated shared memory and its bytes to any other
+        // (`RouterState::get_numbered_shm`).
+        let callback = Arc::new(callback);
+        let leg = Arc::clone(&callback);
         let deliveries = self.engine.deliveries;
         let id = self
             .get_numbered_shm(
@@ -820,7 +824,7 @@ impl SessionEngine for RouterState {
                 opts,
                 value,
                 None,
-                Box::new(move |view| deliveries.within(|| callback.call(view))),
+                Box::new(move |view| deliveries.within(|| leg.call(view))),
                 Box::new(|| {}),
             )
             // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
@@ -835,23 +839,24 @@ impl SessionEngine for RouterState {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_wire(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        _timeout_ms: u32,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // One leg: the node's own face tells the tokens the router's tables hold and the ones the
         // program declared, and then those a router above the node answers, as upstream's peer
         // hat sends its session's current interest to a gateway; a router tells a peer below it
         // no token it was not asked for. The leg ends at that router's end of its answers (or the
         // node's deadline for them), or at once on a node that asks no router: its callback is
-        // let go then. A token whose cancel has already started is told nothing, and a cancel
-        // ends the leg with what it was told.
+        // let go then, with no timeout reply whichever way the get asked its deadline told. A
+        // token whose cancel has already started is told nothing, and a cancel ends the leg with
+        // what it was told. The key is asked literally, so the ask's wire form, timeout and
+        // `told` are not read.
         use super::{FinalHandler, KeyHandler};
-        let callback: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));
-        let told = Arc::clone(&callback);
-        let ended = Arc::clone(&callback);
+        let keyexpr = ask.keyexpr;
+        let held: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));
+        let told = Arc::clone(&held);
+        let ended = Arc::clone(&held);
         let face = Arc::clone(&self.liveliness);
         let deliveries = self.engine.deliveries;
         let on_key: KeyHandler = Box::new(move |key: &str| {
@@ -887,7 +892,7 @@ impl SessionEngine for RouterState {
         }) {
             return Ok(0);
         }
-        *callback.lock().unwrap_or_else(PoisonError::into_inner) = Some(leg());
+        *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(callback);
         face.get_tokens(id, keyexpr, on_key, on_final);
         Ok(1)
     }

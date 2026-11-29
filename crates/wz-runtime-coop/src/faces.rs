@@ -44,7 +44,7 @@ use crate::session_drive::{
     SharedPump, WaitOn,
 };
 use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
-use crate::transport::TransportRefusal;
+use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
 
@@ -2365,10 +2365,10 @@ impl<F, D> PlaceStore for ReservedRows<F, D> {
         }
         // The free places up to `at` join the walk; the room for every place was reserved by
         // `with_dial`, so none allocates. A place left with no face is cut with the next face
-        // that goes.
-        if at >= self.faces.len() {
-            self.faces
-                .resize_with(at.saturating_add(1), TablePlace::free);
+        // that goes. One push a place, the table's own growth path: a resize would link its
+        // reserve and its extend for a few places an accept.
+        while self.faces.len() <= at {
+            self.faces.push(TablePlace::free());
         }
         self.faces.get_mut(at)
     }
@@ -2750,12 +2750,12 @@ impl<
 
     /// Begin a dial of `endpoint` over these links, which the network answers later: of the
     /// address it names, or of the first address of the host it names that the network begins,
-    /// the rest kept for the dial to pass to with `dial-in-flight` ([`crate::dial`]). [`TransportRefusal::Unreachable`]
-    /// when the endpoint does not read, names a host no dial of a name reaches over these links,
-    /// or the network refuses every address at once.
+    /// the rest kept for the dial to pass to with `dial-in-flight` ([`crate::dial`]). Refused with
+    /// why when the endpoint does not read, names a host no dial of a name reaches over these
+    /// links, or the network refuses every address at once; the caller names the endpoint.
     // Always inlined: the dial's one body is `crate::dial::begin`, out of line and cold.
     #[inline(always)]
-    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<L::Dial>, TransportRefusal> {
+    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<L::Dial>, Refusal> {
         crate::dial::begin::<N, L>(endpoint, &self.links)
     }
 
@@ -3848,16 +3848,8 @@ mod tests {
 
     /// A named host's dial begun on `hosts` (`crate::dial::begin`): its first address the
     /// network begins, and the rest; or why none began.
-    fn named_dial(hosts: &Hosts) -> Result<Dial<Answer>, TransportRefusal> {
+    fn named_dial(hosts: &Hosts) -> Result<Dial<Answer>, Refusal> {
         crate::dial::begin::<OneTask, Hosts>("tcp/router.example:7447", hosts).map(Dial::begun)
-    }
-
-    /// Why a dial was refused, read off the refusal of its endpoint; `None` for a dial begun.
-    fn refused<T>(dial: Result<T, TransportRefusal>) -> Option<crate::transport::Refusal> {
-        match dial {
-            Err(TransportRefusal::Unreachable(refused)) => Some(refused.why),
-            _ => None,
-        }
     }
 
     /// The loopback addresses a name stands for, IPv6 first as a resolver sorts them.
@@ -3903,8 +3895,6 @@ mod tests {
     #[cfg(feature = "dial-in-flight")]
     #[test]
     fn a_dial_whose_every_address_is_refused_answers_one_refusal() {
-        use crate::transport::Refusal;
-
         let (v6, v4) = loopbacks();
         let hosts = Hosts::new(&[(v6, Says::Refused), (v4, Says::Refused)]);
         let Ok(mut dial) = named_dial(&hosts) else {
@@ -3931,7 +3921,7 @@ mod tests {
 
         let hosts = Hosts::new(&[(v6, Says::RefusedAtOnce), (v4, Says::RefusedAtOnce)]);
         assert_eq!(
-            refused(named_dial(&hosts)),
+            named_dial(&hosts).err(),
             Some(Refusal::Link(LinkOpenError::Unsupported)),
             "no address begins"
         );
@@ -3942,13 +3932,13 @@ mod tests {
     /// resolves to no address is refused as a link the other end did not take, which a later
     /// dial may find; a `tls/` host is refused by the locator before the resolver is asked, and
     /// a host over links without a resolver too, through the faces' own entry, with no dial asked
-    /// of the network. Each refusal names the endpoint it refuses. Turned red by an address dialled
-    /// as a name, by a host of no address begun or refused for good, by a name dialled that no
-    /// dial of a name reaches, or by a refusal that names no endpoint (`crate::dial::begin`).
+    /// of the network. Each refusal says why; the caller, which knows the endpoint, names it.
+    /// Turned red by an address dialled as a name, by a host of no address begun or refused for
+    /// good, by a name dialled that no dial of a name reaches, or by a refusal under another reason
+    /// (`crate::dial::begin`).
     #[test]
     fn a_dial_begins_at_an_address_or_refuses_a_name_it_cannot_reach() {
         use crate::locator_text::DialRefused;
-        use crate::transport::Refusal;
 
         let (_, v4) = loopbacks();
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
@@ -3962,26 +3952,23 @@ mod tests {
 
         let nowhere = Hosts::new(&[]);
         assert_eq!(
-            refused(named_dial(&nowhere)),
+            named_dial(&nowhere).err(),
             Some(Refusal::Link(LinkOpenError::Refused))
         );
         assert!(nowhere.dialled.borrow().is_empty());
 
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
         let tls = crate::dial::begin::<OneTask, Hosts>("tls/router.example:7447", &hosts);
-        let Err(TransportRefusal::Unreachable(refusal)) = tls else {
-            panic!("a tls/ host is refused");
-        };
-        assert_eq!(refusal.endpoint.as_str(), "tls/router.example:7447");
         assert_eq!(
-            refusal.why,
-            Refusal::Locator(DialRefused::PeerNamedByAddress)
+            tls.err(),
+            Some(Refusal::Locator(DialRefused::PeerNamedByAddress)),
+            "a tls/ host is refused"
         );
         assert!(hosts.dialled.borrow().is_empty(), "no dial of a tls/ host");
 
         let faces = supervisor(Link::Idle, 1);
         assert_eq!(
-            refused(faces.begin_dial("tcp/router.example:7447")),
+            faces.begin_dial("tcp/router.example:7447").err(),
             Some(Refusal::Locator(DialRefused::NoResolver))
         );
     }
@@ -3995,8 +3982,6 @@ mod tests {
     #[cfg(not(feature = "dial-in-flight"))]
     #[test]
     fn a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to() {
-        use crate::transport::Refusal;
-
         let (v6, v4) = loopbacks();
         let hosts = Hosts::new(&[(v6, Says::Refused), (v4, Says::UnderWay)]);
         let Ok(mut dial) = named_dial(&hosts) else {
@@ -4028,7 +4013,7 @@ mod tests {
 
         let hosts = Hosts::new(&[(v6, Says::RefusedAtOnce), (v4, Says::RefusedAtOnce)]);
         assert_eq!(
-            refused(named_dial(&hosts)),
+            named_dial(&hosts).err(),
             Some(Refusal::Link(LinkOpenError::Unsupported)),
             "no address begins"
         );

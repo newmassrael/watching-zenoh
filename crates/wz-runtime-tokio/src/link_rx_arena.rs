@@ -215,8 +215,13 @@ impl FrameArena for LinkRxArena {
         }
     }
 
-    fn complete(&mut self, buf: LinkRxFrame) -> LinkRxFrame {
-        buf.complete()
+    fn hand_up(
+        &mut self,
+        buf: LinkRxFrame,
+        payload: std::ops::Range<usize>,
+    ) -> Option<wz_session_core::link::RxBytes> {
+        let storage: Arc<dyn wz_session_core::link::RxStorage> = Arc::new(buf.complete());
+        wz_session_core::link::RxBytes::shared(storage, payload)
     }
 }
 
@@ -644,9 +649,9 @@ mod tests {
         let idx = arena
             .slot_of(frame.as_ref().as_ptr())
             .expect("a slot of this table");
-        let frame = arena.complete(frame);
+        let frame = frame.complete();
         assert_eq!(arena.slot_state(idx), Some(SlotState::CpuRef));
-        let frame = arena.complete(frame);
+        let frame = frame.complete();
         assert_eq!(
             arena.slot_state(idx),
             Some(SlotState::CpuRef),
@@ -658,7 +663,7 @@ mod tests {
         let held: Vec<LinkRxFrame> = (0..SLOT_COUNT).map(|_| arena.take(8)).collect();
         let spilled = arena.take(8);
         assert!(!spilled.is_pooled());
-        let spilled = arena.complete(spilled);
+        let spilled = spilled.complete();
         assert!(!spilled.is_pooled(), "a spill stays an allocation");
         drop(spilled);
         drop(held);

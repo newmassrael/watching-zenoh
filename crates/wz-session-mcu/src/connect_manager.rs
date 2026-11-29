@@ -3430,6 +3430,7 @@ mod tests {
                     peer: "1f",
                     generation: None,
                     key: None,
+                    digest: None,
                 },
                 channel: Channel::Query,
             };
@@ -3913,7 +3914,7 @@ mod tests {
             use wz_session_core::lifecycle_monitor::{Decision, Grounds, Refusal, Subject};
             let mut kept = Vec::new();
             node.decisions()
-                .each(|row| kept.push((row.subject, row.verb, row.decision)));
+                .each(|_, row| kept.push((row.subject, row.verb, row.decision)));
             std::assert_eq!(
                 kept,
                 [

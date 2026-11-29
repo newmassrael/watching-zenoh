@@ -19,8 +19,8 @@
 //! refusal never takes another's reply with it.
 
 use crate::adminspace::{
-    answer_admin_query_in, serve_one_leg, AdminAnswerOutcome, AdminDeclaration, AdminLegEncoding,
-    AdminMulticastPeerRef, AdminNodeFacts, AdminPlugin, AdminSessionRef,
+    answer_admin_query_in, serve_one_leg, serve_one_leg_sent, AdminAnswerOutcome, AdminDeclaration,
+    AdminLegEncoding, AdminMulticastPeerRef, AdminNodeFacts, AdminPlugin, AdminSessionRef,
 };
 use wz_session_core::query_sink::ReplyError;
 use wz_session_core::text_out::{FixedText, Overflow, TextOut};
@@ -246,6 +246,42 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
         self.refusals.add(&report.refusals);
         report.first_error.map_or(Ok(()), Err)
     }
+
+    /// [`Self::serve_leg`] with the reply sent by `send`, which is handed the reply sink, the
+    /// leg's key and its whole document, and stages the reply in the form the host sends it in: a
+    /// node that seals its reply to a sealed command (decision D21 of
+    /// `docs/session-lifecycle-intent.md`). The key, the match against the GET and a document past
+    /// `BODY` are refused and counted as for every leg; a refusal `send` answers is counted as the
+    /// stage's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn serve_leg_sent(
+        &mut self,
+        view: &dyn wz_session_core::query_sink::QueryView,
+        out: &mut dyn wz_session_core::query_sink::ReplyOut,
+        zid_hex: &str,
+        whatami: &str,
+        tail: &str,
+        write_body: impl FnOnce(&mut FixedText<BODY>),
+        send: impl FnOnce(
+            &mut dyn wz_session_core::query_sink::ReplyOut,
+            &str,
+            &str,
+        ) -> Result<(), ReplyError>,
+    ) -> Result<(), AdminReplyError> {
+        let report = serve_one_leg_sent(
+            &mut self.key,
+            &mut self.body,
+            view,
+            out,
+            zid_hex,
+            whatami,
+            tail,
+            write_body,
+            send,
+        );
+        self.refusals.add(&report.refusals);
+        report.first_error.map_or(Ok(()), Err)
+    }
 }
 
 impl<const BODY: usize> Default for AdminReplyArena<BODY> {
@@ -350,6 +386,95 @@ mod tests {
     } else {
         107
     };
+
+    /// A leg served through `send` hands it the leg's key and whole document, and stages what
+    /// `send` stages; a GET that does not reach the leg calls nothing; a document past `BODY` is
+    /// the typed error and never reaches `send`; a refusal `send` answers is counted as the
+    /// stage's. Red if a sender saw a cut document or a key the GET did not ask.
+    #[test]
+    fn a_leg_sent_by_its_host_gets_the_whole_document_under_its_key() {
+        let mut arena: AdminReplyArena<16> = AdminReplyArena::new();
+        let mut out = Recorder::default();
+        let mut seen = Vec::new();
+        let sent = arena.serve_leg_sent(
+            &query("@/a1b2/peer/session/close/c3"),
+            &mut out,
+            "a1b2",
+            "peer",
+            "session/close/c3",
+            |body| body.push_str("{\"v\":1}"),
+            |out, key, body| {
+                seen.push((String::from(key), String::from(body)));
+                out.reply_keyed_encoded_parts(key, b"sealed", 16, None)
+            },
+        );
+        assert_eq!(sent, Ok(()));
+        assert_eq!(
+            seen,
+            vec![(
+                String::from("@/a1b2/peer/session/close/c3"),
+                String::from("{\"v\":1}")
+            )]
+        );
+        assert_eq!(out.replies.len(), 1);
+        assert_eq!(out.replies[0].1, "sealed");
+        assert_eq!(out.replies[0].2, 16);
+
+        let mut called = false;
+        let elsewhere = arena.serve_leg_sent(
+            &query("@/a1b2/peer/session/close/d4"),
+            &mut out,
+            "a1b2",
+            "peer",
+            "session/close/c3",
+            |body| body.push('x'),
+            |_, _, _| {
+                called = true;
+                Ok(())
+            },
+        );
+        assert_eq!(elsewhere, Ok(()));
+        assert!(!called, "a GET that does not reach the leg sends nothing");
+
+        let long = arena.serve_leg_sent(
+            &query("@/a1b2/peer/session/close/c3"),
+            &mut out,
+            "a1b2",
+            "peer",
+            "session/close/c3",
+            |body| body.push_str("seventeen bytes!!"),
+            |_, _, _| {
+                called = true;
+                Ok(())
+            },
+        );
+        assert!(
+            matches!(long, Err(AdminReplyError::TooLarge(_))),
+            "{long:?}"
+        );
+        assert!(!called, "a document past BODY never reaches the sender");
+        assert_eq!(
+            out.errors.len(),
+            1,
+            "the querier is told by the typed error"
+        );
+
+        let refused = arena.serve_leg_sent(
+            &query("@/a1b2/peer/session/close/c3"),
+            &mut out,
+            "a1b2",
+            "peer",
+            "session/close/c3",
+            |body| body.push('x'),
+            |_, _, _| Err(ReplyError::PayloadTooLarge),
+        );
+        assert_eq!(
+            refused,
+            Err(AdminReplyError::Refused(ReplyError::PayloadTooLarge))
+        );
+        assert_eq!(arena.refusals().too_large, 1);
+        assert_eq!(arena.refusals().refused_by_stage, 1);
+    }
 
     fn root_only<const N: usize>(
         arena: &mut AdminReplyArena<N>,

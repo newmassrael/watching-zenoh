@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The words of the session lifecycle that need no allocator: what an open is
-//! answered with, why a verb is refused, the shape of the open key, and the
-//! capability document.
+//! answered with, why a verb is refused, the shape of the open key, the
+//! capability document, and the line the decision record says a decision in.
 //!
 //! Decision D6 of `docs/session-lifecycle-intent.md` made the lifecycle a set of
 //! queries, and `lifecycle_query` answers them for a node with a heap. A node
@@ -21,6 +21,18 @@ use core::ffi::{c_char, CStr};
 
 use crate::credential_identity::{zid_from_key_text, CREDENTIAL_ZID_BYTES};
 use crate::text_out::TextOut;
+
+// The words of the decision record (decision D24): the monitor's types are those of the session
+// tier, so the table is built with it.
+#[cfg(feature = "storage-profile")]
+mod decision_words;
+#[cfg(feature = "storage-profile")]
+pub(crate) use decision_words::display_with;
+#[cfg(feature = "storage-profile")]
+pub use decision_words::{
+    channel_word, decision_word, grounds_word, reason_word, refusal_word, verb_word, write_subject,
+    DecisionLine, CONFIGURE_VERB,
+};
 
 /// The verb the open query carries in its key.
 pub const OPEN_VERB: &str = "open";
@@ -536,6 +548,84 @@ impl StatusVerdict {
 
     /// Every `verdict` word, for a declared set to be held to.
     pub const WORDS: [&'static str; 2] = ["status", "refused"];
+}
+
+/// What a node's configuration write path did with a write the monitor permitted (decision D22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureOutcome {
+    /// The value was written to the key.
+    Written,
+    /// The key is not of this node's configuration space.
+    NotThisNode,
+    /// The node does not take that value for that key: a key it does not know, or a value that
+    /// does not read.
+    ValueRefused,
+}
+
+/// Why a write of the node's configuration was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureRefusal {
+    /// The node's authority does not admit writing that key.
+    NotPermitted,
+    /// The key is not of this node's configuration space.
+    NotThisNode,
+    /// The node does not take that value for that key.
+    ValueRefused,
+}
+
+impl ConfigureRefusal {
+    /// The sentence a querier is shown: plain ASCII with no quote or backslash.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::NotPermitted => "this node does not permit writing that key of its configuration",
+            Self::NotThisNode => "the key is not of this node's configuration",
+            Self::ValueRefused => "this node does not take that value for that key",
+        }
+    }
+}
+
+/// The answer to a write of the node's configuration (decision D22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureVerdict {
+    /// The value was written.
+    Configured,
+    /// The value was not written.
+    Refused(ConfigureRefusal),
+}
+
+impl ConfigureVerdict {
+    /// The verdict a write path's outcome amounts to.
+    pub const fn of(outcome: ConfigureOutcome) -> Self {
+        match outcome {
+            ConfigureOutcome::Written => Self::Configured,
+            ConfigureOutcome::NotThisNode => Self::Refused(ConfigureRefusal::NotThisNode),
+            ConfigureOutcome::ValueRefused => Self::Refused(ConfigureRefusal::ValueRefused),
+        }
+    }
+
+    /// Write the reply document: `{"verdict":"configured"}` or
+    /// `{"verdict":"refused","reason":"..."}`.
+    pub fn write_json<W: TextOut + ?Sized>(&self, out: &mut W) {
+        match self {
+            Self::Configured => out.push_str("{\"verdict\":\"configured\"}"),
+            Self::Refused(refusal) => {
+                out.push_str("{\"verdict\":\"refused\",\"reason\":\"");
+                out.push_str(refusal.words());
+                out.push_str("\"}");
+            }
+        }
+    }
+
+    /// The `verdict` word, for a declared set to be held to.
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Self::Configured => "configured",
+            Self::Refused(_) => "refused",
+        }
+    }
+
+    /// Every `verdict` word, for a declared set to be held to.
+    pub const WORDS: [&'static str; 2] = ["configured", "refused"];
 }
 
 /// The key of an open query, `@/<zid>/<whatami>/session/open/<peer-zid>`, read.

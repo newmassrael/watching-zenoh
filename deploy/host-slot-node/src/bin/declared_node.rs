@@ -102,11 +102,15 @@ use declared::{LISTEN_ADDR, LISTEN_PORT};
 #[cfg(feature = "get")]
 use declared::{QUERIED, QUERIED_ABOUT_SELF};
 #[cfg(feature = "verbs")]
-use wz_session_core::lifecycle_monitor::{Decided, Subject};
-#[cfg(all(feature = "verbs", feature = "tls"))]
-use wz_session_mcu::admin_fixed::FixedSeal;
+use wz_session_core::lifecycle_monitor::Decided;
 #[cfg(feature = "verbs")]
-use wz_session_mcu::admin_fixed::VerbLegs;
+use wz_session_core::lifecycle_wire::DecisionLine;
+#[cfg(feature = "verbs")]
+use wz_session_mcu::admin_fixed::InBandVerbs;
+#[cfg(all(feature = "verbs", feature = "tls"))]
+use wz_session_mcu::admin_fixed::{
+    distinct_commander_list, distinct_commanders, FixedSeal, SealStartRefused,
+};
 #[cfg(feature = "verbs")]
 use wz_session_mcu::connect_manager::{Commanders, StoreNode};
 #[cfg(feature = "verbs")]
@@ -114,7 +118,9 @@ use wz_session_mcu::decision_log::DECISION_ROWS;
 #[cfg(feature = "tls")]
 use wz_tls_mbedtls::channel::Arena;
 #[cfg(all(feature = "verbs", feature = "tls"))]
-use wz_tls_mbedtls::es256::{random_echo, PsaEs256};
+use wz_tls_mbedtls::channel::Identity;
+#[cfg(all(feature = "verbs", feature = "tls"))]
+use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
 
 /// The runtime's task table: a pump task per session, the dialled and the accepted, and one for the
 /// group the node is a member of; nothing else runs as a task.
@@ -462,9 +468,10 @@ static TLS_ARENA: Arena<{ tls::arena_bytes(SECURE_SESSIONS) }> = Arena::new();
 
 /// The lifecycle verbs, over the store the node's connect manager holds its nodes in, permitted to
 /// the zids the declaration names for each verb (decision D12) and to nobody else: a verb no
-/// commander is named for is commanded by nobody.
+/// commander is named for is commanded by nobody. Their queryable is named with the node's zid
+/// when it starts.
 #[cfg(feature = "verbs")]
-static VERB_NODE: StoreNode<Commanders> = StoreNode::new(
+static VERB_LEGS: InBandVerbs<StoreNode<Commanders>> = InBandVerbs::new(StoreNode::new(
     &NODE.peers,
     Commanders {
         open: &COMMANDERS_OPEN,
@@ -472,11 +479,11 @@ static VERB_NODE: StoreNode<Commanders> = StoreNode::new(
         reset: &COMMANDERS_RESET,
         status: &COMMANDERS_STATUS,
     },
-);
+));
 
-/// The verbs' queryable, named with the node's zid when it starts.
+/// The node the verbs are decided over, which keeps the record of their decisions.
 #[cfg(feature = "verbs")]
-static VERB_LEGS: VerbLegs = VerbLegs::new(&VERB_NODE);
+static VERB_NODE: &StoreNode<Commanders> = VERB_LEGS.node();
 
 /// The lists of commanders, one per verb, as the declaration names them.
 #[cfg(all(feature = "verbs", feature = "tls"))]
@@ -487,71 +494,50 @@ const COMMANDER_LISTS: [&[[u8; 16]]; 4] = [
     &COMMANDERS_STATUS,
 ];
 
-/// The commanders whose last counter the node keeps for their sealed commands: every zid the
-/// declaration grants a verb to, each once. The window evicts no commander, and only a commander
-/// a grant permits takes a row of it, so sized so it never refuses a granted one for room.
+/// How many commanders the node keeps a counter for, for their sealed commands: every zid the
+/// declaration grants a verb to, each once.
 #[cfg(all(feature = "verbs", feature = "tls"))]
 const SEALED_COMMANDERS: usize = distinct_commanders(&COMMANDER_LISTS);
 
-/// How many zids `lists` name, each counted once whatever lists name it.
+/// The commanders whose last counter the node keeps, each once: the window's slots, made with the
+/// policy when the image is built (decision D19).
 #[cfg(all(feature = "verbs", feature = "tls"))]
-const fn distinct_commanders(lists: &[&[[u8; 16]]]) -> usize {
-    let mut count = 0;
-    let mut list = 0;
-    while list < lists.len() {
-        let mut at = 0;
-        while at < lists[list].len() {
-            if !named_before(lists, list, at) {
-                count += 1;
-            }
-            at += 1;
-        }
-        list += 1;
-    }
-    count
-}
+const SEALED: [[u8; 16]; SEALED_COMMANDERS] = distinct_commander_list(&COMMANDER_LISTS);
 
-/// Whether the zid at `at` of list `list` is named earlier: in a list before it, or before it in
-/// its own.
+/// The sealed commands the verbs may be asked with (decisions D17 and D21): ES256 by the secure
+/// channel's library, started with the node's zid, the key of its identity (provisioned or made),
+/// which seals the replies, and the echo of this start. A node that verifies sealed commands holds
+/// the key of its zid by construction: the one identity it has is the one its channel proves, and
+/// the start refuses a key of another zid.
 #[cfg(all(feature = "verbs", feature = "tls"))]
-const fn named_before(lists: &[&[[u8; 16]]], list: usize, at: usize) -> bool {
-    let zid = u128::from_le_bytes(lists[list][at]);
-    let mut earlier = 0;
-    while earlier <= list {
-        let end = if earlier == list {
-            at
-        } else {
-            lists[earlier].len()
-        };
-        let mut row = 0;
-        while row < end {
-            if u128::from_le_bytes(lists[earlier][row]) == zid {
-                return true;
-            }
-            row += 1;
-        }
-        earlier += 1;
-    }
-    false
-}
+static SEAL: FixedSeal<PsaEs256, PsaSigner<'static>, SEALED_COMMANDERS> =
+    FixedSeal::new(PsaEs256, SEALED);
 
-/// The verifier of the sealed commands the verbs may be asked with (decision D17): ES256 by the
-/// secure channel's library, started with the node's zid and the echo of this start.
+/// Start verifying the sealed commands sent to the node whose identity is `identity`, sealing the
+/// replies to them with its key, and hand both to the verbs' queryable, before it is registered. A
+/// command of a commander the node holds no counter for carries the echo drawn here, so a command
+/// sealed before this start is not taken again; the library that draws it was started with the
+/// node's identity. A node whose key is no P-256 key does not start: it could answer no command it
+/// took.
 #[cfg(all(feature = "verbs", feature = "tls"))]
-static SEAL: FixedSeal<PsaEs256, SEALED_COMMANDERS> = FixedSeal::new(PsaEs256);
-
-/// Start verifying the sealed commands sent to the node `zid` and hand the verifier to the verbs'
-/// queryable, before it is registered. A command of a commander the node holds no counter for
-/// carries the echo drawn here, so a command sealed before this start is not taken again; the
-/// library that draws it was started with the node's identity.
-#[cfg(all(feature = "verbs", feature = "tls"))]
-fn start_seal(zid: [u8; 16]) -> Result<(), &'static str> {
+fn start_seal(identity: &'static Identity) -> Result<(), &'static str> {
+    let key = PsaSigner::new(identity)
+        .ok_or("wz: FAIL - the node's key cannot seal the replies to its sealed commands")?;
     let echo = random_echo()
         .ok_or("wz: FAIL - the node could not draw the echo of its sealed commands")?;
-    if SEAL.start(zid, echo) && VERB_LEGS.verify_sealed_with(&SEAL) {
+    match SEAL.start(identity.zid(), key, echo) {
+        Ok(()) => {}
+        Err(SealStartRefused::WrongNode) => {
+            return Err("wz: FAIL - the key that seals the node's replies is not its zid's");
+        }
+        Err(SealStartRefused::Twice) => {
+            return Err("wz: FAIL - the verifier of the sealed commands was started twice");
+        }
+    }
+    if VERB_LEGS.verify_sealed_with(&SEAL) {
         Ok(())
     } else {
-        Err("wz: FAIL - the verifier of the sealed commands was started twice")
+        Err("wz: FAIL - the verifier of the sealed commands was handed over twice")
     }
 }
 
@@ -778,58 +764,43 @@ impl NodeApp for Report {
 }
 
 /// The decisions the verbs' monitor made since `said` of them were said, the oldest first, each as
-/// `HOST-WZ-DECISION made=<n> subject=<who> verb=<verb> decision=<decision>` (decision D16): the
-/// node's record read out, so a lab sees who each verb was decided for, a link's key
-/// (`verified:<zid>`) or a sealed command's (`sealed:<zid>`, decision D17), and why. `made` is the
-/// count of every decision so far; one written over before a round read it is not said, and the
-/// count shows it was made.
+/// `HOST-WZ-DECISION <line>`, the line in the words of the decision record (decision D24,
+/// `lifecycle_wire::DecisionLine`): the node's ring read out, so a lab sees who each verb was
+/// decided for, a link's key (`link:<zid>`) or a sealed command's (`sealed:<zid>`, decision D17),
+/// and why. Each row says the number it was made under; one written over before a round read it is
+/// not said, and the gap in the numbers shows it was made.
 #[cfg(feature = "verbs")]
 fn say_decisions(said: &mut u32) {
     let record = VERB_NODE.decisions();
     let made = record.made();
-    if made == *said {
+    let since = *said;
+    let fresh = made.wrapping_sub(since);
+    if fresh == 0 {
         return;
     }
-    let new = usize::try_from(made.wrapping_sub(*said)).unwrap_or(usize::MAX);
-    let mut rows: [Option<Decided>; DECISION_ROWS] = [None; DECISION_ROWS];
+    // Copied out of the ring's critical section and said outside it. A row made after `made` was
+    // read is left for the next round.
+    let mut rows: [Option<(u32, Decided)>; DECISION_ROWS] = [None; DECISION_ROWS];
     let mut kept = 0;
-    record.each(|row| {
-        if let Some(slot) = rows.get_mut(kept) {
-            *slot = Some(*row);
+    record.each(|row_made, row| {
+        let after = row_made.wrapping_sub(since);
+        if after == 0 || after > fresh {
+            return;
         }
-        kept += 1;
+        if let Some(slot) = rows.get_mut(kept) {
+            *slot = Some((row_made, *row));
+            kept += 1;
+        }
     });
-    for row in rows
-        .iter()
-        .take(kept)
-        .skip(kept.saturating_sub(new))
-        .flatten()
-    {
-        log_args(format_args!(
-            "HOST-WZ-DECISION made={made} subject={} verb={:?} decision={:?}",
-            Who(&row.subject),
-            row.verb,
-            row.decision
-        ));
+    for (row_made, row) in rows.iter().flatten() {
+        let line = DecisionLine {
+            made: *row_made,
+            decided: row,
+            key: None,
+        };
+        log_args(format_args!("HOST-WZ-DECISION {line}"));
     }
     *said = made;
-}
-
-/// A decision's subject as its line says it: `pipe`, `verified:<zid>`, `sealed:<zid>` or
-/// `unproven`, a zid as a key spells it.
-#[cfg(feature = "verbs")]
-struct Who<'a>(&'a Subject);
-
-#[cfg(feature = "verbs")]
-impl core::fmt::Display for Who<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            Subject::Pipe => f.write_str("pipe"),
-            Subject::Verified(zid) => write!(f, "verified:{:x}", u128::from_le_bytes(*zid)),
-            Subject::Sealed(zid) => write!(f, "sealed:{:x}", u128::from_le_bytes(*zid)),
-            Subject::Unproven => f.write_str("unproven"),
-        }
-    }
 }
 
 /// One cell, said on one line whatever its bytes are: `<tag> <key> put len= kept= seq= hex=`, or
@@ -962,7 +933,7 @@ fn run() -> i32 {
         Err(()) => return 2,
     };
     #[cfg(all(feature = "verbs", feature = "tls"))]
-    if let Err(why) = start_seal(zid) {
+    if let Err(why) = start_seal(channel_identity) {
         log(why);
         return 2;
     }

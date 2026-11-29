@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn replay_reply_admission(counter: u64, baseline: u64, mask: u64, depth: u64, same_crc: bool) -> u8 {
     let behind: u64 = u64::wrapping_sub(baseline, counter) & mask;
     if behind == 0 {

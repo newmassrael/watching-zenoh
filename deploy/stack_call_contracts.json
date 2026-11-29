@@ -14,24 +14,25 @@
     "why": "the main thread's stack holds, beneath wz_app_main, the kernel's frames that run it (z_thread_entry, bg_thread_main and the app's main: 56 bytes in the images) and, at the top of the stack, the thread-local storage and the alignment (16 bytes with the 8 of .tbss). Read off the real stack of the plain client on the kit by walking its frame-pointer chain at the deepest write (2026-11-03): wz_app_main's entry was 72 bytes deep, and the bound that started at wz_app_main was 16 bytes under the kit's reading"
   },
   "site_pins": {
-    "engine-turn": {"zephyr-client-fixed": 40, "zephyr-client-heap": 40, "zephyr-client-fixed-batching": 40, "zephyr-client-fixed-get": 40, "zephyr-admin-fixed-tls": 40, "zephyr-client-fixed-tls": 40},
-    "engine-inbox": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 4, "zephyr-client-fixed-tls": 4},
-    "engine-host": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 4, "zephyr-client-fixed-tls": 4},
+    "slot-host-release": {"zephyr-admin-fixed-tls": 1},
+    "engine-turn": {"zephyr-client-fixed": 18, "zephyr-client-heap": 18, "zephyr-client-fixed-batching": 18, "zephyr-client-fixed-get": 18, "zephyr-admin-fixed-tls": 18, "zephyr-client-fixed-tls": 18},
+    "engine-inbox": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "engine-host": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
     "tx-encoder": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
-    "walk-entry-tables": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 4, "zephyr-client-fixed-tls": 4},
-    "engine-behaviour": {"zephyr-client-fixed": 15, "zephyr-client-heap": 15, "zephyr-client-fixed-batching": 15, "zephyr-client-fixed-get": 15, "zephyr-admin-fixed-tls": 15, "zephyr-client-fixed-tls": 15},
-    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
-    "waker": {"zephyr-client-fixed": 9, "zephyr-client-heap": 9, "zephyr-client-fixed-batching": 9, "zephyr-client-fixed-get": 9, "zephyr-admin-fixed-tls": 9, "zephyr-client-fixed-tls": 9},
+    "walk-entry-tables": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "engine-behaviour": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
+    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 3},
+    "waker": {"zephyr-client-fixed": 5, "zephyr-client-heap": 5, "zephyr-client-fixed-batching": 5, "zephyr-client-fixed-get": 5, "zephyr-admin-fixed-tls": 5, "zephyr-client-fixed-tls": 5},
     "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 2},
     "planner-emit": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
-    "record": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
-    "sink": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
-    "own-mapping": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 1},
+    "record": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "sink": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "own-mapping": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "wireexpr-suffix-tail-append": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 0},
     "answer-reply": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-client-fixed-tls": 0},
     "byte-cells": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
     "fmt-builders": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 6},
-    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 6},
+    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 8},
     "zsock-sendto": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-recvfrom": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-bind": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
@@ -59,8 +60,8 @@
     "zsock-accept": {"zephyr-admin-fixed-tls": 1},
     "zsock-getpeername": {"zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "admin-text-out": {"zephyr-admin-fixed-tls": 17},
-    "json-text-out": {"zephyr-admin-fixed-tls": 13},
-    "admin-config-array": {"zephyr-admin-fixed-tls": 1},
+    "json-text-out": {"zephyr-admin-fixed-tls": 15},
+    "admin-config-array": {"zephyr-admin-fixed-tls": 0},
     "json5-text-out": {"zephyr-admin-fixed-tls": 4},
     "tcp-send-hook": {"zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
     "tcp-send-data-cb": {"zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
@@ -146,10 +147,22 @@
       "why": "a responder stages each reply through the stage it is lent, held as a StagesReplies so the stage of any storage policy serves; ReplyStage is the trait's one implementation"
     },
     {
+      "id": "store-read-machines",
+      "where": {"file": "connect_manager.rs", "anchor": "read(&["},
+      "callees": "^wz_session_core::lifecycle_node::status::\\{closure#\\d+\\}$",
+      "why": "the reader a node's status lends its machine rows to (`NodeDesk::read_machines`, through `&mut dyn FnMut`): the closure of the status verb (`lifecycle_node::status`), which writes the status document from the rows, the one caller of a node's `read_machines` (a `StoreNode` forwards to its desk, a `SealedNode` to its node). Ahead of `planner-call`, which claims every other call of the file, so the rows' reader is not read as a call of the planner"
+    },
+    {
+      "id": "grant-visit",
+      "where": {"file": "connect_manager.rs", "anchor": "visit(Grant {"},
+      "callees": "^wz_session_core::lifecycle_monitor::(granted|listed)::\\{closure#\\d+\\}$",
+      "why": "a node's commander lists (`Commanders::each_grant`) hand each grant of a verb to the visitor the monitor passes through `&mut dyn FnMut` (lifecycle_monitor.rs, `granted` and `listed`, the two that ask a policy for its grants). Ahead of `planner-call` for the reason `store-read-machines` is"
+    },
+    {
       "id": "planner-call",
       "where": {"file": "connect_manager.rs"},
-      "callees": "ConnectManager>::(fire_due|observe|open_node|reconcile)::\\{closure#\\d+\\}",
-      "why": "the planner calls the connect manager passes to ask"
+      "callees": "^<wz_session_mcu::connect_manager::ConnectManager>::[a-z0-9_]+::\\{closure#\\d+\\}$",
+      "why": "the planner call the manager's `ask` runs (`PlannerCall`, a `dyn FnMut`): a closure written at a call of `drive` or `ask`, by any method of the manager that hands the planner a call (`reconcile`, `observe`, `fire_due`, `hold_node`, `close_node`, `reset_node`, `inbound_sessions`, `confirm_locator` and `drive`'s own after a failed dial). The callees are every top-level closure of the manager's methods the image holds the address of, so a method that starts handing the planner a call is followed without a change here; a closure held for another reason overstates and never understates. A file rule: the other calls by register of the file come before it (`store-read-machines`, `grant-visit`), and its number of sites is pinned per image"
     },
     {
       "id": "planner-emit",
@@ -165,9 +178,9 @@
     },
     {
       "id": "tx-encoder",
-      "where": {"file": "tx_buf.rs", "anchor": "self.write_wire(sink)"},
-      "callees": "(send_response_final|dispatch_declare_lent|send_reply_parts|send_get_parts|tx_buf::wire_body)::\\{closure",
-      "why": "a call of the writer the send's dispatch was handed (`as_encoder`, a `WireWrite` trait object), made in the dispatch and in the frame writer under it that a batching window uses: the closure of `send_response_final`, of `dispatch_declare_lent` or of `send_reply_parts`, each written at the call that sends and passed by reference for the length of it, reached through its `write_wire`; or the closure `wire_body` makes of such a writer for a frame writer that takes a closure. Every call of a handed writer is the one line of `write_body` (`tx_buf.rs`), inlined where it is called, so the rule is that line's place and not the function that makes the call, and the calls through a `TxBuf` that sit in the same functions stay the rules of `tx_buf.rs` below; its number of sites is pinned for each image, so another call through a writer is read before it is claimed"
+      "where": {"file": "tx_buf/encode.rs", "anchor": "self.write_wire(sink)"},
+      "callees": "(send_response_final|dispatch_declare_lent|send_reply_parts|send_get_parts|tx_buf::encode::wire_body)::\\{closure",
+      "why": "a call of the writer the send's dispatch was handed (`as_encoder`, a `WireWrite` trait object), made in the dispatch and in the frame writer under it that a batching window uses: the closure of `send_response_final`, of `dispatch_declare_lent` or of `send_reply_parts`, each written at the call that sends and passed by reference for the length of it, reached through its `write_wire`; or the closure `wire_body` makes of such a writer for a frame writer that takes a closure. Every call of a handed writer is the one line of `write_body` (`tx_buf/encode.rs`), inlined where it is called, so the rule is that line's place and not the function that makes the call, and the calls through a `TxBuf` that sit in the same functions stay the rules of `tx_buf.rs` below; its number of sites is pinned for each image, so another call through a writer is read before it is claimed"
     },
     {
       "id": "walk-entry-tables",
@@ -184,10 +197,10 @@
     },
     {
       "id": "engine-inbox",
-      "where": {"function": "engine::Engine>::drain_inbox$"},
+      "where": {"function": "engine::(Engine|EngineState)>::(drain_inbox|apply_held_inputs|apply_attached_inputs)$"},
       "callees": "NONE",
       "absent": "inbox::InboxSource>::(per_boundary|take)$",
-      "why": "the engine's boundary applies what other threads posted to an inbox attached to it (engine.rs, `Engine::drain_inbox`, SCE ADR 0084): its two calls through a register, in each machine's copy, are the attached inbox's `per_boundary` and `take` (a reference to InboxSource). Nothing attaches one: `attach_inbox` is called by no function of these images, and the premise is that no function of the image is an implementation of the two methods whose address it holds. Without this rule the file-wide `engine-host` below claimed the two as calls on the host and drew a cycle between the engine's `drain_inbox` and the host's, which calls it, that no execution takes: the drain holds a flag while it applies, a request made inside it returns at once, and an input an inbox holds is queued by `apply_inbox_input` and run by the turn after it, not by a nested one. The body lived in the host's own `drain_inbox` until the pin 0907db47a2, which moved it to the engine's"
+      "why": "the engine's boundary applies what other threads posted to an inbox attached to it (engine.rs, `EngineState::drain_inbox` and the `apply_held_inputs` and `apply_attached_inputs` under it, SCE ADR 0084): its two calls through a register are the attached inbox's `per_boundary` and `take` (a reference to InboxSource). Nothing attaches one: `attach_inbox` is called by no function of these images, and the premise is that no function of the image is an implementation of the two methods whose address it holds. Without this rule the file-wide `engine-host` below claimed the two as calls on the host and drew a cycle between the engine's drain and the host's, which calls it, that no execution takes: the drain holds a flag while it applies, a request made inside it returns at once, and an input an inbox holds is queued by `apply_inbox_input` and run by the turn after it, not by a nested one. The runtime compiles the drain only with `std` or `bounded-inbox`, and an image built with neither has no drain and no site here"
     },
     {
       "id": "engine-host",
@@ -215,9 +228,9 @@
     },
     {
       "id": "lent-write",
-      "where": {"file": "session_actions.rs", "anchor": "write.write_lent(&mut *slot)"},
+      "where": {"file": "transport_tx.rs", "anchor": "write.write_lent(slot.frame_mut())"},
       "callees": "LentWrite>::write_lent$",
-      "why": "the writer of the one message a lend puts into its slot (send_lent_on), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent), a fragment's (send_fragment) or a lean frame's (dispatch_network_message_in). An image whose lends have one writer may call it directly, and then this site has no call by register"
+      "why": "the writer of the one message a lend puts into its slot (`TxRoute::send_lent_on`, transport_tx.rs), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent) or a lean frame's (dispatch_network_message_in); a fragment is written by its chain's own lend (send_fragment). An image whose lends have one writer may call it directly, and then this site has no call by register"
     },
     {
       "id": "record",
@@ -232,28 +245,22 @@
       "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram and whether its link keeps the datagram"
     },
     {
-      "id": "record-walk-go-on",
-      "where": {"file": "network_message.rs", "anchor": "if !go_on()"},
-      "callees": "^wz_session_core::(drive::(walk_records_in_place|frame_records_extent)|driver_loop::walk_lent_payload|network_message::(try_for_each_record|try_for_each_record_while|for_each_record))::\\{closure#\\d+\\}$",
-      "why": "the record walk (walk_records) asks before each record whether its caller takes another, through `&dyn Fn() -> bool`: the closures of the walk's callers, the ones that stop it (walk_records_in_place, walk_lent_payload) and try_for_each_record's that never does. The callees are every top-level closure of those callers, each record's consumer among them, which overstates and never understates: a consumer is reached deeper through the sites below"
-    },
-    {
       "id": "record-walk-each",
       "where": {"file": "network_message.rs", "anchor": "each.take_record(WalkedRecord::"},
       "callees": "network_message::EachRecord>::take_record$",
-      "why": "the walk hands each record, owned or lent (lend_push, lend_request, lend_response), to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer; the one impl of the trait is the blanket one over a closure, whose take_record calls the closure directly: the closure of one of the walk's callers, as record-walk-go-on, or try_for_each_record_while's that counts a lent record's class first"
+      "why": "the walk hands each record, owned or lent (lend_push, lend_request, lend_response), to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer, and the consumer's answer is whether the walk goes on; the one impl of the trait is the blanket one over a closure, whose take_record calls the closure directly: the closure of one of the walk's callers, or try_for_each_record_while's that counts a lent record's class first"
     },
     {
       "id": "record-walk-each-pulled",
-      "where": {"file": "network_message.rs", "anchor": "each.take_record(B::walked(&body))"},
+      "where": {"file": "network_message/pull.rs", "anchor": "each.take_record(B::walked(&body))"},
       "callees": "network_message::EachRecord>::take_record$",
-      "why": "the form that lends every kind pulls each record off the payload (Records, whose pull hands out its kind and where it lies) and reads its body when it lends it, one lend_pulled per kind (read_push, read_declare, read_oam and the rest), and hands it to the consumer as record-walk-each does, as the record the walk names"
+      "why": "the form that lends every kind pulls each record off the payload (`pull::hand_records`) and reads its body in the step that reads its kind, one `lend_body` per kind (Push, Request, Response, ResponseFinal, Declare, Interest, Oam), and hands it to the consumer as record-walk-each does"
     },
     {
       "id": "record-walk-each-skipped",
-      "where": {"file": "network_message.rs", "anchor": "each.take_record(WalkedRecord::Skipped)"},
+      "where": {"file": "network_message/pull.rs", "anchor": "each.take_record(WalkedRecord::Skipped)"},
       "callees": "network_message::EachRecord>::take_record$",
-      "why": "a record the pull hands out that no consumer reads (an Oam of a build without the transport counters, the tail of a payload behind a MID with no decoder) is handed to the consumer as record-walk-each-pulled hands the others, once the pull has read past it"
+      "why": "a record of a MID this build has no decoder for takes the rest of the payload and is handed to the consumer as skipped (`pull::lend_next`), as record-walk-each-pulled hands the others, once the pull has read past it"
     },
     {
       "id": "own-mapping",
@@ -289,12 +296,6 @@
       "why": "the byte cells of the link"
     },
     {
-      "id": "sink-vle-last-byte",
-      "where": {"file": "forge-runtime/src/codec.rs", "anchor": "while v >= 0x80 && n < cont_max {"},
-      "callees": "TxBuf>::append_byte$",
-      "why": "the last byte of a VLE (`self.write_u8(v as u8)` after the loop) through the sink's buffer, `&mut dyn TxBuf`, as txbuf-append-byte-sink; inlined into the codec's writer the line table names the loop's head. The call is `blx sl`, a register the reader of register calls names since 2026-11-21"
-    },
-    {
       "id": "proven-query",
       "where": {"file": "query_sink.rs", "anchor": "self.inner."},
       "callees": "^<(?!wz_session_core::query_sink::ProvenQuery as ).* as wz_session_core::query_sink::QueryView>::",
@@ -313,22 +314,34 @@
       "why": "the codec's sink appends a slice to the buffer it writes"
     },
     {
+      "id": "txbuf-reserve-rest",
+      "where": {"file": "tx_buf.rs", "anchor": "self.buf.reserve_rest()"},
+      "callees": "TxBuf>::reserve_rest$",
+      "why": "the codec's sink hands out all the room left in the buffer it writes as one window (`TxSink::reserve_rest`)"
+    },
+    {
+      "id": "txbuf-truncate",
+      "where": {"file": "tx_buf.rs", "anchor": "self.buf.truncate("},
+      "callees": "TxBuf>::truncate$",
+      "why": "the codec's sink gives back what it did not write of a window, or a message refused part way, by cutting the buffer it writes (`TxSink::rewind_to`)"
+    },
+    {
+      "id": "txbuf-len",
+      "where": {"file": "tx_buf.rs", "anchor": "self.buf.len()"},
+      "callees": "TxBuf>::len$",
+      "why": "the codec's sink reads its position off the length of the buffer it writes (`TxSink::position`)"
+    },
+    {
       "id": "wireexpr-suffix-tail-append",
       "where": {"function": "wireexpr::WireexprWire>::write_source$"},
       "callees": "TxBuf>::append$",
-      "why": "the key expression's suffix is the writer's last act: TxSink::write_bytes (tx_buf.rs, self.buf.append(bytes), rule txbuf-append) inlined as a tail call through the buffer's vtable (ldr.w r3, [r8, #28], the slot of TxBuf::append after len, is_empty, as_slice and truncate), which the line table puts on the function's closing brace (wireexpr.rs:351, generated) and the reader names since it reads a tail call through a register (2026-11-21). Read off the admin node over the secure channel; the byte writes before it in the same function stay with txbuf-append-byte-sink and sink-vle-byte, which come first"
+      "why": "the key expression's suffix is the writer's last act: TxSink::write_bytes (tx_buf.rs, self.buf.append(bytes), rule txbuf-append) inlined as a tail call through the buffer's vtable (ldr.w r3, [r8, #28], the slot of TxBuf::append after len, is_empty, as_slice and truncate), which the line table puts on the function's closing brace (wireexpr.rs:351, generated) and the reader names since it reads a tail call through a register (2026-11-21). Read off the admin node over the secure channel; the byte writes before it in the same function stay with txbuf-append-byte-sink and the rules of `tx_buf.rs` above, which come first"
     },
     {
       "id": "txbuf-reserve",
       "where": {"file": "tx_buf.rs", "anchor": "self.buf.reserve(n)"},
       "callees": "TxBuf>::reserve$",
       "why": "the codec's sink reserves in the buffer it writes"
-    },
-    {
-      "id": "sink-vle-byte",
-      "where": {"file": "forge-runtime/src/codec.rs", "anchor": "while v >= 0x80 && n < cont_max"},
-      "callees": "TxBuf>::append_byte$",
-      "why": "the base-128 writer of a varint (`CodecSink::write_vle_inner`) writes each byte through `write_u8`, which the sink over a lent slot (`TxSink`, tx_buf.rs) answers with `self.buf.append_byte(b)` on the buffer it holds as a trait object (rule txbuf-append-byte-sink); inlined into the writer of a declaration and of a key expression, the call has no line of its own in the line table and is placed on the loop's line, the line before it"
     },
     {
       "id": "fmt-arg",
@@ -421,10 +434,114 @@
       "why": "the writers a formatter writes to"
     },
     {
+      "id": "timer-walk-pass",
+      "where": {"file": "wz-runtime-coop/src/timer.rs", "anchor": "(walk.pass)(self, now_us)"},
+      "callees": "NONE",
+      "absent": "timer::TimerQueue>::(wake_due|earliest_deadline)$",
+      "why": "a pass over the timer entries (`TimerQueue::pop_expired`) through the walk a queue points at once it holds a deadline (`TableWalk`, a `static` of two function pointers, `wake_due` and `earliest_deadline`). Only `register` names `TABLE_WALK`, and no kit image registers a timer: none holds the walk's functions, the pointer stays null and the call is never made. A build that registers one holds them, and `absent` then makes this rule be read again. A function pointer and no trait method, so the rule comes before `app-main`, whose callees are the trait methods, for the runtime's pass inlined into the entry function"
+    },
+    {
+      "id": "timer-walk-next",
+      "where": {"file": "wz-runtime-coop/src/timer.rs", "anchor": "(walk.next)(self)"},
+      "callees": "NONE",
+      "absent": "timer::TimerQueue>::(wake_due|earliest_deadline)$",
+      "why": "the look ahead at the earliest deadline (`TimerQueue::next_deadline_us`) through the same walk, null in every kit image for the reason rule timer-walk-pass gives"
+    },
+    {
+      "id": "copied-send-slot",
+      "where": {"file": "wz-runtime-coop/src/link_storage.rs", "anchor": "link.tx_slot_"},
+      "callees": "BoxedLinkDriver>::tx_slot_(acquire|storage|abort|send)$",
+      "why": "the byte send of a link through its table (`copied_send`, `&dyn BoxedLinkDriver`, with `send_copied` inlined): the slot asked for, its storage, its abort when the bytes do not fit, and its send, each the method of the link the table is, among the drivers the image holds the address of. The four calls are made from the one frame, so each may name the four"
+    },
+    {
+      "id": "entropy-fill",
+      "where": {"file": "wz-session-core/src/entropy.rs", "anchor": "(**self).try_fill_bytes(buf)"},
+      "callees": "entropy::EntropySource>::try_fill_bytes$",
+      "why": "a source reached through an exclusive reference draws as the source does (`impl EntropySource for &mut E`), and over a trait object the draw is a call through its table: the fill of the session's one source, inlined where a handshake draws its secrets (the cookie of an InitAck)"
+    },
+    {
+      "id": "zid-hex-out",
+      "where": {"file": "zid_hex.rs", "anchor": "out.push_hex_u128(id)"},
+      "callees": "text_out::TextOut>::push_hex_u128$",
+      "why": "a zid written as hex into the text a caller holds (`write_zenoh_hex`, `&mut dyn TextOut`): the writer of the text the image holds the address of (FixedText)"
+    },
+    {
+      "id": "monitor-pipe",
+      "where": {"file": "lifecycle_monitor.rs", "anchor": "policy.pipe_commands(verb)"},
+      "callees": "lifecycle_monitor::Policy>::pipe_commands$",
+      "why": "the reference monitor reads the node's policy through `&dyn Policy` (`Monitor::decide`, with `decide` inlined): whether the node's own statement gives its pipe the verb"
+    },
+    {
+      "id": "monitor-anyone",
+      "where": {"file": "lifecycle_monitor.rs", "anchor": "policy.grants_anyone(verb)"},
+      "callees": "lifecycle_monitor::Policy>::grants_anyone$",
+      "why": "as monitor-pipe: whether the policy grants the verb to every subject"
+    },
+    {
+      "id": "monitor-grants",
+      "where": {"file": "lifecycle_monitor.rs", "anchor": "policy.each_grant(verb, &mut |grant|"},
+      "callees": "lifecycle_monitor::Policy>::each_grant$",
+      "why": "as monitor-pipe: the grants of the verb, handed one at a time to the visitor of `granted` and of `listed` (rule grant-visit)"
+    },
+    {
+      "id": "monitor-admit",
+      "where": {"file": "lifecycle_monitor.rs", "anchor": "admission.admit(request)"},
+      "callees": "lifecycle_monitor::Admission>::admit$",
+      "why": "a permit of a sealed command's commander is admitted through `&dyn Admission`: the command's counter taken by the admission the sealed claim made (`SealAdmission`)"
+    },
+    {
+      "id": "monitor-record",
+      "where": {"file": "lifecycle_monitor.rs", "anchor": "self.record.record(request, decision)"},
+      "callees": "lifecycle_monitor::DecisionRecord>::record$",
+      "why": "every decision is kept in the node's record through `&dyn DecisionRecord` (the fixed profile's `DecisionLog`)"
+    },
+    {
+      "id": "seal-verify",
+      "where": {"file": "sealed_command.rs", "anchor": "verifier.verify(bytes)"},
+      "callees": "sealed_command::SealVerifier>::verify$",
+      "why": "the attachment of a lifecycle query opened as a sealed command by the node's verifier, through `&dyn SealVerifier` (`claim_bound`, with `opened` inlined): the fixed profile's `FixedSeal`, over the secure channel's ES256"
+    },
+    {
+      "id": "seal-check",
+      "where": {"file": "sealed_command.rs", "anchor": "verifier.check(&sealed)"},
+      "callees": "sealed_command::SealVerifier>::check$",
+      "why": "as seal-verify: whether the verified command is fresh, taking nothing"
+    },
+    {
+      "id": "seal-take",
+      "where": {"file": "sealed_command.rs", "anchor": ".take(verified)"},
+      "callees": "sealed_command::SealVerifier>::take$",
+      "why": "the counter of a verified command taken through the verifier the claim holds (`SealAdmission::admit`, `&dyn SealVerifier`). The anchor's text is also the heap profile's direct call of its freshness (`SealedCommands::take`), which is no call through a register"
+    },
+    {
+      "id": "verbs-query-attachment",
+      "where": {"file": "admin_fixed.rs", "anchor": "query.attachment()"},
+      "callees": "QueryView>::attachment$",
+      "why": "the attachment of a verb's query, read through `&dyn QueryView`, where a sealed command is carried"
+    },
+    {
+      "id": "verbs-seal-verifier",
+      "where": {"file": "admin_fixed.rs", "anchor": "host.verifier()"},
+      "callees": "sealed_command::SealHost>::verifier$",
+      "why": "the verifier of the node's seal host, through `&dyn SealHost` (`serve_verbs`): the one host the image holds the address of (`FixedSeal`, handed over by `verify_sealed_with`)"
+    },
+    {
+      "id": "verbs-seal-reply",
+      "where": {"file": "admin_fixed.rs", "anchor": "host.seal_reply(to, body.as_bytes()"},
+      "callees": "sealed_command::SealHost>::seal_reply$",
+      "why": "the reply to a verified command sealed by the node's key, through `&dyn SealHost` (`send_sealed`): `FixedSeal` signs with the channel library's PSA key"
+    },
+    {
+      "id": "verbs-reply-sealed",
+      "where": {"file": "admin_fixed.rs", "anchor": "out.reply_keyed_encoded_parts("},
+      "callees": "ReplyOut>::reply_keyed_encoded_parts$",
+      "why": "the sealed reply written through `&mut dyn ReplyOut` (`send_sealed`), as an admin leg's reply is (admin-reply-keyed)"
+    },
+    {
       "id": "app-main",
       "where": {"function": "^wz_app_main$"},
       "callees": "TRAIT_METHODS",
-      "why": "the trait-object calls of the entry function, at the top of the stack: none in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back"
+      "why": "the trait-object calls of the entry function, at the top of the stack: none in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back. The admin node's loop is inlined into it, with the runtime's pass (`run_ready`), so its count is pinned for that image; a call through a function pointer there is claimed by a rule of its own ahead of this one (timer-walk-pass)"
     },
     {
       "id": "zsock-sendto",
@@ -850,6 +967,24 @@
       "where": {"file": "admin_status.rs", "anchor": "source.write_last_write_json(out)"},
       "callees": "ConnectStatusSource>::write_last_write_json$",
       "why": "the last write of the status document, from the one source the image holds the address of (ConnectControl)"
+    },
+    {
+      "id": "wireexpr-source-body",
+      "where": {"file": "wireexpr.rs", "anchor": "match src.body() {"},
+      "callees": "tx_buf::TxBuf>::[a-z_]+$",
+      "why": "the generated key-expression writer (WireexprWire::write_source) inlined into a lent declaration's write_wire, where its sink writes through the frame buffer's `&mut dyn TxBuf`: the line table gives the buffer call the line of the match; the callees are the buffer methods the image holds the address of (FrameCursor's), as rules txbuf-append and txbuf-reserve-rest claim them elsewhere"
+    },
+    {
+      "id": "drain-conduits-takes",
+      "where": {"file": "transport_tx.rs", "anchor": "filter(|&idx| takes(idx))"},
+      "callees": "(dispatch_network_message_in|flush_open_batch|flush_express|try_flush_open_batch|send_within|batch_flush)::\\{closure#\\d+\\}$",
+      "why": "the predicate a drain of the batching conduits asks which bands to take (`TxRoute::drain_conduits`, a `&dyn Fn(usize) -> bool`): the closures of its callers in session_actions.rs and transport_tx.rs, each a comparison of the index"
+    },
+    {
+      "id": "slot-host-release",
+      "where": {"file": "slot_host.rs"},
+      "callees": "session_slot::release_cell$",
+      "why": "the release a slot's claim set (SlotHead::drop_one, the call of rule slot-release), inlined where the last handle of a session slot drops at the end of open_claimed, so the line table gives it the closing brace of that function; a file rule because the line holds no call to anchor on, and its pin is read again when the file gains another call by register"
     }
   ]
 }

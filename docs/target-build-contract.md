@@ -1147,7 +1147,7 @@ Until the round that adds this paragraph the slot target generated the lists and
 the declared node bound no verb, while the vocabulary said the commander role was built. A node that
 names a commander is now built with the image's `verbs` feature (its `const` assertion holds the two
 together), which registers one queryable more, `@/<zid>/client/session/**`, answered by
-`wz_session_mcu::admin_fixed::VerbLegs` from the store the node's connect manager holds its nodes
+`wz_session_mcu::admin_fixed::InBandVerbs` from the store the node's connect manager holds its nodes
 in, through the same `lifecycle_verdict` the admin node uses. The verbs take that queryable and keys
 of up to 109 bytes (`@/<zid>/client/session/reset/<generation>/<peer>`), which the generator gives
 the build (`MAX_QUERYABLES`, `MAX_KEYEXPR_BYTES`) when the declaration states neither, and refuses a

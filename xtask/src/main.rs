@@ -546,7 +546,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // documents so the arithmetic they state (the wrapping and saturating
     // primitives of SCE's ADR 0063) is the generator's and not hand-written twice.
     let algorithms = repo_relative(root, &root.join("sources/algorithms"));
-    for stem in [
+    let session_core_algorithms: &[&str] = &[
         // Supervision and the resource snapshot — whether a span of ticks has passed.
         "tick_elapsed",
         // The resource snapshot's sampler — how long until a period is over.
@@ -589,9 +589,11 @@ fn regen_statecharts_and_pools(root: &Path) {
         // A datagram writer's fragment pacing (wz-session-core `fragment_pacing`): how long the
         // writer waits before a datagram, the pacer's run taken and given back.
         "fragment_pacing_wait",
-    ] {
-        codegen.emit_algorithm(stem, &algorithms, &sc_out);
-    }
+    ];
+    // One set, as the C11 lane generates them: the generator reads which of these call which,
+    // and hints `#[inline]` only on the leaves no other document of the set calls
+    // (`emit_algorithm_set`).
+    codegen.emit_algorithm_set(session_core_algorithms, &algorithms, &sc_out);
     // The record types the algorithms above take and return, emitted beside them: an
     // algorithm names its record's schema as the sibling module `super::<schema>`.
     for stem in [

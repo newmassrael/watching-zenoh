@@ -119,6 +119,18 @@ config WZ_BATCH_BYTES
 	  node whose messages are small states less: a message longer than the batch is fragmented,
 	  and the handshake's longest message is well under 512.
 
+config WZ_DECISION_ROWS
+	int "Decisions of the lifecycle monitor each record of the node keeps"
+	default 4
+	range 0 4096
+	depends on WZ_FIXED_MEMORY
+	help
+	  The rows of each record of the reference monitor's decisions (decision D24 of
+	  docs/session-lifecycle-intent.md): the latest decisions, each with the number it was made
+	  under, held in RAM for as long as the node runs. Past them the oldest row is written over
+	  and the count goes on, so a reader of the record knows how many decisions it did not see.
+	  0 keeps no row and still counts every decision.
+
 config WZ_IDLE_WAIT_MS
 	int "Longest the client's link sleeps when its session has nothing due, in milliseconds"
 	default 0
