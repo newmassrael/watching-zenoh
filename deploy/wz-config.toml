@@ -1035,6 +1035,23 @@ abis = ["core", "pico"]
 implies = []
 help = "The node clock an advanced publisher stamps from: a hybrid logical clock under the clock-quality-stamping policy, whose trusted-only refuses a sample while the clock is not trusted. Off, a sample takes the system clock's time, ordered by the session's last time given, as zenoh-pico's publisher stamps with z_timestamp_new, and trusted-only refuses none."
 
+# The advanced cache's reading of a query's `_time` range with zenoh's whole grammar (RFC3339
+# instants, the `[t;d]` form, a duration's number read whole). On in a build that names nothing,
+# which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico's cache reads
+# `now(...)` bounds alone, the number C's `strtod` reads at a duration's head
+# (`vendor/zenoh-pico/src/utils/time_range.c` @
+# `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`). A behaviour of
+# the cache, not a door, so it implies nothing. The tokio engine's cache reads the grammar whatever
+# is named.
+[[capability]]
+id = "advanced-time-grammar"
+kconfig = "WZ_CAP_ADVANCED_TIME_GRAMMAR"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["pico"]
+implies = []
+help = "The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing."
+
 # A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
 # that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
 # interface and reads on those alone, failing with none

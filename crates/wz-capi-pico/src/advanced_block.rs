@@ -372,7 +372,13 @@ unsafe fn answer_cache(
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, time_number));
+    // zenoh's whole grammar in wz's builds; zenoh-pico's reading in the zenoh-pico preset, which
+    // leaves `advanced-time-grammar` out.
+    #[cfg(feature = "advanced-time-grammar")]
+    let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
+    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, &filter));
 }
 
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it
@@ -660,7 +666,7 @@ impl Block {
 /// the copy's end reads a radix character other than `.` (the locale a program set), and the
 /// literal is read again as
 /// [`decimal_digits`](wz_session_core::time_range::decimal_digits) writes it, with none.
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
 fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatError> {
     use wz_session_core::time_range::{decimal_digits, decimal_text, Decimal, FloatError};
     let mut written = [0u8; wz_session_core::time_range::DECIMAL_TEXT];
@@ -679,7 +685,7 @@ fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatErro
 
 /// `strtod` over the `len` bytes `written` holds before a NUL: `None` when it stops before their
 /// end.
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
 fn read_whole(
     written: &[u8; wz_session_core::time_range::DECIMAL_TEXT],
     len: usize,
@@ -692,14 +698,57 @@ fn read_whole(
 }
 
 /// A host whose C library's reader is not named here reads with core's.
-#[cfg(not(unix))]
+#[cfg(all(
+    not(unix),
+    any(feature = "advanced-time-grammar", feature = "engine-tokio")
+))]
 use wz_session_core::time_range::core_float as time_number;
+
+/// The most bytes of a duration's text the C library's reader is handed: past them a number's
+/// digits round to the same value.
+#[cfg(all(
+    unix,
+    not(feature = "advanced-time-grammar"),
+    not(feature = "engine-tokio")
+))]
+const HEAD_TEXT: usize = 128;
+
+/// The number at the head of a duration's text, read by the C library's `strtod` as zenoh-pico's
+/// cache reads it ([`wz_ext_pubsub::pico_time_range::HeadRead`]): over a NUL-terminated copy of
+/// the text, `0.0` when no number heads it.
+#[cfg(all(
+    unix,
+    not(feature = "advanced-time-grammar"),
+    not(feature = "engine-tokio")
+))]
+fn time_head(text: &str) -> f64 {
+    let mut copy = [0u8; HEAD_TEXT];
+    let len = text.len().min(HEAD_TEXT - 1);
+    if let (Some(to), Some(from)) = (copy.get_mut(..len), text.as_bytes().get(..len)) {
+        to.copy_from_slice(from);
+    }
+    // SAFETY: `copy` holds a NUL at `len` or after it, so the reader reads inside the array, and
+    // a null end is one the reader writes nothing through.
+    unsafe { libc::strtod(copy.as_ptr().cast(), core::ptr::null_mut()) }
+}
+
+/// A host whose C library's reader is not named here reads a duration's head with core's.
+#[cfg(all(
+    not(unix),
+    not(feature = "advanced-time-grammar"),
+    not(feature = "engine-tokio")
+))]
+use wz_ext_pubsub::pico_time_range::core_head as time_head;
 
 /// The C library's reader reads a `_time` number as core's does, and refuses what core refuses.
 /// Turned red by a literal handed to the reader in another form than the one it reads (the
 /// halfway point `1 + 2^-53` and the literals a digit either side of it, which a reading short of
 /// their digits rounds the wrong way), or a grammar the platform reader admits more of.
-#[cfg(all(test, unix))]
+#[cfg(all(
+    test,
+    unix,
+    any(feature = "advanced-time-grammar", feature = "engine-tokio")
+))]
 mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
@@ -758,6 +807,25 @@ mod time_number_tests {
                 (a, b) => assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "{text:?}"),
             }
         }
+    }
+}
+
+/// The C library's reader reads the number at the head of a duration's text as `strtod` reads it,
+/// the text after it unread, as zenoh-pico's cache reads a `_time` duration. Turned red by a
+/// reader that refuses the text after the number, or reads it into the number.
+#[cfg(all(
+    test,
+    unix,
+    not(feature = "advanced-time-grammar"),
+    not(feature = "engine-tokio")
+))]
+mod time_head_tests {
+    #[test]
+    fn the_c_librarys_reader_reads_the_head_of_a_duration() {
+        assert_eq!(super::time_head("10ms"), 10.0);
+        assert_eq!(super::time_head("-1.5e3s"), -1_500.0);
+        assert_eq!(super::time_head("5x"), 5.0);
+        assert_eq!(super::time_head("x"), 0.0);
     }
 }
 

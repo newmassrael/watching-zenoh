@@ -261,7 +261,8 @@ RELEASE_DOORS = (
     "time-base",
 )
 RELEASE_BEHAVIOURS = (
-    "accept-cookie", "advanced-node-clock", "advanced-source-retention", "config-limits",
+    "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
+    "config-limits",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions", "interest-answer", "interest-future", "link-admission",
     "multicast-locator-keys",

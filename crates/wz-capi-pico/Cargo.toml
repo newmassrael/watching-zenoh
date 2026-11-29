@@ -126,6 +126,7 @@ default = [
     "multicast-send-hold",
     "advanced-source-retention",
     "advanced-node-clock",
+    "advanced-time-grammar",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -799,6 +800,15 @@ advanced-source-retention = [
 # nothing, and the library links neither the clock nor its standing. The tokio engine holds the
 # clock with `advanced` whatever is named; `clock-source` brings its own.
 advanced-node-clock = ["wz-capi-core?/advanced-node-clock", "wz-node-time?/time-hlc"]
+# `advanced-time-grammar`: the advanced cache reads a query's `_time` range with zenoh's whole
+# grammar (RFC3339 instants, the `[t;d]` form, a duration's number read whole), which zenoh-pico's
+# cache does not (`vendor/zenoh-pico/src/utils/time_range.c` @
+# `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`: `now(...)`
+# bounds alone, the number `strtod` reads at a duration's head). On in a build that names nothing,
+# which has had it with `advanced`, and off in the zenoh-pico preset, whose cache then reads a range
+# as zenoh-pico's does and links none of the grammar. The tokio engine's cache reads the grammar
+# whatever is named.
+advanced-time-grammar = []
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be

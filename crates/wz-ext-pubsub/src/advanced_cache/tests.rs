@@ -1219,7 +1219,7 @@ fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
             &query(None),
             &mut replies,
             0,
-            wz_session_core::time_range::core_float,
+            &TimeGrammar(wz_session_core::time_range::core_float),
         );
     });
     assert_eq!(
@@ -1247,4 +1247,70 @@ fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
     ring.with_bytes(&mut |span| rows.forget(span));
     ring.with_bytes(&mut |span| live = rows.live(span));
     assert_eq!(live, 0, "the publisher's retraction let its records go");
+}
+
+/// A cache read with zenoh-pico's reader answers a `_time` range as zenoh-pico's cache does: a
+/// `now(...)` bound resolved at the query's moment holds the samples after it, and a bound zenoh's
+/// grammar reads and zenoh-pico's does not (an RFC3339 instant) filters nothing.
+///
+/// # Control
+///
+/// Answering with zenoh's grammar reads the instant and filters, which reds the last assertion.
+#[test]
+fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
+    let ring = test_ring::HeapRing::new(1024);
+    let mut rows = None;
+    ring.with_bytes(&mut |span| {
+        rows = CacheRows::register(
+            CacheConfig {
+                max_samples: 4,
+                ..CacheConfig::default()
+            },
+            span,
+        );
+    });
+    let rows = rows.expect("the ring holds a record");
+    for (sn, secs) in [(0u32, 10u64), (1, 20), (2, 30)] {
+        let stamp = TimestampHint::new(secs << 32, &[1]).unwrap();
+        ring.with_bytes(&mut |span| {
+            rows.keep(
+                span,
+                SampleBody {
+                    keyexpr: "demo/k",
+                    payload: &[sn as u8],
+                    kind: SampleKind::Put,
+                    encoding: None,
+                    attachment: None,
+                    #[cfg(feature = "transport-shm")]
+                    shared: None,
+                },
+                Some(SourceInfo::new(&[0x07], 9, sn)),
+                &stamp,
+            );
+        });
+    }
+    let answered = |params: &'static [u8]| {
+        let mut replies = Rec::default();
+        ring.with_bytes(&mut |span| {
+            rows.answer(
+                span,
+                &query(Some(params)),
+                &mut replies,
+                30u64 << 32,
+                &PicoTimeReader(crate::pico_time_range::core_head),
+            );
+        });
+        replies
+            .keyed
+            .iter()
+            .map(|(_, payload)| payload[0])
+            .collect::<Vec<u8>>()
+    };
+    assert_eq!(answered(b"_time=[now(-15s)..]"), vec![1, 2]);
+    assert_eq!(answered(b"_time=]now(-10s)..now()["), Vec::<u8>::new());
+    assert_eq!(
+        answered(b"_time=[2100-01-01T00:00:00Z..]"),
+        vec![0, 1, 2],
+        "an instant zenoh-pico's reader does not read filters nothing"
+    );
 }

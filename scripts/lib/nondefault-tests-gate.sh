@@ -627,6 +627,10 @@ object-pool|files::ext_handles_across_threads::"
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_plane::no_node_clock_tests::"
+    # The advanced cache without zenoh's whole _time grammar (`advanced-time-grammar`, off in the
+    # zenoh-pico preset), on the cooperative engine: a duration's number is the C library's
+    # `strtod` read at its head, as zenoh-pico's cache reads it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_block::time_head_tests::"
     # Whether a reply of a replay reaches the receiving judge (`replay_admission`, behind `replay`):
     # its model tests on a synthetic profile, and the receiver's baseline CRC they read.
     "wz-app-frame|hook|replay|"
