@@ -347,3 +347,31 @@ owner of each body whose owner or name is advanced's: 54,918 B in all. The large
 
 `c100a95cf5` takes the subscriber's kept count of the engine away on the cooperative engine, where
 the place's lender holds one already.
+
+### 9.4 Steps after `5b27345410`, and what is left to decide
+
+| commit | what | measurement point |
+|---|---|---|
+| `debd1d3c4f` | the reds of `e4f941ec71`'s tests, both in tests whose claims were this lane's: a cached publisher holds two engine counts, its place's lender and the publisher's key its cache keeps (the key's text holds the engine, as every kept key's does), not one; the plain-door entity test derives the publishers' key rather than spelling it, as the file's own rule asks | (tests) |
+| `903c3a58f6` | a token's and a beacon's zid held in place (`AdvPublisherSource` over `TimestampZid`): the parse allocates nothing, `handle_heartbeat` and the tokio runtime's late-publisher get take the zid lent | yes: expected `pico-api-coop-nostd` -200 to -600 B |
+| `a0ac32d015` | a publisher's `@adv` key written in fixed memory (`write_entity_adv_ke`), checked once at the widest id before anything is declared, and written once with the publisher's own: no `String` made twice, and a key too long for a session refused with nothing declared | yes: expected `pico-api-coop-nostd` -300 to -700 B |
+
+At `e4f941ec71` main read the twin at 604,981 B, -7,661 B from the integration base's 612,642,
+and the client unchanged at 178,498 B.
+
+Two questions only the owner or main can settle, and the lane goes on with what does not wait on
+them:
+
+1. **The target.** The `advanced` step's excess was 57,522 B (section 1). This lane's files hold
+   the named advanced bodies (54,918 B at `e4f941ec71`, 9.3); the remainder of the excess lies in
+   the session core's get family `engine-host` turns on (5.2, an attribution: zenoh-pico counts it
+   in its `query` step), the behaviour rows of 5.2 (the `_time` grammar, the self-retracting miss
+   listeners) and the sample walk over the held-back samples, whose move under the session's lock
+   is the L3 entity machine's row kind (9.1). The lane cannot bring the step to +33,748 B within its
+   own files; it can bring its named bodies toward zenoh-pico's and name the rest, as 9.2 and 9.3
+   do.
+2. **"No old path beside the new" for the other presets.** In the pico twin no old path is left:
+   the composite (`AdvancedPublisherOn`), `PicoPlane`, the subscriber's forms and anchors are not
+   linked. The composite and its plane trait still serve the zenoh-c ABI (`CPlane`, `NodePlane`)
+   and the Rust API (`SessionPlane`); moving those onto the block is P2, which moves neither nostd
+   image. Whether P2 belongs to this lane's finish is the owner's call.
