@@ -19,7 +19,8 @@
 //! same pairing from the other end, with the round trip on the first reply, and
 //! `closes` carries the request-to-final interval: the tests at the end hold that
 //! each is the interval the census's `exchanges` distributions take, so the rows
-//! add up to the census.
+//! add up to the census. Since revision 88 every paired response also carries the
+//! request to itself (`since_request_ns`), the first and the later ones alike.
 
 use alloc::vec::Vec;
 
@@ -27,7 +28,9 @@ use wz_session_core::json5::{self, Json5Value};
 
 use crate::datagram_tests::{frame_carrying, sender_space};
 use crate::e2e_row_tests::{fragment, Link, Wire, LINKS};
-use crate::exchange::tests::{request_put, request_query, response_final, response_reply};
+use crate::exchange::tests::{
+    request_put, request_query, response_err, response_final, response_reply,
+};
 use crate::fields_json::{
     fields_json, fields_json_since_coordinated, fields_json_since_remembering,
     fields_json_where_coordinated, FieldsMemory, RowCoordinates, Since,
@@ -531,6 +534,11 @@ fn a_reply_row_carries_its_round_trip_and_the_census_adds_the_same() {
             Some(575_000),
             "{link:?}: {doc}"
         );
+        assert_eq!(
+            number(get(answers, "since_request_ns")),
+            Some(575_000),
+            "{link:?}: {doc}"
+        );
         let closes = get(finals(&rows[4])[0], "closes").expect("closes");
         assert_eq!(
             number(get(closes, "completion_ns")),
@@ -616,6 +624,142 @@ fn only_the_first_reply_carries_the_round_trip_and_the_rows_add_up() {
     }
 }
 
+/// Every response the exchange plane pairs carries the request to itself in
+/// `since_request_ns` (field document revision 88), not only the first: three
+/// replies and an `Err` after them each read their own instant minus the
+/// request's. On the first it equals `round_trip_ns`; on the later ones
+/// `round_trip_ns` stays `null` and `since_request_ns` is still a number.
+#[test]
+fn every_paired_response_carries_the_time_since_its_request() {
+    for link in LINKS {
+        let mut wire = Wire::new(link, true);
+        wire.send(
+            true,
+            Some(ASKED_NS),
+            &frame_carrying(&request_query(7, sender_space(0, Some(KEY)))),
+        );
+        let offsets = [575_000u64, 612_000, 1_250_000, 1_400_000];
+        for (i, by) in offsets.iter().enumerate() {
+            let response = if i == offsets.len() - 1 {
+                response_err(7, sender_space(0, Some(KEY)))
+            } else {
+                response_reply(7, sender_space(0, Some(KEY)), b"x")
+            };
+            wire.send(false, Some(ASKED_NS + by), &frame_carrying(&response));
+        }
+        wire.send(
+            false,
+            Some(ASKED_NS + 2_000_000),
+            &frame_carrying(&response_final(7)),
+        );
+        let doc = since_all(&wire, 8);
+        let rows = rows(&doc);
+        assert_eq!(rows.len(), 8, "{link:?}: {doc}");
+        let request_seq = number(get(&rows[2], "seq")).expect("a numbered request row");
+        for (i, by) in offsets.iter().enumerate() {
+            let row = &rows[3 + i];
+            let entries = responses(row);
+            assert_eq!(entries.len(), 1, "{link:?}: response {i}: {doc}");
+            let answers = get(entries[0], "answers").expect("answers");
+            assert_eq!(
+                number(get(answers, "request_seq")),
+                Some(request_seq),
+                "{link:?}: response {i}"
+            );
+            assert_eq!(
+                number(get(answers, "since_request_ns")),
+                Some(*by),
+                "{link:?}: response {i}: {doc}"
+            );
+            if i == 0 {
+                assert_eq!(boolean(get(answers, "first_reply")), Some(true), "{link:?}");
+                assert_eq!(
+                    number(get(answers, "round_trip_ns")),
+                    number(get(answers, "since_request_ns")),
+                    "{link:?}: the first reply's two intervals are one: {doc}"
+                );
+            } else {
+                assert_eq!(
+                    boolean(get(answers, "first_reply")),
+                    Some(false),
+                    "{link:?}: response {i}"
+                );
+                assert_eq!(
+                    get(answers, "round_trip_ns"),
+                    Some(&Json5Value::Null),
+                    "{link:?}: response {i}: {doc}"
+                );
+            }
+        }
+        // The final's interval is the other end: every response falls before it.
+        let closes = get(finals(&rows[7])[0], "closes").expect("closes");
+        assert_eq!(
+            number(get(closes, "completion_ns")),
+            Some(2_000_000),
+            "{link:?}: {doc}"
+        );
+        let (replies, errs) = crate::exchange::exchanges(&wire.d).responses();
+        assert_eq!((replies, errs), (3, 1), "{link:?}");
+    }
+}
+
+/// An exchange whose FIRST response is an `Err` measures it as a reply: its
+/// `since_request_ns` and its `round_trip_ns` are the same interval, and a
+/// second `Err` carries its own.
+#[test]
+fn an_err_carries_the_time_since_its_request_as_a_reply_does() {
+    for link in LINKS {
+        let mut wire = Wire::new(link, true);
+        wire.send(
+            true,
+            Some(ASKED_NS),
+            &frame_carrying(&request_query(4, sender_space(0, Some(KEY)))),
+        );
+        wire.send(
+            false,
+            Some(ASKED_NS + 300_000),
+            &frame_carrying(&response_err(4, sender_space(0, Some(KEY)))),
+        );
+        wire.send(
+            false,
+            Some(ASKED_NS + 420_000),
+            &frame_carrying(&response_err(4, sender_space(0, Some(KEY)))),
+        );
+        wire.send(
+            false,
+            Some(ASKED_NS + 500_000),
+            &frame_carrying(&response_final(4)),
+        );
+        let doc = since_all(&wire, 6);
+        let rows = rows(&doc);
+        assert_eq!(rows.len(), 6, "{link:?}: {doc}");
+        let first = get(responses(&rows[3])[0], "answers").expect("answers");
+        assert_eq!(boolean(get(first, "first_reply")), Some(true), "{link:?}");
+        assert_eq!(
+            number(get(first, "round_trip_ns")),
+            Some(300_000),
+            "{link:?}: {doc}"
+        );
+        assert_eq!(
+            number(get(first, "since_request_ns")),
+            Some(300_000),
+            "{link:?}: {doc}"
+        );
+        let second = get(responses(&rows[4])[0], "answers").expect("answers");
+        assert_eq!(boolean(get(second, "first_reply")), Some(false), "{link:?}");
+        assert_eq!(
+            get(second, "round_trip_ns"),
+            Some(&Json5Value::Null),
+            "{link:?}"
+        );
+        assert_eq!(
+            number(get(second, "since_request_ns")),
+            Some(420_000),
+            "{link:?}: {doc}"
+        );
+    }
+}
+
 /// A reply whose request the capture never held is an object of nulls, told
 /// from an entry that is not a response (`null`) and from a first reply with no
 /// measurable round trip (`first_reply` true, `round_trip_ns` null).
@@ -662,6 +806,7 @@ fn an_unpaired_reply_is_told_from_one_with_no_round_trip() {
             "request_record",
             "first_reply",
             "round_trip_ns",
+            "since_request_ns",
         ] {
             assert_eq!(
                 get(orphan, key),
@@ -687,12 +832,25 @@ fn an_unpaired_reply_is_told_from_one_with_no_round_trip() {
             Some(&Json5Value::Null),
             "{link:?}: {doc}"
         );
+        // A backwards clock leaves the interval from the request unsaid too.
+        assert_eq!(
+            get(backwards, "since_request_ns"),
+            Some(&Json5Value::Null),
+            "{link:?}: {doc}"
+        );
         let second = get(responses(&rows[5])[0], "answers").expect("answers");
         assert_eq!(boolean(get(second, "first_reply")), Some(false), "{link:?}");
         assert_eq!(
             get(second, "round_trip_ns"),
             Some(&Json5Value::Null),
             "{link:?}"
+        );
+        // The second reply does not stand in for the first's round trip, and
+        // says its own interval from the request.
+        assert_eq!(
+            number(get(second, "since_request_ns")),
+            Some(9_000),
+            "{link:?}: {doc}"
         );
         let closes = get(finals(&rows[6])[0], "closes").expect("closes");
         assert_eq!(
@@ -826,6 +984,11 @@ fn a_reply_and_a_final_that_arrived_in_fragments_name_their_request() {
             number(get(answers, "round_trip_ns")),
             Some(575_000),
             "{link:?}: the instant of the fragment that completed it: {doc}"
+        );
+        assert_eq!(
+            number(get(answers, "since_request_ns")),
+            Some(575_000),
+            "{link:?}: {doc}"
         );
         let final_entries = reassembled(&rows[6]);
         assert_eq!(final_entries.len(), 1, "{link:?}: {doc}");
