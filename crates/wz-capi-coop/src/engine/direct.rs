@@ -1203,7 +1203,7 @@ trait RowWordRead {
 }
 
 #[cfg(any(feature = "listen", feature = "group"))]
-impl RowWordRead for AtomicU64 {
+impl RowWordRead for core::sync::atomic::AtomicU64 {
     const UNLOCKED: bool = true;
 }
 
@@ -3151,7 +3151,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let (read, _) = self.read_pass(
-            task,
             most_ms,
             due_us,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -3171,7 +3170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(always)]
     fn read_pass(
         &self,
-        task: bool,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] task: bool,
         most_ms: u32,
         due_us: u64,
         #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,

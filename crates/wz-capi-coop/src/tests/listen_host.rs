@@ -118,7 +118,7 @@ fn put_on(session: &Engine, key: &str) {
 }
 
 /// A put's options that send it to the links' peers alone.
-fn remote() -> PublishOptions {
+fn remote() -> PublishOptions<'static> {
     PublishOptions::put().with_locality(Locality::Remote)
 }
 
