@@ -3903,7 +3903,8 @@ mod tests {
             presence.keys().collect::<Vec<_>>(),
             vec!["t/a", "t/b", "u/c"]
         );
-        let (_, subscribers) = observer.tables.liveliness_mut();
+        // The trait's lend, not the tables' own: it is the one every storage of the table shares.
+        let (_, subscribers) = LivelinessTables::liveliness_mut(&mut observer.tables);
         let subscribers = subscribers.expect("the session tables keep liveliness subscribers");
         assert_eq!(
             presence.replay_to(subscribers, &mut log, u64::from(asked.id)),
