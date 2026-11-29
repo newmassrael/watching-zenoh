@@ -206,6 +206,18 @@ impl ExtListenerRows {
         }
     }
 
+    /// A table made in a box of its own, where it stays until the box drops it: the form of an
+    /// engine that holds its session's parts on the heap.
+    pub fn boxed(grows: bool) -> Box<Self> {
+        let mut place = Box::<Self>::new_uninit();
+        // SAFETY: the box's place is valid for one table and holds none; the box does not move it,
+        // and the table is whole once `write_in` returns.
+        unsafe {
+            Self::write_in(NonNull::from(&mut *place).cast::<Self>(), grows);
+            place.assume_init()
+        }
+    }
+
     /// The row at `index`, which stays where it is while the table stands.
     fn row_at(&self, book: &Book, index: usize) -> Option<*const Row> {
         if let Some(row) = self.rows.get(index) {

@@ -40,13 +40,7 @@ fn counted() -> (ExtListener, &'static Counts) {
 
 /// A table made in a box, growing or not.
 fn table(grows: bool) -> Box<ExtListenerRows> {
-    let mut place = Box::<ExtListenerRows>::new_uninit();
-    // SAFETY: the box's place is valid for one table and holds none; the box does not move it, and
-    // the table is whole once `write_in` returns.
-    unsafe {
-        ExtListenerRows::write_in(NonNull::from(&mut *place).cast::<ExtListenerRows>(), grows);
-        place.assume_init()
-    }
+    ExtListenerRows::boxed(grows)
 }
 
 /// A walk of one owner calls that owner's rows alone, in the order they were declared, whatever

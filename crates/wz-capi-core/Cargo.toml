@@ -561,8 +561,12 @@ queryable = [
 # `-history` is the widest of the subscriber chain (it implies `-recovery`, which implies
 # `-subscriber`), so it composes the whole plane the C option structs can ask for. Pico-native
 # rather than superset: `Z_FEATURE_ADVANCED_PUBLICATION` / `_SUBSCRIPTION` are 1 in the pinned
-# pico CMake config, and a build that turns them off links neither the ABI nor the plane.
+# pico CMake config, and a build that turns them off links neither the ABI nor the plane. The
+# session holds the subscribers' sample-miss listeners in rows of its own (`wz-capi-port`'s
+# `ext-listeners`), a table that grows, as this engine's advanced subscribers are bounded on its
+# heap by nothing but what the program asks for.
 advanced = [
+    "wz-capi-port/ext-listeners",
     "timestamping",
     "wz-runtime-tokio/ext-pubsub-advanced-publisher",
     "wz-runtime-tokio/ext-pubsub-advanced-history",
