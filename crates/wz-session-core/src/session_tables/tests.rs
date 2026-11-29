@@ -4209,10 +4209,9 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     assert!(complete(&tables));
 }
 
-/// A filter that asks the peers nothing holds no Interest, spends an id as every filter does, and
-/// is judged on its own key; a listener on it reads that key, and goes with it. Turned red by a
-/// filter that still holds an Interest, one that spends no id, or a listener that finds no key
-/// without one.
+/// A filter that asks the peers nothing holds no Interest and spends no id, and is judged on its
+/// own key; a listener on it reads that key, and goes with it. Turned red by a filter that still
+/// holds an Interest, or a listener that finds no key without one.
 #[test]
 fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
     let mut tables = Tables::new();
@@ -4222,7 +4221,7 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
         .unwrap();
     assert_eq!(quiet.interest, None);
     assert_eq!(held_interests(&tables), 0, "no Interest held");
-    assert_ne!(tables.next_entity_id(), before, "an id spent");
+    assert_eq!(tables.next_entity_id(), before, "no id spent");
     let row = tables.write_filters().get(quiet.handle).unwrap();
     assert_eq!((row.interest(), row.key()), (None, "q"));
     let peers = Peers::default();
@@ -6459,6 +6458,45 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
         .unwrap();
     assert_eq!(token.id, 1, "given back");
+}
+
+/// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
+/// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
+///
+/// # Control
+///
+/// An admission that took a quiet filter's id, or took it and gave it back, reds `quiet`; one
+/// that numbered no filter that asks nothing reds `an entity's`.
+#[test]
+fn a_quiet_filter_is_admitted_with_no_id_left() {
+    let mut tables = Tables::new();
+    tables.entity_ids_from(None);
+    assert!(
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "q", false, None, None)
+            .is_ok(),
+        "quiet"
+    );
+    assert_eq!(
+        tables
+            .declare_write_filter(Plane::Subscribers, "a", false)
+            .err(),
+        Some(RegisterError::IdsExhausted),
+        "asking"
+    );
+    let refused = tables
+        .declare_entity(
+            "e",
+            KeyForm::default(),
+            EntityAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                ask: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted, "an entity's");
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
 }
 
 /// A write filter is admitted as every entity is: it holds the declaration its key is named by only

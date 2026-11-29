@@ -1213,6 +1213,19 @@ enum FilterOwner {
     KeyListener,
 }
 
+/// What numbers a write filter on the wire, as its admission takes an id for it or none.
+#[derive(Clone, Copy)]
+enum FilterNumber<'a> {
+    /// The Interest it asks the peers, named so and numbered by the id the filter takes.
+    Asks(InterestName<'a>),
+    /// No Interest, and an id spent all the same, as zenoh-pico's `_z_add_interest` takes one
+    /// before it decides whether to send: an entity's filter, which the session's groups are
+    /// asked for their members' declarations by.
+    Spends,
+    /// No Interest and no id: nothing names the filter on the wire.
+    Quiet,
+}
+
 /// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
 /// the facts it is sent from and the head they write. The declaration that names the entity's key
 /// is not kept here: the entity names it on every write (its wire key), and the row holds it
@@ -2603,7 +2616,9 @@ fn release_drained_by<K, R, P: Storage, const N: usize>(
 struct Declaring<'a, P: Storage> {
     keys: &'a P::Keys,
     keyexprs: &'a mut Keyexprs<P>,
-    next_entity: &'a mut EntityIds,
+    /// The ids the row is numbered from; none for a row nothing names on the wire, numbered `0`,
+    /// which no session hands out, so it spends none of the bounded ids.
+    next_entity: Option<&'a mut EntityIds>,
 }
 
 impl<'a, P: Storage> Declaring<'a, P> {
@@ -2679,9 +2694,12 @@ impl<'a, P: Storage> Declaring<'a, P> {
         Ok((self.mint()?, key))
     }
 
-    /// The next entity id.
+    /// The next entity id, or `0` for a row numbered by none.
     fn mint(&mut self) -> Result<EntityId, RegisterError> {
-        self.next_entity.take().ok_or(RegisterError::IdsExhausted)
+        match self.next_entity.as_deref_mut() {
+            Some(ids) => ids.take().ok_or(RegisterError::IdsExhausted),
+            None => Ok(0),
+        }
     }
 
     /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
@@ -3174,7 +3192,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .admit(&mut self.subscribers, key, form)?;
         Ok(SubscriberPlace {
@@ -3244,7 +3262,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     plane,
                     key,
                     count_local,
-                    ask,
+                    ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
                     form.prefix,
                     FilterOwner::Entity,
                 )
@@ -3298,7 +3316,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(queryables, key, form, callback, |id, key, callback| {
             QueryableRow {
@@ -3336,7 +3354,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(tokens, key, form, (), |id, key, ()| TokenRow { id, key })
         .map_err(|refused| refused.why)
@@ -3374,7 +3392,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(subscribers, key, form, callback, |id, key, callback| {
             LivelinessSubscriberRow {
@@ -3575,7 +3593,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         let asks = ask.is_some();
-        self.put_filter(plane, key, count_local, ask, own, owner)
+        let number = ask.map_or(FilterNumber::Quiet, FilterNumber::Asks);
+        self.put_filter(plane, key, count_local, number, own, owner)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(OpenedInterest {
@@ -3588,17 +3607,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Put the write filter of `plane` on `key` for `owner` as every entity is put: admitted by
     /// the one admission ([`Declaring::admit`]), which keeps its key, finds room for a hold of
     /// `own`, the declaration its key is named by, and takes its id, and written by the one insert
-    /// ([`EntityPlace::put`]). The id is its Interest's when it asks one (`ask`), one Interest
+    /// ([`EntityPlace::put`]). The id is its Interest's when it asks one (`number`), one Interest
     /// for each filter, as zenoh-pico adds one for each write filter whatever is open on the same
-    /// key already; one that asks none spends its id all the same. Refused, keeping nothing and spending no id, when the table or
-    /// its owner's bound has no room, or the name of its Interest, its key or its declaration
-    /// cannot be kept.
+    /// key already; one that asks none takes an id only where it is numbered all the same
+    /// ([`FilterNumber`]). Refused, keeping nothing and spending no id, when the table or its
+    /// owner's bound has no room, or the name of its Interest, its key or its declaration cannot
+    /// be kept.
     fn put_filter(
         &mut self,
         plane: Plane,
         key: &str,
         count_local: bool,
-        ask: Option<InterestName<'_>>,
+        number: FilterNumber<'_>,
         own: Option<KeyexprHandle>,
         owner: FilterOwner,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
@@ -3609,9 +3629,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ => return Err(RegisterError::TableFull),
         }
         // The Interest's name is read off the key before the admission, which takes the id last.
-        let name = match ask {
-            Some(name) => Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?),
-            None => None,
+        let name = match number {
+            FilterNumber::Asks(name) => {
+                Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
+            }
+            FilterNumber::Spends | FilterNumber::Quiet => None,
         };
         let filters =
             <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
@@ -3626,7 +3648,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: (!matches!(number, FilterNumber::Quiet)).then_some(&mut self.next_entity),
         }
         .admit(filters, key, form)?;
         Ok(place.put(|id, key| WriteFilterRow {
