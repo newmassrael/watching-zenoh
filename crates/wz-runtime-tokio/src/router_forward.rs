@@ -1231,6 +1231,12 @@ impl PushTime for PushOwned {
     }
 }
 
+impl PushTime for SharedCarrier<'_> {
+    fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.leaf().timestamp().cloned()
+    }
+}
+
 impl PushTime for ForwardStamp<'_, '_> {
     fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
         self.routed_timestamp()
@@ -6018,8 +6024,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             RoutedPush::Held(push) => {
                 self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
             }
-            RoutedPush::Lent(_) if !push.is_sliced() => Some(self.shm_relay.unheld()),
-            RoutedPush::Lent(_) => {
+            RoutedPush::Lent(..) if !push.is_sliced() => Some(self.shm_relay.unheld()),
+            RoutedPush::Lent(..) => {
                 let held = push.held().ok()?;
                 self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(&held))
             }
@@ -7119,7 +7125,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         express: bool,
         priority: Priority,
     ) -> bool {
-        if !self.sends_shared(carrier.received(), reliable) {
+        if !self.sends_shared(carrier.leaf(), reliable) {
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
@@ -7135,7 +7141,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             self.own_zid,
             face.id,
             send.peer_zid,
-            Crossing::Push(carrier.received())
+            Crossing::Push(carrier)
         );
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
         match self
@@ -7155,16 +7161,24 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// that can be gated, no shared memory), and no egress interceptor is installed to read it or
     /// rewrite its QoS for one destination.
     #[cfg(not(feature = "pubsub-ts-stack"))]
-    fn sends_shared(&self, push: &PushOwned, reliable: bool) -> bool {
+    fn sends_shared(
+        &self,
+        leaf: &wz_session_core::encoded_push::LeafPush<'_>,
+        reliable: bool,
+    ) -> bool {
         reliable
-            && self.held_push_lane(push).is_some()
+            && self.held_leaf_lane(leaf).is_some()
             && self.egress_interceptors.read().is_empty()
     }
 
     /// With `pubsub-ts-stack` a router records its routing on the message once for each destination
     /// it is sent to, so no two faces are sent the same bytes.
     #[cfg(feature = "pubsub-ts-stack")]
-    fn sends_shared(&self, _push: &PushOwned, _reliable: bool) -> bool {
+    fn sends_shared(
+        &self,
+        _leaf: &wz_session_core::encoded_push::LeafPush<'_>,
+        _reliable: bool,
+    ) -> bool {
         false
     }
 
@@ -10007,7 +10021,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                     .client_regions()
                     .any(|(region, hat)| !self.client_leg_for(region, hat, key, wire).is_empty());
                 if routed {
-                    let _ = stamp.for_egress();
+                    stamp.take();
                 }
             }
             return;
@@ -10029,7 +10043,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // Faithful to zenoh pubsub.rs (a client-sub data-route direction node-id is
         // NodeId::default()=0). The DATA-plane twin of the R311y179
         // forward_request_to_client_queryables source-reset fix.
-        let carry = || SharedCarrier::new(stamp.for_egress()?, keyexpr);
+        let carry = || stamp.for_leaf(keyexpr).map(SharedCarrier::new);
         let mut carrier: Option<SharedCarrier<'_>> = None;
         // R311y225 — preserve the received band on the CLIENT-face egress (the y224
         // residual): route through `fan_out_tier_qos` on the frame's `priority`, so a
@@ -15623,13 +15637,13 @@ impl<'a> FrameRun<'a> {
     /// needs its owned form: its chains carry nothing a router drops, and no ingress rule rewrites
     /// a QoS. Any other record is made whole and routed as that message.
     fn route_record(&mut self, record: &InPlaceRecord<'_, '_>) {
-        if let Some(push) = record.push() {
+        if let (Some(push), Some(tail)) = (record.push(), record.push_tail()) {
             #[cfg(feature = "access-qos-overwrite")]
             let rewrites = self.fwd.ingress_interceptors.read().overwrites_qos();
             #[cfg(not(feature = "access-qos-overwrite"))]
             let rewrites = false;
             if !rewrites && wz_session_core::network_message::push_view_is_as_routed(push) {
-                self.route_lent_push(record, push);
+                self.route_lent_push(record, RoutedPush::Lent(push, tail));
                 return;
             }
         }
@@ -15645,11 +15659,7 @@ impl<'a> FrameRun<'a> {
     /// A lent Push of the frame ([`Self::route_record`]), routed under the run's read of the
     /// tables as [`Self::route`] routes one handed whole: its ingress judged by the facts read
     /// where it lies, and its route computed on its view.
-    fn route_lent_push(
-        &mut self,
-        record: &InPlaceRecord<'_, '_>,
-        push: &wz_codecs::push::PushView<'_>,
-    ) {
+    fn route_lent_push(&mut self, record: &InPlaceRecord<'_, '_>, push: RoutedPush<'_, '_>) {
         let fwd = self.fwd;
         let Some((id, tier, _)) = self.face else {
             return;
@@ -15674,7 +15684,7 @@ impl<'a> FrameRun<'a> {
             return;
         }
         fwd.data_seen.bump();
-        on.route_push(id, tier, reliable, priority, RoutedPush::Lent(push), None);
+        on.route_push(id, tier, reliable, priority, push, None);
         if deliveries.owes() {
             self.reading = None;
         }
@@ -21599,7 +21609,9 @@ mod tests {
         }
         let asked = RefCell::new(Vec::new());
         let put = literal_put("demo/c1");
-        let carrier = SharedCarrier::new(&put, "demo/c1").expect("a literal key");
+        let carrier = SharedCarrier::new(
+            wz_session_core::encoded_push::LeafPush::new(&put, "demo/c1").expect("a literal key"),
+        );
         let (visits, skips) = (fwd.fan_out_face_visits(), fwd.held_route_closed_skips());
         let sent = fwd.on_tables().fan_out_to_held_faces(
             client_tier,
@@ -21661,7 +21673,10 @@ mod tests {
             sink.reset();
             let skips = fwd.held_route_closed_skips();
             let put = literal_put("demo/held");
-            let carrier = SharedCarrier::new(&put, "demo/held").expect("a literal key");
+            let carrier = SharedCarrier::new(
+                wz_session_core::encoded_push::LeafPush::new(&put, "demo/held")
+                    .expect("a literal key"),
+            );
             let sent = fwd.on_tables().fan_out_to_held_faces(
                 route[0].tier,
                 &route,
@@ -21743,7 +21758,9 @@ mod tests {
         /// The message the carrier of `push` hands a face, whether it is `push` itself, and the
         /// copies made for it; the carrier's bytes are checked to be the message's.
         fn copied(push: &PushOwned, keyexpr: &str) -> (PushOwned, bool, usize) {
-            let carrier = SharedCarrier::new(push, keyexpr).expect("a carrier");
+            let carrier = SharedCarrier::new(
+                wz_session_core::encoded_push::LeafPush::new(push, keyexpr).expect("a carrier"),
+            );
             let copies = Cell::new(0usize);
             let message = carrier
                 .message(|| copies.set(copies.get() + 1))

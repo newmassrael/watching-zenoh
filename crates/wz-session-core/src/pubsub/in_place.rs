@@ -595,7 +595,7 @@ mod tests {
     /// memory).
     fn view_of(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
-        let PushRead { view, exts } = &mut read;
+        let PushRead { view, exts, .. } = &mut read;
         let _verdict = crate::network_message::push_read::read_push_view(
             &mut SceCursor::new(wire),
             view,

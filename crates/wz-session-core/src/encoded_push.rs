@@ -4,13 +4,12 @@
 //! A Push a router received, encoded once for its fan-out to leaf sessions.
 //!
 //! A client is a leaf: it is sent a Put under its key as a literal and naming no routing source
-//! ([`LeafPush`]). The router made that message by copying the Put it received, re-keying the copy
-//! and resetting its source ([`crate::push_build::reliteralize_push`],
-//! [`crate::push_routing_context::set_push_source`]), once for every fan-out of an aliased Put or of
-//! one that names a source. [`LeafPush::encode`] makes the same bytes without the copy: the received
-//! Put is framed by the writer the session's own send uses, behind a literal head, and its own head
-//! and routing source are then taken out of the bytes in place. Only the router reaches this
-//! module, so a build without a fan-out links nothing of it and keeps the one Push writer it had.
+//! ([`LeafPush`]). [`LeafPush::encode`] makes that message's bytes from the bytes the Put arrived
+//! as, without making the Put whole: a literal head is written for the key, the extensions are
+//! copied but the routing source's, and the body is copied, with the timestamp the router stamps
+//! written into a Put's. A Put the receive lent is read where its frame lies
+//! ([`RoutedPush::Lent`]); one held whole is encoded once to have such bytes. Only the router
+//! reaches this module, so a build without a fan-out links nothing of it.
 //!
 //! A Push is written header, key expression, extensions, body (`PushWire::encode_source` in
 //! `out/wz-codecs/push.rs`), and only the header's `N` and `M` flags and the key expression depend
@@ -20,18 +19,21 @@
 //! builds a frame (the QoS, whether the payload is shared memory, the class the network counters
 //! charge) is read off the Put once, when it is encoded, not by each session from a message.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{CodecError, SceSink, VecSink};
-use wz_codecs::ext_entry::ExtEntryWire;
+use sce_forge_runtime::codec::{Bounded, CodecError, SceCursor, SceSink, VecSink};
+use wz_codecs::ext_entry::ExtEntryView;
+use wz_codecs::push::PushView;
+use wz_codecs::timestamp::{TimestampParts, TimestampWire};
 use wz_codecs::wireexpr::{WireexprSource, WireexprVariantSource, WireexprWire};
 use wz_codecs::wireexpr_local::{WireexprLocalParts, WireexprLocalWire};
 
 use crate::ext_header::{ext_eid, EXT_FLAG_Z};
 use crate::ext_nodeid::NODEID_EXT_HEADER;
-use crate::sample::QosLevel;
+use crate::routed_push::RoutedPush;
+use crate::sample::{QosLevel, TimestampHint};
 use crate::wire::PushOwned;
-use crate::wireexpr_resolve::id_and_suffix;
 
 /// The `N` flag of the Push header: the key expression carries a suffix.
 const FLAG_PUSH_N: u8 = 0x20;
@@ -39,150 +41,192 @@ const FLAG_PUSH_N: u8 = 0x20;
 const FLAG_PUSH_M: u8 = 0x40;
 /// The `Z` flag of the Push header: an extension chain follows the key expression.
 const FLAG_PUSH_Z: u8 = 0x80;
+/// The `T` flag of a Put's header: a timestamp follows it.
+const FLAG_PUT_T: u8 = 0x20;
 
-/// A Push a router received, as it is delivered to a leaf: under its key as a literal, and naming
-/// no routing source. The message [`Self::to_push`] makes, and the bytes [`Self::encode`] writes
-/// without making it.
-#[derive(Debug, Clone, Copy)]
+/// A Push a router received, as it is delivered to a leaf: under its key as a literal, naming no
+/// routing source, and with the timestamp the router stamped it with. The message
+/// [`Self::to_push`] makes, and the bytes [`Self::encode`] writes without making it.
+#[derive(Debug, Clone)]
 pub struct LeafPush<'a> {
-    received: &'a PushOwned,
-    key: LeafKey<'a>,
+    /// The received Push when it is held whole and is already what a leaf is sent.
+    as_received: Option<&'a PushOwned>,
+    /// The header and key expression the leaf is sent, the header's `Z` flag clear.
+    head: Vec<u8>,
+    /// The received bytes after the key expression: the chain, `chain_len` bytes, then the body.
+    tail: Cow<'a, [u8]>,
+    chain_len: usize,
+    /// The timestamp written into the Put's body, and the bytes of the one it replaces.
+    stamp: Option<(TimestampHint, usize)>,
+    /// The timestamp the leaf is sent: the stamp, else the one the Put arrived with.
+    timestamp: Option<TimestampHint>,
     keyexpr: &'a str,
-}
-
-/// The key expression a leaf is sent.
-#[derive(Debug, Clone, Copy)]
-enum LeafKey<'a> {
-    /// The received Push's own, already a literal, kept as it came as `reliteralize_push` keeps it.
-    Own,
-    /// The key the router resolved, as a literal.
-    Literal(WireexprLocalParts<'a>),
+    qos: QosLevel,
+    #[cfg(feature = "transport-shm")]
+    shared_memory: bool,
+    #[cfg(feature = "transport-stats")]
+    class: crate::stats::NetworkStatsClass,
 }
 
 impl<'a> LeafPush<'a> {
-    /// `received` as it is delivered to a leaf under `keyexpr`, the key the router resolved it to.
-    /// A Push whose key is already a literal keeps it, and `keyexpr` is not read for its bytes.
-    /// `LengthOutOfRange` for a key past the protocol's `u16` length, which no literal carries.
+    /// `received`, held whole, as it is delivered to a leaf under `keyexpr`, the key the router
+    /// resolved it to, with no timestamp of the router's ([`Self::of`]).
     pub fn new(received: &'a PushOwned, keyexpr: &'a str) -> Result<Self, CodecError> {
-        let (key, keyexpr) = match id_and_suffix(&received.keyexpr.body) {
-            (0, own) => (LeafKey::Own, own.unwrap_or_default()),
-            _ => (
-                LeafKey::Literal(WireexprLocalParts {
-                    id: 0,
-                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?),
-                }),
-                keyexpr,
+        Self::of(RoutedPush::Held(received), keyexpr, None)
+    }
+
+    /// `received` as it is delivered to a leaf under `keyexpr`, a Put stamped with `stamp`. A
+    /// Push whose key is already a literal keeps it, and `keyexpr` is not read for its bytes. A
+    /// stamp is written into a Put only, and only by a build that carries a timestamp, as
+    /// [`crate::push_build::set_push_timestamp`] writes it. `LengthOutOfRange` for a key past the
+    /// protocol's `u16` length, which no literal carries; a codec error for received bytes that
+    /// do not hold the chain and body their view was read with.
+    pub fn of<'f: 'a>(
+        received: RoutedPush<'a, 'f>,
+        keyexpr: &'a str,
+        stamp: Option<TimestampHint>,
+    ) -> Result<Self, CodecError> {
+        let key = received.key();
+        let (head, keyexpr) = match key.id {
+            0 => (
+                match received {
+                    RoutedPush::Lent(push, _) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
+                    RoutedPush::Held(push) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
+                },
+                key.suffix.unwrap_or_default(),
             ),
+            _ => (literal_head(received_header(received), keyexpr)?, keyexpr),
+        };
+        let tail: Cow<'a, [u8]> = match received {
+            RoutedPush::Lent(_, tail) => Cow::Borrowed(tail),
+            RoutedPush::Held(push) => {
+                let mut wire = push.encode_to_vec();
+                let at = WireexprWire::measure(&push.keyexpr).len().saturating_add(1);
+                if wire.len() < at {
+                    return Err(CodecError::NeedMoreBytes);
+                }
+                wire.drain(..at);
+                Cow::Owned(wire)
+            }
+        };
+        let (chain_len, names_source) = read_chain(received_header(received), &tail)?;
+        #[cfg(feature = "pubsub-timestamp")]
+        let stamp = match stamp.filter(|_| received.is_put()) {
+            Some(stamp) => {
+                let body = tail.get(chain_len..).unwrap_or_default();
+                Some((stamp, carried_timestamp_len(body)?))
+            }
+            None => None,
+        };
+        #[cfg(not(feature = "pubsub-timestamp"))]
+        let stamp: Option<(TimestampHint, usize)> = {
+            let _ = stamp;
+            None
+        };
+        let timestamp = match &stamp {
+            Some((stamp, _)) => Some(stamp.clone()),
+            None => received.timestamp(),
+        };
+        let as_received = match received {
+            RoutedPush::Held(push) if key.id == 0 && !names_source && stamp.is_none() => Some(push),
+            _ => None,
         };
         Ok(Self {
-            received,
-            key,
+            as_received,
+            head,
+            tail,
+            chain_len,
+            stamp,
+            timestamp,
             keyexpr,
+            qos: received.qos(),
+            #[cfg(feature = "transport-shm")]
+            shared_memory: received.carries_shared_memory(),
+            #[cfg(feature = "transport-stats")]
+            class: received.stats_class_under(keyexpr),
         })
     }
 
-    /// The Push as the router received it.
-    pub fn received(&self) -> &'a PushOwned {
-        self.received
+    /// The received Push itself when it is held whole and already what a leaf is sent: a literal
+    /// that names no source and that the router stamped with nothing.
+    pub fn as_received(&self) -> Option<&'a PushOwned> {
+        self.as_received
     }
 
-    /// Whether the received Push is already what a leaf is sent: a literal that names no source.
+    /// Whether the received Push is already what a leaf is sent: held whole, a literal that names
+    /// no source, and not stamped by the router.
     pub fn is_as_received(&self) -> bool {
-        matches!(self.key, LeafKey::Own)
-            && !crate::push_routing_context::push_names_a_source(self.received)
+        self.as_received.is_some()
     }
 
-    /// The message a leaf is sent, made as a copy of the received Push: re-keyed and its source
-    /// reset.
+    /// The QoS the Push is sent with, which decides whether a send of it may be dropped.
+    pub fn qos(&self) -> QosLevel {
+        self.qos
+    }
+
+    /// Whether the Push's payload may be held in shared memory, which a session maps for its own
+    /// peer and so cannot be sent as shared bytes ([`RoutedPush::carries_shared_memory`]).
+    #[cfg(feature = "transport-shm")]
+    pub fn carries_shared_memory(&self) -> bool {
+        self.shared_memory
+    }
+
+    /// The timestamp the leaf is sent: the router's when it stamped the Put, else the one the Put
+    /// arrived with.
+    pub fn timestamp(&self) -> Option<&TimestampHint> {
+        self.timestamp.as_ref()
+    }
+
+    /// The message a leaf is sent: the bytes [`Self::encode`] writes, read back as the owned
+    /// message, for a destination that must hold one of its own.
     pub fn to_push(&self) -> Result<PushOwned, CodecError> {
-        let mut push = crate::push_build::reliteralize_push(self.received, self.keyexpr)?;
-        crate::push_routing_context::set_push_source(&mut push, 0)?;
-        Ok(push)
+        let encoded = self.encode();
+        let view = PushView::decode(&mut SceCursor::new(encoded.as_bytes()))?;
+        crate::wire::push_of_view(&view)
     }
 
-    /// The bytes [`Self::to_push`]'s message encodes to, made without making the message.
-    ///
-    /// The received Push is encoded by its owned writer through the codec's vector sink, as
-    /// `frame_encode::encode_frame_with_push` frames one, into the buffer the bytes are kept in,
-    /// behind the head a literal key needs; its own head and its routing source are then taken out
-    /// in place. The vector refuses no write and an owned Push is a value its writer cannot refuse,
-    /// so the encode has no failure. The Push's
-    /// writer is generic over the source it reads, so writing the leaf's message from a source of
-    /// its own would link a second writer into every router, and routing the session's own send
-    /// through that source would grow every build that sends a Push, which have no fan-out. The
-    /// layout this edits is the one the writer has (`PushWire::write_source` in
-    /// `out/wz-codecs/push.rs`): header, key expression, the extension entries in order, each
-    /// with its chain flag set but the last's, then the body.
+    /// The bytes of the message a leaf is sent: the literal head, the received extensions but the
+    /// routing source's, each with its chain flag set but the last's, then the received body,
+    /// stamped when the router stamped it. The vector refuses no write, so the encode has no
+    /// failure.
     pub fn encode(&self) -> EncodedPush {
-        let push = self.received;
-        let chain: &[crate::wire::parts::ExtEntryOwned] = push
-            .extensions
-            .as_deref()
-            .map_or(&[], |chain| chain.as_slice());
-        let kept = chain
-            .iter()
-            .filter(|entry| !names_the_source(entry.header))
-            .count();
-        let chained = if kept > 0 { FLAG_PUSH_Z } else { 0 };
-        let received_head = WireexprWire::measure(&push.keyexpr).len().saturating_add(1);
-        let literal_head = match &self.key {
-            LeafKey::Own => 0,
-            LeafKey::Literal(local) => WireexprLocalWire::measure(local).len().saturating_add(1),
-        };
+        let body = self.tail.get(self.chain_len..).unwrap_or_default();
         let mut bytes = Vec::with_capacity(
-            literal_head.saturating_add(crate::frame_encode::push_capacity_hint(push)),
+            self.head
+                .len()
+                .saturating_add(self.tail.len())
+                .saturating_add(STAMP_ROOM),
         );
-        if let LeafKey::Literal(local) = &self.key {
-            // A literal is in the sender's mapping and carries its key as a suffix.
-            bytes.push(
-                (push.header & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z))
-                    | FLAG_PUSH_N
-                    | FLAG_PUSH_M
-                    | chained,
-            );
-            match WireexprLocalWire::encode_source(local, &mut VecSink::new(&mut bytes)) {
-                Ok(()) => {}
-                Err(never) => match never {},
+        bytes.extend_from_slice(&self.head);
+        let tail_at = bytes.len();
+        let mut last = None;
+        for entry in chain_entries(self.tail.get(..self.chain_len).unwrap_or_default()) {
+            if names_the_source(entry.first().copied().unwrap_or_default()) {
+                continue;
+            }
+            let at = bytes.len();
+            bytes.extend_from_slice(entry);
+            if let Some(header) = bytes.get_mut(at) {
+                *header |= EXT_FLAG_Z;
+            }
+            last = Some(at);
+        }
+        if let Some(at) = last {
+            if let Some(header) = bytes.get_mut(at) {
+                *header &= !EXT_FLAG_Z;
+            }
+            if let Some(header) = bytes.first_mut() {
+                *header |= FLAG_PUSH_Z;
             }
         }
-        match push.encode(&mut VecSink::new(&mut bytes)) {
-            Ok(()) => {}
-            Err(never) => match never {},
-        }
-        let tail_at = match self.key {
-            LeafKey::Own => {
-                // The received header, which the body's writer wrote first.
-                if let Some(header) = bytes.first_mut() {
-                    *header = (*header & !FLAG_PUSH_Z) | chained;
-                }
-                received_head
+        match (&self.stamp, body.split_first()) {
+            (Some((stamp, replaced)), Some((&put_header, rest))) => {
+                bytes.push(put_header | FLAG_PUT_T);
+                write_timestamp(&mut bytes, stamp);
+                bytes.extend_from_slice(rest.get(*replaced..).unwrap_or_default());
             }
-            LeafKey::Literal(_) => literal_head,
-        };
-        // The extensions and the body move up over the received head and the entries left out.
-        // Every offset below is inside the bytes just written: the entries move down, never up.
-        let mut from = literal_head.saturating_add(received_head);
-        let mut to = tail_at;
-        let mut left = kept;
-        for entry in chain {
-            let len = ExtEntryWire::measure(entry).len();
-            if !names_the_source(entry.header) {
-                bytes.copy_within(from..from.saturating_add(len), to);
-                left = left.saturating_sub(1);
-                if let Some(header) = bytes.get_mut(to) {
-                    *header = if left > 0 {
-                        *header | EXT_FLAG_Z
-                    } else {
-                        *header & !EXT_FLAG_Z
-                    };
-                }
-                to = to.saturating_add(len);
-            }
-            from = from.saturating_add(len);
+            _ => bytes.extend_from_slice(body),
         }
-        let end = bytes.len();
-        bytes.copy_within(from..end, to);
-        bytes.truncate(to.saturating_add(end.saturating_sub(from)));
         #[cfg(feature = "transport-stats")]
         let keyexpr_at = tail_at.saturating_sub(self.keyexpr.len())..tail_at;
         #[cfg(feature = "transport-stats")]
@@ -194,26 +238,122 @@ impl<'a> LeafPush<'a> {
         EncodedPush {
             bytes,
             tail_at,
-            qos: crate::declare_ext_qos::read_push_qos(push),
+            qos: self.qos,
             #[cfg(feature = "session-extshm")]
-            shared_memory: carries_shared_memory(push),
+            shared_memory: self.shared_memory,
             #[cfg(feature = "transport-stats")]
-            class: crate::network_message::push_stats_class_under(push, self.keyexpr),
+            class: self.class,
             #[cfg(feature = "transport-stats")]
             keyexpr_at,
         }
     }
 }
 
-/// Whether `push`'s payload is held in shared memory, whose slices are mapped for each peer inside
-/// the transaction its message is built in, so that no two sessions can be sent the same bytes.
-#[cfg(feature = "session-extshm")]
-fn carries_shared_memory(push: &PushOwned) -> bool {
-    match &push.body {
-        crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
-            !crate::put_payload::shm_descriptors(put).is_empty()
+/// The most bytes a stamp adds to a Put: the time and the id's length as integers of the protocol,
+/// and an id of sixteen bytes.
+const STAMP_ROOM: usize = 10 + 1 + 16;
+
+/// The header of the received Push.
+fn received_header(received: RoutedPush<'_, '_>) -> u8 {
+    match received {
+        RoutedPush::Lent(push, _) => push.header,
+        RoutedPush::Held(push) => push.header,
+    }
+}
+
+/// The head of a Push under `key`: `header` with its `N` and `M` flags following the key's form, as
+/// the Push's writer sets them, then the key expression.
+fn head_of<K: WireexprSource + ?Sized>(header: u8, key: &K) -> Vec<u8> {
+    let n = WireexprWire::input_n(key);
+    let m = matches!(
+        WireexprSource::body(key),
+        WireexprVariantSource::WireexprLocal(_)
+    );
+    let header = (header & !(FLAG_PUSH_N | FLAG_PUSH_M))
+        | if n { FLAG_PUSH_N } else { 0 }
+        | if m { FLAG_PUSH_M } else { 0 };
+    let mut bytes = Vec::with_capacity(WireexprWire::measure(key).len().saturating_add(1));
+    bytes.push(header);
+    match WireexprWire::encode_source(key, &mut VecSink::new(&mut bytes)) {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
+    bytes
+}
+
+/// The head of a Push under `keyexpr` as a literal, which is in the sender's mapping and carries
+/// the key as its suffix. `LengthOutOfRange` for a key no literal carries.
+fn literal_head(header: u8, keyexpr: &str) -> Result<Vec<u8>, CodecError> {
+    let local = WireexprLocalParts {
+        id: 0,
+        suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?),
+    };
+    let mut bytes = Vec::with_capacity(WireexprLocalWire::measure(&local).len().saturating_add(1));
+    bytes.push((header & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z)) | FLAG_PUSH_N | FLAG_PUSH_M);
+    match WireexprLocalWire::encode_source(&local, &mut VecSink::new(&mut bytes)) {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
+    Ok(bytes)
+}
+
+/// How many bytes of `tail` the chain of a Push with `header` occupies, and whether it names a
+/// routing source. A chain the bytes do not hold whole is the codec's refusal of them.
+fn read_chain(header: u8, tail: &[u8]) -> Result<(usize, bool), CodecError> {
+    if header & FLAG_PUSH_Z == 0 {
+        return Ok((0, false));
+    }
+    let mut cursor = SceCursor::new(tail);
+    let mut names_source = false;
+    loop {
+        let entry = ExtEntryView::decode(&mut cursor)?;
+        names_source |= names_the_source(entry.header);
+        if entry.header & EXT_FLAG_Z == 0 {
+            return Ok((tail.len().saturating_sub(cursor.remaining()), names_source));
         }
-        _ => false,
+    }
+}
+
+/// The entries of `chain`, a whole chain [`read_chain`] measured, each as the bytes it occupies.
+fn chain_entries(chain: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut cursor = SceCursor::new(chain);
+    core::iter::from_fn(move || {
+        let before = cursor.remaining();
+        let at = chain.len().saturating_sub(before);
+        ExtEntryView::decode(&mut cursor).ok()?;
+        chain.get(at..at.saturating_add(before.saturating_sub(cursor.remaining())))
+    })
+}
+
+/// The bytes of the timestamp a Put's `body` carries after its header, none when its `T` flag is
+/// clear. A timestamp the bytes do not hold whole is the codec's refusal of them.
+#[cfg(feature = "pubsub-timestamp")]
+fn carried_timestamp_len(body: &[u8]) -> Result<usize, CodecError> {
+    let Some((&put_header, rest)) = body.split_first() else {
+        return Err(CodecError::NeedMoreBytes);
+    };
+    if put_header & FLAG_PUT_T == 0 {
+        return Ok(0);
+    }
+    let mut cursor = SceCursor::new(rest);
+    let _time = cursor.read_vle_u64()?;
+    let zid_len = cursor.read_vle_u64()?;
+    cursor.advance(usize::try_from(zid_len).map_err(|_| CodecError::LengthOutOfRange)?)?;
+    Ok(rest.len().saturating_sub(cursor.remaining()))
+}
+
+/// Write `stamp` as a Put carries its timestamp (`TimestampWire`).
+fn write_timestamp(bytes: &mut Vec<u8>, stamp: &TimestampHint) {
+    let Some(zid) = Bounded::new(stamp.zid.as_slice()) else {
+        return;
+    };
+    let parts = TimestampParts {
+        time: stamp.time,
+        zid,
+    };
+    match TimestampWire::encode_source(&parts, &mut VecSink::new(bytes)) {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
 }
 
@@ -265,23 +405,10 @@ impl EncodedPush {
     /// key (an id the destination's mapping holds, with or without a suffix): the header's `N` and
     /// `M` flags follow `key`, and the rest of it is the encoded Push's.
     pub fn head_for<K: WireexprSource + ?Sized>(&self, key: &K) -> PushHead {
-        let n = WireexprWire::input_n(key);
-        let m = matches!(
-            WireexprSource::body(key),
-            WireexprVariantSource::WireexprLocal(_)
-        );
         // An encoded Push starts with its header.
-        let header = (self.bytes.first().copied().unwrap_or_default()
-            & !(FLAG_PUSH_N | FLAG_PUSH_M))
-            | if n { FLAG_PUSH_N } else { 0 }
-            | if m { FLAG_PUSH_M } else { 0 };
-        let mut bytes = Vec::with_capacity(WireexprWire::measure(key).len().saturating_add(1));
-        bytes.push(header);
-        match WireexprWire::encode_source(key, &mut VecSink::new(&mut bytes)) {
-            Ok(()) => {}
-            Err(never) => match never {},
+        PushHead {
+            bytes: head_of(self.bytes.first().copied().unwrap_or_default(), key),
         }
-        PushHead { bytes }
     }
 
     /// The Push under the key form `head` was made for by [`Self::head_for`].
@@ -665,5 +792,100 @@ mod tests {
         );
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
         assert!(LeafPush::new(&literal, &long).is_ok());
+    }
+    /// The Push read where `wire` lies, and its bytes after the key expression.
+    fn lent_of(wire: &[u8]) -> (PushView<'_>, &[u8]) {
+        let view = PushView::decode(&mut SceCursor::new(wire)).expect("the Push decodes");
+        let tail = crate::routed_push::tail_of(wire, &view).expect("the wire holds its head");
+        (view, tail)
+    }
+
+    /// A Put the receive lent is encoded from the bytes it arrived as into the bytes its held form
+    /// encodes to, with the same facts for the send, and read back it is the message a leaf is
+    /// sent. Turned red by a chain walked off the wrong bytes, a source entry kept, a chain flag
+    /// left on the last kept entry, or a fact read off anything but the Put.
+    #[test]
+    fn a_lent_push_encodes_to_the_bytes_its_held_form_does() {
+        for (case, received, keyexpr) in received_puts() {
+            let wire = received.encode_to_vec();
+            let (view, tail) = lent_of(&wire);
+            let lent =
+                LeafPush::of(RoutedPush::Lent(&view, tail), keyexpr, None).expect("a literal key");
+            let held = LeafPush::new(&received, keyexpr).expect("a literal key");
+            assert_eq!(lent.encode(), held.encode(), "{case}");
+            assert_eq!(
+                lent.to_push().expect("the message"),
+                leaf_message(&received, keyexpr),
+                "{case}: read back"
+            );
+            assert_eq!(lent.timestamp(), held.timestamp(), "{case}");
+            assert!(
+                lent.as_received().is_none(),
+                "{case}: no held message to lend"
+            );
+        }
+    }
+
+    /// The router's stamp is written into a Put where the held form's stamp puts it, in place of
+    /// the timestamp the Put came with, and a Del is left as it came. Turned red by a stamp written
+    /// anywhere but after the Put's header, a `T` flag left clear, a replaced timestamp left in
+    /// the bytes, or a Del stamped.
+    #[test]
+    fn a_stamp_is_written_into_a_put_as_its_held_form_is_stamped() {
+        let stamp = crate::sample::TimestampHint::new(0x0765_4321, &[0x01, 0x02, 0x03]).unwrap();
+        for (case, received, keyexpr) in received_puts() {
+            let mut stamped = received.clone();
+            // A Del, and a build without `pubsub-timestamp`, keep the Push as it is.
+            let _ = set_push_timestamp(&mut stamped, &stamp).expect("a timestamp fits");
+            let want = leaf_message(&stamped, keyexpr).encode_to_vec();
+            let wire = received.encode_to_vec();
+            let (view, tail) = lent_of(&wire);
+            for (form, leaf) in [
+                (
+                    "lent",
+                    LeafPush::of(RoutedPush::Lent(&view, tail), keyexpr, Some(stamp.clone())),
+                ),
+                (
+                    "held",
+                    LeafPush::of(RoutedPush::Held(&received), keyexpr, Some(stamp.clone())),
+                ),
+            ] {
+                let leaf = leaf.expect("a literal key");
+                assert_eq!(leaf.encode().as_bytes(), &want[..], "{case}, {form}");
+                assert_eq!(
+                    leaf.timestamp().cloned(),
+                    crate::push_build::read_push_timestamp(&stamped),
+                    "{case}, {form}"
+                );
+            }
+        }
+    }
+
+    /// A held literal that names no source is lent on as the message only while the router has
+    /// not stamped it. Turned red by a stamped Put sent as it came, without the stamp.
+    #[cfg(feature = "pubsub-timestamp")]
+    #[test]
+    fn a_stamped_literal_is_not_sent_as_it_came() {
+        let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
+        let stamp = crate::sample::TimestampHint::new(9, &[0x01]).unwrap();
+        assert!(LeafPush::new(&literal, KEY)
+            .expect("its own key")
+            .is_as_received());
+        assert!(!LeafPush::of(RoutedPush::Held(&literal), KEY, Some(stamp))
+            .expect("its own key")
+            .is_as_received());
+    }
+
+    /// Received bytes cut inside the chain their view was read with are refused, not relayed.
+    /// Turned red by a chain walk that stops at the end of the bytes as at the end of the chain.
+    #[test]
+    fn received_bytes_cut_inside_the_chain_are_refused() {
+        let received = with_chain(
+            build_push_literal(KEY, PAYLOAD).expect("a literal push"),
+            vec![qos_entry(), source_entry()],
+        );
+        let wire = received.encode_to_vec();
+        let (view, tail) = lent_of(&wire);
+        assert!(LeafPush::of(RoutedPush::Lent(&view, &tail[..1]), KEY, None).is_err());
     }
 }

@@ -1424,6 +1424,20 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// The bytes of the Push after its key expression as they arrived, its extensions and its body,
+    /// which a router relays without making the Push whole (`encoded_push::LeafPush::of`). `None`
+    /// when the record is of another kind, and always in a build whose lent Push keeps no bytes
+    /// (one that only lends).
+    #[cfg(feature = "codec-push")]
+    pub fn push_tail(&self) -> Option<&'f [u8]> {
+        match self.record {
+            #[cfg(wz_relay_wire)]
+            RecordView::Push(push) => Some(push.tail),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
     /// The Push as the reader read it: its view, and the extensions its delivery reads, picked out
     /// of its chains as the reader decoded them, so the delivery walks no chain again. `None`
     /// when the record is of another kind, and always in a build that reads no Push off the wire.

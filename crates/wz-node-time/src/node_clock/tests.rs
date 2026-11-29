@@ -1265,7 +1265,8 @@ mod forward_stamp {
         let view = wz_codecs::push::PushView::decode(&mut wz_codecs::SceCursor::new(&wire))
             .expect("the Put decodes where it lies");
         let (lent_node, held_node) = (frozen_node(&[0x01]), frozen_node(&[0x01]));
-        let lent = ForwardStamp::relayed(&lent_node, RoutedPush::Lent(&view));
+        let tail = wz_session_core::routed_push::tail_of(&wire, &view).expect("a head");
+        let lent = ForwardStamp::relayed(&lent_node, RoutedPush::Lent(&view, tail));
         let held = ForwardStamp::relayed(&held_node, RoutedPush::Held(&put));
         assert!(
             lent.routed_timestamp().is_none(),
@@ -1280,6 +1281,62 @@ mod forward_stamp {
         assert!(read_push_timestamp(&sent).is_some(), "and minted a stamp");
         assert_eq!(lent.for_egress(), Some(&sent), "the same on the next ask");
         assert_eq!(lent.routed_timestamp(), read_push_timestamp(&sent));
+    }
+
+    /// A Put the receive lent is sent to a leaf as the bytes of the Put its held twin is stamped
+    /// into, and the stamp is taken once for the message and the bytes alike. Turned red by bytes
+    /// made without the stamp, or by a second stamp minted for the bytes.
+    #[cfg(feature = "time-hlc")]
+    #[test]
+    fn a_lent_put_is_sent_to_a_leaf_with_the_stamp_its_held_twin_carries() {
+        use wz_session_core::encoded_push::LeafPush;
+        let put =
+            wz_session_core::push_build::build_push_aliased(5, None, b"v").expect("an aliased put");
+        let wire = put.encode_to_vec();
+        let view = wz_codecs::push::PushView::decode(&mut wz_codecs::SceCursor::new(&wire))
+            .expect("the Put decodes where it lies");
+        let tail = wz_session_core::routed_push::tail_of(&wire, &view).expect("a head");
+        let (lent_node, held_node) = (frozen_node(&[0x01]), frozen_node(&[0x01]));
+        let lent = ForwardStamp::relayed(&lent_node, RoutedPush::Lent(&view, tail));
+        let held = ForwardStamp::relayed(&held_node, RoutedPush::Held(&put));
+        let leaf = lent.for_leaf("demo/hlc").expect("a bare Put is relayed");
+        let stamped = held.for_egress().expect("a bare Put is relayed");
+        assert!(
+            read_push_timestamp(stamped).is_some(),
+            "the held twin is minted a stamp"
+        );
+        assert_eq!(
+            leaf.encode(),
+            LeafPush::new(stamped, "demo/hlc")
+                .expect("a literal key")
+                .encode(),
+            "the bytes of the stamped twin"
+        );
+        let t = lent_node.stamp().expect("stamping").time;
+        assert!(lent.for_leaf("demo/hlc").is_some());
+        assert!(lent.for_egress().is_some());
+        assert_eq!(
+            lent_node.stamp().expect("stamping").time,
+            t + 1,
+            "no ask after the first mints (frozen clock: one per mint)"
+        );
+        assert_eq!(
+            lent.for_egress(),
+            held.for_egress(),
+            "the message carries the same stamp"
+        );
+    }
+
+    /// A Put the node drops is sent to no leaf either. Turned red by bytes made for a dropped Put.
+    #[cfg(feature = "time-hlc")]
+    #[test]
+    fn a_dropped_put_is_sent_to_no_leaf() {
+        let node = frozen_node(&[0x01]).with_drop_future_timestamp(true);
+        let t0 = node.stamp().expect("stamping").time;
+        let far = stamped_put(t0 + (10u64 << 32), &[0xB2]);
+        let stamp = ForwardStamp::relayed(&node, RoutedPush::Held(&far));
+        assert!(stamp.for_leaf("demo/hlc").is_none());
+        assert!(stamp.for_egress().is_none());
     }
 }
 
