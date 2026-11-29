@@ -662,6 +662,168 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     }
 }
 
+/// The one chain hook of this crate: what a generated read that judges a chain as it reads it
+/// (a view's `decode_with`) shows each entry to. One concrete type for every message, told apart
+/// by the data it holds (the carrier the chain is judged against), so the generated read is
+/// instantiated once for every message that reads through it; a hook type per reader is one more
+/// copy of each generated read it reaches.
+///
+/// Every entry is admitted to the read, so the read goes to the message's end and its own refusals
+/// stay its own; the rule's verdict ([`Self::verdict`]) is made in the read's one walk. A
+/// transport chain is judged by its headers, as [`judge_ext_chain`] judges one. The hook also
+/// answers what the session takes of a handshake chain (`inbound::ChainAnswers`) and holds the
+/// first refusal of keeping an entry until the read is done ([`Self::finish`]).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )
+))]
+pub(crate) struct ChainAdmission<'a> {
+    carrier: ExtCarrier,
+    /// The verdict of the first entry the rule answers for; `None` while each was read past.
+    answer: Option<ExtAdmission>,
+    /// How many entries the read showed: whether the message carried a chain, and where the last
+    /// region entry stands among them.
+    shown: usize,
+    answers: crate::inbound::ChainAnswers<'a>,
+    /// The last region entry the read showed, by its place: its bytes outlive the call that shows
+    /// it only as an entry of the view, so it is taken from the view once the read is done.
+    #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+    region_at: Option<usize>,
+    /// The first refusal of keeping an entry, as the slot profile's keeping answers it.
+    #[cfg(feature = "session-slot")]
+    refused: Option<crate::parse_error::InboundParseError>,
+}
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )
+))]
+impl<'a> ChainAdmission<'a> {
+    /// The chain of the message `carrier` names, before the read shows an entry.
+    pub(crate) fn new(carrier: ExtCarrier) -> Self {
+        Self {
+            carrier,
+            answer: None,
+            shown: 0,
+            answers: crate::inbound::ChainAnswers::NONE,
+            #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+            region_at: None,
+            #[cfg(feature = "session-slot")]
+            refused: None,
+        }
+    }
+
+    /// The rule's verdict on the chain the read showed: the first verdict the rule answered, else
+    /// the end of a chain against the carrier's space, and admissible for a message with no chain.
+    pub(crate) fn verdict(&self) -> ExtAdmission {
+        match self.answer {
+            Some(answer) => answer,
+            None if self.shown > 0 => judge_end(self.carrier),
+            None => ExtAdmission::Admissible,
+        }
+    }
+
+    /// One entry the read showed, as the bytes it occupies. Out of line: one body for every read
+    /// that shows its chain to this hook.
+    #[inline(never)]
+    fn show(&mut self, entry: &[u8]) {
+        let Some(&header) = entry.first() else {
+            return;
+        };
+        if self.answer.is_none() {
+            self.answer = judge_one_header(self.carrier, header);
+        }
+        #[cfg(feature = "session-slot")]
+        if self.refused.is_none() && crate::ext_chain::reads_received_ext(header) {
+            let kept = wz_codecs::ext_entry::ExtEntryView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(entry),
+            )
+            .map_err(crate::parse_error::InboundParseError::Codec)
+            .and_then(|view| crate::ext_chain::received_entry(&view));
+            if let Err(refused) = kept {
+                self.refused = Some(refused);
+            }
+        }
+        self.answers.note_shown(entry);
+        #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+        if ext_eid(header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
+            self.region_at = Some(self.shown);
+        }
+        self.shown += 1;
+    }
+
+    /// The chain's verdict and what its readers take, or the refusal of keeping an entry: asked
+    /// after the read's own refusals of the message, in the decoder's order.
+    pub(crate) fn finish(
+        self,
+    ) -> Result<
+        (ExtAdmission, crate::inbound::ChainAnswers<'a>),
+        crate::parse_error::InboundParseError,
+    > {
+        #[cfg(feature = "session-slot")]
+        if let Some(refused) = self.refused {
+            return Err(refused);
+        }
+        Ok((self.verdict(), self.answers))
+    }
+
+    /// [`Self::finish`] for an Init, whose region name is read off `walk`, the walk of the chain
+    /// the read showed, at the last region entry it showed: a walk to that entry, and none for a
+    /// chain that carries no region.
+    #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+    pub(crate) fn finish_init(
+        self,
+        mut walk: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
+    ) -> Result<
+        (ExtAdmission, crate::inbound::ChainAnswers<'a>),
+        crate::parse_error::InboundParseError,
+    > {
+        let region_at = self.region_at;
+        let (admission, mut answers) = self.finish()?;
+        if let Some(region) = region_at.and_then(|at| walk.nth(at)) {
+            answers.note_region(&region);
+        }
+        Ok((admission, answers))
+    }
+}
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )
+))]
+impl sce_forge_runtime::codec::ChainHook for ChainAdmission<'_> {
+    #[inline(always)]
+    fn entry(
+        &mut self,
+        _site: sce_forge_runtime::codec::ChainSite,
+        entry: &[u8],
+    ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        self.show(entry);
+        Ok(())
+    }
+}
+
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
 /// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module

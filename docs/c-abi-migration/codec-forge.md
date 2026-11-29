@@ -214,6 +214,29 @@ B2's owner, or after B2 has landed.
   readers' steps (4.1), whose hook adds the entry readers once per hook type (RD1 +469 B in the
   twin, RD2 +469 B in the client, both reverted).
 
+- **H1, RD5: the crate's one chain hook, first on the handshake read.** `ext_admit::ChainAdmission`
+  is the one `ChainHook` type of the crate: one concrete type for every reader, told apart by the
+  carrier it holds (a transport chain judged by its headers, as `judge_ext_chain` judges one), so
+  the generated read tree (`walk_chain`, each view's `read_with`) is instantiated once for the hook
+  whatever reads through it. The reverted RD1, RD2 and RD5 each paid for a hook type of its own
+  (`Judging`, `HandshakeChain`); every reader below joins this one. `inbound::read_control` reads
+  an Init, an Open, a Close and a KeepAlive by `decode_with` with it, which judges, answers
+  (`ChainAnswers::note_shown`, the region by its place, `finish_init`) and holds the first refusal
+  of keeping an entry (`session-slot`) in the one read; `ext_chain::read_handshake_chain` and its
+  trait-object walk `read_walk` (423 B in the client explain) are gone, and the not-slot lend of
+  each entry with them (a lend refuses nothing the view read). Expected: client and twin -100 to
+  -300 each (`read_walk` and the four second walks inlined in `drive::read_control_in_place`,
+  against one `walk_chain` body for the hook and `ChainAdmission::show`); in the client no
+  `()` read of the four views remains (the owned `parse_unit` is not linked), so nothing is read
+  twice. Receive Ir: the open lower (one walk of each chain, no second decode of every entry);
+  data path 0. Tests (`inbound::control_read_tests`):
+  `a_keep_alive_chain_is_judged_by_the_hook_as_the_rule_judges_its_headers` (red if the
+  `self.answer.is_none()` guard in `ChainAdmission::show` goes),
+  `the_region_is_read_at_the_last_region_entry_the_read_showed` (red if `self.shown += 1` moves
+  under the region's test, or `ChainAnswers::answers` stops naming the patch level),
+  `an_entry_the_view_reads_is_lent_whole` (red if the lent entry gains a bound the view lacks);
+  the module's reader-against-decoder tests hold every wire and prefix as before.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -223,3 +246,7 @@ Listed per step with the commit, in section 5.
   and `... --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
   (as twin-query section 5 counts them); clippy of `wz-session-core` with `--features codec-response --all-targets`
   and `--no-default-features --features alloc,codec-request --all-targets`.
+- H1/RD5: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive control_read_tests::`
+  (default features, `handshake-regions` among them), the same with `session-slot` added, and with
+  `--no-default-features --features alloc,codec-frame,session-unicast,codec-init-body,codec-keep-alive`
+  (no regions); clippy of `wz-session-core` with each of those `--all-targets`.
