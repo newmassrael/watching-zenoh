@@ -6745,12 +6745,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.settle_links(tx);
         #[cfg(not(feature = "interest-answer"))]
         let _ = tx;
-        // What a group's records owe its members is sent through its stage at once.
+        // What a group's records owe its members is sent through its stage at once, by the drain
+        // a read settles every face's records by: where the read steps each face itself, a group's
+        // sink is handed as the one type the read answers a face's records through, so the drain
+        // is one body for links and groups.
         #[cfg(feature = "group")]
         for group in self.transport.groups().filter(|group| !group.has_ended()) {
+            #[cfg(not(wz_round))]
+            let replies =
+                &wz_session_core::response_sink::FaceSink::<&LinkActions<C, SinkOf<L>>, _>::Group(
+                    group.replies(),
+                );
+            #[cfg(wz_round)]
+            let replies = group.replies();
             self.session
                 .registry
-                .settle(HeldFace::new(group.at(), group.id()), group.replies());
+                .settle(HeldFace::new(group.at(), group.id()), replies);
         }
     }
 
