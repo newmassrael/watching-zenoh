@@ -85,6 +85,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
+#[cfg(feature = "storage-profile")]
 use super::remote::RemoteDeclPeer;
 use crate::bounded::{
     Arena, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Static, Storage,
@@ -565,11 +566,18 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 /// history replay is owed from the tokens THIS session's peer holds, so a replay run against
 /// another session's table would hand one peer's tokens to a subscriber of the other.
 pub struct PeerTokens<P: Storage = Profile> {
+    /// The peer's remote declarations, whose rows of the token kind are the tokens; a build
+    /// without the session machinery reads none of them, and keeps none.
+    #[cfg(feature = "storage-profile")]
     peer: RemoteDeclPeer<P>,
     /// The link of the face the peer's tokens come over, which a liveliness subscriber of a half
     /// several faces share is told them through ([`Self::set_face_link`]). Zero-sized without
     /// `shared-application-half`.
     face: FaceLink,
+    /// Names the policy where no field above does (a build without the session machinery).
+    /// Zero-sized.
+    #[cfg(not(feature = "storage-profile"))]
+    _policy: core::marker::PhantomData<P>,
 }
 
 /// The first id a token declared by its keyexpr is held under: above any id a peer numbers its
@@ -591,15 +599,18 @@ const SOURCED_ID_BASE: u64 = 1 << 62;
 impl<P: Storage> Default for PeerTokens<P> {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "storage-profile")]
             peer: RemoteDeclPeer::default(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "storage-profile"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// a peer's remote declarations (`ZeroEmpty`) and the face's link, unnamed (`FaceLink`'s zero
-// byte).
+// a peer's remote declarations (`ZeroEmpty`), where the build keeps them, and the face's link,
+// unnamed (`FaceLink`'s zero byte).
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for PeerTokens<P> {}
 
 #[cfg(feature = "storage-profile")]
@@ -616,8 +627,11 @@ impl PeerTokens<Static> {
     /// slot that holds one can be a `static`.
     pub const fn new_static() -> Self {
         Self {
+            #[cfg(feature = "storage-profile")]
             peer: RemoteDeclPeer::new_static(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "storage-profile"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
