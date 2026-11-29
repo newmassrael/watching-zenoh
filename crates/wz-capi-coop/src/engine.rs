@@ -13719,26 +13719,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // answers its entities' ids with the null id.
         let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
-        let tables = tables(&guard.0.session.registry);
-        match declared.table {
-            DeclaredTable::Subscribers => tables
-                .subscribers()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            #[cfg(feature = "queryable")]
-            DeclaredTable::Queryables => tables
-                .queryables()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            #[cfg(feature = "liveliness")]
-            DeclaredTable::Tokens => tables.tokens().get(declared.handle()?).map(|row| row.id()),
-            #[cfg(feature = "liveliness")]
-            DeclaredTable::LivelinessSubscribers => tables
-                .liveliness_subscribers()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            _ => None,
-        }
+        // Every kind is a row of the one table of entities, read by one lookup.
+        tables(&guard.0.session.registry)
+            .entity_of(declared)
+            .map(|(id, _)| id)
     }
 
     #[inline(never)]

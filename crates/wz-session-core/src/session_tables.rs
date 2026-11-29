@@ -3690,25 +3690,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// stands no more, a row of a table the tables do not keep, and a row of a table that holds
     /// no entity (the key expressions, the write filters).
     pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
-        match row.table {
-            DeclaredTable::Subscribers => {
-                let found = self.sample_row(row.handle()?)?;
-                Some((found.id, found.key.holds()))
-            }
-            DeclaredTable::Queryables => {
-                let found = self.queryables().get(row.handle()?)?;
-                Some((found.id, found.key.holds()))
-            }
-            DeclaredTable::Tokens => {
-                let found = self.tokens().get(row.handle()?)?;
-                Some((found.id, found.key.holds()))
-            }
-            DeclaredTable::LivelinessSubscribers => {
-                let found = self.liveliness_subscribers().get(row.handle()?)?;
-                Some((found.id, found.key.holds()))
-            }
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
-        }
+        let found = self.entity_row(row)?;
+        Some((found.id, found.key.holds()))
+    }
+
+    /// The row of the one table of entities `row` names, of the kind its table's name says, read
+    /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
+    /// kind, and a table that holds no entity (the key expressions, the write filters).
+    fn entity_row(&self, row: DeclaredRow) -> Option<&Subscriber<F, P>> {
+        let kind = match row.table {
+            DeclaredTable::Subscribers => ListenerKind::Samples,
+            DeclaredTable::LivelinessSubscribers => ListenerKind::Tokens,
+            DeclaredTable::Tokens => ListenerKind::Token,
+            DeclaredTable::Queryables => ListenerKind::Queries,
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => return None,
+        };
+        self.subscribers
+            .get(SubscriberHandle::from_bits(row.row)?)
+            .filter(|found| found.callback.kind() == kind)
     }
 
     /// Undeclare the entity `row` names, of whichever kind its table keeps, as that kind's own
@@ -3747,40 +3746,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// entities).
     pub fn declaration_of(&self, row: DeclaredRow) -> Option<EntityDeclaration<'_, P::Key>> {
         use crate::declare_form::GroupDeclaration;
-        match row.table {
-            DeclaredTable::Subscribers => {
-                let found = self.sample_row(row.handle()?)?;
-                Some(EntityDeclaration {
-                    id: found.id,
-                    key: &found.key,
-                    origin: found.origin,
-                    what: GroupDeclaration::Subscriber,
-                })
-            }
-            DeclaredTable::Queryables => {
-                let found = self.queryables().get(row.handle()?)?;
-                Some(EntityDeclaration {
-                    id: found.id,
-                    key: &found.key,
-                    origin: found.origin,
-                    what: GroupDeclaration::Queryable {
-                        complete: found.complete,
-                    },
-                })
-            }
-            DeclaredTable::Tokens => {
-                let found = self.tokens().get(row.handle()?)?;
-                Some(EntityDeclaration {
-                    id: found.id,
-                    key: &found.key,
-                    origin: Locality::Any,
-                    what: GroupDeclaration::Token,
-                })
-            }
-            DeclaredTable::Keyexprs
-            | DeclaredTable::Interests
-            | DeclaredTable::LivelinessSubscribers => None,
-        }
+        let found = self.entity_row(row)?;
+        // A token's row keeps the origin it was declared with, any.
+        let what = match found.callback.kind() {
+            ListenerKind::Samples => GroupDeclaration::Subscriber,
+            ListenerKind::Queries => GroupDeclaration::Queryable {
+                complete: found.complete,
+            },
+            ListenerKind::Token => GroupDeclaration::Token,
+            ListenerKind::Tokens => return None,
+        };
+        Some(EntityDeclaration {
+            id: found.id,
+            key: &found.key,
+            origin: found.origin,
+            what,
+        })
     }
 
     /// Whether the table of `row` still holds it in a slot, live or retired while a call of it
