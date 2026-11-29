@@ -171,6 +171,48 @@ its tag (AS3), a job is a plain function over a count (AS4), the cache keeps the
 
 B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7).
 
+### 5.0 AS7 read against the code
+
+Read on the merged tip of main's `cbdfcef433`, against main's explain report of the API twin
+(2026-11-29: `declare_subscriber_state` 8,144, of which 3,950 the host's `declare_in` and
+`declare_over` inlined; `ze_declare_advanced_publisher` 5,479; `Declared::retract_on` 658 out
+of line; `on_late_publisher` 2,639).
+
+- **The order already holds.** The subscriber declares the subscription, the history get, the late
+  publishers' subscription, the heartbeats' subscription and the token in zenoh-pico's order
+  (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+  `z_result_t ze_declare_advanced_subscriber(`); the publisher declares the publisher, the cache's
+  queryable, the token and the beacon in its order. No step of order is left on either side.
+- **What R7 still names: a refusal retracts through the one undeclare body.** The subscriber's
+  entities were four values each holding a count of the engine of its own (`Subscription`,
+  `Token`) and its jobs two `Ticker`s holding two more; a refusal dropped whatever locals stood,
+  one by one, in the reverse order, and did not cancel the history get already asked. zenoh-pico
+  runs `_ze_advanced_subscriber_undeclare` on every refusal after the subscriber stands. The
+  publisher built a `Declared` at each of two refusal sites and retracted the publisher alone at a
+  third.
+- **The structure.** The subscriber holds its engine once (`EngineSubscriber::engine`); an entity
+  is its engine's row and the keep of its name (`DeclaredRow`), a job its ticker id. The
+  subscriber is written in its place before the first declaration, each entity in its field as it
+  is declared (`declare_entities`), and a refusal drops the subscriber where it lies: its `Drop`
+  is the one retraction body, in the tokio runtime's order, the gets cancelled in the middle, for
+  an undeclare and for a refusal alike. The publisher likewise: written in its place once its
+  publisher stands, its cache, token and beacon declared into it, a refusal dropped there, and its
+  `Drop` the one body (`Declared` gone).
+- **The late publishers' gets.** Each of the three arms (a sequenced, a timestamped, an
+  unidentified source) asked its own get through a body of its own; they name only the key and the
+  finish now, and one tail asks.
+
+AS9 after AS7: its condition is unchanged (no queryable row changed).
+
+What is left of the advanced host, largest first, for the next steps (bodies of the report above):
+the publisher's beacon is still an `Arc<dyn Fn>` over a weak count of an `Arc` of its publisher,
+a `String` copy of the key and an `Arc` of the sequence number (R4 on the publisher's side: a job
+of one static body over the publisher's count, a change of `AdvancedPublisherPlane::
+start_beacon_timer` and of every plane); the publisher keeps its key and its `@adv` key as two
+`String`s on the heap where zenoh-pico borrows the loaned key; `PicoSubscriberForms::form` 2,513;
+`put_sample` 2,183 and the cache's query handler 2,076; `AdvSubKept::engine`, a second count of
+the engine where the cooperative engine's place lender holds one.
+
 ### 5.1 AS8 read against the code
 
 - The fan's registration needs no slot index: `CancellableFan::register` links the fan into its
@@ -276,8 +318,11 @@ test of their own: a `RecoveryGet` is made only inside the host.
 | AS6b | `f3b01a353b` | as section 3: `MissRooms`, `MissBook`, `MissRoom`, `miss_set`, `end_miss_set` and `CMissClosure` gone; `AdvSubKept::engine` written with the part and dropped by `end_kept`; a listener is a row owned by its subscriber's state address (`owner_of`), declared with the bound `MAX_SAMPLE_MISS_LISTENERS`; `fire_adv_miss` walks the owner's rows, calling each under `InCallback` and `catch` (a C function over `ze_miss_t` called through the row's form, pointer arguments being ABI-compatible; a closure with no function is a row that calls nothing); the subscriber's undeclare retracts every row it owns, waiting outside a callback; the background declare counts nothing in the place; a handle keeps the place and its row's word in `_pad[0]` | tokio: `a_subscribers_undeclare_retracts_its_handled_listeners_too` (red without the `retract_owner` call in `free_advanced_subscriber`), `one_past_the_listeners_of_a_subscriber_is_refused` (red if the bound handed to `insert` is not the subscriber's), `miss_listeners_join_the_set_and_leave_it_one_at_a_time` and `declaring_and_retracting_miss_listeners_takes_no_memory` updated; cooperative: `a_miss_listener_keeps_its_subscribers_place_until_it_goes` kept; the inside-a-call test is the port's |
 | gate rows | `1710b0f0f5` | the non-default tests gate runs `wz-capi-coop`'s `tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own` and `wz-capi-core`'s `faces::ext_listener_tests::` with `advanced` | the two named |
 | AS8 | `7bfafc9351` | as section 5.2 | as section 5.2 |
+| AS7, the subscriber | `92a9512a9f` | as section 5.0: one engine count, entities as `DeclaredRow`s and jobs as ticker ids, the subscriber written in its place first and dropped there on a refusal, its `Drop` the one retraction body (the refusal now cancels the history get too) | `host::tests`: `a_declaration_refused_part_way_retracts_what_stands_in_order` (new; red without `place.assume_init_drop()` in `declare_over`'s refusal arm, or with a retraction left out of the drop), `a_subscriber_holds_its_engine_once_for_all_it_declared` (new; red if an entity or a job clones the engine again, or the drop leaves the count), `the_detection_token_is_last_and_the_entities_retract_in_order` and `a_background_subscriber_retracts_nothing` hold the drop's order and the background unchanged |
+| AS7, the publisher | `34c7b8c6fe` | as section 5.0: written in its place once the publisher stands, the cache, token and beacon declared into it (`declare_entities`), a refusal dropped there; `Declared` folded into the `Drop` | `advanced_publisher::tests`: `a_refused_declaration_hands_what_stands_back_to_the_plane_in_order`, `a_refused_beacon_hands_back_what_stands_before_it` (red without the refusal arm's `assume_init_drop`), `a_publisher_is_declared_in_the_place_its_host_gives` |
+| AS7, the late gets | `b3290420df` | the three late-publisher arms name the key and the finish, one tail asks the get | `host::tests::a_timestamped_or_unidentified_late_publisher_is_asked_on_its_tokens_key` (new); `a_late_publisher_has_its_cache_recovered` holds the sequenced arm |
 
-Not written by this lane yet: AS9 (its condition does not hold, section 5.2) and AS7 (section 5). On the cooperative engine the place's
+Not written by this lane yet: AS9 (its condition does not hold, sections 5.0 and 5.2). On the cooperative engine the place's
 lender already holds the engine, so `AdvSubKept::engine` is a second count there (one word and
 its drop); it is kept on both engines for one body, a trim to read once the rest stands.
 
