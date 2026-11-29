@@ -1669,20 +1669,6 @@ unsafe fn open_request(
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
-    // The scout's answer is judged as the reading judged the stated endpoints, as pico's link of
-    // the scheme reads each: the engine's open writes them into its rows from there
-    // (`open_on_coop`).
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        any(feature = "scout", feature = "scout-mcu")
-    ))]
-    {
-        let mut views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
-        let written = scouted.as_ref().map_or(0, |node| node.views(&mut views));
-        for endpoint in views.get(..written).unwrap_or_default() {
-            crate::endpoint::checked_endpoint(endpoint)?;
-        }
-    }
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     // The tokio engine holds the texts it dials and listens on as its own.
@@ -3258,6 +3244,14 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let found: &[&str] = &[];
+    // The scout's answer is judged as the open's reading judged the stated endpoints, as pico's
+    // link of the scheme reads each, before anything is opened: read where the views lie, once.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    for endpoint in found {
+        if let Err(code) = crate::endpoint::checked_endpoint(endpoint) {
+            return code;
+        }
+    }
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
     #[cfg(not(feature = "peer"))]
