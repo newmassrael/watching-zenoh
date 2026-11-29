@@ -667,7 +667,7 @@ impl<Key> EntityKey<Key> {
 
     /// The declarations the row holds, each once: the one the key is named by, and the one of the
     /// entity's own key when that is another.
-    pub fn holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    pub fn holds(&self) -> HeldKeyexprs {
         (
             self.prefix,
             self.named.filter(|&named| Some(named) != self.prefix),
@@ -1892,7 +1892,7 @@ pub struct EntityDeclaration<'a, Key> {
 fn entity_facts<K: DeclaredKind, R: Entity, P: Storage, const N: usize>(
     table: Option<&SlotMap<K, R, N, P>>,
     row: DeclaredRow,
-) -> Option<(EntityId, KeyHolds)> {
+) -> Option<(EntityId, HeldKeyexprs)> {
     let row = table?.get(row.handle::<K>()?)?;
     Some((row.entity_id(), row.key_holds()))
 }
@@ -2114,7 +2114,7 @@ fn unkept(why: KeyUnkept) -> RegisterError {
 trait Entity {
     fn entity_id(&self) -> EntityId;
     /// The declarations the row holds ([`EntityKey::holds`]).
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>);
+    fn key_holds(&self) -> HeldKeyexprs;
     /// Retire what the row calls ([`RowCallback::retire`]): `true` when no call of it runs.
     fn retire(&self) -> bool;
     /// Whether the row, retired, has no call left running ([`RowCallback::drained`]).
@@ -2127,7 +2127,7 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2145,7 +2145,7 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for QueryableRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2163,7 +2163,7 @@ impl<Key: KeyBacking> Entity for TokenRow<Key> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2229,7 +2229,7 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for LivelinessSubscriberRow<Key, C
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2258,14 +2258,14 @@ fn hold_keyexpr<P: Storage>(keyexprs: &Keyexprs<P>, held: Option<KeyexprHandle>)
 /// its table after their counts were found to have room ([`Declaring::holdable`]).
 // Out of line: one body for the rows of every kind, where each kind's put held its two of its own.
 #[inline(never)]
-fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): KeyHolds) {
+fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): HeldKeyexprs) {
     hold_keyexpr(keyexprs, prefix);
     hold_keyexpr(keyexprs, named);
 }
 
 /// The declarations a row holds, each once: the one its key is named by, and the one of the
 /// entity's own key when that is another ([`EntityKey::holds`]).
-type KeyHolds = (Option<KeyexprHandle>, Option<KeyexprHandle>);
+pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
@@ -3193,10 +3193,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for a caller that tells the peers of a row of any kind by one body. `None` for a row that
     /// stands no more, a row of a table the tables do not keep, and a row of a table that holds
     /// no entity (the key expressions, the write filters).
-    pub fn entity_of(
-        &self,
-        row: DeclaredRow,
-    ) -> Option<(EntityId, (Option<KeyexprHandle>, Option<KeyexprHandle>))> {
+    pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
         match row.table {
             DeclaredTable::Subscribers => entity_facts(Some(&self.subscribers), row),
             DeclaredTable::Queryables => entity_facts(self.kept_queryables(), row),
