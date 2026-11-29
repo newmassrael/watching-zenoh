@@ -10010,6 +10010,29 @@
       "carry_forward_bullets": [
         "D22: the configure query on both profiles (VERBS, key grammar, the effect behind LifecycleNode::configure). D23: a sample carrying its link's proven zid, grants_anyone refused on secure images, the TLS admin images and the kit lane's REST write moved to declared writers. The admin kit image's text row was not re-measured for this change."
       ]
+    },
+    "Round 4769": {
+      "decision_summary": "A consumer that reads the dissection asked for three things. A DeclareQueryable that carries no QueryableInfo extension now shows queryable_info in its tree with complete false, distance 0 and from_default true, the reading zenoh's decoder applies when the extension is absent; the same Z64 reader runs over the default value at zero width. Every Response a field document pairs with its Request carries since_request_ns, the request to that response; the request to the final was already completion_ns. A live handle following a capture written as rotating containers can release the containers the capture tool deleted (wz_dissect_live_release_containers, ABI 68): what came in them leaves every list as a front trim, counted under released_with_containers in the retention document and not as a loss. Three reds of main are repaid with it.",
+      "changes_bullets": [
+        "wz-session-core dissect: a defaulted queryable_info with from_default; schema, published paths and name census follow; selector_fields 9.",
+        "wz-capture: Answer.since_request_ns on every paired response; fields 88, row_facts 28.",
+        "wz-capture and wz-capi-dissect: Dissection::release_containers over TCP, datagram, scouting, serial and QUIC stream lists, lent containers dropped; the door at ABI 68; retention 7 with released_with_containers.",
+        "A serial row keeps the distance to the packet its frame began in as a u16, so its envelope stays eight bytes.",
+        "discard_site_lint registers the release's four bookkeeping sites; the commander target matrix bounds its openssl wait; own_schema_ptr is built with its one test."
+      ],
+      "verification_bullets": [
+        "wz-session-core lib with dissect: 2665 passed; wz-capture lib all features: 1975 passed; wz-capi-dissect: 285 and 4 passed.",
+        "Layer C1bo (C consumer, ABI pin 68, header gates), C1bn (13 legs), C1bt and C1bz for wz-capture and wz-capi-dissect pass on the integration branch.",
+        "The pre-push static gate bundle (195 gates) and the upstream citation gate with resolution pass."
+      ],
+      "impact_refs": [
+        "wire-spec-subset--watching-zenoh-mvp/6-zenoh-payload-layer"
+      ],
+      "carry_forward_bullets": [
+        "The QUIC stream release goes by when bytes were recovered, not by the packet that carried them; a lane makes it exact.",
+        "The release's bookkeeping sites are excused by an allow-list; a lane replaces it with a receipt type.",
+        "Main's Layer C1bz (425 broken doc links in wz-session-core) and C1bnl shard reds are not repaid here; lanes are open on both."
+      ]
     }
   },
   "inventory_entries": {
