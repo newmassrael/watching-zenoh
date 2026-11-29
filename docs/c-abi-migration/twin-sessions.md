@@ -660,6 +660,37 @@ are still two types, so two instances there; neither C1cs case builds that form.
   call less (the sink's `record` and `takes_another` are direct in the walk); a link record one
   compare and one load more.
 
+**What main measured at `657f71f7e1`** (seam 3): the client 182,574 (-96 against the base's
+182,670); the API twin 656,576, +375 over MC4's 656,201 and +211 over `8985169f4d`'s 656,365, so
+the one walk did not yet pay for itself in the twin. And `a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
+red again under `group,app-transport,threads` ("CONTROL: joined again", one join).
+
+**The red, read to its cause.** The first member's own declaration, told to the group while it is
+alone, carries the key the test looks for, so `051ca2fb94`'s wait for "the first answered" was met
+before any answer and stated no order. The red's shape says which datagram the test then read: the
+second's stack counts a join in its `open`, before any datagram of that join, so a key the first
+sent after the cut while the stack counted one join answered no ask of a new join. It was the first
+join's answer, or the first join's ask itself still leaving after the cut (its join is not ended
+until its next step reads the link closed). A lost ask of the new join would have timed the wait
+out instead. Nothing of this lane is on that path in the direct form the test builds (the work
+form's sinks are `wz_round`'s; the group's walk hands the same records to the same notes), so the
+test is fixed, not the engine: the datagrams are cleared once the first declared its key, as the
+sibling test (`a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked`) clears
+them, and the wait then reads an answer (`53a0a62a0c`).
+
+**The twin, read to its cause.** In the twin's features (`alloc`, `rx-lent-control`, no
+`routing-namespace`, not `test`) the old `walk_records_in_place` body is not compiled: its gate is
+the complement of the one-walk form's. What seam 3 added is a second walk: `walk_lent` is a method
+of `EventSink`'s table, so every type made a `dyn EventSink` has an entry for it, and the group's
+chain takes its sink as an object at two places, the read's `DirectSink` and the closure
+`GroupPump::leave` hands its stopped step (`|_event| {}`). The closure's entry is a whole
+`walk_lent_payload` over the closure, which nothing calls: a stopped step returns before it reads.
+`driver_loop::Unread` is a sink that lets every event go and passes a payload over unread
+(`walk_lent` answers it read whole), and the leave hands it (`d97af4315d`). Expected: the client
+unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its record closure, about
+300 to 450 bytes, which may or may not take it below MC4's 656,201; main's explain should show one
+`walk_lent_payload` instance, `DirectSink`'s. Not measured.
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
@@ -690,6 +721,8 @@ are still two types, so two instances there; neither C1cs case builds that form.
 | 6.7 step 2 reverted | `5aabaedaac` | reverts `5606e59a2e`: in the direct form a link's `takes_input` is `true`, folded in each `LinkSink<L, D>`, so the session's closed word made a dead stop path live (client +153, twin +111) | the tests of `5606e59a2e` go with it | back to `8985169f4d`'s | as before step 2 |
 | group test race | `051ca2fb94` | `a_member_joined_again_asks_for_keyexprs_behind_its_first_join` cuts the second member only once the first answered its first join's ask | the test itself: red if the cut comes before that answer, or if the new join's ask goes unanswered | 0 | none |
 | seam 3 walk | `ac5f3aead4` | `EventSink::walk_lent` (out of line, over the sink's type) is the one walk of a lent payload; a link's walk (every record lent) and the group's Frame and Fragment arms call it, the group through its table; `ReadSink` again, forwarding the walk to the session's sink; `report_lent_record` takes the member's column; `DirectSink::takes_another` only with `group` | `multicast_member_scope::tests::a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says` (new: red if the walk stops other than on the session's sink's answer, `walk_lent_payload` @ `Ok(!may_stop \|\| on_event.takes_another())`, or `ReadSink::takes_another`); `a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag` through `walk_lent`; step 2's `a_read_stops_where_the_sessions_sink_takes_no_further_record` again | below 656,365 (expected) | a group record one indirect call less; a link record one compare and one load more |
+| test wait fixed | `53a0a62a0c` | `a_member_joined_again_asks_for_keyexprs_behind_its_first_join` clears the datagrams once the first declared its key, so its wait before the cut reads the first join's answer and not the first's own declaration | the test itself: red if the cut comes before the first join's answer (the wait's `carries` met only by an answer), or if the new join's ask goes unanswered | 0 | none |
+| stopped step sink | `d97af4315d` | `driver_loop::Unread`: events let go of, `walk_lent` answers the payload read whole with nothing lent; `GroupPump::leave` hands it to the stopped step in place of a closure, whose table entry was a second `walk_lent_payload` | `multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload` (new: red if `Unread::walk_lent` walks the payload, `Ok((walk.payload.len(), false))` replaced by the provided walk, which counts two records; CONTROL a closure sink counts both) | -300 to -450 in the twin (one walk instance); client 0 | none: a stopped step reads nothing |
 
 ## 8. Verification (main's)
 
@@ -828,3 +861,9 @@ are still two types, so two instances there; neither C1cs case builds that form.
   and with `--features alloc,session-unicast,storage-profile,codec-frame` (the old walk); clippy of `wz-capi-coop`
   with and without `group`. Layer C1cs: both cases; the twin's explain should show `walk_lent` once and no
   `walk_records_in_place`.
+- `53a0a62a0c`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
+  (count `ran=`: 1), repeated a few times.
+- `d97af4315d`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control,transport-stats multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload`
+  (count `ran=`: 1); `wz-capi-coop` tests with `group,app-transport,threads` (`tests::group`, `place_tests`);
+  clippy of `wz-session-core` with that feature set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`;
+  clippy of `wz-capi-coop` with `group`. Layer C1cs: the client unchanged; the twin below `657f71f7e1`'s 656,576.
