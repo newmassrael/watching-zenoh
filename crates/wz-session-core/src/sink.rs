@@ -11,7 +11,7 @@
 //! implementation backs both profiles (ARCHITECTURE.md §2.4 static-first,
 //! dynamic-opt-in):
 //!
-//! - **AP / `alloc` on** — [`BoxedSink`] wraps a heap closure; the
+//! - **AP / `alloc` on** — `BoxedSink` wraps a heap closure; the
 //!   registry stores a homogeneous `BoxedSink`, type-erasing arbitrary
 //!   capturing closures via the heap (the §2.3-note dynamic-opt-in side).
 //! - **MCU / `alloc` off** — the consumer (a hand-written app, or the
@@ -22,7 +22,7 @@
 //!   sink is the consumer's (generated or hand-written) type.
 //!
 //! **Delivery currency = [`SampleView`], an accessor *contract*, not a
-//! data type.** The owned [`crate::sample::Sample`] (AP retention form)
+//! data type.** The owned `crate::sample::Sample` (AP retention form)
 //! and the SCE link-runtime `Sample<'pool>` borrowed ingress (MCU/Mesh)
 //! each `impl SampleView`, so the registry trait depends on one read
 //! contract (DIP + ISP) rather than re-projecting into a third sample
@@ -37,7 +37,7 @@
 //!
 //! SCE-generated code never impls [`SampleSink`] directly either: a wz
 //! adapter wraps the SCE-owned ingress handle and impls the trait over
-//! it. [`BoxedSink`] (the closure case) is such an adapter. Statechart
+//! it. `BoxedSink` (the closure case) is such an adapter. Statechart
 //! injection, by contrast, does NOT go through a `SampleSink`: it is a
 //! distinct inbound adapter that threads the engine ingress port rather
 //! than storing an engine handle — see [`crate::switchboard`] (R311gh
@@ -65,7 +65,7 @@ use crate::sample_kind::SampleKind;
 /// are read on every profile as their parts ([`timestamp_parts`](Self::timestamp_parts),
 /// [`encoding_parts`](Self::encoding_parts): borrowed, so nothing is built to answer),
 /// and as the owned hints (`timestamp`, `encoding`) on the `alloc` profile only,
-/// whose [`crate::sample::Sample`] overrides all of them so an AP subscriber keeps
+/// whose `crate::sample::Sample` overrides all of them so an AP subscriber keeps
 /// full-fidelity field access through the seam. The loose-bytes [`BorrowedSample`]
 /// keeps the `None` defaults.
 pub trait SampleView {
@@ -138,14 +138,14 @@ pub trait SampleView {
         None
     }
     /// The body-level timestamp read where it lies, if present: the NTP64 time word
-    /// and the zid prefix bytes, which is what [`timestamp`](Self::timestamp)'s hint
+    /// and the zid prefix bytes, which is what `timestamp`'s hint
     /// holds, without the hint. Nothing is built to answer, so it is the accessor of a
     /// profile with no allocator. Defaults to `None`.
     fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
         None
     }
     /// The body-level encoding read where it lies (Put-only on the wire), if present:
-    /// the packed id and the schema's bytes, as [`encoding`](Self::encoding)'s hint
+    /// the packed id and the schema's bytes, as `encoding`'s hint
     /// holds them. Defaults to `None`.
     fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
         None
@@ -212,7 +212,7 @@ pub struct PlainFacts {
 }
 
 /// A [`SampleView`] over loose borrowed bytes — the canonical impl for a
-/// keyexpr + payload not backed by an owned [`crate::sample::Sample`] or
+/// keyexpr + payload not backed by an owned `crate::sample::Sample` or
 /// a pool slot (a local-publish / loopback synthesised sample, and the
 /// seam's own tests). One `SampleView` impl among several; not the
 /// delivery currency itself (that is `&dyn SampleView`).
@@ -463,7 +463,7 @@ impl SampleView for SampleRef<'_> {
 
 /// Sample-delivery sink: the Dependency-Inversion seam a subscriber
 /// registry dispatches matched samples through. See the [module
-/// docs](self) for the AP ([`BoxedSink`]) vs MCU (consumer-supplied
+/// docs](self) for the AP (`BoxedSink`) vs MCU (consumer-supplied
 /// closed `enum`) backing contract.
 pub trait SampleSink {
     /// Deliver one matched sample. The [`SampleView`] is borrowed for the
@@ -776,7 +776,7 @@ impl SampleView for PlainSample<'_> {
 }
 
 /// The closed sink of a node with no allocator: a function and the state it works on,
-/// stored inline. Where [`BoxedSink`] erases the type of a capturing closure behind a
+/// stored inline. Where `BoxedSink` erases the type of a capturing closure behind a
 /// `Box`, this names it: the state is a field, the function is a plain `fn` that is
 /// handed the state and the sample, so the registration stores nothing on the heap and
 /// the registry that holds it is typed by `S`.

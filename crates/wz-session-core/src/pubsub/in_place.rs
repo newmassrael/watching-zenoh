@@ -246,7 +246,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ///
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
-    /// ([`Self::project_in_place`]).
+    /// (`Self::project_in_place`).
     pub fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
         &'s mut self,
         subs: &L,

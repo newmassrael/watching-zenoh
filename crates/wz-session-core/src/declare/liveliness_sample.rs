@@ -70,7 +70,7 @@ pub enum LivelinessSampleKind {
 /// accessor contract is needed: [`LivelinessSample`] is already a borrowed
 /// `Copy` projection (kind + resolved keyexpr + token id, no owned /
 /// wire-codec coupling), so it is the delivery currency itself — passed
-/// by value. AP stores [`BoxedLivelinessSampleSink`] (a heap closure);
+/// by value. AP stores `BoxedLivelinessSampleSink` (a heap closure);
 /// MCU stores a consumer-supplied closed `enum` impl with no heap.
 pub trait LivelinessSampleSink {
     /// Deliver one matched liveliness sample (`Put` on `DeclToken`,

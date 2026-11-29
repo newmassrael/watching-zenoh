@@ -333,9 +333,9 @@ pub fn admin_region(mode: WhatAmI, remote: Option<WhatAmI>, remote_bound: Option
     out
 }
 
-/// [`admin_region`] written into `out`, with no allocation of its own (fixed-memory
+/// `admin_region` written into `out`, with no allocation of its own (fixed-memory
 /// step S9c): the one derivation of the string, for a node that writes a session row
-/// into fixed text. [`admin_region`] is this over a `String`.
+/// into fixed text. `admin_region` is this over a `String`.
 pub fn write_admin_region(
     out: &mut dyn core::fmt::Write,
     mode: WhatAmI,

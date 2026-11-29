@@ -4120,7 +4120,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The ends of each link of the session, handed to `visit` as their drivers lend them, in
-    /// the order [`Self::link_endpoints_all`] lists them and `None` for a link whose driver names
+    /// the order `Self::link_endpoints_all` lists them and `None` for a link whose driver names
     /// none, until `visit` answers `false`. Nothing is written or copied, so a reader that writes
     /// the ends into a row of its own allocates nothing, and one that counts the links writes
     /// no text.
@@ -5632,7 +5632,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The bytes of a batch that are not its frame: the length a streamed link writes in
     /// front of it ([`crate::link::STREAM_BATCH_LENGTH_BYTES`]) and the `BatchHeader` of a
-    /// compressing session ([`crate::compression::BATCH_HEADER_BYTES`]). zenoh writes both
+    /// compressing session (`crate::compression::BATCH_HEADER_BYTES`). zenoh writes both
     /// into the buffer it allocates at the batch size, so both come out of the negotiated
     /// batch (`io/zenoh-transport/src/common/batch.rs` @ `fn init(buffer: &mut BBuf, config: &BatchConfig) {`),
     /// and a frame gets [`Self::negotiated_batch_mtu`] less this.
@@ -5640,7 +5640,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// A lowlatency link once established has neither: its 4-byte length is outside the
     /// batch, since zenoh reads the length and then a message of up to the batch size
     /// (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `let b = buffer.get_mut(0..n)`),
-    /// and it does not compress ([`Self::compresses_batches`]). Before establishment the
+    /// and it does not compress (`Self::compresses_batches`). Before establishment the
     /// same link still frames with the batch length, as [`crate::drive`] reads it.
     ///
     /// The envelope of the reliable frames; [`Self::batch_envelope_bytes_for`] answers for
@@ -5705,7 +5705,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The remote peer's zid in its sixteen-byte form
     /// ([`crate::credential_identity::zid_from_wire`]), or `None` before the INIT
-    /// exchange has named it. [`peer_zid`](Self::peer_zid) for a profile with no
+    /// exchange has named it. `peer_zid` for a profile with no
     /// allocator: the fixed-memory host reads which node a dial reached, and a
     /// `close` names a node by this value (decision D6 of
     /// `docs/session-lifecycle-intent.md`).
@@ -5717,7 +5717,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The remote peer's zid as its INIT carried it, or `None` before the INIT exchange has named
-    /// it: [`peer_zid`](Self::peer_zid) with its length and no copy on the heap, for every profile.
+    /// it: `peer_zid` with its length and no copy on the heap, for every profile.
     pub fn peer_session_zid(&self) -> Option<SessionZid> {
         self.fact_remote_peer_zid(|slot| *slot)
     }
@@ -5740,7 +5740,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (0 Router, 1 Peer, 2 Client), or `None` before the INIT exchange populated
     /// it. The raw wire datum (see `peer_whatami`); the
     /// routing boundary maps it to the graph's API-form role. Mirrors
-    /// [`peer_zid`](Self::peer_zid) — raw wire identity here, routing-form derived
+    /// `peer_zid` — raw wire identity here, routing-form derived
     /// at the driver — keeping session-core routing-agnostic.
     pub fn peer_whatami_wire(&self) -> Option<u8> {
         self.fact_peer_whatami(|slot| *slot)
@@ -7735,7 +7735,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         true
     }
 
-    /// R2924 — [`Self::is_qos`] in every build: a build without
+    /// R2924 — `Self::is_qos` in every build: a build without
     /// `transport-qos` negotiates no QoS, so its answer is `false`.
     pub fn negotiated_qos(&self) -> bool {
         #[cfg(feature = "transport-qos")]
@@ -7929,7 +7929,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// composition seam every deploy-facing open routes through.
     ///
     /// This exists because the granular `set_*_offer` setters compose only by
-    /// convention. `set_qos_offer` and [`Self::set_lowlatency_offer`] each
+    /// convention. `set_qos_offer` and `Self::set_lowlatency_offer` each
     /// refuse when the other is already staged, so the both-on input resolves to
     /// "first-staged wins" — ORDER-DEPENDENT, where zenoh's check
     /// (`io/zenoh-transport/src/unicast/manager.rs:264-265`,
@@ -9238,7 +9238,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2678 — take the close request, if one is standing.
     ///
-    /// Take-once, the same shape as [`Self::take_pending_batch`]: the drive
+    /// Take-once, the same shape as `Self::take_pending_batch`: the drive
     /// loop drains it and raises the FSM event, and a later iteration must not
     /// raise it again. `SessionClose` is idempotent in the machine (Closing has
     /// no `session.close` transition), but a slot that kept returning `true`
@@ -10699,7 +10699,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Open the batching window for good, because the link's writer pulls what the conduits
-    /// stage ([`BoxedLinkDriver::set_idle_flush`] answered `true`): every network message is
+    /// stage (`BoxedLinkDriver::set_idle_flush` answered `true`): every network message is
     /// absorbed into its conduit's open frame, and the writer's flush at idle is what puts the
     /// frame on the wire. Zenoh's transmission pipeline is this shape: producers stage into a
     /// batch, the consumer takes whatever is staged when it has room, so a burst leaves in a few
@@ -10716,7 +10716,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Send every conduit's open batch frame now when only the link's window is open: the flush
-    /// the link's writer runs when it has nothing to write ([`BoxedLinkDriver::set_idle_flush`]).
+    /// the link's writer runs when it has nothing to write (`BoxedLinkDriver::set_idle_flush`).
     /// [`Self::batch_flush`] without the typed answer a caller of `zp_batch_flush` is owed.
     ///
     /// While the caller's window is open this sends nothing. That window is the caller's to
@@ -12582,14 +12582,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311y215 — the express (priority-carrying) twin of
     /// [`Self::send_push_literal`]: dispatch a `Put` Push on the given QoS
-    /// `priority` conduit. On a session that negotiated QoS ([`Self::is_qos`]) a
+    /// `priority` conduit. On a session that negotiated QoS (`Self::is_qos`) a
     /// non-DEFAULT priority rides its OWN per-(priority, reliability) SN conduit
     /// and stamps the Frame's `ext_qos` (id `0x1`, z64); on a non-QoS session —
     /// or a build without `transport-qos` — the priority has NO wire effect (one
     /// conduit, no ext_qos) and this behaves exactly as
     /// [`Self::send_push_literal`], so the signature is feature-stable
     /// ([[feedback-signature-stability]]). The AP publish API threads
-    /// `Publisher` / `put` priority here; the `WzConfig` -> [`Self::set_qos_offer`]
+    /// `Publisher` / `put` priority here; the `WzConfig` -> `Self::set_qos_offer`
     /// negotiation plumbing and the priority-select multilink e2e that exercises
     /// a live non-DEFAULT send land in R311y216 (step 8).
     pub fn send_push_literal_qos(
@@ -13105,7 +13105,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// callback path (R121j+).
     ///
     /// AP MVP emits the `has_info_ext = false` shape — see
-    /// [`build_declare_queryable`] doc for the rationale and the
+    /// `build_declare_queryable` doc for the rationale and the
     /// future split path for `complete = true` / non-zero `distance`.
     ///
     /// Same reliable-channel preconditions as
@@ -13213,7 +13213,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Err(FeatureDisabled)` when `declare-token` off.
     ///
     /// R311mw (Level B, B5b-2b-3) — the build half (resolve + R300 gate +
-    /// envelope assembly) is now [`Self::prepare_declare_token`]; this wrapper
+    /// envelope assembly) is now `Self::prepare_declare_token`; this wrapper
     /// keeps the dispatch + reconnect-cache half. The seam-routed
     /// `Session::declare_token` shares the same `prepare_declare_token` SSOT
     /// and routes the emit through the transport send seam instead, so the two
@@ -13305,7 +13305,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
-    /// [`Self::prepare_declare_token`]: resolve the keyexpr from
+    /// `Self::prepare_declare_token`: resolve the keyexpr from
     /// `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300 outbound
     /// pico-safety gate, and assemble the `Declare(DeclSubscriber)` envelope.
     /// Returns the built [`DeclareOwned`] for the caller to route through the
@@ -13398,7 +13398,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311ou — record a declared subscriber for reconnect replay and send its declaration, as one
     /// step (pico `_z_cache_declaration` on `_Z_RES_OK`): the twin of
-    /// [`Self::declare_token_recorded`]. Shared by the `send_declare_subscriber` wrapper and the
+    /// `Self::declare_token_recorded`. Shared by the `send_declare_subscriber` wrapper and the
     /// seam-routed declare so the cache shape is authored once. Signature-stable: without
     /// `session-reconnect` this is `emit()`.
     pub fn declare_subscriber_recorded<E>(
@@ -14074,7 +14074,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// [`Self::send_undeclare_subscriber`], with the retraction naming the key
     /// the subscription is held on (`mapping_id` + `suffix`, the wire form) as
-    /// well as its id. See [`build_undeclare_subscriber_on_wire`] for who sends
+    /// well as its id. See `build_undeclare_subscriber_on_wire` for who sends
     /// which.
     pub fn send_undeclare_subscriber_naming(
         &self,
@@ -14424,7 +14424,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Session::declare_liveliness_subscriber` seam emit — shared by the
     /// `send_interest_liveliness_subscriber` wrapper and the seam-routed declare so the cache is
     /// authored once. Signature-stable: without `session-reconnect` this is `emit()` per R311g1,
-    /// mirroring [`Self::declare_token_recorded`].
+    /// mirroring `Self::declare_token_recorded`.
     #[cfg(feature = "declare-interest")]
     pub fn declare_subscriber_interest_recorded<E>(
         &self,
@@ -14530,7 +14530,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// send it, as one step. The session-level counterpart to the `Session::liveliness_get` seam
     /// emit — shared by the `send_interest_liveliness_get` wrapper and the seam-routed get.
     /// Signature-stable: without `session-reconnect` this is `emit()` per R311g1, mirroring
-    /// [`Self::declare_token_recorded`]. The matching drop is
+    /// `Self::declare_token_recorded`. The matching drop is
     /// [`Self::prune_liveliness_get_interest`] (registry-fed at get termination), NOT an
     /// undeclare-emit prune.
     #[cfg(feature = "declare-interest")]
@@ -16093,7 +16093,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// How many times the set of declarations this session holds has changed
-    /// ([`DeclarationCache::generation`]): a wait for the declarations to be stable reads it before
+    /// (`DeclarationCache::generation`): a wait for the declarations to be stable reads it before
     /// and after, and a change meanwhile restarts the wait. R311g1 — signature-stability: always `0`
     /// without `session-reconnect`.
     pub fn declaration_generation(&self) -> u64 {

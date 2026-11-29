@@ -51,8 +51,8 @@
 //! [`canonize_keyexpr`] returns `Result<String, KeyexprCanonError>`
 //! so callers can decide whether to reject invalid patterns or
 //! fall back to raw. The current registry call sites
-//! ([`crate::pubsub::SubscriberRegistry::register`] and
-//! [`crate::query::QueryableRegistry::register`]) wrap with
+//! (`crate::pubsub::SubscriberRegistry::register` and
+//! `crate::query::QueryableRegistry::register`) wrap with
 //! `canonize_keyexpr(...).unwrap_or_else(|_| pattern.to_string())`
 //! — canon success replaces the stored chunks with the canonical
 //! form, canon failure stores the raw pattern unchanged. Tightening

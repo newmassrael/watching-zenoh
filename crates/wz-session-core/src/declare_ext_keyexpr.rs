@@ -119,7 +119,7 @@ pub fn ext_wireexpr_body(mapping_id: crate::wire_id::ExprId, suffix: &str) -> Ve
     body
 }
 
-/// The `ZBuf` body of the extension [`build_ext_wireexpr`] makes, `[inner header | VLE(id) |
+/// The `ZBuf` body of the extension `build_ext_wireexpr` makes, `[inner header | VLE(id) |
 /// suffix]`, written into `out`: how many bytes it took, or `None` when `out` is too short for
 /// it. The one writer of the body: the owned entry's (`ext_wireexpr_body`) and a retraction
 /// written from its parts into storage of its own (`crate::lent_control`) are its bytes.
@@ -292,7 +292,7 @@ pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::boun
     resolve_ext_keyexpr_in(exts.map(Vec::as_slice), table, out)
 }
 
-/// [`resolve_ext_keyexpr_into`] over any chain a reader can ask
+/// `resolve_ext_keyexpr_into` over any chain a reader can ask
 /// ([`ExtEntryView`]): the owned one, or the chain of an undeclaration read where
 /// its frame lies. The one body both forms resolve through.
 pub fn resolve_ext_keyexpr_in<

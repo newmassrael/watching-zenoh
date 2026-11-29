@@ -3,12 +3,12 @@
 
 //! Where an application that is not the session's event leaves a query to be asked.
 //!
-//! [`SlotDispatch::get`](crate::app_layer::SlotDispatch::get) needs the session's own pending
+//! `SlotDispatch::get` needs the session's own pending
 //! table, which lives in the application layer the session's task owns, so only code that runs as
 //! that layer's event can call it. An application that runs somewhere else (the firmware's main
 //! loop, another task of the same local set) puts the query in a [`GetMailbox`] instead, a
 //! `static` of the image's, and the layer takes it from there on its next event
-//! ([`SlotDispatch::drain_mailbox`](crate::app_layer::SlotDispatch::drain_mailbox)).
+//! (`SlotDispatch::drain_mailbox`).
 //!
 //! The mailbox is a fixed number of rows, each holding the text of one query by value: the key,
 //! the selector parameters and the options, and the sink the answers are delivered to. Nothing in
@@ -97,7 +97,7 @@ impl<R, const N: usize> GetMailbox<R, N> {
     ///
     /// The layer asks on its next event, which an idle link may not run for as long as its idle
     /// wait: a caller that wants the session's loop to run at once also wakes it
-    /// ([`SlotClientNode::wake`](crate::slot_client::SlotClientNode::wake)).
+    /// (`SlotClientNode::wake`).
     pub fn post(&self, request: &GetRequest<'_>, sink: R) -> Result<(), PostError> {
         if request.keyexpr.is_empty() {
             return Err(PostError::EmptyKey);

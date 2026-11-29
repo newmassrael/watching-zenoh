@@ -6,7 +6,7 @@
 //! (`0x3 Drop`).
 //!
 //! This is a DIFFERENT id space from the establishment (Init / Open) one
-//! that [`crate::extlowlatency`] / [`crate::extcompression`] live in. On a
+//! that `crate::extlowlatency` / `crate::extcompression` live in. On a
 //! Fragment the ids are: `0x1` QoS (z64, the priority — projected by
 //! [`crate::inbound`]), `0x2` First (unit), `0x3` Drop (unit). zenoh
 //! declares the pair as

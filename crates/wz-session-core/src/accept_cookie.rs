@@ -14,7 +14,7 @@
 //! and a `StateAccept` per extension, handed out in InitAck and returned in
 //! OpenSyn.
 //!
-//! wz's cookie is [`crate::signing_key::generate_cookie_hmac_sha256`], which
+//! wz's cookie is `crate::signing_key::generate_cookie_hmac_sha256`, which
 //! is `HMAC-SHA256(key, nonce ‖ peer_zid)[..16]` — a sixteen-byte TAG. It
 //! proves the peer echoed something bound to its zid, and it can carry
 //! nothing. That is the structure this module replaces: not where a check
@@ -75,7 +75,7 @@ use crate::signing_key::{cookie_payload_tag, cookie_payload_tag_verify, SigningK
 
 /// Bytes of HMAC-SHA256 kept as the authentication tag.
 ///
-/// Sixteen, matching [`crate::signing_key::generate_cookie_hmac_sha256`]'s
+/// Sixteen, matching `crate::signing_key::generate_cookie_hmac_sha256`'s
 /// truncation rather than introducing a second width: the cookie's
 /// anti-amplification job is unchanged and a reader comparing the two forms
 /// should not have to ask why the tags differ.
@@ -305,7 +305,7 @@ pub fn encode_accept_cookie(key: &SigningKey, state: &AcceptCookieState) -> Opti
 /// owning them takes.
 ///
 /// What [`encode_accept_cookie_into`] writes, byte for byte what
-/// [`encode_accept_cookie`] writes for the owned form of the same values (the
+/// `encode_accept_cookie` writes for the owned form of the same values (the
 /// owned form builds one of these and runs the same writer).
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptCookieView<'a> {
@@ -356,12 +356,12 @@ where
     write_multilink(view.multilink, w)
 }
 
-/// [`encode_accept_cookie`] into a buffer the caller owns: the cookie is
+/// `encode_accept_cookie` into a buffer the caller owns: the cookie is
 /// written to the front of `out` and the written prefix is returned, so a
 /// fixed-memory acceptor mints one into a stack array of
 /// [`ACCEPT_COOKIE_MAX_BYTES`] and allocates nothing.
 ///
-/// `None` when [`encode_accept_cookie`] would answer `None`, and when the
+/// `None` when `encode_accept_cookie` would answer `None`, and when the
 /// cookie does not fit `out`. Nothing of a refused cookie is meaningful in
 /// `out`.
 pub fn encode_accept_cookie_into<'o>(

@@ -67,7 +67,7 @@
 //! profiles (ARCHITECTURE.md §2.4 static-first, dynamic-opt-in):
 //!
 //! - **AP / `alloc` on** — `C = BoxedSink` (the default type param):
-//!   [`register`](SubscriberRegistry::register) wraps an arbitrary
+//!   `register` wraps an arbitrary
 //!   capturing closure in a heap `Box`, type-erasing differently-
 //!   captured closures behind a homogeneous sink list (the dynamic-
 //!   opt-in side). The closure receives `&dyn SampleView` — the
@@ -645,7 +645,7 @@ type InterestsRef<'a, P> =
 
 /// The Push records the in-place receive path (`drive::dispatch_datagram`, the
 /// MCU profile's `rx-in-place`) handed this registry lent, and that it then
-/// delivered through the owned projection ([`SubscriberRegistry::dispatch`]'s
+/// delivered through the owned projection (`SubscriberRegistry::dispatch`'s
 /// path) because a lent delivery could not represent them. Each is still
 /// delivered, exactly as the copying path delivers it; what it costs is the heap
 /// the owned projection takes. Counted so a profile can see how much of its
@@ -1060,10 +1060,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedSink` heap closure on AP, a consumer-
     /// supplied closed `enum` on MCU). The `alloc`-only
-    /// [`register`](Self::register) /
-    /// [`register_with_locality`](Self::register_with_locality)
+    /// `register` /
+    /// `register_with_locality`
     /// convenience wrappers funnel through here after wrapping a
-    /// closure in a [`BoxedSink`].
+    /// closure in a `BoxedSink`.
     ///
     /// Pattern syntax matches zenoh chunk wildcards: `/`-separated
     /// chunks where each chunk is a literal, `*` (single chunk), `**`
@@ -1493,7 +1493,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// `false` → [`Locality::allows_local`](crate::locality::Locality).
     /// Subscribers pinned to
     /// [`Locality::Any`](crate::locality::Locality) (the
-    /// [`register`](Self::register) default) pass either predicate
+    /// `register` default) pass either predicate
     /// and so fire on both origins.
     /// R311gb (Track 2) — no-heap fire entry: match `view`'s keyexpr
     /// against every subscription and deliver the borrowed
@@ -1938,7 +1938,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `drive_session_until_terminal` loop
     /// to matching subscriber callbacks. The adapter pulls
     /// `FramePayload.messages` out of `IterationEvent::Poll` and
-    /// dispatches each record via [`dispatch`](Self::dispatch),
+    /// dispatches each record via `dispatch`,
     /// threading the frame's `reliable` discriminator through so the
     /// downstream `Sample.reliability` carries the link-layer
     /// classification (R226 — zenoh-pico `_z_trigger_push` argument
@@ -2032,7 +2032,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
 
     /// The subscribers' side of `event` but its samples, for a caller that hands each Push's
     /// sample out itself, one subscriber at a time (`Self::lend_in_place`, `Self::take_record`): an
-    /// owned frame's records that are no Push are taken as [`Self::take_control_record`] takes
+    /// owned frame's records that are no Push are taken as `Self::take_control_record` takes
     /// them, and a record lent where its frame lies as the lent dispatch takes its control side. A
     /// Push is left to the caller, so no delivery context is read.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
@@ -3752,7 +3752,7 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 
     /// R231 — install this session's own zid (1..=16 bytes) so
-    /// [`SubscriberTable::dispatch`] can recognise and
+    /// `SubscriberTable::dispatch` can recognise and
     /// suppress wire-arrived self-echoes. The wire-form `_z_id_t`
     /// range is `1..=16` bytes; this setter rejects out-of-range
     /// inputs (returns `false`) without mutating state so a buggy
@@ -3787,7 +3787,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
-    /// [`SubscriberTable::dispatch`] compares against
+    /// `SubscriberTable::dispatch` compares against
     /// `source_info.zid_prefix()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
@@ -5240,7 +5240,7 @@ impl<C> SubscriberRegistry<C, Profile> {
     ///
     /// R311gb-2b — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`register_sink`](Self::register_sink)). AP
-    /// callers use the inferring [`new`](SubscriberRegistry::new)
+    /// callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedSink`; this mirrors the std
     /// `HashMap::new` (default hasher) vs `with_hasher` split, so a bare
     /// `SubscriberRegistry::new()` resolves its type parameter without a

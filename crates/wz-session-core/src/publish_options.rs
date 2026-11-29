@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What one publish asks for, independent of the engine that sends it:
-//! [`PublishOptions`](crate::publish_options::PublishOptions), the facts a plain Put is sent from
-//! ([`PlainPutParams`](crate::publish_options::PlainPutParams)), and the typed refusal
-//! ([`PublishError`](crate::publish_options::PublishError)).
+//! [`PublishOptions`], the facts a plain Put is sent from
+//! ([`PlainPutParams`]), and the typed refusal
+//! ([`PublishError`]).
 //!
 //! ## Why it lives here
 //!

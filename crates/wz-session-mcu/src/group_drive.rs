@@ -1265,7 +1265,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// message and network message decoded out of it; and what the pump sends itself, its beacons,
     /// its Close and what it frames from its pull seam, each datagram one transport message,
     /// counted as the socket takes it. A pump given a stage counts into the stage's counters
-    /// instead ([`Self::attach_tx_stage`]).
+    /// instead (`Self::attach_tx_stage`).
     #[cfg(feature = "transport-stats")]
     pub fn attach_stats(&mut self, stats: alloc::rc::Rc<TransportStats>) {
         self.stats = Some(stats);

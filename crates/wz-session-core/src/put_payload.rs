@@ -28,7 +28,7 @@
 //! kind [`SLICE_KIND_SHM_PTR`](crate::put_payload::SLICE_KIND_SHM_PTR) carries
 //! a serialized descriptor, and turning a descriptor into bytes needs the
 //! platform's resolver (`wz-runtime-tokio::shm_provider`);
-//! [`collect_payload`](crate::put_payload::collect_payload) takes it as a
+//! `collect_payload` takes it as a
 //! closure so this crate stays the no_std half.
 
 #[cfg(feature = "alloc")]

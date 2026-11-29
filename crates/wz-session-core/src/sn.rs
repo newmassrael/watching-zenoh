@@ -741,7 +741,7 @@ impl<W: WordCell> RxConduitWords<W> {
 /// is compile-time behind the feature (no runtime `is_qos` heap sizing on an MCU
 /// no-alloc build, which never compiles `transport-qos`); a multicast session
 /// that has not negotiated is_qos mints only `conduit[Priority::DEFAULT]` — the
-/// emit seam ([`crate::multicast_tx::multicast_tx_emit`]) forces `priority =
+/// emit seam (`crate::multicast_tx::multicast_tx_emit`) forces `priority =
 /// Data` unless the group is_qos, so no non-DEFAULT frame ever rides (else a
 /// non-qos / pico receiver would `bail!("Unknown priority")`,
 /// zenoh `io/zenoh-transport/src/multicast/rx.rs`).

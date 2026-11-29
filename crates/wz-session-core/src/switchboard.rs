@@ -31,7 +31,7 @@
 //! it fit the [`crate::pubsub::SubscriberRegistry`]) would either alias
 //! the driver-owned Engine behind a lock or interpose a second event
 //! queue in front of the engine's own external queue — both smells.
-//! Instead the switchboard *threads* the port: [`SwitchboardRegistry::dispatch`]
+//! Instead the switchboard *threads* the port: `SwitchboardRegistry::dispatch`
 //! takes `&mut dyn EventInjector`, so the session driver — which owns the
 //! Engine — passes it in at dispatch time. This is the SAME control-flow
 //! shape the MCU static switchboard (the gc-3 generated closed `match`)
@@ -40,7 +40,7 @@
 //! so matching is never duplicated.
 //!
 //! ## Profiles (ARCHITECTURE.md §2.4 static-first, dynamic-opt-in)
-//!  - **AP / dynamic** — [`SwitchboardRegistry`] is populated at runtime
+//!  - **AP / dynamic** — `SwitchboardRegistry` is populated at runtime
 //!    from the per-machine `wz-switchboard.yaml` sidecar; `dispatch`
 //!    matches each inbound sample and injects the mapped event.
 //!  - **MCU / static** — the gc-3 generator emits a closed `keyexpr ->
@@ -75,7 +75,7 @@
 /// impl.
 ///
 /// Unconditional and `alloc`-free: the trait is the ingress contract both
-/// the AP [`SwitchboardRegistry`] and the MCU generated `match` call, and
+/// the AP `SwitchboardRegistry` and the MCU generated `match` call, and
 /// the no-heap profile must be able to name it.
 pub trait EventInjector {
     /// Inject a named external SCXML event on the **signal** path: empty W3C

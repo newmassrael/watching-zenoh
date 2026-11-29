@@ -14,7 +14,7 @@
 //! copied out of the frame it sat in, and the sample a subscriber was handed was
 //! copied again. SCE's origin seam (`generate --owned-origin`,
 //! `OriginStorage`) is the missing place to say where a slice came from, and
-//! this module is the profile that uses it: [`RxShared`](crate::rx_profile::RxShared) builds each byte field
+//! this module is the profile that uses it: `RxShared` builds each byte field
 //! as a second reference to the frame, so the payload of a received `Put` is
 //! the frame's own bytes for as long as anything holds it.
 //!

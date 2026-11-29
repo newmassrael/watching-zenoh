@@ -4,7 +4,7 @@
 //! Declare routing-context source `node_id` (P4 routing, linkstate port step
 //! c3c-3 atom3a) — the control-plane forward seam naming the tree-root a
 //! linkstate-peer floods a SOURCED subscription declaration along. The
-//! Declare twin of [`push_routing_context`](crate::push_routing_context).
+//! Declare twin of `push_routing_context`.
 //!
 //! zenoh carries a sourced `DeclareSubscriber`'s routing SOURCE as the
 //! Declare `ext_nodeid` extension — the SAME `zextz64!(0x3, true)` mandatory

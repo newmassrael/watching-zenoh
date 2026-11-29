@@ -60,10 +60,10 @@ use crate::qos::Priority;
 /// One queued outbound data emission for a multicast drive loop's TX half
 /// (A1c). The application enqueues items (the AP via a
 /// `tokio::sync::mpsc::UnboundedSender`, the MCU via its per-iteration pull
-/// seam); the loop hands each to [`multicast_tx_emit`], which mints the channel
+/// seam); the loop hands each to `multicast_tx_emit`, which mints the channel
 /// SN, wraps the network message in a `T_MID_FRAME` — re-framed as a
 /// `T_MID_FRAGMENT` chain when it exceeds the group batch budget (R311ko,
-/// [`multicast_frame_or_fragments`](crate::frame_encode::multicast_frame_or_fragments))
+/// `multicast_frame_or_fragments`)
 /// — for the loop to multicast to the group: the multicast mirror of the
 /// unicast writer-channel seam (zenoh-pico `_z_send_n_msg` over the multicast
 /// transport). The enum is unconditional (signature stability); the variants
@@ -71,15 +71,13 @@ use crate::qos::Priority;
 /// carries an uninhabited type and a dead arm-free match.
 ///
 /// R311mb — the large owned-message variants (`Push` / `Response` /
-/// `DeclareReply`) box their payload, mirroring [`NetworkMessage`'s][nm] own
+/// `DeclareReply`) box their payload, mirroring `NetworkMessage`'s own
 /// `Box<PushOwned>` / `Box<ResponseOwned>` / `Box<DeclareOwned>` (the small
 /// `ResponseFinal`, a bare rid, stays inline). This bounds the enum to a pointer
 /// rather than its 700+ byte largest variant, so a `VecDeque<MulticastTxItem>`
 /// reply queue (the MCU `MulticastReplyQueue`) holds pointer-sized slots — the
 /// owned payloads already heap-allocate, so the extra `Box` is marginal — and it
 /// keeps clippy's `large_enum_variant` quiet across every codec subset.
-///
-/// [nm]: crate::network_message::NetworkMessage
 #[derive(Debug)]
 pub enum MulticastTxItem {
     /// A pub/sub Push (`z_put` / `z_del` over multicast). Framed via the

@@ -18,7 +18,7 @@
 //! active FSM out entirely and reaches session-open through
 //! [`synth_static_locators`] alone. It is a pure, runtime-agnostic value
 //! transform — no codec, no socket, no FSM — so it sits in
-//! `wz-session-core` alongside [`crate::scout_params`].
+//! `wz-session-core` alongside `crate::scout_params`.
 //!
 //! R311ih — the synthesis is **no-alloc-capable**: it builds onto the
 //! [`crate::bounded`] seam ([`StaticLocators`] =
@@ -26,7 +26,7 @@
 //! composes on the no-alloc MCU profile — the profile where static mode
 //! is most valuable (§2.4.3 reason #2 SRAM elision). The synth is generic
 //! over `S: AsRef<str>` (AP `&[String]` / MCU `&[&str]`). Only the
-//! deploy-string mode parser [`ScoutingMode::from_deploy_str`] stays
+//! deploy-string mode parser `ScoutingMode::from_deploy_str` stays
 //! `alloc`-gated (a host / build-time helper; on MCU the mode is a
 //! compile-time codegen constant).
 //!

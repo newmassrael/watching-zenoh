@@ -8,7 +8,7 @@
 //! (wait for one, take one that is queued, wait and take in one call). Everything above the socket
 //! is the same on every platform and is here: [`UdpDriver`] is the session's outbound
 //! [`BoxedLinkDriver`] and the drive loop's [`SessionDatagramLink`] over one socket, and
-//! [`UdpStack`] is the stack the slot profile's session host is given, opening a driver for each
+//! `UdpStack` is the stack the slot profile's session host is given, opening a driver for each
 //! dial.
 //!
 //! Zephyr's sockets (`wz-runtime-zephyr`) and the host's (`wz-runtime-posix`) are the two sockets

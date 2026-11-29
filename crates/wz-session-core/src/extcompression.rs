@@ -20,7 +20,7 @@
 //! envelope on Init / Open + the peer-offer projector. The per-session
 //! `is_compression` runtime state, the offer staging, the `&=` merge, and the
 //! lz4 tx / rx wrap live in [`crate::session_actions`] / [`crate::drive`] /
-//! [`crate::compression`]. The exact sibling of [`crate::extlowlatency`] (a
+//! [`crate::compression`]. The exact sibling of `crate::extlowlatency` (a
 //! distinct establishment UNIT ext in the neighbouring 0x6 id slot), reusing the
 //! same `ExtUnit` codec -- zero new codec work.
 

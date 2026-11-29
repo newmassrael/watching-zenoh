@@ -234,7 +234,7 @@ pub enum QueryTarget {
 /// The `ext_target` extension id — zenoh-pico's Request target ext
 /// (`_z_request_encode`, `network.c`), iext id `0x04`. The single definition
 /// shared by the `request_target` writer (`request_build.rs`) and the
-/// [`read_request_target`](crate::request_routing_context::read_request_target)
+/// `read_request_target`
 /// reader, so the magic id lives in ONE place.
 pub const TARGET_EXT_ID: u8 = 0x04;
 
