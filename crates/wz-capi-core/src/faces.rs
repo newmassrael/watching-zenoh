@@ -112,7 +112,8 @@ use wz_runtime_tokio::session::{
     WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
-    LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions, LivelinessToken,
+    LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions,
+    LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
@@ -1267,19 +1268,32 @@ struct FaceQbl {
     _announced: QueryableAnnouncement,
 }
 
-/// Declare a liveliness token on one face in `wire`'s form.
+/// Declare liveliness token `id` on one face in `wire`'s form: its row in the face's half, then what
+/// the face's link is told of it, both under the id the session issued the token. A face does
+/// not number a token on its own: the half answers an interest with the id the link was told.
 fn declare_token_on(
     session: &TokioSession,
+    id: TokenId,
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessOptions,
-) -> Option<LivelinessToken<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session.declare_token(keyexpr.to_string(), options).ok(),
-        (mapping_id, suffix) => session
-            .declare_token_aliased(mapping_id, suffix, options)
-            .ok(),
-    }
+) -> Option<FaceToken> {
+    let row = session.register_token_row(id, keyexpr, options).ok()?;
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session.announce_token_row(&row, mapping_id, suffix).ok()?;
+    Some(FaceToken {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C liveliness token, as [`FaceSub`] is of a subscription: the row first,
+/// so that it is dropped before the retraction is sent.
+struct FaceToken {
+    _row: LivelinessTokenRow<TokioRuntime>,
+    _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
 
 /// Declare a liveliness subscriber on one face in `wire`'s form: its Interest names the key as
@@ -1323,7 +1337,7 @@ struct FaceEntry {
     qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
-    tokens: BTreeMap<TokenId, LivelinessToken<TokioRuntime>>,
+    tokens: BTreeMap<TokenId, FaceToken>,
     /// Per-face liveliness SUBSCRIBERS, keyed by the C subscription id so they
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
@@ -4122,9 +4136,13 @@ impl SharedSession {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(tok) =
-                declare_token_on(&session, &entry.keyexpr, &entry.wire, entry.options.clone())
-            {
+            if let Some(tok) = declare_token_on(
+                &session,
+                entry.id,
+                &entry.keyexpr,
+                &entry.wire,
+                entry.options.clone(),
+            ) {
                 tokens.insert(entry.id, tok);
             }
         }
@@ -5828,7 +5846,8 @@ impl SharedSession {
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
         for face in guard.declaration_targets_on(links) {
-            if let Some(tok) = declare_token_on(&face.session, &keyexpr, &wire, options.clone()) {
+            if let Some(tok) = declare_token_on(&face.session, id, &keyexpr, &wire, options.clone())
+            {
                 face.tokens.insert(id, tok);
             }
         }
@@ -12834,6 +12853,63 @@ mod send_deferral_tests {
             pushes_on(&mut up.tap),
             (0, 0),
             "a limited publish reaches no group"
+        );
+    }
+}
+
+/// The id a face holds a C token under.
+#[cfg(all(test, feature = "liveliness"))]
+mod token_id_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A face holds each token under the id the session issued it, the id the C ABI was handed,
+    /// whether the token was declared before the face came up (its replay) or after (the walk
+    /// over the faces). The session's first id goes to a subscriber, so a face that numbered its
+    /// tokens on its own would hold the first under `1`. Red when `declare_token_on` registers
+    /// the row under an id other than the `id` it is given.
+    #[tokio::test]
+    async fn a_face_holds_a_token_under_the_id_the_session_issued() {
+        let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .declare_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        let replayed = shared
+            .declare_liveliness_token("wz/token/replayed".to_owned())
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_liveliness_token("wz/token/walked".to_owned())
+            .expect("the id space has room");
+        assert!(
+            replayed != 1 && walked != 1,
+            "the subscriber took the session's first id"
+        );
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let held = |id: TokenId| {
+            session.observer().guard().read_app(|app_half| {
+                app_half
+                    .local_tokens
+                    .keyexpr_for(u64::from(id))
+                    .map(str::to_owned)
+            })
+        };
+        assert_eq!(held(replayed).as_deref(), Some("wz/token/replayed"));
+        assert_eq!(held(walked).as_deref(), Some("wz/token/walked"));
+        assert_eq!(
+            held(1),
+            None,
+            "no token is held under an id of the face's own"
         );
     }
 }
