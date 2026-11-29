@@ -625,7 +625,16 @@ mod tests {
             feature = "liveliness-token"
         )
     ))]
-    use wz_session_core::multicast_tx::MulticastTxItem;
+    use wz_session_core::network_message::NetworkMessage;
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        )
+    ))]
+    use wz_session_core::owned_send::OwnedSend;
     use wz_session_core::session_fsm_multicast::SessionFsmMulticastState;
     use wz_session_core::sn::{self, MulticastTxConduits};
     // Round 3277 -- the binder of `test_bind`: one body on both profiles.
@@ -1049,9 +1058,9 @@ mod tests {
         let declare = build_final_reply(9)
             .try_into_owned_in::<wz_session_core::transport_profile::TransportStorage>()
             .expect("DeclFinal reply carries no bounded fields");
-        let mut pending = Some(MulticastTxItem::DeclareReply {
-            declare: alloc::boxed::Box::new(declare),
-        });
+        let mut pending = Some(OwnedSend::reliable(NetworkMessage::Declare(
+            alloc::boxed::Box::new(declare),
+        )));
         let outcome = run_multicast_session(
             &mut dispatcher,
             MulticastDriveConfig {
@@ -1211,7 +1220,10 @@ mod tests {
             },
             || {
                 let item = drain.pop();
-                if let Some(MulticastTxItem::DeclareReply { .. }) = &item {
+                if item
+                    .as_ref()
+                    .is_some_and(|send| matches!(send.message, NetworkMessage::Declare(_)))
+                {
                     drained_declares += 1;
                 }
                 item
@@ -1340,9 +1352,9 @@ mod tests {
             },
             || {
                 let item = drain.pop();
-                match &item {
-                    Some(MulticastTxItem::Response { .. }) => drained_responses += 1,
-                    Some(MulticastTxItem::ResponseFinal { .. }) => drained_finals += 1,
+                match item.as_ref().map(|send| &send.message) {
+                    Some(NetworkMessage::Response(_)) => drained_responses += 1,
+                    Some(NetworkMessage::ResponseFinal(_)) => drained_finals += 1,
                     _ => {}
                 }
                 item
@@ -2113,12 +2125,16 @@ mod tests {
         use wz_session_core::wire_id::RequestId;
 
         const CAP: usize = MAX_MULTICAST_REPLIES;
-        let final_for = |request_id: RequestId| MulticastTxItem::ResponseFinal {
-            request_id,
-            qos: QosLevel::default(),
+        let final_for = |request_id: RequestId| {
+            OwnedSend::reliable(NetworkMessage::ResponseFinal(
+                wz_session_core::response_final_build::build_response_final(
+                    request_id,
+                    QosLevel::default(),
+                ),
+            ))
         };
-        let id_of = |item: MulticastTxItem| match item {
-            MulticastTxItem::ResponseFinal { request_id, .. } => request_id,
+        let id_of = |item: OwnedSend| match item.message {
+            NetworkMessage::ResponseFinal(response_final) => response_final.request_id,
             other => panic!("only finals were queued, got {other:?}"),
         };
 
