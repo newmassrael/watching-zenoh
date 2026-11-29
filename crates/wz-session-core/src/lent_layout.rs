@@ -17,9 +17,6 @@ use wz_codecs::vle::zint_len as vle_len;
 
 use crate::tx_buf::{TxBuf, TxSink};
 
-#[cfg(feature = "codec-response")]
-use crate::ext_header::EXT_FLAG_Z;
-
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
 pub(crate) struct Layout<'w> {
@@ -129,20 +126,6 @@ impl<'w> Layout<'w> {
             rest = rest.wrapping_shr(7);
         }
         self.byte(rest as u8);
-    }
-
-    /// A ZBuf extension entry: `header` with the chain flag when `more` entries follow it, then
-    /// `value`'s length and bytes. A reply's entries are these; a get's are laid out by the get's
-    /// own walk of its body, whose bodies are not all one slice.
-    #[cfg(feature = "codec-response")]
-    pub(crate) fn zbuf_entry(&mut self, header: u8, more: bool, value: &[u8]) {
-        self.byte(if more {
-            header | EXT_FLAG_Z
-        } else {
-            header & !EXT_FLAG_Z
-        });
-        self.vle(value.len() as u64);
-        self.bytes(value);
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
@@ -326,22 +309,6 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 9);
-    }
-
-    /// An entry is its header, with the chain flag only when another follows, then its value's
-    /// length and bytes, alike in each place. Turned red by an entry that keeps the flag of the
-    /// header it was handed on the last entry, or leaves it off one that is followed.
-    #[cfg(feature = "codec-response")]
-    #[test]
-    fn an_entry_is_laid_out_with_its_chain_flag_and_its_length() {
-        let (written, counted) = each_way(|out| {
-            out.zbuf_entry(0x41, true, b"ab");
-            out.zbuf_entry(0x41 | EXT_FLAG_Z, false, &[7u8; 130]);
-        });
-        assert_eq!(counted, 4 + 1 + 2 + 130);
-        assert_eq!(written[..4], [0x41 | EXT_FLAG_Z, 2, b'a', b'b']);
-        assert_eq!(written[4..7], [0x41, 0x82, 0x01]);
-        assert!(written[7..counted].iter().all(|b| *b == 7));
     }
 
     /// A sink that refuses is answered with its first refusal and is written nothing after it,

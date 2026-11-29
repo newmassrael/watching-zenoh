@@ -180,6 +180,12 @@ generated one and each second copy per output, not the message's bytes.
   calls of 4,091 B), -300 to -700 B in the client (its four kinds: keyexpr, final, undeclarations of
   a keyexpr and a subscriber), the declare's send Ir lower or equal (stores into a window where each
   byte was a call), receive Ir unchanged.
+- **F2, the entry it left.** `Layout::zbuf_entry` laid out a reply's ZBuf extension entries for
+  the hand layout F2 retired; with the reply on the generated writer nothing called it, and a build
+  with `codec-response` refused it as dead code. It and its test are gone; every other item of
+  `lent_layout` is reached from `store_tx` or the layout's `SceSink` impl, which every caller
+  (`lent_response`, `lent_request`, `LentDeclaration::write_wire`) calls under the module's own
+  cfg. Expected: no bytes (a dead item), `lent_layout::` 7 tests in every build.
 
 ## 6. Verification (the main session's)
 
@@ -198,8 +204,12 @@ Listed per step with the commit, in section 5.
   the group's reply: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
 - F3: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final,declare-subscriber,tx-lend-only,transport-tx-lend lent_control::`
   and `... --features codec-declare,declare-final,codec-response-final,declare-subscriber,session-multicast,liveliness-token lent_control::`;
-  `... --features codec-response lent_layout::` (8 tests now); clippy of `wz-session-core` with
+  `... --features codec-response lent_layout::` (8 tests then, 7 after the F2 entry fix); clippy of `wz-session-core` with
   `--no-default-features --features codec-declare,declare-subscriber --all-targets` (no heap, the
   layout compiled for the declaration alone), `--no-default-features --features alloc,codec-declare --all-targets`
   (no `LentDeclaration`, no layout) and `--features codec-declare,session-multicast --all-targets`;
   the group's declarations: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::`.
+- F2 entry fix: clippy of `wz-session-core` with `--features codec-response,transport-fragmentation --all-targets`
+  and of `wz-capi-coop` with `--features group,app-transport --all-targets` (the two builds that
+  refused `zbuf_entry`); `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
+  (7 tests).
