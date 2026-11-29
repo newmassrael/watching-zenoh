@@ -103,9 +103,9 @@ impl PinnedQuery<'_> {
         row.reaches(self.keyexpr, self.facts, true, self.target)
     }
 
-    /// The walk reached the queryable at `place`, and goes on after it.
-    pub(crate) fn passed(&mut self, place: usize) {
-        self.next = place.saturating_add(1);
+    /// The walk goes on from `place` of the queryables' table.
+    pub(crate) fn resume_at(&mut self, place: usize) {
+        self.next = place;
     }
 
     /// Call `f` with the query as each queryable it reaches is shown it: the view the fan-out of
@@ -368,6 +368,97 @@ mod tests {
             )
             .expect("an M=0 alias resolves in our space");
         assert_eq!(query.hand(|view| String::from(view.keyexpr())), "demo/ours");
+    }
+
+    /// A queryable's callback numbered for a test of the queryables' pin, which no call outlives.
+    struct Numbered(u32);
+
+    impl crate::row_callback::RowCallback for Numbered {
+        type Call = core::convert::Infallible;
+        const READS_ROW_IN_PLACE: bool = false;
+        fn begin(&self) -> Option<core::convert::Infallible> {
+            None
+        }
+        unsafe fn end(call: core::convert::Infallible) -> bool {
+            match call {}
+        }
+        fn retire(&self) -> bool {
+            true
+        }
+        fn drained(&self) -> bool {
+            true
+        }
+    }
+
+    /// Tables of numbered queryables and no other kind with a callback.
+    enum NumberedRows {}
+
+    impl crate::session_tables::RowCallbacks for NumberedRows {
+        type Subscriber = ();
+        type Queryable = Numbered;
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = crate::session_tables::Present;
+        type LivelinessPresence = crate::session_tables::Absent;
+        type FilterPresence = crate::session_tables::Absent;
+        type GetPresence = crate::session_tables::Absent;
+    }
+
+    /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:
+    /// with room for two calls of the three rows on its key it pins the first two and leaves the
+    /// walk at the third, which the next pin begins with, a row declared since at a later place
+    /// with it; a pin from the table's end takes nothing. The CONTROL is the row on another key,
+    /// which no pin takes. Turned red by a pin that stops at the first row reached (the walk of
+    /// one call at a time), by one that leaves the walk past the row it had no room for, or by one
+    /// that takes a row the query does not reach.
+    #[test]
+    fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
+        use crate::bounded::{BoundedVec, Static};
+        use crate::locality::Locality;
+        use crate::session_tables::{KeyForm, SessionTables};
+        let (request, peer, _) = fixture();
+        let mut own = HashMap::new();
+        own.insert(7, String::from("q/a"));
+        let mut tables = SessionTables::<NumberedRows>::new();
+        for (n, key) in [(1, "q/a"), (2, "q/b"), (3, "q/a"), (4, "q/a")] {
+            assert!(tables
+                .declare_queryable(key, Locality::Any, false, KeyForm::default(), Numbered(n))
+                .is_ok());
+        }
+        let mut room = QueryRoom::default();
+        let mut finals = FinalStage::new();
+        let mut query = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals,
+            )
+            .expect("an M=0 alias resolves in our space");
+        let mut first = BoundedVec::<u32, 2, Static>::new_static();
+        assert!(
+            !tables.pin_queryables(&mut query, &mut first, |row| Some(row.0)),
+            "room for two calls of three"
+        );
+        assert_eq!(
+            first.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [1, 3],
+            "CONTROL: the row on another key is passed"
+        );
+        assert!(tables
+            .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(5))
+            .is_ok());
+        let mut rest = BoundedVec::<u32, 4, Static>::new_static();
+        assert!(tables.pin_queryables(&mut query, &mut rest, |row| Some(row.0)));
+        assert_eq!(
+            rest.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [4, 5],
+            "the next pin begins with the row the first had no room for"
+        );
+        let mut none = BoundedVec::<u32, 4, Static>::new_static();
+        assert!(tables.pin_queryables(&mut query, &mut none, |row| Some(row.0)));
+        assert!(none.is_empty(), "a walk that ended stays ended");
     }
 
     /// ANTI-VACUITY twin: with the peer's space alone the same Request pins no query, so the

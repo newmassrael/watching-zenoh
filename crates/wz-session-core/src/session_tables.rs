@@ -4887,23 +4887,37 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         release_drained(self.kept_queryables_mut()?, cursor)
     }
 
-    /// The next queryable `query` reaches, with the tables held, the walk moved past it: the row's
-    /// callback, which a call is begun on before the tables are let go, `None` when no row at or
-    /// after the query's place is reached. The rows are walked in the table's order from the place
-    /// after the last one reached, matched by the rule every fan-out of a peer's query keeps, so a
-    /// query is handed to the rows the fan-out of its dispatch reaches, in its order, one call at a
-    /// time; a row undeclared while an earlier call ran is retired and begins no call.
+    /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
+    /// callback handed to `begin`, which begins a call on it and answers the call, or none for a
+    /// row it passes: the calls pushed to `calls` in the table's order, matched by the rule every
+    /// fan-out of a peer's query keeps. The one pinned walk a sample's and a token's take
+    /// ([`Self::pin_subscribers`]), as zenoh-pico takes the queryables a query reaches under its
+    /// lock and calls each after it (`vendor/zenoh-pico/src/session/queryable.c` @
+    /// `_Z_SET_IF_OK(ret, __unsafe_z_get_session_queryables_by_key(zn, key, is_remote, _Z_RC_IN_VAL(qle_infos)));`):
+    /// a row declared after this pin is not among the calls, and a row undeclared after it keeps
+    /// its slot until its call here has ended. Whether the walk reached the table's end; `false`
+    /// only when `calls` had no room for a row reached, where `query` is left so that the next
+    /// pin begins with that row.
     #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    pub fn next_queryable_reached(
+    pub fn pin_queryables<C, const N: usize>(
         &self,
         query: &mut crate::query::pinned::PinnedQuery<'_>,
-    ) -> Option<&F::Queryable> {
+        calls: &mut BoundedVec<C, N, Static>,
+        mut begin: impl FnMut(&F::Queryable) -> Option<C>,
+    ) -> bool {
         const {
             assert!(row_may_lie_in::<F::Queryable, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        let queryables = self.kept_queryables()?;
+        let Some(queryables) = self.kept_queryables() else {
+            return true;
+        };
         let mut cursor = query.reached_from();
-        while let Some((handle, row)) = queryables.next_from(&mut cursor) {
+        loop {
+            let place = cursor;
+            let Some((_, row)) = queryables.next_from(&mut cursor) else {
+                query.resume_at(cursor);
+                return true;
+            };
             let found = QueryableRef {
                 #[cfg(feature = "alloc")]
                 id: u64::from(row.id),
@@ -4912,12 +4926,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 origin: row.origin,
                 complete: row.complete,
             };
-            if query.reaches(found) {
-                query.passed(handle.place());
-                return Some(&row.callback);
+            if !query.reaches(found) {
+                continue;
+            }
+            if calls.free_slots() == 0 {
+                query.resume_at(place);
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.push(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
             }
         }
-        None
     }
 
     /// Begin a call of the liveliness subscriber `handle` names, with the tables held: what the call is made
