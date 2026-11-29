@@ -504,7 +504,7 @@ impl GroupKeyexprAnswers {
     }
 
     /// [`Self::asked`] for one interest lent where its frame lies, by the rule of the owned one.
-    fn asked_lent(&mut self, interest: &wz_codecs::lent::Interest<'_>) {
+    fn asked_lent(&mut self, interest: &wz_codecs::interest::InterestView<'_>) {
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
             return;
         };
@@ -513,7 +513,9 @@ impl GroupKeyexprAnswers {
         }
         let restriction = match body.keyexpr.as_ref().map(|wire| &wire.body) {
             None => None,
-            Some(wz_codecs::lent::WireexprVariant::WireexprLocal(local)) if local.id == 0 => {
+            Some(wz_codecs::wireexpr::WireexprViewVariant::WireexprLocal(local))
+                if local.id == 0 =>
+            {
                 match local.suffix {
                     Some(suffix) => Some(alloc::string::String::from(suffix.into_inner())),
                     None => return,

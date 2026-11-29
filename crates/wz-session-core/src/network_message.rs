@@ -533,24 +533,6 @@ fn declare_view_admission(
     crate::ext_admit::judge_declare_chains(declare.extensions.entries(), kind, chain)
 }
 
-/// [`NetworkMessage::ext_admission`] for an Interest read where its frame lies.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    feature = "rx-lent-control",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-fn interest_view_admission(
-    interest: &wz_codecs::lent::Interest<'_>,
-) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
-    crate::ext_admit::judge_chain(C::Network(N::Interest), interest.extensions.entries())
-}
-
 /// The verdict on a Push: its own chain, then the chain of the body it carries
 /// (`body`). The owned message's ([`NetworkMessage::ext_admission`]); the Push read
 /// where its frame lies keeps the same rule over the chains it reads (`push_read`), so the
@@ -2669,11 +2651,14 @@ fn read_declare<'f>(
 #[inline(never)]
 fn read_interest<'f>(
     cursor: &mut SceCursor<'f>,
-    interest: &mut wz_codecs::lent::Interest<'f>,
+    interest: &mut wz_codecs::interest::InterestView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    wz_codecs::lent::Interest::decode_into(cursor, interest)
+    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
+    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
+    let mut hook = ChainAdmission::new(C::Network(N::Interest));
+    wz_codecs::interest::InterestView::decode_with(cursor, interest, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(interest_view_admission(interest))
+    admit_lent(hook.verdict())
 }
 
 #[cfg(all(
@@ -4386,13 +4371,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(interest)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Interest,
-                    interest
-                        .extensions
-                        .as_ref()
-                        .map_or(&[][..], |chain| {
-                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                        })
-                        .iter(),
+                    crate::ext_view::walked(interest.extensions.as_ref()),
                 ))
             }
             #[cfg(all(
@@ -5725,6 +5704,39 @@ mod record_walk_tests {
                     "{name}: the owned walk refuses alike"
                 );
             }
+        }
+
+        /// An Interest whose chain carries the node id, the one mandatory extension an Interest
+        /// declares, is handed over by the lent walk as by the owned one: its chain is judged
+        /// against the Interest's own space. Turned red if `read_interest` judges against another
+        /// carrier (`ChainAdmission::new(C::Network(N::Interest))`): an Oam or a declaration
+        /// declares no node id, so the lent walk would refuse it.
+        #[test]
+        fn an_interests_node_id_is_judged_against_the_interests_space_as_the_owned_walk_judges_it()
+        {
+            let interest = {
+                let mut i = build_interest_subscribers(3, true, true, 0, Some("k")).expect("build");
+                i.extensions = Some(crate::held_list::one_entry(ExtEntryOwned {
+                    header: 0x33,
+                    body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
+                        value: 5,
+                    }),
+                }));
+                i.header |= wire_const::FLAG_N_Z;
+                interest_bytes(&i)
+            };
+            let payload = [subscriber(1), interest].concat();
+            let (lent, lent_result) = walk(&payload, RecordForm::LentControl);
+            assert_eq!(
+                (&lent, &lent_result),
+                (&vec![('s', 1), ('i', 3)], &Ok(())),
+                "the Interest is handed over"
+            );
+            assert_eq!(
+                walk(&payload, RecordForm::Owned),
+                (lent, lent_result),
+                "as the owned walk hands it over"
+            );
         }
     }
 

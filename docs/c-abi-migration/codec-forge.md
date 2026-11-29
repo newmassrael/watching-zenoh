@@ -266,6 +266,31 @@ B2's owner, or after B2 has landed.
   `ext_admit::tests::the_chain_hook_judges_an_oams_chain_against_the_oams_space` (red if
   `self.answer = self.judge(header, entry)?` in `ChainAdmission::show` stops asking the rule).
 
+- **RD2 (the Interest) on the one hook.** `network_message::read_interest` reads
+  `InterestView::decode_with` with `ChainAdmission` against the Interest's space, and the record
+  lends the view (`WalkedRecord::Interest`, `LentRecord::Interest`, `InPlaceRecord::interest`);
+  `interest_view_admission`'s second walk and the lent decode into node lists are gone. The
+  receivers read the view: `observer` (a queryables interest), `pubsub` (a subscribers interest),
+  `declare::local_token` (a tokens interest), the stats class (the chain's own walk,
+  `ext_view::walked`), and the group's `multicast_reply_sink::asked_lent`, whose change is its
+  parameter's type and the arm's name alone (its reading is B2's). Keys are resolved by
+  `wireexpr_resolve::resolve_wireexpr_viewed` and `resolve_wireexpr_viewed_over` (new, the own
+  space given apart), the arm copied into the codec's variant as the Request's read does. The
+  senders that write an Interest from its parts (`session_actions::dispatch_interest_lent`,
+  `multicast_tx::multicast_tx_interest`) keep the lent builder form: they write, not read. The
+  cfg of the hook is the Oam's, so it is not widened. What it cannot take alone: `read_chain_into`
+  and `ExtEntryIn<Lent>::read_into` stay while the Declare is read lent (RD3). Expected: client
+  and twin -100 to -400 each (`InterestIn<Lent>::read_into` with its body and the chain's fill,
+  and `interest_view_admission`'s walk, against `InterestView::read_with::<ChainAdmission>` with
+  its body's and wireexpr's reads); if `WireexprView::read_with::<ChainAdmission>` is a new instance
+  it can eat the gain, which RD3 then takes back with the Declare's lent wireexpr read. Receive Ir:
+  an Interest lower (no list filled, one walk); data path 0. Tests:
+  `network_message::record_walk_tests::control::an_interests_node_id_is_judged_against_the_interests_space_as_the_owned_walk_judges_it`
+  (new; red if `read_interest` judges against another carrier than
+  `ChainAdmission::new(C::Network(N::Interest))`), `...::a_mandatory_extension_nobody_defines_refuses_each_control_kind_as_the_owned_walk_does`
+  (red if `admit_lent(hook.verdict())` in `read_interest` stops refusing), and
+  `declare::lent_tests` (the lent Interest answered as the owned one, now from the view).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -286,3 +311,8 @@ Listed per step with the commit, in section 5.
 - RD2 (Oam): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,rx-control,rx-lent-control,session-unicast ext_admit::tests::the_chain_hook`
   (1 test without `codec-response-final`, 2 with it); clippy of `wz-session-core` with those features
   `--all-targets`, and `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`.
+- RD2 (Interest): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-declare,declare-final,codec-response-final,rx-control,rx-response,rx-lent-control,session-unicast record_walk_tests::control::`
+  (the module's tests, one more than before), `... declare::lent_tests` with the features the module
+  already needs, and `... observer::`; clippy of `wz-session-core` with those features
+  `--all-targets`, `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`,
+  and the pico client and API twin images (`wz-capi-coop`), which read Interests lent.
