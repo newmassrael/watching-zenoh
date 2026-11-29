@@ -1473,13 +1473,19 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
+        self.is_of(GetKind::Query)
+    }
+
+    /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
+    /// snapshot's. A build with no liveliness get begins queries alone.
+    pub fn is_of(&self, kind: GetKind) -> bool {
         #[cfg(feature = "liveliness-get")]
         {
-            self.kind == GetKind::Query
+            self.kind == kind
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
-            true
+            kind == GetKind::Query
         }
     }
 
@@ -3797,8 +3803,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     #[cfg(feature = "storage-profile")]
-    /// Hand `reply` to the get `handle` names, with the tables held: refused unless the get is a
-    /// query's, stands and its gate admits the reply; then its mode's consolidation holds it back,
+    /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
+    /// snapshot's), to the get `handle` names, with the tables held: refused unless the get is of
+    /// that kind, stands and its gate admits the reply; then its mode's consolidation holds it back,
     /// drops it as stale, or lets it through, with a call of the get's callback begun for the
     /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
     /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
@@ -3808,11 +3815,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ///
     /// The row is looked at once, for its kind, its standing, its gate, its mode and the call: it
     /// is read where the gets' table keeps it, beside the replies held back, so the hold of a reply
-    /// does not end the look. A liveliness snapshot's row is answered by tokens and its Final, never
-    /// by a reply, as [`Self::pending_query`] reads it.
+    /// does not end the look. The kind is the caller's to name: a Response's id may name any row
+    /// of the table, a snapshot's row among them, which takes no Response, as
+    /// [`Self::pending_query`] reads it; a token is handed to the snapshot its leg names.
     pub fn admit_reply(
         &mut self,
         handle: PendingGetHandle,
+        answers: GetKind,
         reply: &dyn crate::reply_sink::ReplyView,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
         const {
@@ -3823,7 +3832,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return ReplyAdmitted::Dropped;
         };
-        if !row.is_query() || row.end != GetEnd::Standing || !row.admits(reply) {
+        if !row.is_of(answers) || row.end != GetEnd::Standing || !row.admits(reply) {
             return ReplyAdmitted::Dropped;
         }
         let consolidated =

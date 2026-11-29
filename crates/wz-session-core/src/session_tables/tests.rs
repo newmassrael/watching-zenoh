@@ -1901,18 +1901,18 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         .begin_get(GetKind::Query, ReplyAcceptance::Any, latest, 1, 0, 2)
         .unwrap();
     assert!(matches!(
-        tables.admit_reply(first.handle, &reply("a", b"one")),
+        tables.admit_reply(first.handle, GetKind::Query, &reply("a", b"one")),
         ReplyAdmitted::Held
     ));
     assert!(
         matches!(
-            tables.admit_reply(first.handle, &reply("a", b"two")),
+            tables.admit_reply(first.handle, GetKind::Query, &reply("a", b"two")),
             ReplyAdmitted::Held
         ),
         "two unstamped replies tie, and the later is held"
     );
     assert!(matches!(
-        tables.admit_reply(second.handle, &reply("b", b"other")),
+        tables.admit_reply(second.handle, GetKind::Query, &reply("b", b"other")),
         ReplyAdmitted::Held
     ));
     let mut taken = crate::reply_hold::HeldReply::room();
@@ -1967,7 +1967,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
             latched(5),
         )
         .unwrap();
-    match tables.admit_reply(plain.handle, &reply("a/b", ReplyKind::Put)) {
+    match tables.admit_reply(plain.handle, GetKind::Query, &reply("a/b", ReplyKind::Put)) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -1976,12 +1976,12 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     }
     assert!(
         matches!(
-            tables.admit_reply(plain.handle, &reply("c/d", ReplyKind::Put)),
+            tables.admit_reply(plain.handle, GetKind::Query, &reply("c/d", ReplyKind::Put)),
             ReplyAdmitted::Dropped
         ),
         "a reply off the gate's key is not the get's"
     );
-    match tables.admit_reply(latest.handle, &reply("x", ReplyKind::Err)) {
+    match tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Err)) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 5);
             assert!(!ended::<CClosure<u32>>(call));
@@ -1989,13 +1989,13 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         _ => panic!("an Err is never held"),
     }
     assert!(matches!(
-        tables.admit_reply(latest.handle, &reply("x", ReplyKind::Put)),
+        tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Put)),
         ReplyAdmitted::Held
     ));
     assert!(tables.time_out_get(latest.handle));
     assert!(
         matches!(
-            tables.admit_reply(latest.handle, &reply("x", ReplyKind::Err)),
+            tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Err)),
             ReplyAdmitted::Dropped
         ),
         "an ended get takes no reply"
@@ -2060,10 +2060,12 @@ fn a_responses_id_never_names_a_snapshot() {
 }
 
 /// A reply is admitted by one look at the row its id names: the handle is read off the id with no
-/// look (`get_of_request`), and the admission drops a reply to a snapshot's row and to another
-/// generation of the query's row. The CONTROL is the query's reply, passed with its call begun.
-/// Turned red by an `admit_reply` that reads no kind, or a `get_of_request` that reads the id
-/// past its generation.
+/// look (`get_of_request`), and the admission drops a Response to a snapshot's row, a token to a
+/// query's, and a Response to another generation of the query's row, while a token passes to the
+/// snapshot's row. The CONTROL is the query's Response, passed with its call begun. Turned red by
+/// an `admit_reply` that reads no kind (the snapshot takes the Response), one that refuses every
+/// row but a query's (the token is dropped), or a `get_of_request` that reads the id past its
+/// generation.
 #[cfg(all(feature = "liveliness-get", feature = "storage-profile"))]
 #[test]
 fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
@@ -2100,7 +2102,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
         .unwrap();
     assert_eq!(get_of_request(query.request), Some(query.handle));
     assert_eq!(get_of_request(0), None, "no handle makes the id zero");
-    match tables.admit_reply(query.handle, &reply) {
+    match tables.admit_reply(query.handle, GetKind::Query, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -2109,15 +2111,29 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     }
     assert!(
         matches!(
-            tables.admit_reply(snapshot.handle, &reply),
+            tables.admit_reply(snapshot.handle, GetKind::Query, &reply),
             ReplyAdmitted::Dropped
         ),
-        "a snapshot takes no reply"
+        "a snapshot takes no Response"
     );
+    assert!(
+        matches!(
+            tables.admit_reply(query.handle, GetKind::Snapshot, &reply),
+            ReplyAdmitted::Dropped
+        ),
+        "a query takes no token"
+    );
+    match tables.admit_reply(snapshot.handle, GetKind::Snapshot, &reply) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert_eq!(call.call, 5);
+            assert!(!ended::<CClosure<u32>>(call), "the snapshot still stands");
+        }
+        _ => panic!("a token passes to the snapshot's row, its call begun"),
+    }
     let stale = query.request ^ (1 << 16);
     assert!(
         get_of_request(stale).is_none_or(|handle| matches!(
-            tables.admit_reply(handle, &reply),
+            tables.admit_reply(handle, GetKind::Query, &reply),
             ReplyAdmitted::Dropped
         )),
         "another generation of the row is no get"
