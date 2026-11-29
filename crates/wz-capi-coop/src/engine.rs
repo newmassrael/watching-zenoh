@@ -3705,6 +3705,30 @@ struct LinksSettled {
     due_us: u64,
 }
 
+/// What the session's own due (`Core::quiet_due_ms`) is read off, as one hold leaves it: for each
+/// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
+/// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
+/// the part is read as cheaply as a count would be, the part itself (whether a port is to be
+/// asked). The rest of what the due is read off (the session's wake, a clock the program moves,
+/// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
+/// second (`Core::left_due_ms`).
+#[cfg(all(
+    not(wz_round),
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DueInputs {
+    ledger: u32,
+    links: u32,
+    written: u64,
+    ports: bool,
+    #[cfg(feature = "ticker")]
+    tickers: u32,
+    #[cfg(feature = "liveliness")]
+    retractions: u32,
+}
+
 /// The session's state under its one lock, in the layers that own it: the driver's tasks, clock,
 /// policy and arena stay here beside the ABI's places, what the links carry is the transport's
 /// ([`TransportState`]) and what the session declared and asked is the session's
@@ -3769,6 +3793,24 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     link_due_us: u64,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// The session's own due as the last hold that read it left it, with what it was read off
+    /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    due_left: core::cell::Cell<Option<(DueInputs, u64)>>,
+    /// How often the session's own due was read (`Self::quiet_due_ms`), which the tests count.
+    #[cfg(all(
+        test,
+        all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
+    due_readings: core::cell::Cell<usize>,
     /// How often the step's bookkeeping ran (`CoopEngine::service`), which the tests count.
     #[cfg(test)]
     services: core::cell::Cell<usize>,
@@ -7620,6 +7662,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn quiet_due_ms(&self) -> u64 {
         use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
+        #[cfg(test)]
+        self.due_readings.set(self.due_readings.get() + 1);
         #[cfg(feature = "time-base")]
         if self.wake.is_none() && self.config.clock_moves.is_some() {
             return DUE_READ_ANEW;
@@ -7646,6 +7690,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // rest (`Core::idle_wait`); one rounded up would step a quiet face past the due and wait
         // on beyond it.
         self.session_time.ms_at(due_us)
+    }
+
+    /// What the session's own due is read off as this hold leaves it (`DueInputs`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline]
+    fn due_inputs(&self) -> DueInputs {
+        DueInputs {
+            ledger: self.ledger.moves(),
+            links: self.transport.links.moves(),
+            written: self.session.registry.faces_written(),
+            ports: self.transport.links.ports_to_ask(),
+            #[cfg(feature = "ticker")]
+            tickers: self.tickers.moves(),
+            #[cfg(feature = "liveliness")]
+            retractions: self.session.registry.retractions_moved(),
+        }
+    }
+
+    /// The session's own due as this hold leaves it, which every hold writes as it lets go
+    /// (`direct::SessionDue`): read anew (`Self::quiet_due_ms`) only where what it is read off
+    /// moved since the last hold that read it, and otherwise the due that hold read, which is the
+    /// same. A hold that changes nothing the due depends on (a sample's dispatch, a put's decision)
+    /// reads no due, as zenoh-pico's read task reads no timer of its session per message.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn left_due_ms(&self) -> u64 {
+        let inputs = self.due_inputs();
+        match self.due_left.get() {
+            Some((left, due_ms)) if left == inputs => due_ms,
+            _ => {
+                let due_ms = self.quiet_due_ms();
+                self.due_left.set(Some((inputs, due_ms)));
+                due_ms
+            }
+        }
     }
 
     /// What a read waits for before it steps the session: the link's next input, for at most
@@ -8498,7 +8584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     feature = "threads",
                     any(feature = "listen", feature = "group")
                 ))]
-                direct::SessionDue::new(clock.clone(), Core::<L, C>::quiet_due_ms),
+                direct::SessionDue::new(clock.clone(), Core::<L, C>::left_due_ms),
             )
         };
         let at = core_at.as_ptr();
@@ -8582,6 +8668,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_round))]
             addr_of_mut!((*at).link_due_us).write(u64::MAX);
             addr_of_mut!((*at).ledger).write(ledger);
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            addr_of_mut!((*at).due_left).write(core::cell::Cell::new(None));
+            #[cfg(all(
+                test,
+                all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                )
+            ))]
+            addr_of_mut!((*at).due_readings).write(core::cell::Cell::new(0));
             #[cfg(test)]
             addr_of_mut!((*at).services).write(core::cell::Cell::new(0));
             #[cfg(test)]
@@ -8678,6 +8779,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_round))]
                     link_due_us: _,
                 ledger: _,
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                    due_left: _,
+                #[cfg(all(
+                    test,
+                    all(
+                        not(wz_round),
+                        feature = "threads",
+                        any(feature = "listen", feature = "group")
+                    )
+                ))]
+                    due_readings: _,
                 #[cfg(test)]
                     services: _,
                 #[cfg(test)]
@@ -9457,6 +9573,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn task_clock_reads(&self) -> usize {
         self.core.lock().0.task_clock_reads.get()
+    }
+
+    /// How often the session's own due was read since the open (`Core::quiet_due_ms`): what a test
+    /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
+    #[cfg(all(
+        test,
+        all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
+    pub(crate) fn due_readings(&self) -> usize {
+        self.core.lock().0.due_readings.get()
     }
 
     /// How often the step's bookkeeping ran since the open (`Self::service`): what a test of the

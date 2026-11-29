@@ -46,6 +46,14 @@ pub(super) struct Ledger {
     /// would otherwise be read only once that wait ends.
     #[cfg(all(feature = "query", feature = "threads"))]
     read: Option<core::task::Waker>,
+    /// The changes of the ledger since it was made, a count that moves at every change of what it
+    /// answers and only then reads equal: what the session's due is read off (`Core::due_inputs`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    moves: u32,
 }
 
 impl Ledger {
@@ -60,6 +68,36 @@ impl Ledger {
             owed: true,
             #[cfg(all(feature = "query", feature = "threads"))]
             read: None,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            moves: 0,
+        }
+    }
+
+    /// The count of the ledger's changes (`Self::moves`'s field).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline]
+    pub(super) fn moves(&self) -> u32 {
+        self.moves
+    }
+
+    /// What the ledger answers changes now: counted where the session's due is read off the count.
+    #[inline]
+    fn moved(&mut self) {
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        {
+            self.moves = self.moves.wrapping_add(1);
         }
     }
 
@@ -88,6 +126,7 @@ impl Ledger {
     /// The bookkeeping is owed at the next step, whatever the time and the counts.
     #[inline]
     pub(super) fn owe(&mut self) {
+        self.moved();
         self.owed = true;
     }
 
@@ -106,6 +145,7 @@ impl Ledger {
         if due_us >= self.next_due_us {
             return;
         }
+        self.moved();
         self.next_due_us = due_us;
         #[cfg(feature = "threads")]
         if let Some(read) = self.read.as_ref() {
@@ -140,6 +180,7 @@ impl Ledger {
 
     /// A service ran, leaving the bookkeeping due by `due` and the counts at `seen`.
     pub(super) fn settle(&mut self, due: Due, seen: Seen) {
+        self.moved();
         #[cfg(feature = "query")]
         {
             self.next_due_us = due.links_us.min(due.gets_ms.saturating_mul(1000));
@@ -373,5 +414,44 @@ mod tests {
         );
         ledger.settle(links(u64::MAX), SEEN);
         assert!(!ledger.owes(u64::MAX - 1, SEEN), "no get is left");
+    }
+
+    /// Every change of what the ledger answers moves its count, and a reading moves it not: an
+    /// owing told, a held leg that lowers the due, and a service's settling each move it; a leg
+    /// that lowers nothing does not. Turned red by a change that leaves the count as it stood
+    /// (`Ledger::moved` left out of one), whose due a hold would leave unread in the session's
+    /// word, and by a reading or a leg that lowers nothing moving it, which costs every hold a
+    /// reading of the due.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn every_change_of_the_ledger_moves_its_count() {
+        let mut ledger = Ledger::new();
+        let start = ledger.moves();
+        ledger.settle(links(u64::MAX), SEEN);
+        let settled = ledger.moves();
+        assert_ne!(settled, start, "a settling left the count");
+        assert!(!ledger.owes(0, SEEN));
+        assert!(!ledger.counts_moved(SEEN));
+        assert_eq!(ledger.moves(), settled, "a reading moved the count");
+        ledger.owe();
+        assert_ne!(ledger.moves(), settled, "an owing told left the count");
+        #[cfg(feature = "query")]
+        {
+            let owed = ledger.moves();
+            ledger.owe_leg_due(Some(5));
+            let lowered = ledger.moves();
+            assert_ne!(lowered, owed, "a leg that lowered the due left the count");
+            ledger.owe_leg_due(Some(9));
+            ledger.owe_leg_due(None);
+            assert_eq!(
+                ledger.moves(),
+                lowered,
+                "a leg that lowered nothing moved the count"
+            );
+        }
     }
 }
