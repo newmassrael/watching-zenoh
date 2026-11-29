@@ -285,6 +285,7 @@ pub enum ArenaPart {
     RegistryLend,
     RouterLend,
     DirectFaces,
+    GroupRows,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -391,6 +392,7 @@ impl ArenaPart {
             Self::RegistryLend => ("registry lend", ""),
             Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
+            Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -530,6 +532,10 @@ const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_u
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
+/// The rows of the groups the session may join (`group`), laid out at the open
+/// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
+/// of groups the open takes of the allocator.
+const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
@@ -612,6 +618,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
+    + GROUP_ROW_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + OBSERVER_ROWS
@@ -3179,6 +3186,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
         if TAKES_FACES {
             self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
+        }
+    }
+
+    /// Lay out the table of the groups' rows where the arena lends it, a row of `bytes` for each
+    /// group the plan counts (`group`): each row holds its group's joins, the transport, transmit
+    /// state and cells each join places there, and the group's member table, for the session's life
+    /// (`crate::engine::group::GroupTable`). A plan that counts no group lays none out. Laid out
+    /// once, at the open, the plan not settled.
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    pub(crate) const fn lay_group_rows(&mut self, bytes: usize) {
+        let (groups, _) = self.transport.group_rx;
+        if groups > 0 {
+            self.put(ArenaPart::GroupRows, groups, bytes);
         }
     }
 

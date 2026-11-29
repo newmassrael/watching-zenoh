@@ -33,7 +33,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     // are one face and every place a constant (`crate::arena::TAKES_FACES`).
     type Places = wz_runtime_coop::faces::FaceRows<FacePlaceRows<Self, L::Dial>>;
     #[cfg(feature = "group")]
-    type Group = GroupFace<SinkOf<L>, C>;
+    type Groups = group::GroupTable<SinkOf<L>, C>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
     #[cfg(wz_round)]

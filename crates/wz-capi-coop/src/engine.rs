@@ -5504,6 +5504,11 @@ pub(crate) struct OpenHolds<'h> {
     /// place's first face.
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     pub(crate) direct_face: usize,
+    /// The row of one group the session joins (`group`), a row of the table of groups where the
+    /// arena holds it: a session whose tables take their memory on use takes the table of the
+    /// allocator at its open.
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    pub(crate) group_row: usize,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -5602,6 +5607,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     plan.lay_direct_faces(holds.direct_face);
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    plan.lay_group_rows(holds.group_row);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -6898,7 +6905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 self.session.registry.remove_face(held);
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
-            self.transport.hold_group(held.at(), group);
+            self.transport.groups.hold(held.at(), group);
             self.transport.links.advance_face_id();
         }
         #[cfg(not(feature = "group"))]
@@ -6922,6 +6929,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         row: usize,
         join: GroupJoin,
     ) -> Result<GroupJoining<SinkOf<L>, C>, OpenError> {
+        // The group's row of the session's table of groups, made at the open for each group the
+        // config states up to the build's task cells, which a join of the group again finds as the
+        // join before left it.
+        let slot = self
+            .transport
+            .groups
+            .slot(row)
+            .ok_or(OpenError::NoTask(SpawnRefusal::NoTaskCell))?;
         let halves = self
             .transport
             .open_group(&join.endpoint)
@@ -6957,16 +6972,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             receive: halves.receive,
             #[cfg(wz_round)]
             record_room,
-            // The table the group held at its last join, where it is joined again.
-            members: self
-                .transport
-                .group_at(face.at())
-                .map_or_else(group::member_place, GroupFace::members),
-            // The row the group held at its last join, which this join places its own in.
-            group_row: self.transport.group_at(face.at()).map_or_else(
-                || alloc::rc::Rc::new(group::GroupRow::vacant()),
-                GroupFace::group_row,
-            ),
+            slot,
             // SAFETY: a group's transport is driven by the session's step alone, under its lock;
             // the round's handle is held by the group, which the session's tasks hold, all dropped
             // before its state (`Core`'s fields), whose round's owner changes it no more.
@@ -7847,6 +7853,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: Self::DIRECT_FACE_BYTES,
+            #[cfg(all(feature = "group", not(wz_on_use)))]
+            group_row: Self::GROUP_ROW_BYTES,
         }
     }
 
@@ -8096,6 +8104,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &policy,
             &lent.transport.reassembly,
         )?;
+        // The rows of the groups the config states, up to the build's task cells, each made where
+        // it lies and kept there for the session's life: the arena's, or, where the tables take
+        // their memory on use, the allocator's, taken now.
+        #[cfg(all(feature = "group", not(wz_on_use)))]
+        let group_rows = group::GroupTable::<SinkOf<L>, C>::lent_in(
+            lent.arena.arena_mut(),
+            config.groups.len().min(caps::MAX_TASKS),
+        )
+        .map_err(ArenaRefused::Lend)?;
+        #[cfg(all(feature = "group", wz_on_use))]
+        let group_rows =
+            group::GroupTable::<SinkOf<L>, C>::counted(config.groups.len().min(caps::MAX_TASKS))?;
         let wait_room = read_wait_room(&config);
         // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
         // the session, a get asked from another thread wakes its wait through the ledger, and a
@@ -8309,7 +8329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).links).write(supervised);
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
-            addr_of_mut!((*transport).groups).write(Vec::new());
+            addr_of_mut!((*transport).groups).write(group_rows);
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*transport).admission).write(link_admission);
             addr_of_mut!((*transport).wire_zid).write(wire);
