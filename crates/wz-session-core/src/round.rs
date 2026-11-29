@@ -433,26 +433,6 @@ pub struct ReadRoom {
     pub callbacks: usize,
 }
 
-/// The words a gate reads, before each record after the first, whether the round takes another
-/// record it lets through ([`Round::room_words`]): the round's state, which the round writes as
-/// each record is written or refused and as it is sealed and handed out, and the sources that owe
-/// it records ([`Round::owe`]). Read with no lock, so a read of a datagram asks no table.
-#[derive(Clone, Copy)]
-pub struct RoomWords<'r> {
-    state: &'r AtomicU8,
-    owes: &'r AtomicU8,
-}
-
-impl RoomWords<'_> {
-    /// Whether the round takes another record a gate lets through: empty, or filling with the room
-    /// of one, and nothing owed.
-    #[inline]
-    pub fn takes(self) -> bool {
-        self.owes.load(Ordering::Acquire) == 0
-            && matches!(self.state.load(Ordering::Acquire), EMPTY | FILLING)
-    }
-}
-
 /// Whether a sample sent with `reliability` and `qos` holds its sender: sent reliably, with
 /// `block` or `block-first`. A sample that states no QoS has zenoh's default, `drop`.
 fn holds_its_sender(reliability: Reliability, qos: Option<QosLevel>) -> bool {
@@ -943,16 +923,12 @@ unsafe impl<C: RoundCalls> ZeroEmpty for RoundRowPlaces<C> {}
 
 /// The table holds nothing; the session may write it.
 const EMPTY: u8 = 0;
-/// The session writes it, and it takes the room of one more record a gate lets through
-/// ([`Round::gate_reads`]).
+/// The session writes it.
 const FILLING: u8 = 1;
 /// The records wait for their callbacks; nothing joins them.
 const SEALED: u8 = 2;
 /// A delivery hands them to their callbacks.
 const DELIVERING: u8 = 3;
-/// The session writes it, and it has not the room of one more record a gate lets through: what
-/// the gates read (`RoomWords`) without asking the table, which the session alone may read.
-const FULL: u8 = 4;
 
 /// What the round holds: its records, the callbacks they owe, in order, and where their parts lie.
 struct Table<C: RoundCalls> {
@@ -1422,9 +1398,6 @@ pub struct Round<C: RoundCalls> {
     /// bit each ([`Owing`]): no link is read until they have handed them, so they come before
     /// anything the link brings after ([`Self::owe`]).
     owes: AtomicU8,
-    /// The callbacks one record a gate lets through owes at most ([`Self::gate_reads`]): the room
-    /// a filling table is judged by each time a record is written (`FILLING` or `FULL`).
-    gate_room: AtomicUsize,
     /// Where the datagram lies that a link lends the session's step now, when the link leaves it
     /// where it lies until it is next asked to receive (the engine's gate on the link): its first byte
     /// and its length. Written under the session's lock.
@@ -1541,7 +1514,6 @@ impl<C: RoundCalls> Round<C> {
                 table: _,
                 lends: _,
                 owes: _,
-                gate_room: _,
                 lending: _,
                 rejoining: _,
                 kept: _,
@@ -1590,8 +1562,6 @@ impl<C: RoundCalls> Round<C> {
             ptr::write(addr_of_mut!((*table).fan), Fan::None);
             ptr::write(addr_of_mut!((*at).lends), AtomicBool::new(false));
             ptr::write(addr_of_mut!((*at).owes), AtomicU8::new(0));
-            // Every record a session hands its callbacks owes one at least.
-            ptr::write(addr_of_mut!((*at).gate_room), AtomicUsize::new(1));
             ptr::write(addr_of_mut!((*at).lending), UnsafeCell::new(None));
             ptr::write(addr_of_mut!((*at).rejoining), UnsafeCell::new(None));
             ptr::write(addr_of_mut!((*at).kept), UnsafeCell::new(None));
@@ -1653,7 +1623,7 @@ impl<C: RoundCalls> Round<C> {
             }
             // SAFETY: a filling table is the lock holder's, and the caller holds the lock and no
             // other borrow of it.
-            FILLING | FULL => Some(unsafe { &mut *self.table.get() }),
+            FILLING => Some(unsafe { &mut *self.table.get() }),
             _ => None,
         }
     }
@@ -1671,33 +1641,7 @@ impl<C: RoundCalls> Round<C> {
         if let Some(reading) = <C::Group as Presence>::get_mut::<GroupRead>(reading) {
             *reading = table.datagram;
         }
-        self.note_room(table);
-    }
-
-    /// Write whether `table`, filling, takes the room of one more record a gate lets through, as
-    /// the gates read it (`RoomWords`): written by the lock holder as each record is written or
-    /// refused, so a gate reads a word and not the table.
-    fn note_room(&self, table: &Table<C>) {
-        let room = self.gate_room.load(Ordering::Relaxed);
-        let state = if Self::fits(table, room) {
-            FILLING
-        } else {
-            FULL
-        };
-        self.state.store(state, Ordering::Release);
-    }
-
-    /// [`Self::note_room`] of the table as it stands, when it is filling: what a refused record
-    /// does, which may have placed a key before a part found no place.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, and holds no borrow of the table.
-    unsafe fn renote_room(&self) {
-        if matches!(self.state.load(Ordering::Acquire), FILLING | FULL) {
-            // SAFETY: a filling table is the lock holder's, and the caller holds the lock and no
-            // borrow of it.
-            self.note_room(unsafe { &*self.table.get() });
-        }
+        self.state.store(FILLING, Ordering::Release);
     }
 
     /// Forget the datagram of a group a record read and the group's receive buffer kept for it:
@@ -1746,18 +1690,6 @@ impl<C: RoundCalls> Round<C> {
             1
         };
 
-    /// Whether `table`, filling, takes the room of one more record owing `callbacks` callbacks: an
-    /// entry, the callbacks and a key of the longest left, in a round whose calls may run on other
-    /// threads ([`Self::has_room`]).
-    fn fits(table: &Table<C>, callbacks: usize) -> bool {
-        // A record's parts lie where the round reads them, apart from a key the session composed,
-        // which the keys take.
-        <C::Form as ThreadForm>::OTHER_THREADS
-            && Self::takes(table, callbacks)
-            && table.entries.free_slots() >= Self::MESSAGE_RECORDS
-            && table.keys.free_slots() >= table.longest_key
-    }
-
     /// Whether `table` takes one more record, owing `callbacks` callbacks.
     fn takes(table: &Table<C>, callbacks: usize) -> bool {
         table.entries.free_slots() > 0 && table.callbacks.free_slots() >= callbacks
@@ -1781,13 +1713,7 @@ impl<C: RoundCalls> Round<C> {
     /// Count a record that found no room, apart when it holds its sender. A record a link's gate
     /// let through waited for the room one record can take (the engine's gate on each link), so one that holds its
     /// sender and finds no room is a defect of that bound, and a debug build stops there.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, and holds no borrow of the table.
-    unsafe fn refuse(&self, holds_sender: bool) {
-        // A refused record may have placed a key before it was refused.
-        // SAFETY: the caller's contract.
-        unsafe { self.renote_room() };
+    fn refuse(&self, holds_sender: bool) {
         #[cfg(debug_assertions)]
         debug_assert!(
             !(holds_sender && self.gated.load(Ordering::Acquire)),
@@ -1813,12 +1739,7 @@ impl<C: RoundCalls> Round<C> {
     /// the gate asks for the room of a record, and where a peer's parts lie is the peer's (a key
     /// composed past the session's bound is handed through its owned projection, which lies in no
     /// region the round reads).
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, and holds no borrow of the table.
-    unsafe fn refuse_unplaced(&self, holds_sender: bool) {
-        // SAFETY: the caller's contract.
-        unsafe { self.renote_room() };
+    fn refuse_unplaced(&self, holds_sender: bool) {
         self.unplaced.fetch_add(1, Ordering::Relaxed);
         self.count_refused(holds_sender);
     }
@@ -1922,7 +1843,6 @@ impl<C: RoundCalls> Round<C> {
                                 last.owed = last.owed.saturating_add(1);
                             }
                         }
-                        self.note_room(table);
                         return;
                     }
                     Fan::Refused {
@@ -1987,11 +1907,9 @@ impl<C: RoundCalls> Round<C> {
             return;
         };
         if unplaced {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse_unplaced(holds_sender) };
+            self.refuse_unplaced(holds_sender);
         } else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(holds_sender) };
+            self.refuse(holds_sender);
         }
         self.released.end(call);
     }
@@ -2042,8 +1960,7 @@ impl<C: RoundCalls> Round<C> {
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
         let Some(table) = (unsafe { self.writable() }) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_liveliness(call);
             return;
         };
@@ -2066,8 +1983,7 @@ impl<C: RoundCalls> Round<C> {
                     .any(|held| held.same_row(&call));
             if joins && Self::joins(table) {
                 if let Err(full) = table.callbacks.push(Owed::Liveliness(call)) {
-                    // SAFETY: the caller's contract; nothing borrows the table past here.
-                    unsafe { self.refuse(true) };
+                    self.refuse(true);
                     self.released.settle(full.0);
                     return;
                 }
@@ -2080,8 +1996,7 @@ impl<C: RoundCalls> Round<C> {
             }
         }
         if !Self::takes(table, 1) {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_liveliness(call);
             return;
         }
@@ -2095,8 +2010,7 @@ impl<C: RoundCalls> Round<C> {
             None
         };
         let Some(at) = placed else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse_unplaced(true) };
+            self.refuse_unplaced(true);
             self.released.end_liveliness(call);
             return;
         };
@@ -2107,8 +2021,7 @@ impl<C: RoundCalls> Round<C> {
         };
         // A round whose build keeps no token refuses it, as one with no room does.
         let Some(token) = <C::Tokens as Presence>::record(token) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_liveliness(call);
             return;
         };
@@ -2158,8 +2071,7 @@ impl<C: RoundCalls> Round<C> {
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
         let Some(table) = (unsafe { self.writable() }) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(false) };
+            self.refuse(false);
             self.released.end_watch(call);
             return false;
         };
@@ -2183,8 +2095,7 @@ impl<C: RoundCalls> Round<C> {
                     .any(|owed| owed.same_row(&call));
             if joins && Self::joins(table) {
                 if let Err(full) = table.callbacks.push(Owed::DeclWatch(call)) {
-                    // SAFETY: the caller's contract; nothing borrows the table past here.
-                    unsafe { self.refuse(false) };
+                    self.refuse(false);
                     self.released.settle(full.0);
                     return false;
                 }
@@ -2197,8 +2108,7 @@ impl<C: RoundCalls> Round<C> {
             }
         }
         if !Self::takes(table, 1) {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(false) };
+            self.refuse(false);
             self.released.end_watch(call);
             return false;
         }
@@ -2212,8 +2122,7 @@ impl<C: RoundCalls> Round<C> {
             None
         };
         let (Some(at), Some(peer)) = (placed, PeerZid::of(event.peer)) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse_unplaced(false) };
+            self.refuse_unplaced(false);
             self.released.end_watch(call);
             return false;
         };
@@ -2225,8 +2134,7 @@ impl<C: RoundCalls> Round<C> {
         };
         // A round whose build keeps no watch refuses the event, as one with no room does.
         let Some(watch) = <C::Watches as Presence>::record(watch) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(false) };
+            self.refuse(false);
             self.released.end_watch(call);
             return false;
         };
@@ -2281,16 +2189,14 @@ impl<C: RoundCalls> Round<C> {
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
         let Some(table) = (unsafe { self.writable() }) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_reply(call);
             return;
         };
         // A round whose build keeps no reply refuses it before any part is placed, as one with no
         // room does.
         if !<C::Replies as Presence>::KEPT || !Self::takes(table, 1) {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_reply(call);
             return;
         }
@@ -2302,15 +2208,13 @@ impl<C: RoundCalls> Round<C> {
             None
         };
         let Some(reply) = placed else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse_unplaced(true) };
+            self.refuse_unplaced(true);
             self.released.end_reply(call);
             return;
         };
         let key = reply.key;
         let Some(reply) = <C::Replies as Presence>::record(reply) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_reply(call);
             return;
         };
@@ -2395,39 +2299,9 @@ impl<C: RoundCalls> Round<C> {
     /// # Safety
     /// The caller holds the session's lock.
     pub unsafe fn seal(&self) {
-        // Only the lock holder moves a filling table, so one of the two finds it if it fills.
-        if self
+        let _ = self
             .state
-            .compare_exchange(FILLING, SEALED, Ordering::AcqRel, Ordering::Relaxed)
-            .is_err()
-        {
-            let _ = self
-                .state
-                .compare_exchange(FULL, SEALED, Ordering::AcqRel, Ordering::Relaxed);
-        }
-    }
-
-    /// The callbacks one record a gate lets through owes at most (`room`): what a filling table is
-    /// judged by from here on, as the gates read it ([`Self::room_words`]). Told by the engine
-    /// before its gates read a link; one room for every gate of the round.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, and holds no borrow of the table.
-    pub unsafe fn gate_reads(&self, room: ReadRoom) {
-        self.gate_room.store(room.callbacks, Ordering::Relaxed);
-        // SAFETY: the caller's contract.
-        unsafe { self.renote_room() };
-    }
-
-    /// The words a gate reads before each record after the first, whether the round takes another
-    /// it lets through: what [`Self::has_room`] answers of the room told by [`Self::gate_reads`],
-    /// with nothing owed ([`Self::owes`]), each written by the round as records are written,
-    /// refused, sealed and handed out.
-    pub fn room_words(&self) -> RoomWords<'_> {
-        RoomWords {
-            state: &self.state,
-            owes: &self.owes,
-        }
+            .compare_exchange(FILLING, SEALED, Ordering::AcqRel, Ordering::Relaxed);
     }
 
     /// The datagram a link lends the session's step now, whose records may be read where they lie;
@@ -2503,8 +2377,7 @@ impl<C: RoundCalls> Round<C> {
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
         let Some(table) = (unsafe { self.writable() }) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_query(call);
             return false;
         };
@@ -2522,8 +2395,7 @@ impl<C: RoundCalls> Round<C> {
         };
         if joins && Self::joins(table) {
             if let Err(full) = table.callbacks.push(Owed::Query(call)) {
-                // SAFETY: the caller's contract; nothing borrows the table past here.
-                unsafe { self.refuse(true) };
+                self.refuse(true);
                 self.released.settle(full.0);
                 return false;
             }
@@ -2535,8 +2407,7 @@ impl<C: RoundCalls> Round<C> {
             return true;
         }
         if !Self::takes(table, 1) {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_query(call);
             return false;
         }
@@ -2547,15 +2418,13 @@ impl<C: RoundCalls> Round<C> {
             None
         };
         let Some(query) = placed else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse_unplaced(true) };
+            self.refuse_unplaced(true);
             self.released.end_query(call);
             return false;
         };
         // A round whose build keeps no query refuses it, as one with no room does.
         let Some(query) = <C::Queries as Presence>::record(query) else {
-            // SAFETY: the caller's contract; nothing borrows the table past here.
-            unsafe { self.refuse(true) };
+            self.refuse(true);
             self.released.end_query(call);
             return false;
         };
@@ -2719,11 +2588,16 @@ impl<C: RoundCalls> Round<C> {
     pub unsafe fn has_room(&self, room: ReadRoom) -> bool {
         match self.state.load(Ordering::Acquire) {
             EMPTY => true,
-            FILLING | FULL if !<C::Form as ThreadForm>::OTHER_THREADS => false,
-            FILLING | FULL => {
+            FILLING if !<C::Form as ThreadForm>::OTHER_THREADS => false,
+            FILLING => {
                 // SAFETY: a filling table is the lock holder's, and the caller holds the lock.
                 let table = unsafe { &*self.table.get() };
-                Self::fits(table, room.callbacks)
+                // A record's parts lie where the round reads them, apart from a key the session
+                // composed, which the keys take.
+                let keys = table.keys.free_slots() >= table.longest_key;
+                Self::takes(table, room.callbacks)
+                    && table.entries.free_slots() >= Self::MESSAGE_RECORDS
+                    && keys
             }
             _ => false,
         }

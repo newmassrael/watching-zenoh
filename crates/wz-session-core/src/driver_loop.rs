@@ -1792,67 +1792,6 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
     }
 }
 
-/// What a read of one datagram asks before each record after the first, whether the host takes
-/// another ([`EventSink::takes_another`]): words their owners write as records are taken, refused,
-/// sealed and handed out, lent to the read for the datagram, so the walk reads data and calls
-/// nothing while the link is admitted. With no word, the default, every record is taken.
-#[derive(Clone, Copy, Default)]
-pub struct ReadWords<'a> {
-    /// The round of deliveries the records go to ([`crate::round::Round::room_words`]).
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    room: Option<crate::round::RoomWords<'a>>,
-    /// Whether the link's owner admitted it, and what tells whether its session is established: a
-    /// link not yet admitted gives nothing once its session is.
-    admission: Option<(&'a core::cell::Cell<bool>, &'a dyn Established)>,
-}
-
-/// Whether a link's session is established: asked of a link its owner has not admitted yet, by
-/// the read of its datagram before each record after the first ([`ReadWords`]). The session's
-/// stamp is a word of the type its runtime picks, so it is asked through the link's gate, and only
-/// until the admission, after which the admitted word answers alone.
-pub trait Established {
-    /// Whether the session is established.
-    fn established(&self) -> bool;
-}
-
-impl<'a> ReadWords<'a> {
-    /// These words and `room`, the round of deliveries the records go to.
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    #[must_use]
-    pub fn with_room(self, room: crate::round::RoomWords<'a>) -> Self {
-        Self {
-            room: Some(room),
-            ..self
-        }
-    }
-
-    /// These words and the admission of the link: `admitted`, which its owner sets when it admits
-    /// it, and `session`, whose establishment holds the link's records back until then.
-    #[must_use]
-    pub fn with_admission(
-        self,
-        admitted: &'a core::cell::Cell<bool>,
-        session: &'a dyn Established,
-    ) -> Self {
-        Self {
-            admission: Some((admitted, session)),
-            ..self
-        }
-    }
-
-    /// Whether the host takes another record: the round has its room, and the link is admitted or
-    /// its session not yet established.
-    #[inline]
-    pub fn takes(&self) -> bool {
-        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-        if self.room.is_some_and(|room| !room.takes()) {
-            return false;
-        }
-        self.admission
-            .is_none_or(|(admitted, session)| admitted.get() || !session.established())
-    }
-}
-
 /// Hand one record a walk LENT ([`crate::network_message::try_for_each_record`]) to
 /// `sink` as the record it carries ([`EventSink::record`]), with the carrying frame's
 /// own reliability, SN and priority, as `lent_in_place` makes it. The one place a lent record
