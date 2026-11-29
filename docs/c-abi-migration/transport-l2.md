@@ -432,6 +432,40 @@ What it needs, in this order:
 
 Step 1 is a runtime-coop change of the group driver's no-heap surface; it is the step the rest waits on.
 
+### As built (TR2c, steps 1-4)
+
+- **The driver's port.** The group's driver is one generic type over how it reaches the socket, its
+  host's wait and its slots (`crates/wz-session-mcu/src/group_drive/driver.rs` @
+  `pub struct GroupLinkDriver<L, P, S: TxStore> {`). The port is the weak handle on the link the
+  face shares (the heap stage's, `GroupDriver<T, P>` is that alias) or the transport its one holder
+  lends for the length of a call (`LentPort`), and the slots are the heap's or a store of fixed size
+  (`FixedTx`, one datagram without a batch window, `SESSION_TX_SLOTS` with one, one more with the
+  hold). The held frames are a `heapless::Deque` in every build.
+- **One transmit state.** The stage's body is `GroupTxCore` (`group_drive/tx_state.rs`), in every
+  profile; the heap stage is an `Rc` of it. The pump's own is `GroupTransmit`
+  (`group_drive/lent_tx.rs`): `GroupTxCore` in `CoopRuntime<C, LentDriver>`, its driver in a cell of
+  the heap or, on the slot profile, in a `DriverSlot` (`crates/wz-session-core/src/session_slot.rs`
+  @ `pub struct DriverSlot<D: 'static> {`), whose sink is the runtime's `SlotSink`.
+- **The pump.** `MulticastPump` holds `PumpTx`: its own `GroupTransmit`, or the holder's stage
+  (`MulticastPump::new_shared`, which replaced `attach_tx_stage`), or nothing where the heap refused
+  the transmit state, which is a session lost at its open. `tx_sn`, `tx_scratch`, `TxBacklog`, the
+  unstaged drain, `attach_stats` and `with_stats` are gone; the counters are the transmit state's
+  (`MulticastPump::stats`). The JOIN advertises the walk's numbers in every build. On the slot
+  profile a pump is made only in a cell of `MulticastSlots`, beside its driver's place; the
+  synchronous loop and the task forms are the heap profile's.
+- **The callers.** The MCU end-to-end member, the lwIP tests' peers and the FreeRTOS demo's member
+  send through a `GroupTransmit` of their own.
+- **Deleted.** `multicast_tx_emit`, `multicast_tx_emit_lent`, `multicast_tx_emit_offer`,
+  `MulticastTxFrames` and the lent framing's refusal type, with the tests that held the three
+  framings to each other: there is one framing. What they proved of the band, the chain and the
+  compression is held of `GroupTx` (`session_actions/bundle_tests.rs`, `group_tx_tests`).
+- **The reply writers.** A group's replies and declarations are written by the lent writers a link
+  uses: `MulticastReply::Response`, `MulticastTxReply` and `ReplyBody` are gone; an owned
+  `Response` a handler built is queued as its owned item.
+
+Not measured here: the multicast 3500 B receive Ir and the client size are the main session's to
+read on the merged branch.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
