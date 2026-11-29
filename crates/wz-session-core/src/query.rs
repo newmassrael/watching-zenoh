@@ -3946,6 +3946,8 @@ impl QueryPeer {
                 queryables,
                 cx,
                 request,
+                #[cfg(feature = "alloc")]
+                record.effective_qos(),
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
                 pending_replies,
                 pending_final_rids,

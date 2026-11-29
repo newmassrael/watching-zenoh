@@ -2573,26 +2573,47 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             ..
         } = outcome
         {
-            messages.retain(|msg| {
-                self.acl_admits_on(
-                    &self.interceptors_ingress,
-                    &crate::interceptor::JudgedFacts::of_message(msg, *reliable),
-                    crate::interceptor::InterceptorFlow::Ingress,
-                )
-            });
-            // The QoS overwrite of the ingress chain, on what the chain admitted. The batch is
-            // owned here, so a message is rewritten where it lies, and one whose chain has no
-            // room for the QoS leaves the batch: the edit has taken its chain out of it.
+            let reliable = *reliable;
+            messages.retain_mut(|msg| self.admit_ingress_message(msg, reliable));
+        }
+    }
+
+    /// The §5.16 INGRESS answer for one record the receive lent where its frame lies: handed as it
+    /// was read, handed with the QoS the chain gives it, or handed nowhere. The admission the one
+    /// receive walk asks of a host ([`wz_session_core::driver_loop::EventSink::admit`]); a session
+    /// with no ingress policy answers at the first test.
+    #[cfg(feature = "access-acl")]
+    pub fn admit_ingress_record(
+        &self,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        if R::with_mutex_mut(&self.interceptors_ingress, |chain| chain.is_empty()) {
+            return wz_session_core::driver_loop::Admission::Deliver;
+        }
+        self.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_record(record))
+    }
+
+    /// [`Self::admit_ingress_record`] for a message held whole, on a frame of the given
+    /// reliability: `false` drops it, and the QoS the chain gives it is written into it, which
+    /// drops a message whose chain has no room for it. The ingress over a record the receive
+    /// decoded into its owned form, and over each message of an owned batch
+    /// ([`Self::apply_acl_ingress`]).
+    #[cfg(feature = "access-acl")]
+    pub fn admit_ingress_message(
+        &self,
+        msg: &mut wz_session_core::network_message::NetworkMessage,
+        reliable: bool,
+    ) -> bool {
+        if R::with_mutex_mut(&self.interceptors_ingress, |chain| chain.is_empty()) {
+            return true;
+        }
+        let admission =
+            self.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_message(msg, reliable));
+        match admission {
+            wz_session_core::driver_loop::Admission::Deliver => true,
+            wz_session_core::driver_loop::Admission::Drop => false,
             #[cfg(feature = "access-qos-overwrite")]
-            messages.retain_mut(|msg| {
-                let overwritten = self.overwritten_qos_on(
-                    &self.interceptors_ingress,
-                    &crate::interceptor::JudgedFacts::of_message(msg, *reliable),
-                    crate::interceptor::InterceptorFlow::Ingress,
-                );
-                let Some(qos) = overwritten else {
-                    return true;
-                };
+            wz_session_core::driver_loop::Admission::DeliverWith(qos) => {
                 match crate::interceptor::qos_overwrite::apply_qos(msg, qos) {
                     Ok(()) => true,
                     Err(err) => {
@@ -2602,10 +2623,35 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         false
                     }
                 }
-            });
+            }
             #[cfg(not(feature = "access-qos-overwrite"))]
-            let _ = reliable;
+            wz_session_core::driver_loop::Admission::DeliverWith(_) => true,
         }
+    }
+
+    /// The ingress chain's answer for the message of `facts`: refused by an interceptor, handed
+    /// with the QoS the chain gives it, or handed as it is.
+    #[cfg(feature = "access-acl")]
+    pub fn admit_ingress_facts(
+        &self,
+        facts: &crate::interceptor::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        if !self.acl_admits_on(
+            &self.interceptors_ingress,
+            facts,
+            crate::interceptor::InterceptorFlow::Ingress,
+        ) {
+            return wz_session_core::driver_loop::Admission::Drop;
+        }
+        #[cfg(feature = "access-qos-overwrite")]
+        if let Some(qos) = self.overwritten_qos_on(
+            &self.interceptors_ingress,
+            facts,
+            crate::interceptor::InterceptorFlow::Ingress,
+        ) {
+            return wz_session_core::driver_loop::Admission::DeliverWith(qos);
+        }
+        wz_session_core::driver_loop::Admission::Deliver
     }
 
     /// The verdict body BOTH flows share, so the two cannot answer differently

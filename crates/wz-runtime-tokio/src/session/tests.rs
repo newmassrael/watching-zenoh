@@ -18819,6 +18819,86 @@ fn session_ingress_acl_does_not_apply_an_egress_rule() {
     );
 }
 
+/// The ingress answer for one record the receive lends: a Put the ingress rule denies is handed
+/// nowhere, and one no rule governs is handed as it is. Red on an answer that skips the chain
+/// (`Session::admit_ingress_facts`'s ACL), which hands the denied Put too.
+#[cfg(feature = "access-acl")]
+#[test]
+fn session_ingress_answers_drop_for_a_record_its_policy_denies() {
+    use crate::interceptor::{InterceptorSink, JudgedFacts};
+    use wz_session_core::driver_loop::Admission;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+
+    let (session, _driver) = build_session();
+    session
+        .actions()
+        .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
+    session.set_interceptors(acl_ingress_deny_admin());
+
+    let put = |key| NetworkMessage::Push(Box::new(build_push_literal(key, b"x").expect("build")));
+    let denied = put("admin/secret");
+    let allowed = put("demo/data");
+    assert_eq!(
+        session.admit_ingress_facts(&JudgedFacts::of_message(&denied, true)),
+        Admission::Drop
+    );
+    assert_eq!(
+        session.admit_ingress_facts(&JudgedFacts::of_message(&allowed, true)),
+        Admission::Deliver
+    );
+}
+
+/// A rule of the ingress QoS overwrite is answered as the QoS the record is handed with, and not
+/// written into any message. Red on an answer that leaves the overwrite out
+/// (`Session::admit_ingress_facts`'s `DeliverWith`), which hands the record as it came.
+#[cfg(all(feature = "access-acl", feature = "access-qos-overwrite"))]
+#[test]
+fn session_ingress_answers_the_qos_its_overwrite_gives_a_record() {
+    use crate::interceptor::qos_overwrite::{
+        PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
+    };
+    use crate::interceptor::{InterceptorConfig, InterceptorFlow, InterceptorSink, JudgedFacts};
+    use wz_session_core::driver_loop::Admission;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::qos::{CongestionControl, Priority};
+
+    let (session, _driver) = build_session();
+    session
+        .actions()
+        .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
+    session.set_interceptors(InterceptorConfig::default().with_qos_overwrite(vec![
+        QosOverwriteRule {
+            zids: Vec::new(),
+            interfaces: Vec::new(),
+            link_protocols: Vec::new(),
+            messages: vec![QosOverwriteMessage::Put],
+            key_exprs: vec!["demo/**".to_owned()],
+            overwrite: QosOverwrites {
+                priority: Some(PriorityUpdate::Set(Priority::RealTime)),
+                congestion_control: Some(CongestionControl::Block),
+                express: Some(true),
+            },
+            flows: vec![InterceptorFlow::Ingress],
+            filter: QosFilter::default(),
+            payload_size: None,
+        },
+    ]));
+
+    let put = NetworkMessage::Push(Box::new(
+        build_push_literal("demo/data", b"x").expect("build"),
+    ));
+    let Admission::DeliverWith(qos) =
+        session.admit_ingress_facts(&JudgedFacts::of_message(&put, true))
+    else {
+        panic!("a Put the rule governs is handed with the rule's QoS");
+    };
+    assert_eq!(qos.priority(), Priority::RealTime);
+    assert_eq!(qos.congestion(), CongestionControl::Block);
+    assert!(qos.is_express());
+}
+
 /// An INGRESS-flow deny on `admin/**` Put — the fixture the two ingress tests
 /// differ from by exactly one field.
 #[cfg(feature = "access-acl")]

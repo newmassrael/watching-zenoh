@@ -1152,6 +1152,10 @@ pub struct InPlaceRecord<'a, 'f> {
         not(feature = "multicast-ingress-gate")
     ))]
     past_sender_bound: bool,
+    // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
+    // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
+    #[cfg(feature = "alloc")]
+    effective_qos: Option<crate::sample::QosLevel>,
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
@@ -1449,6 +1453,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 not(feature = "multicast-ingress-gate")
             ))]
             past_sender_bound: false,
+            #[cfg(feature = "alloc")]
+            effective_qos: None,
             _frame: core::marker::PhantomData,
         }
     }
@@ -1456,6 +1462,27 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Whether the carrying frame rode the reliable channel.
     pub fn reliable(&self) -> bool {
         self.reliable
+    }
+
+    /// The QoS the host's ingress gave this record, `None` when it is delivered with the QoS its
+    /// chain carries: what the dispatch of a Push or a Request reads before its chain.
+    #[inline(always)]
+    pub fn effective_qos(&self) -> Option<crate::sample::QosLevel> {
+        #[cfg(feature = "alloc")]
+        {
+            self.effective_qos
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            None
+        }
+    }
+
+    /// This record, delivered with `qos` ([`Admission::DeliverWith`]).
+    #[cfg(feature = "alloc")]
+    pub fn with_effective_qos(mut self, qos: crate::sample::QosLevel) -> Self {
+        self.effective_qos = Some(qos);
+        self
     }
 
     /// The carrying frame's sequence number.
@@ -1813,6 +1840,19 @@ pub trait EventSink {
         Admission::Deliver
     }
 
+    /// Whether `message`, a record the one receive walk decoded into its owned form (a kind it
+    /// does not lend), is handed at all, on a frame of the given reliability: the host's ingress
+    /// over it, which may write the QoS a rule gives it into it. Asked once for each such record,
+    /// before it is handed. Defaults to handing every one.
+    #[cfg(feature = "alloc")]
+    fn admit_owned(
+        &mut self,
+        _message: &mut crate::network_message::NetworkMessage,
+        _reliable: bool,
+    ) -> bool {
+        true
+    }
+
     /// One record of an inbound frame, lent for the call. Defaults to the event that
     /// carries it ([`IterationEvent::InPlace`]).
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
@@ -1976,6 +2016,15 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         self.sink.admit(record)
     }
 
+    #[cfg(feature = "alloc")]
+    fn admit_owned(
+        &mut self,
+        message: &mut crate::network_message::NetworkMessage,
+        reliable: bool,
+    ) -> bool {
+        self.sink.admit_owned(message, reliable)
+    }
+
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.sink.record(record)
     }
@@ -2123,8 +2172,11 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             Some(member) => scope_lent_record(record, member, &mut scoped),
             None => record,
         };
-        if sink.admit(&record) == Admission::Deliver {
-            sink.record(record);
+        match sink.admit(&record) {
+            Admission::Deliver => sink.record(record),
+            #[cfg(feature = "alloc")]
+            Admission::DeliverWith(qos) => sink.record(record.with_effective_qos(qos)),
+            Admission::Drop => {}
         }
     }
 }
@@ -2134,6 +2186,10 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
 pub enum Admission {
     /// Hand the record ([`EventSink::record`]).
     Deliver,
+    /// Hand the record with the QoS the host's ingress gave it, which its dispatch delivers it with
+    /// ([`InPlaceRecord::effective_qos`]).
+    #[cfg(feature = "alloc")]
+    DeliverWith(crate::sample::QosLevel),
     /// Hand it nowhere: the host's ingress refuses it.
     Drop,
 }
@@ -3012,5 +3068,76 @@ mod admission_tests {
             );
             assert_eq!(host.handed, usize::from(!refuses), "refused: {refuses}");
         }
+    }
+
+    /// A host that admits every record with the QoS `gives`, and keeps the QoS each record it is
+    /// handed carries.
+    struct Gives {
+        gives: crate::sample::QosLevel,
+        handed: Option<Option<crate::sample::QosLevel>>,
+    }
+
+    impl EventSink for Gives {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
+            Admission::DeliverWith(self.gives)
+        }
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.handed = Some(record.effective_qos());
+        }
+    }
+
+    /// A record the host admits with a QoS is handed carrying it, which its dispatch delivers it
+    /// with. Red on a walk that hands the record as it was read (`report_lent_record`'s
+    /// `DeliverWith` arm), whose effective QoS is then none.
+    #[test]
+    fn a_record_admitted_with_a_qos_is_handed_carrying_it() {
+        use sce_forge_runtime::codec::SceCursor;
+        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let gives = crate::sample::QosLevel::from_parts(
+            crate::qos::Priority::RealTime,
+            crate::qos::CongestionControl::Block,
+            true,
+        );
+        let mut host = Gives {
+            gives,
+            handed: None,
+        };
+        report_lent_record(
+            crate::network_message::WalkedRecord::Lent(super::RecordView::Declare(&declare)),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "session-unicast",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate"),
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
+            None,
+            &mut host,
+        );
+        assert_eq!(
+            host.handed,
+            Some(Some(gives)),
+            "handed once, carrying the host's QoS"
+        );
     }
 }

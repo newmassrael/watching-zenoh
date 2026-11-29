@@ -3260,7 +3260,15 @@ fn walk_records_in_place<
                 any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
             ))]
             match one {
-                WalkedRecord::Owned(one) => {
+                WalkedRecord::Owned(one) => 'owned: {
+                    // The host's ingress over a record it is handed owned; one it refuses is
+                    // handed nowhere, as a lent one it refuses is not (`report_lent_record`).
+                    if !one
+                        .first_mut()
+                        .is_none_or(|message| on_event.admit_owned(message, reliable))
+                    {
+                        break 'owned;
+                    }
                     let outcome = match &mut outcome {
                         Some(outcome) => outcome,
                         None => outcome.insert(empty(extensions()?)),

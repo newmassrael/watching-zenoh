@@ -204,6 +204,7 @@ impl QueryPeer {
         queryables: &mut L,
         cx: &mut X,
         request: &RequestView<'_>,
+        #[cfg(feature = "alloc")] effective_qos: Option<crate::sample::QosLevel>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
@@ -219,8 +220,13 @@ impl QueryPeer {
             return;
         }
         // The target and the QoS come off the Request's chain in one walk, and the QoS the
-        // terminator carries is the one the replies inherit.
-        let (target, qos) = read_envelope_extensions(request);
+        // terminator carries is the one the replies inherit: the one the host's ingress gave the
+        // record, where it gave one.
+        let (target, carried) = read_envelope_extensions(request);
+        #[cfg(feature = "alloc")]
+        let qos = effective_qos.unwrap_or(carried);
+        #[cfg(not(feature = "alloc"))]
+        let qos = carried;
         let envelope = QueryEnvelope {
             rid: request.rid,
             target,
@@ -240,6 +246,7 @@ impl QueryPeer {
                     queryables,
                     cx,
                     request,
+                    effective_qos,
                     spaces,
                     pending_replies,
                     pending_final_rids,
@@ -289,7 +296,8 @@ impl QueryPeer {
             pending_final_rids.refuse_request();
             return Ok(None);
         }
-        let (target, qos) = read_envelope_extensions(request);
+        let (target, carried) = read_envelope_extensions(request);
+        let qos = record.effective_qos().unwrap_or(carried);
         let exts = QueryExts::of(query);
         if exts.has_sliced_value() {
             return lent_form_refused(request.rid, qos, pending_final_rids);
@@ -436,6 +444,7 @@ impl QueryPeer {
         queryables: &mut L,
         cx: &mut X,
         request: &RequestView<'_>,
+        effective_qos: Option<crate::sample::QosLevel>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
@@ -444,7 +453,13 @@ impl QueryPeer {
     {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a decoded Request.
-        if let Some(owned) = project_request(request) {
+        if let Some(mut owned) = project_request(request) {
+            // The projection is dispatched with the QoS the host's ingress gave the record.
+            if let Some(qos) = effective_qos {
+                if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
+                    return;
+                }
+            }
             self.dispatch_messages_with(
                 queryables,
                 cx,

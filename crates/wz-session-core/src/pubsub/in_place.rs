@@ -220,14 +220,27 @@ impl<Q: Storage> SubscriberPeer<Q> {
         };
         let reliability = Reliability::from_reliable_bool(record.reliable());
         let sender = record.sender();
-        match self.deliver_lent(subs, cx, push, reliability, sender) {
+        let origin = PushOrigin {
+            reliability,
+            sender,
+            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+            qos: record.effective_qos(),
+        };
+        match self.deliver_lent(subs, cx, push, origin) {
             Ok(taken) => usize::from(!taken),
             // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
             Err(why) => {
                 why.count_in(&mut self.in_place_fallbacks);
                 #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
                 {
-                    self.dispatch_owned_projection(subs, cx, push, reliability, sender)
+                    self.dispatch_owned_projection(
+                        subs,
+                        cx,
+                        push,
+                        reliability,
+                        sender,
+                        record.effective_qos(),
+                    )
                 }
                 #[cfg(not(all(feature = "alloc", not(feature = "rx-lent-only"))))]
                 {
@@ -273,6 +286,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             PushOrigin {
                 reliability,
                 sender: record.sender(),
+                #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+                qos: record.effective_qos(),
             },
             room,
         )
@@ -298,7 +313,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             let reliability = Reliability::from_reliable_bool(record.reliable());
             // The wire profile is unbounded (`Heap`, or the AP's shared frame ranges), so this
             // projection cannot refuse a Push its view read.
-            let owned = crate::wire::push_of_view(push).ok()?;
+            let mut owned = crate::wire::push_of_view(push).ok()?;
+            if let Some(qos) = record.effective_qos() {
+                crate::declare_ext_qos::set_push_qos(&mut owned, qos).ok()?;
+            }
             self.project_push(subs, &owned, reliability, true, record.sender())
         }
         #[cfg(feature = "rx-lent-only")]
@@ -316,9 +334,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         push: &PushRead<'_>,
-        reliability: Reliability,
-        sender: u64,
+        origin: PushOrigin,
     ) -> Result<bool, Fallback> {
+        let sender = origin.sender;
         let SubscriberPeer {
             naming,
             compose,
@@ -331,18 +349,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // The wireexpr is read once: for the key the sample names, and for the memory of what it
         // reached, which a key the peer declared and names by its id alone is kept under.
         let parts = ViewedParts::of(&push.view.keyexpr.body);
-        let Some(sample) = Self::lend_sample(
-            naming,
-            compose,
-            &*subs,
-            push,
-            &parts,
-            PushOrigin {
-                reliability,
-                sender,
-            },
-            &mut room,
-        )?
+        let Some(sample) =
+            Self::lend_sample(naming, compose, &*subs, push, &parts, origin, &mut room)?
         else {
             return Ok(false);
         };
@@ -397,6 +405,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let PushOrigin {
             reliability,
             sender,
+            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+                qos: effective_qos,
         } = origin;
         let Some(body) = lent_body(push)? else {
             return Ok(None);
@@ -427,7 +437,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-        #[cfg(feature = "pubsub-qos")]
+        // The QoS the host's ingress gave the record, else the one its chain carries.
+        #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+        let qos: Option<QosLevel> =
+            effective_qos.or_else(|| crate::sample::extract_qos_in(push.exts.qos.as_ref()));
+        #[cfg(all(not(feature = "alloc"), feature = "pubsub-qos"))]
         let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.exts.qos.as_ref());
         #[cfg(not(feature = "pubsub-qos"))]
         let qos: Option<QosLevel> = None;
@@ -484,13 +498,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
         push: &PushRead<'_>,
         reliability: Reliability,
         sender: u64,
+        effective_qos: Option<QosLevel>,
     ) -> usize {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a Push its view read.
-        match crate::wire::push_of_view(&push.view) {
-            Ok(owned) => self.dispatch_push(subs, cx, &owned, reliability, true, sender),
-            Err(_) => 1,
+        let Ok(mut owned) = crate::wire::push_of_view(&push.view) else {
+            return 1;
+        };
+        // The projection is delivered with the QoS the host's ingress gave the record.
+        if let Some(qos) = effective_qos {
+            if crate::declare_ext_qos::set_push_qos(&mut owned, qos).is_err() {
+                return 1;
+            }
         }
+        self.dispatch_push(subs, cx, &owned, reliability, true, sender)
     }
 }
 
@@ -801,6 +822,35 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
         }
+    }
+
+    /// A Put the host's ingress gave a QoS is delivered with it, not with the one its chain
+    /// carries. Red on a lent delivery that reads the chain alone (`lend_sample`'s QoS).
+    #[cfg(feature = "pubsub-qos")]
+    #[test]
+    fn a_put_the_ingress_gave_a_qos_is_delivered_with_it() {
+        let built =
+            crate::push_build::build_push_literal_with_meta("demo/a", b"payload", &meta(&hints()))
+                .expect("build");
+        let wire = wire_of(&built);
+        let push = view_of(&wire);
+        let given = QosLevel::from_parts(
+            crate::qos::Priority::RealTime,
+            crate::qos::CongestionControl::Block,
+            true,
+        );
+        let (mut lent, seen) = recording("demo/*");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        )
+        .with_effective_qos(given);
+        lent.dispatch_iteration_event(IterationEvent::InPlace(record));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "the Put is delivered");
+        assert_eq!(seen[0].qos, Some(given), "with the QoS the ingress gave it");
     }
 
     #[test]
@@ -1602,4 +1652,7 @@ mod tests {
 struct PushOrigin {
     reliability: Reliability,
     sender: u64,
+    /// The QoS the host's ingress gave the record ([`InPlaceRecord::effective_qos`]).
+    #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+    qos: Option<QosLevel>,
 }
