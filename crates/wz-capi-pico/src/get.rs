@@ -1009,7 +1009,7 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
         opts.set_encoding_ref(encoding);
     }
     if let Some(si) = &value_meta.source_info {
-        opts = opts.with_source_info(si.clone());
+        opts.set_source_info(si.clone());
     }
 
     // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
@@ -1019,8 +1019,8 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
     // those bytes exactly. An unknown value takes the same path as pico's own
     // `!=` predicate would.
     match target {
-        Z_QUERY_TARGET_ALL => opts = opts.with_target(QueryTarget::All),
-        Z_QUERY_TARGET_ALL_COMPLETE => opts = opts.with_target(QueryTarget::AllComplete),
+        Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
+        Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
         _ => {}
     }
 
@@ -1059,7 +1059,7 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
         _ => None,
     };
     if let Some(requested) = requested {
-        opts = opts.with_consolidation(ConsolidationMode::resolve_auto_on(
+        opts.set_consolidation(ConsolidationMode::resolve_auto_on(
             requested,
             parameters_has_time_selector(parameters),
         ));
