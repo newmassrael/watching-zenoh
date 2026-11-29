@@ -491,10 +491,10 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     SessionDrive::close(&*first);
 }
 
-/// A put on an empty key is refused on the groups' leg as a face's leg refuses it, whatever face
+/// A put on an empty key is refused on the groups as a face's leg refuses it, whatever face
 /// the session has up: here none. The CONTROL is the put on a key, which the group takes. Turned
-/// red by a groups' leg that sends a key the session's tables name nothing by
-/// (`CoopEngine::publish_to_groups_on` without its refusal).
+/// red by a put on the groups that sends a key the session's tables name nothing by
+/// (`CoopEngine::put_on_faces` without its refusal of an empty key).
 #[test]
 fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     let network = Arc::new(Network::default());
@@ -509,14 +509,14 @@ fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     assert_eq!(
         member.publish_on_wire_all("", &WireKey::literal(), b"no-key", &remote),
         Err(wz_capi_port::FanoutError::ExceedsCapacity),
-        "an empty key is refused on the groups' leg"
+        "an empty key is refused on the groups"
     );
     SessionDrive::close(&*member);
 }
 
 /// A put of a member that dials nothing, whose dial role's face rests from the open, tries no
 /// face's send place: the face holds no link that is up, and the put goes to the group by the
-/// groups' leg alone. Turned red by a walk of the faces that tries a face at rest
+/// groups alone. Turned red by a walk of the faces that tries a face at rest
 /// (`CoopEngine::on_face_legs` without its look at `DirectFace::rests`).
 #[cfg(wz_face_places)]
 #[test]
@@ -1852,10 +1852,9 @@ mod woken {
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
     /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
-    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a groups' leg that
-    /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_links`
-    /// without its plain put's groups' leg, `CoopEngine::put_plain_groups_leg`), which takes the
-    /// session twice, or by one that names the key in the session's tables.
+    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
+    /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_faces`
+    /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[cfg(not(wz_round))]
     #[test]
     fn a_bare_put_through_its_filter_reaches_the_group_the_plain_way() {

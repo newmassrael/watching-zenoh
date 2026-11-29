@@ -1162,8 +1162,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `CoopEngine::mark_faces_up`), or a groups' leg handed to a session that joined none
-/// (`CoopEngine::on_groups_leg`).
+/// `CoopEngine::mark_faces_up`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
@@ -1181,29 +1180,6 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
         // The face that is up is not at rest, and its place is tried for its leg.
         #[cfg(wz_face_places)]
         assert_eq!(engine.takes.place_tries.load(Ordering::Relaxed), tried + 1);
-    });
-}
-
-/// A session that joined no group is handed no groups' leg by a publish, which would take the
-/// session for nothing: its dial role's leg reaches its face and no group. The member that joined
-/// one is handed one leg for it
-/// (`one_thread::group::a_publish_of_a_member_of_one_thread_reaches_the_group_by_one_leg`).
-/// Turned red by a groups' leg handed whatever the session joined (`CoopEngine::on_groups_leg`),
-/// or a face's leg that reaches the groups (`FaceTx::reaches_groups`). Where the faces share the
-/// session's lock as their one send place, a publish's one leg reaches the faces and the groups
-/// alike, and there is no groups' leg to withhold.
-#[cfg(all(feature = "group", wz_face_places))]
-#[test]
-fn a_session_that_joined_no_group_hands_the_groups_no_leg() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        assert_eq!(
-            engine.group_legs_of_a_publish(),
-            0,
-            "no leg reaches a group, the session having joined none"
-        );
     });
 }
 
