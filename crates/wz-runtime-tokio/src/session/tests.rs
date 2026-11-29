@@ -10179,6 +10179,36 @@ fn a_liveliness_subscriber_row_outlives_what_its_link_was_asked_of_it() {
     assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
 }
 
+/// Two links of one node take their token, interest and entity ids from the node's one space,
+/// and a session alone from its own counters. Red on an `alloc_next_*` that skips the node's
+/// ids (session_actions.rs `if let Some(ids) = self.shared_node_ids()`), or on a
+/// `share_node_ids` that leaves the slot empty.
+#[test]
+fn the_links_of_one_node_take_their_ids_from_one_space() {
+    let (a, _a_driver) = build_session();
+    let (b, _b_driver) = build_session();
+    let (alone, _alone_driver) = build_session();
+    let ids = Arc::new(wz_session_core::session_actions::NodeIds::new());
+    a.actions().share_node_ids(ids.clone());
+    b.actions().share_node_ids(ids.clone());
+    assert_eq!(a.actions().alloc_next_token_id(), Some(1));
+    assert_eq!(b.actions().alloc_next_interest_id(), Some(2));
+    assert_eq!(a.actions().alloc_next_entity_id(), Some(3));
+    assert_eq!(b.actions().alloc_next_token_id(), Some(4));
+    assert_eq!(ids.next(), Some(5), "every id came from the node's space");
+    assert_eq!(
+        a.actions().next_outbound_token_id.load(Ordering::Relaxed),
+        1,
+        "the link's own token counter is not taken from"
+    );
+    assert_eq!(
+        alone.actions().alloc_next_interest_id(),
+        Some(0),
+        "a session alone numbers its interests from its own counter"
+    );
+    assert_eq!(alone.actions().alloc_next_token_id(), Some(1));
+}
+
 /// A link that refuses the `Interest` leaves the row registered and holds no announcement.
 /// Red on an announce that takes the row with its refusal.
 #[cfg(feature = "liveliness-subscriber")]
