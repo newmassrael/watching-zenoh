@@ -53,7 +53,7 @@ use wz_runtime_tokio::session_open::{
 };
 use wz_runtime_tokio::session_open::{SessionOffer, TransportMode};
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent, OwnedFrames};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -105,8 +105,13 @@ struct CapturingForwarder {
 
 impl FaceForwarder for CapturingForwarder {
     // The capture reads each record as the owned message it decodes to.
-    fn owns_records(&self) -> bool {
-        true
+    fn read_unit(
+        &self,
+        _id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(&mut OwnedFrames::new(host));
     }
 
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {

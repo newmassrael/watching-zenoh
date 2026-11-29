@@ -1141,13 +1141,6 @@ pub trait FaceForwarder {
         read(host);
     }
 
-    /// Whether the forwarder reads its faces' records as the owned messages they decode to
-    /// (`Poll(FramePayload)`), rather than lent where their frames lie. The default (no) has
-    /// each record lent, which is how the router reads them ([`FaceForwarder::read_unit`]).
-    fn owns_records(&self) -> bool {
-        false
-    }
-
     /// Whether face `id` must stop taking inbound frames until a destination it feeds has room
     /// again: the forwarder's half of credit-based flow control.
     ///
@@ -2131,10 +2124,6 @@ impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
             Some(face) => face.admit_record(facts),
             None => self.forwarder.admit_record(self.id, facts),
         }
-    }
-
-    fn owns_records(&self) -> bool {
-        self.forwarder.owns_records()
     }
 
     fn read_unit(

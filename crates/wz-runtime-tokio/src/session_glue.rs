@@ -723,7 +723,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 
 // The receive of a unicast session is the session core's (`UnicastRx`): every loop here hands it
 // what its link returned and the time, and it walks the unit where the link read it.
-use wz_session_core::driver_loop::{Admission, EventSink};
+use wz_session_core::driver_loop::{Admission, EventSink, OwnedFrames};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::UnicastRx;
@@ -852,8 +852,12 @@ impl EventSink for Outcomes {
         self.list.push(outcome.clone());
     }
 
-    fn owns_records(&self) -> bool {
-        true
+    /// A record lent where its frame lies is kept as the owned batch of its one message, which
+    /// joins the batch of its frame.
+    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+        if let Some(outcome) = record.to_owned_outcome() {
+            self.event(IterationEvent::Poll(&outcome));
+        }
     }
 
     fn end_records(&mut self) {
@@ -1432,9 +1436,9 @@ pub struct DriveHooks<'h> {
 
 /// What the host that drives a session says of the records its receive reads, besides the events
 /// it is handed: whether it judges them and its answer for each (its ingress, asked once of every
-/// record the one receive walk reads, before the record is handed), and whether it reads them as
-/// owned messages. The default of each is the host that states nothing: every record handed as
-/// it was read, where it lies.
+/// record the one receive walk reads, before the record is handed), and the sink a read of its
+/// link goes to. The default of each is the host that states nothing: every record handed as it
+/// was read, where it lies.
 pub trait RecordIntake {
     /// Whether the host judges records ([`EventSink::judges`]).
     fn judges(&self) -> bool {
@@ -1444,11 +1448,6 @@ pub trait RecordIntake {
     /// The host's answer for the record whose facts are `facts` ([`EventSink::admit`]).
     fn admit(&mut self, _facts: &JudgedFacts<'_>) -> Admission {
         Admission::Deliver
-    }
-
-    /// Whether the host reads each record as its owned message ([`EventSink::owns_records`]).
-    fn owns_records(&self) -> bool {
-        false
     }
 
     /// One read of the link: `read` is handed, once, the sink every event of the unit goes to. The
@@ -1490,22 +1489,23 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.intake.admit(facts)
     }
-
-    fn owns_records(&self) -> bool {
-        self.intake.owns_records()
-    }
 }
 
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
 
 /// A host that reads each record as the owned message it decodes to and judges none: one whose
-/// own tables or checks take owned messages.
+/// own tables or checks take owned messages. Each record lent where its frame lies is made its
+/// owned message here, by this host ([`OwnedFrames`]).
 pub struct OwnedRecords;
 
 impl RecordIntake for OwnedRecords {
-    fn owns_records(&self) -> bool {
-        true
+    fn read_unit(
+        &mut self,
+        on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(&mut OwnedFrames::new(&mut HostSink::new(on_event, self)));
     }
 }
 
@@ -1565,10 +1565,6 @@ impl EventSink for DriveSink<'_> {
 
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.host.admit(facts)
-    }
-
-    fn owns_records(&self) -> bool {
-        self.host.owns_records()
     }
 }
 

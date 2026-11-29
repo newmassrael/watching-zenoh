@@ -2122,31 +2122,6 @@ const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::
 ))]
 const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::RecordForm::Owned;
 
-/// The form a walk reads its records in for the host `on_event`: `form`, the build's, or the
-/// owned form for a host that reads owned messages
-/// ([`EventSink::owns_records`](crate::driver_loop::EventSink::owns_records)), where the walk
-/// decodes owned records at all.
-#[cfg(feature = "codec-frame")]
-#[inline]
-pub(crate) fn form_for<F: crate::driver_loop::EventSink + ?Sized>(
-    form: crate::network_message::RecordForm,
-    on_event: &F,
-) -> crate::network_message::RecordForm {
-    #[cfg(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ))]
-    if on_event.owns_records() {
-        return crate::network_message::RecordForm::Owned;
-    }
-    #[cfg(not(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    )))]
-    let _ = on_event;
-    form
-}
-
 /// How [`dispatch_datagram_reassembling`] hands over a lendable record of a
 /// message it reassembled: as a `Frame`'s, except under `routing-namespace`,
 /// whose copying path strips the namespace off the reassembled message's owned
@@ -2923,7 +2898,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         priority: crate::qos::Priority::DEFAULT,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        form: form_for(RECORD_FORM, &*on_event),
+        form: RECORD_FORM,
         may_stop: false,
     };
     let walked = walk_records_in_place(
@@ -3048,7 +3023,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         priority,
         #[cfg(feature = "alloc")]
         has_ext,
-        form: form_for(RECORD_FORM, &*on_event),
+        form: RECORD_FORM,
         may_stop,
     };
     // The frame's own chain is handed over owned only with an owned record:
@@ -3265,19 +3240,14 @@ pub(crate) struct RecordCarrier {
     ))
 ))]
 impl RecordCarrier {
-    pub(crate) fn rejoined<F: crate::driver_loop::EventSink + ?Sized>(
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-        on_event: &F,
-    ) -> Self {
+    pub(crate) fn rejoined(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
         Self {
             reliable,
             sn,
             priority,
             #[cfg(feature = "alloc")]
             has_ext: false,
-            form: form_for(REASSEMBLED_RECORD_FORM, on_event),
+            form: REASSEMBLED_RECORD_FORM,
             may_stop: false,
         }
     }

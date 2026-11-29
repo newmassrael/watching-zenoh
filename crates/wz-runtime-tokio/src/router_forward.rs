@@ -15751,10 +15751,6 @@ impl EventSink for FaceRead<'_, '_> {
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.host.admit(facts)
     }
-
-    fn owns_records(&self) -> bool {
-        self.host.owns_records()
-    }
 }
 
 impl FaceForwarder for RouterForwarder {
