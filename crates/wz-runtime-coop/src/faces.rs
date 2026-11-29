@@ -1918,9 +1918,12 @@ pub trait FacePlaces<F> {
     /// ([`SessionLinks::Dial`]).
     type Dial;
 
-    /// The table whose dial role's face is `dial`, at the first place, with `places` places in
-    /// all (one at least) where the table keeps more than one.
-    fn with_dial(dial: F, places: usize) -> Self;
+    /// Where the places lie, as the table's maker hands it ([`PlaceStore::Room`]).
+    type Room;
+
+    /// The table whose dial role's face is `dial`, at the first place, its places in `room`:
+    /// how many there are in all (one at least) where the table reserves them itself.
+    fn with_dial(dial: F, room: Self::Room) -> Self;
 
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
@@ -2027,8 +2030,8 @@ pub struct TablePlace<F, D> {
 }
 
 impl<F, D> TablePlace<F, D> {
-    /// A place no face holds.
-    fn free() -> Self {
+    /// A place no face holds: what a row that lends its place to a [`LentRows`] is made with.
+    pub fn free() -> Self {
         Self {
             held: false,
             face: MaybeUninit::uninit(),
@@ -2239,8 +2242,8 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// Where the places of a [`FaceRows`] lie, a form chosen once a build: the walk of the places
-/// up to the last one held, the dial role's first, and the count of places the table has.
+/// Where the places of a [`FaceRows`] lie, a form chosen once a build: the places up to the last
+/// one held, the dial role's first, each by its place, and the count of places the table has.
 pub trait PlaceStore: sealed::Sealed {
     /// The record each place holds.
     type Face;
@@ -2251,27 +2254,42 @@ pub trait PlaceStore: sealed::Sealed {
     /// How each place is kept.
     type Place: Place<Self::Face, Self::Dial>;
 
+    /// Where the places lie, as the table's maker hands it: how many there are, where the form
+    /// reserves them itself, or the rows that hold them, where it lends them
+    /// ([`LentRows`]).
+    type Room;
+
     /// Whether the places hold faces beside the dial role's ([`FacePlaces::TAKES`]).
     const TAKES: bool;
 
-    /// The places of a table whose first holds `dial`, `places` places in all (one at least)
-    /// where the form keeps more than one.
-    fn with_dial(dial: Self::Face, places: usize) -> Self;
+    /// The places of a table whose first holds `dial`, in `room`.
+    fn with_dial(dial: Self::Face, room: Self::Room) -> Self;
 
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
-    /// The places up to the last one held, the dial role's first: never empty.
-    fn walked(&self) -> &[Self::Place];
+    /// The place `at` of the walk, while the walk reaches it.
+    fn place(&self, at: usize) -> Option<&Self::Place>;
+
+    /// [`Self::place`], to change the place.
+    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place>;
+
+    /// Each place of the walk with where it lies, the dial role's first: never empty.
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
+    where
+        Self::Place: 'a;
 
     /// [`Self::walked`], to change each place.
-    fn walked_mut(&mut self) -> &mut [Self::Place];
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
+    where
+        Self::Place: 'a;
 
     /// The place `at` past the dial role's, short of [`Self::places`], brought into the walk
     /// with the free places before it.
     fn reach(&mut self, at: usize) -> Option<&mut Self::Place>;
 
-    /// End the walk after its first `len` places, one at least: the places cut off are dropped.
+    /// End the walk after its first `len` places, one at least: the faces of the places cut off
+    /// are dropped.
     fn cut(&mut self, len: usize);
 }
 
@@ -2285,6 +2303,7 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     type Face = F;
     type Dial = D;
     type Place = DialRolePlace<F, D>;
+    type Room = usize;
     const TAKES: bool = false;
 
     fn with_dial(dial: F, _places: usize) -> Self {
@@ -2300,13 +2319,29 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     }
 
     #[inline(always)]
-    fn walked(&self) -> &[DialRolePlace<F, D>] {
-        &self.0
+    fn place(&self, at: usize) -> Option<&DialRolePlace<F, D>> {
+        self.0.get(at)
     }
 
     #[inline(always)]
-    fn walked_mut(&mut self) -> &mut [DialRolePlace<F, D>] {
-        &mut self.0
+    fn place_mut(&mut self, at: usize) -> Option<&mut DialRolePlace<F, D>> {
+        self.0.get_mut(at)
+    }
+
+    #[inline(always)]
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a DialRolePlace<F, D>)>
+    where
+        Self::Place: 'a,
+    {
+        self.0.iter().enumerate()
+    }
+
+    #[inline(always)]
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut DialRolePlace<F, D>)>
+    where
+        Self::Place: 'a,
+    {
+        self.0.iter_mut().enumerate()
     }
 
     #[inline(always)]
@@ -2334,6 +2369,7 @@ impl<F, D> PlaceStore for ReservedRows<F, D> {
     type Face = F;
     type Dial = D;
     type Place = TablePlace<F, D>;
+    type Room = usize;
     const TAKES: bool = true;
 
     fn with_dial(dial: F, places: usize) -> Self {
@@ -2347,12 +2383,26 @@ impl<F, D> PlaceStore for ReservedRows<F, D> {
         self.places
     }
 
-    fn walked(&self) -> &[TablePlace<F, D>] {
-        &self.faces
+    fn place(&self, at: usize) -> Option<&TablePlace<F, D>> {
+        self.faces.get(at)
     }
 
-    fn walked_mut(&mut self) -> &mut [TablePlace<F, D>] {
-        &mut self.faces
+    fn place_mut(&mut self, at: usize) -> Option<&mut TablePlace<F, D>> {
+        self.faces.get_mut(at)
+    }
+
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a TablePlace<F, D>)>
+    where
+        Self::Place: 'a,
+    {
+        self.faces.iter().enumerate()
+    }
+
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut TablePlace<F, D>)>
+    where
+        Self::Place: 'a,
+    {
+        self.faces.iter_mut().enumerate()
     }
 
     fn reach(&mut self, at: usize) -> Option<&mut TablePlace<F, D>> {
@@ -2374,13 +2424,134 @@ impl<F, D> PlaceStore for ReservedRows<F, D> {
     }
 }
 
+/// The places of a table that lie in the rows of another table of the faces, one in each row,
+/// lent to the face table for its life ([`LentPlaces`]): where the session keeps a row for each
+/// face apart from its face table (the read's rows of a cooperative engine), the face table's
+/// place of a face is a column of that face's row, so the faces are one table and no place is
+/// reserved apart from the rows. The walk ends at the last place held, as [`ReservedRows`]'s
+/// does. The places are the rows': each face is dropped with its row, so the table's own drop
+/// reads none of them.
+pub struct LentRows<R: LentPlaces> {
+    rows: R,
+    /// How many places, from the dial role's, the walk reaches: one at least.
+    walk: usize,
+}
+
+/// The rows a [`LentRows`] lends its places from: the place of each row, once the row is made.
+///
+/// # Safety
+///
+/// The places the rows answer are the table's alone. A place answered for a row stays answered,
+/// at the same address, valid for reads and writes of a [`TablePlace`], and is reached by nothing
+/// but the [`LentRows`] that holds this value, for as long as that table is used; the table reads
+/// none of them in its drop, so the rows may be dropped before it. Each place is free (it holds no
+/// face and no dial) when it is first answered, and the place of the first row is answered from
+/// the table's making.
+pub unsafe trait LentPlaces {
+    /// The record each place holds.
+    type Face;
+
+    /// The stack's dial each place's row of the dials holds.
+    type Dial;
+
+    /// How many rows there are, made or not.
+    fn rows(&self) -> usize;
+
+    /// The place in row `at`, once the row is made.
+    fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<Self::Face, Self::Dial>>>;
+}
+
+impl<R: LentPlaces> LentRows<R> {
+    /// The place `at`, where the walk reaches it and its row is made.
+    #[inline(always)]
+    fn at(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<R::Face, R::Dial>>> {
+        if at >= self.walk {
+            return None;
+        }
+        self.rows.place(at)
+    }
+}
+
+impl<R: LentPlaces> sealed::Sealed for LentRows<R> {}
+
+impl<R: LentPlaces> PlaceStore for LentRows<R> {
+    type Face = R::Face;
+    type Dial = R::Dial;
+    type Place = TablePlace<R::Face, R::Dial>;
+    type Room = R;
+    const TAKES: bool = true;
+
+    fn with_dial(dial: R::Face, rows: R) -> Self {
+        let mut table = Self { rows, walk: 1 };
+        if let Some(first) = table.place_mut(0) {
+            // The place is free (`LentPlaces`), so nothing is dropped by the write.
+            *first = TablePlace::holding(dial);
+        }
+        table
+    }
+
+    fn places(&self) -> usize {
+        self.rows.rows()
+    }
+
+    fn place(&self, at: usize) -> Option<&Self::Place> {
+        // SAFETY: a place the rows answer is valid and the table's alone (`LentPlaces`), and is
+        // borrowed here as the table is.
+        self.at(at).map(|place| unsafe { place.as_ref() })
+    }
+
+    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place> {
+        // SAFETY: as `Self::place`, the table borrowed alone, so the place is.
+        self.at(at).map(|mut place| unsafe { place.as_mut() })
+    }
+
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
+    where
+        Self::Place: 'a,
+    {
+        // SAFETY: as `Self::place`.
+        (0..self.walk).filter_map(|at| Some((at, unsafe { self.rows.place(at)?.as_ref() })))
+    }
+
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
+    where
+        Self::Place: 'a,
+    {
+        let rows = &self.rows;
+        // SAFETY: as `Self::place_mut`; each row's place is a value apart from the others and
+        // from the table, and each is lent once by the walk.
+        (0..self.walk).filter_map(move |at| Some((at, unsafe { rows.place(at)?.as_mut() })))
+    }
+
+    fn reach(&mut self, at: usize) -> Option<&mut Self::Place> {
+        if at >= self.rows.rows() {
+            return None;
+        }
+        let mut place = self.rows.place(at)?;
+        // The rows up to `at` join the walk, each free or holding a face as it was.
+        self.walk = self.walk.max(at.saturating_add(1));
+        // SAFETY: as `Self::place_mut`.
+        Some(unsafe { place.as_mut() })
+    }
+
+    fn cut(&mut self, len: usize) {
+        let len = len.max(1);
+        for (_, place) in self.walked_mut().filter(|(at, _)| *at >= len) {
+            place.clear();
+        }
+        self.walk = len.min(self.walk);
+    }
+}
+
 impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     const TAKES: bool = S::TAKES;
 
     type Dial = S::Dial;
 
-    fn with_dial(dial: S::Face, places: usize) -> Self {
-        Self(S::with_dial(dial, places))
+    type Room = S::Room;
+
+    fn with_dial(dial: S::Face, room: S::Room) -> Self {
+        Self(S::with_dial(dial, room))
     }
 
     fn places(&self) -> usize {
@@ -2389,12 +2560,12 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     #[inline(always)]
     fn get(&self, at: usize) -> Option<&S::Face> {
-        self.0.walked().get(at)?.get_at(at)
+        self.0.place(at)?.get_at(at)
     }
 
     #[inline(always)]
     fn get_mut(&mut self, at: usize) -> Option<&mut S::Face> {
-        self.0.walked_mut().get_mut(at)?.get_mut_at(at)
+        self.0.place_mut(at)?.get_mut_at(at)
     }
 
     fn iter<'a>(&'a self) -> impl Iterator<Item = &'a S::Face>
@@ -2417,8 +2588,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked()
-            .iter()
-            .enumerate()
             .filter_map(|(at, place)| Some((at, place.get_at(at)?)))
     }
 
@@ -2428,8 +2597,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked_mut()
-            .iter_mut()
-            .enumerate()
             .filter_map(|(at, place)| Some((at, place.get_mut_at(at)?)))
     }
 
@@ -2444,17 +2611,18 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
         if at == 0 {
             return false;
         }
-        let Some(place) = self.0.walked_mut().get_mut(at) else {
+        let Some(place) = self.0.place_mut(at) else {
             return false;
         };
         let freed = place.clear();
         // The walk ends at the last place still held, the dial role's at the least.
-        let held = self
-            .0
-            .walked()
-            .iter()
-            .rposition(|place| place.holds())
-            .map_or(1, |last| last.saturating_add(1));
+        let held = self.0.walked().fold(1, |held, (at, place)| {
+            if place.holds() {
+                at.saturating_add(1)
+            } else {
+                held
+            }
+        });
         self.0.cut(held);
         freed
     }
@@ -2465,12 +2633,12 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     #[inline(always)]
     fn face_and_row(&self, at: usize) -> Option<(&S::Face, &DialPlace<S::Dial>)> {
-        self.0.walked().get(at)?.face_and_row_at(at)
+        self.0.place(at)?.face_and_row_at(at)
     }
 
     #[inline(always)]
     fn face_and_row_mut(&mut self, at: usize) -> Option<(&mut S::Face, &mut DialPlace<S::Dial>)> {
-        self.0.walked_mut().get_mut(at)?.face_and_row_mut_at(at)
+        self.0.place_mut(at)?.face_and_row_mut_at(at)
     }
 
     fn faces_and_rows_mut<'a>(
@@ -2482,8 +2650,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked_mut()
-            .iter_mut()
-            .enumerate()
             .filter_map(|(at, place)| place.face_and_row_mut_at(at))
     }
 }
@@ -2556,12 +2722,13 @@ impl<
         N: CountKind,
     > LinkSupervisor<L, F, P, N>
 {
-    /// The faces of a session over `links`, `dial` the dial role's at the first place: `places`
-    /// places in all (one at least, the dial role's), each with its row of the dials, and `waits`
+    /// The faces of a session over `links`, `dial` the dial role's at the first place: its places
+    /// where `places` says ([`FacePlaces::Room`]: how many in all, one at least, the dial role's,
+    /// where the table reserves them), each with its row of the dials, and `waits`
     /// waits a read makes at once, reserved now; `None` when the heap refuses that room, which an
     /// open answers as it answers an arena that cannot be reserved. The ports are the open's,
     /// taken as it listens (`listen`). Faces taken after are numbered from 1.
-    pub fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
+    pub fn new(links: L, dial: F, places: P::Room, waits: usize) -> Option<Self> {
         Some(Self::with_room(
             links,
             dial,
@@ -2571,7 +2738,7 @@ impl<
     }
 
     /// [`Self::new`] over `room`, the wait room its maker reserved before: nothing here refuses.
-    pub fn with_room(links: L, dial: F, places: usize, room: WaitRoom) -> Self {
+    pub fn with_room(links: L, dial: F, places: P::Room, room: WaitRoom) -> Self {
         Self {
             links,
             faces: P::with_dial(dial, places),
@@ -7035,6 +7202,103 @@ mod tests {
         assert_eq!(
             table.placed_mut().map(|(at, _)| at).collect::<Vec<_>>(),
             [0]
+        );
+    }
+
+    /// Rows kept apart from a face table, each lending its place to a [`LentRows`] as a read's row
+    /// lends its own: the first `made` rows are made, the rest not yet.
+    struct ApartRows<F> {
+        first: core::ptr::NonNull<core::cell::UnsafeCell<TablePlace<F, ()>>>,
+        rows: usize,
+        made: Rc<Cell<usize>>,
+    }
+
+    // SAFETY: the rows are a test's `Vec` that outlives every table over them and is not touched
+    // while one is used; each place is made free, and a row once made stays made.
+    unsafe impl<F> LentPlaces for ApartRows<F> {
+        type Face = F;
+        type Dial = ();
+
+        fn rows(&self) -> usize {
+            self.rows
+        }
+
+        fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<F, ()>>> {
+            if at >= self.rows.min(self.made.get()) {
+                return None;
+            }
+            // SAFETY: `at` is short of the rows, so the row lies in the `Vec`.
+            let row = unsafe { self.first.as_ptr().add(at) };
+            core::ptr::NonNull::new(core::cell::UnsafeCell::raw_get(row))
+        }
+    }
+
+    /// A table whose places lie in rows apart from it holds its faces there: the dial role's at
+    /// the first row from its making, a face put only in a row that is made, the walk the held
+    /// places alone, and a face freed dropped where it lay. The faces are the rows': the table's
+    /// drop drops none of them, the rows' drop drops each.
+    ///
+    /// # Control
+    ///
+    /// A table of reserved places drops its faces with itself; a `LentRows` drop that cleared its
+    /// places reds the count after the table's drop, and a `reach` that lent a row not made reds
+    /// the put at place 3.
+    #[test]
+    fn a_table_of_lent_places_holds_its_faces_in_the_rows() {
+        let face = Rc::new(0_u32);
+        let mut rows: Vec<core::cell::UnsafeCell<TablePlace<Rc<u32>, ()>>> = (0..4)
+            .map(|_| core::cell::UnsafeCell::new(TablePlace::free()))
+            .collect();
+        let made = Rc::new(Cell::new(3));
+        let lent = ApartRows {
+            first: core::ptr::NonNull::new(rows.as_mut_ptr()).expect("a vec's buffer"),
+            rows: rows.len(),
+            made: Rc::clone(&made),
+        };
+        let mut table = FaceRows::<LentRows<ApartRows<Rc<u32>>>>::with_dial(Rc::clone(&face), lent);
+        assert_eq!(table.places(), 4);
+        assert_eq!(
+            Rc::strong_count(&face),
+            2,
+            "the dial role's face is in row 0"
+        );
+        assert!(table.get(0).is_some());
+        assert_eq!(put(&mut table, 1, Rc::clone(&face)), Ok(()));
+        assert_eq!(put(&mut table, 2, Rc::clone(&face)), Ok(()));
+        assert!(
+            put(&mut table, 3, Rc::clone(&face)).is_err(),
+            "a row not made lends no place"
+        );
+        made.set(4);
+        assert_eq!(put(&mut table, 3, Rc::clone(&face)), Ok(()));
+        assert_eq!(Rc::strong_count(&face), 5);
+        assert!(table.free(2), "the face at place 2 goes");
+        assert_eq!(Rc::strong_count(&face), 4, "dropped where it lay");
+        assert_eq!(
+            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
+        assert!(table.free(3));
+        assert_eq!(
+            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
+            [0, 1],
+            "the walk ends at the last place held"
+        );
+        drop(table);
+        assert_eq!(
+            Rc::strong_count(&face),
+            3,
+            "the table's drop drops no face of the rows"
+        );
+        drop(rows);
+        assert_eq!(Rc::strong_count(&face), 1, "the rows' drop drops each");
+
+        let reserved = FaceRows::<ReservedRows<_, ()>>::with_dial(Rc::clone(&face), 2);
+        drop(reserved);
+        assert_eq!(
+            Rc::strong_count(&face),
+            1,
+            "CONTROL: a table of reserved places drops its faces itself"
         );
     }
 
