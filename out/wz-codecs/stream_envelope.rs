@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct StreamEnvelopePayloadField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<StreamEnvelopePayloadField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65535>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `StreamEnvelopeIn` and the codecs it holds ask of a storage profile.
@@ -174,9 +174,9 @@ impl<S: StreamEnvelopeStorage> StreamEnvelopeIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `StreamEnvelope` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: StreamEnvelopeFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: StreamEnvelopeFrom<'f> {
         Self::read(cursor)
     }
 
@@ -290,7 +290,7 @@ impl StreamEnvelopeWire {
         let _d_payload_len: u16 = _n_d_payload_len_0 as u16;
         w.write_u8((_d_payload_len & 0xFF) as u8)?;
         w.write_u8((_d_payload_len >> 8 & 0xFF) as u8)?;
-        w.write_bytes(src.payload().into_inner())?;
+        src.payload().write_to(w)?;
         Ok(())
     }
 
@@ -335,6 +335,15 @@ impl StreamEnvelopeWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `StreamEnvelopeView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait StreamEnvelopeHook<'f> {}
+
+impl<'f, H: ?Sized> StreamEnvelopeHook<'f> for H {}
+
 /// How a list of `StreamEnvelope` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -344,11 +353,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for StreamEnvelopeWalk {
     type Entry<'b> = StreamEnvelopeView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        StreamEnvelopeView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        StreamEnvelopeView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: StreamEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for StreamEnvelopeWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        StreamEnvelopeView::read_with(_r, _h)
+    }
 }
 
 // `StreamEnvelope` holds no bounded list, embedded body or variant, so a

@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct EncodingSchemaField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<EncodingSchemaField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<255>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<255, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `EncodingIn` and the codecs it holds ask of a storage profile.
@@ -179,9 +179,9 @@ impl<S: EncodingStorage> EncodingIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Encoding` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: EncodingFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: EncodingFrom<'f> {
         Self::read(cursor)
     }
 
@@ -246,14 +246,14 @@ pub trait EncodingSource {
     /// The `packed_id` field.
     fn packed_id(&self) -> u32;
     /// The `schema` field.
-    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 255>>;
+    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 255>>;
 }
 
 impl<T: EncodingSource + ?Sized> EncodingSource for &T {
     fn packed_id(&self) -> u32 {
         (**self).packed_id()
     }
-    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 255>> {
+    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 255>> {
         (**self).schema()
     }
 }
@@ -274,7 +274,7 @@ impl<'a> EncodingSource for EncodingParts<'a> {
     fn packed_id(&self) -> u32 {
         self.packed_id
     }
-    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 255>> {
+    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 255>> {
         self.schema
     }
 }
@@ -283,7 +283,7 @@ impl<S: EncodingStorage> EncodingSource for EncodingOwned<S> {
     fn packed_id(&self) -> u32 {
         self.packed_id
     }
-    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 255>> {
+    fn schema(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 255>> {
         self.schema.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
 }
@@ -322,7 +322,7 @@ impl EncodingWire {
             w.write_vle_u64(_d_schema_len)?;
         }
         if let Some(_v) = src.schema() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         Ok(())
     }
@@ -368,6 +368,15 @@ impl EncodingWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `EncodingView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait EncodingHook<'f> {}
+
+impl<'f, H: ?Sized> EncodingHook<'f> for H {}
+
 /// How a list of `Encoding` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -377,11 +386,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for EncodingWalk {
     type Entry<'b> = EncodingView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        EncodingView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        EncodingView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: EncodingHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for EncodingWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        EncodingView::read_with(_r, _h)
+    }
 }
 
 // `Encoding` holds no bounded list, embedded body or variant, so a

@@ -92,9 +92,9 @@ impl ExtUnit {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `ExtUnit` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'_>, _hook: &mut H) -> Self {
+    pub fn read_with<H>(cursor: &mut SceReader<'_>, _hook: &mut H) -> Self {
         Self::read(cursor)
     }
 
@@ -235,6 +235,15 @@ impl ExtUnitWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `ExtUnitView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait ExtUnitHook<'f> {}
+
+impl<'f, H: ?Sized> ExtUnitHook<'f> for H {}
+
 /// How a list of `ExtUnit` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -244,11 +253,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtUnitWalk {
     type Entry<'b> = ExtUnitView;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        ExtUnitView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        ExtUnitView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: ExtUnitHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtUnitWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        ExtUnitView::read_with(_r, _h)
+    }
 }
 
 // `ExtUnit` holds no bounded list, embedded body or variant, so a

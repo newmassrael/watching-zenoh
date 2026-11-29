@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct FramePayloadField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<FramePayloadField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65536>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65536, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `FrameIn` and the codecs it holds ask of a storage profile.
@@ -167,9 +167,9 @@ impl<S: FrameStorage> FrameIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Frame` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: FrameFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: FrameFrom<'f> {
         Self::read(cursor)
     }
 
@@ -294,7 +294,7 @@ impl FrameWire {
     #[doc(hidden)]
     pub fn write_source<S: FrameSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         w.write_vle_u64(src.sn())?;
-        w.write_bytes(src.payload().into_inner())?;
+        src.payload().write_to(w)?;
         Ok(())
     }
 
@@ -339,6 +339,15 @@ impl FrameWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `FrameView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait FrameHook<'f> {}
+
+impl<'f, H: ?Sized> FrameHook<'f> for H {}
+
 /// How a list of `Frame` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -348,11 +357,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for FrameWalk {
     type Entry<'b> = FrameView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        FrameView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        FrameView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: FrameHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for FrameWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        FrameView::read_with(_r, _h)
+    }
 }
 
 // `Frame` holds no bounded list, embedded body or variant, so a

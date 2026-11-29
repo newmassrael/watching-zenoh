@@ -34,11 +34,18 @@ pub struct FragmentPacingStepPayload {
     pub run: u32,
 }
 
-/// docs/adr/0108, D1: a payload is a key of a map by its fields, in the order
-/// its schema declares them.
+/// docs/adr/0108, D1: a payload is a key of a map by its fields' atoms, in the
+/// order its schema declares the fields.
 impl ::sce_portable_bytes::MapKey for FragmentPacingStepPayload {
-    fn feed_key(&self, into: &mut dyn ::sce_portable_bytes::KeyFeed) {
-        ::sce_portable_bytes::MapKey::feed_key(&self.wait_us, into);
-        ::sce_portable_bytes::MapKey::feed_key(&self.run, into);
+    const ATOMS: usize = ::sce_portable_bytes::RecordAtoms::<Self>::new()
+        .field(|key| &key.wait_us)
+        .field(|key| &key.run)
+        .atoms();
+    #[inline]
+    fn atom(&self, at: usize) -> ::sce_portable_bytes::KeyAtom<'_> {
+        ::sce_portable_bytes::FieldAtoms::at(at)
+            .field(&self.wait_us)
+            .field(&self.run)
+            .atom()
     }
 }

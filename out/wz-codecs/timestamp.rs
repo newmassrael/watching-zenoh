@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct TimestampZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<TimestampZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `TimestampIn` and the codecs it holds ask of a storage profile.
@@ -173,9 +173,9 @@ impl<S: TimestampStorage> TimestampIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Timestamp` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: TimestampFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: TimestampFrom<'f> {
         Self::read(cursor)
     }
 
@@ -303,7 +303,7 @@ impl TimestampWire {
         let _d_zid_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_zid_len_0);
         w.write_vle_u64(src.time())?;
         w.write_vle_u64(_d_zid_len)?;
-        w.write_bytes(src.zid().into_inner())?;
+        src.zid().write_to(w)?;
         Ok(())
     }
 
@@ -348,6 +348,15 @@ impl TimestampWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `TimestampView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait TimestampHook<'f> {}
+
+impl<'f, H: ?Sized> TimestampHook<'f> for H {}
+
 /// How a list of `Timestamp` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -357,11 +366,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TimestampWalk {
     type Entry<'b> = TimestampView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        TimestampView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        TimestampView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: TimestampHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TimestampWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        TimestampView::read_with(_r, _h)
+    }
 }
 
 // `Timestamp` holds no bounded list, embedded body or variant, so a

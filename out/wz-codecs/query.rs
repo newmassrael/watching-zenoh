@@ -349,7 +349,7 @@ pub struct QueryExtensionsHas0x4Key;
 
 impl<E: super::query_ext_entry::QueryExtEntrySource + ?Sized> ::sce_forge_runtime::codec::Key<E> for QueryExtensionsHas0x4Key {
     fn matches(entry: &E) -> bool {
-        (u64::from(super::query_ext_entry::QueryExtEntrySource::header(entry)) & 0x7F) == 4u64
+        (u64::from(super::query_ext_entry::QueryExtEntryEnvelopeSource::header(entry)) & 0x7F) == 4u64
     }
 }
 
@@ -363,7 +363,7 @@ pub trait QuerySource {
     /// The `consolidation` field.
     fn consolidation(&self) -> Option<u64>;
     /// The `parameters` field.
-    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>>;
+    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>>;
     /// The `extensions` field.
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntrySource> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>>;
 }
@@ -375,7 +375,7 @@ impl<T: QuerySource + ?Sized> QuerySource for &T {
     fn consolidation(&self) -> Option<u64> {
         (**self).consolidation()
     }
-    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         (**self).parameters()
     }
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntrySource> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
@@ -406,7 +406,7 @@ impl<'a> QuerySource for QueryParts<'a> {
     fn consolidation(&self) -> Option<u64> {
         self.consolidation
     }
-    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters
     }
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntrySource> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
@@ -421,7 +421,7 @@ impl<S: QueryStorage> QuerySource for QueryOwned<S> {
     fn consolidation(&self) -> Option<u64> {
         self.consolidation
     }
-    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntrySource> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
@@ -436,7 +436,7 @@ impl<'a> QuerySource for QueryView<'a> {
     fn consolidation(&self) -> Option<u64> {
         self.consolidation
     }
-    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters
     }
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntrySource> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
@@ -484,7 +484,7 @@ impl QueryWire {
             w.write_vle_u64(_d_parameters_len)?;
         }
         if let Some(_v) = src.parameters() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.into_iter().enumerate() {
@@ -535,6 +535,15 @@ impl QueryWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `QueryView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::query_ext_entry::QueryExtEntryHook<'f> {}
+
+impl<'f, H: ?Sized> QueryHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::query_ext_entry::QueryExtEntryHook<'f> {}
+
 /// How a list of `Query` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -544,11 +553,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for QueryWalk {
     type Entry<'b> = QueryView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        QueryView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        QueryView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: QueryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for QueryWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        QueryView::read_with(_r, _h)
+    }
 }
 
 // `QueryView` is what a decode of `Query` learned, not a
@@ -567,14 +583,23 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for QueryExtensionsWalk {
     type Entry<'b> = QueryExtEntryView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        QueryExtEntryView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        QueryExtEntryView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) { _s[0] = u8::from((u64::from(_e.header) & 127u64) == 4u64); }
 }
 
+impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for QueryExtensionsWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        QueryExtEntryView::read_with(_r, _a[0], _h)
+    }
+}
+
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::query_ext_entry::QueryExtEntryView<'b>> for QueryExtensionsChain {
+    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
+
     fn follows(_e: &super::query_ext_entry::QueryExtEntryView<'b>) -> bool {
         _e.z()
     }
@@ -643,7 +668,7 @@ impl<'a> QueryView<'a> {
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: QueryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -683,10 +708,7 @@ impl<'a> QueryView<'a> {
         let extensions: Option<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan {
-                site: ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" },
-                args: [0],
-            });
+            let _count = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| ::sce_forge_runtime::codec::Lawful::new((), _l).ok_or(CodecError::PresentIfMismatch)).map(Some));
         } else {
             extensions = None;
@@ -704,7 +726,7 @@ impl<'a> QueryView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: QueryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 

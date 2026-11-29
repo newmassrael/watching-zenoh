@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct SerialEnvelopePayloadField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<SerialEnvelopePayloadField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<1500>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<1500, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `SerialEnvelopeIn` and the codecs it holds ask of a storage profile.
@@ -185,9 +185,9 @@ impl<S: SerialEnvelopeStorage> SerialEnvelopeIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `SerialEnvelope` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: SerialEnvelopeFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: SerialEnvelopeFrom<'f> {
         Self::read(cursor)
     }
 
@@ -330,7 +330,7 @@ impl SerialEnvelopeWire {
         w.write_u8(src.header())?;
         w.write_u8((_d_payload_len & 0xFF) as u8)?;
         w.write_u8((_d_payload_len >> 8 & 0xFF) as u8)?;
-        w.write_bytes(src.payload().into_inner())?;
+        src.payload().write_to(w)?;
         w.write_u8((src.crc32() & 0xFF) as u8)?;
         w.write_u8((src.crc32() >> 8 & 0xFF) as u8)?;
         w.write_u8((src.crc32() >> 16 & 0xFF) as u8)?;
@@ -379,6 +379,15 @@ impl SerialEnvelopeWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `SerialEnvelopeView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait SerialEnvelopeHook<'f> {}
+
+impl<'f, H: ?Sized> SerialEnvelopeHook<'f> for H {}
+
 /// How a list of `SerialEnvelope` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -388,11 +397,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for SerialEnvelopeWalk {
     type Entry<'b> = SerialEnvelopeView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        SerialEnvelopeView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        SerialEnvelopeView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: SerialEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for SerialEnvelopeWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        SerialEnvelopeView::read_with(_r, _h)
+    }
 }
 
 // `SerialEnvelope` holds no bounded list, embedded body or variant, so a
