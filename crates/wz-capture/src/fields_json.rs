@@ -7544,6 +7544,7 @@ impl<'a> RowCloses<'a> {
                 "request_record",
                 "first_reply",
                 "round_trip_ns",
+                "since_request_ns",
             ] {
                 out.key(key);
                 out.null();
@@ -7556,6 +7557,8 @@ impl<'a> RowCloses<'a> {
         out.bool(answer.first_reply);
         out.key("round_trip_ns");
         out.opt_uint(answer.round_trip_ns);
+        out.key("since_request_ns");
+        out.opt_uint(answer.since_request_ns);
         out.close_map();
     }
 

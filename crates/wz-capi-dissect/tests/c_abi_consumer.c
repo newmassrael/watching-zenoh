@@ -4873,8 +4873,11 @@ int main(void) {
      * nothing retires.
      * 87: each TCP direction gains `send_bursts`, its new data segments and
      * bytes per round trip after an idle. Seven keys arrive; nothing
+     * retires.
+     * 88: a response's `answers` gains `since_request_ns`, the request to
+     * that response on every paired response. A key arrives; nothing
      * retires. */
-    revisioned[2].revision = 87;
+    revisioned[2].revision = 88;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);

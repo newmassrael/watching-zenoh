@@ -1824,7 +1824,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":87,"key":"kind","values":[...],
+ *     {"name":"fields","revision":88,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -4992,10 +4992,13 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * `answers` key (since revision 51), with the round trip on the first reply:
  *
  *     "answers":{"request_kind":"query","request_seq":41,"request_record":0,
- *                "first_reply":true,"round_trip_ns":575000}      the first reply
- *     "answers":{...,"first_reply":false,"round_trip_ns":null}    a later reply
+ *                "first_reply":true,"round_trip_ns":575000,
+ *                "since_request_ns":575000}                 the first reply
+ *     "answers":{...,"first_reply":false,"round_trip_ns":null,
+ *                "since_request_ns":612000}                 a later reply
  *     "answers":{"request_kind":null,"request_seq":null,"request_record":null,
- *                "first_reply":null,"round_trip_ns":null}   not in this capture
+ *                "first_reply":null,"round_trip_ns":null,
+ *                "since_request_ns":null}               not in this capture
  *     "answers":null                          the entry is not a Response
  *
  * The first reply is the exchange's first Response (a Reply or an Err), with a
@@ -5007,6 +5010,15 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * `completion.total_ns`. A row says its interval as soon as it is read and
  * whatever the selector says; the census counts the completed exchanges the
  * selector admits.
+ *
+ * `since_request_ns` (since field-document revision 88, row_facts 28) is the
+ * request to THIS response in nanoseconds, on every paired response, first or
+ * later, a Reply or an Err: on the first it equals `round_trip_ns`, and on a
+ * later one, where `round_trip_ns` is null, it says how far into the exchange
+ * the response arrived. It is null as `round_trip_ns` is: on the orphan, and
+ * when an end had no clock or the two read backwards. The final's
+ * `completion_ns` is the request to the final, so a reader holds both ends of
+ * the exchange and where each response fell between them.
  *
  * It is on the ENTRY and not the row because a row is a transport message that can
  * batch several records, and `carried` has an entry for each: two finals in one
@@ -7014,7 +7026,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":87,"key":"state",
+ *     "value_families":[{"name":"fields","revision":88,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

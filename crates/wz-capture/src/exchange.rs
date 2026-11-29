@@ -591,7 +591,8 @@ pub struct Closing {
 }
 
 /// The request a `Response` answered, as the row that carried the response can
-/// say it, and the round trip when it is the exchange's first reply.
+/// say it, the interval from that request on every response, and the round trip
+/// when it is the exchange's first reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Answer {
     /// The message row that carried the `Request`.
@@ -607,6 +608,13 @@ pub struct Answer {
     /// exchange. `None` on a later reply, and on a first reply when an end had
     /// no clock or the two read backwards.
     pub round_trip_ns: Option<u64>,
+    /// The request to this response, in nanoseconds, on EVERY response the
+    /// exchange pairs (a `Reply` or an `Err`, first or later), by the rule
+    /// `round_trip_ns` takes: `None` when an end had no clock or the two read
+    /// backwards. On the first reply it is `round_trip_ns`; on a later one it
+    /// is what that field leaves unsaid, how far into the exchange the response
+    /// arrived.
+    pub since_request_ns: Option<u64>,
 }
 
 /// Query/Reply exchanges and their latencies, over one or more flows.
@@ -942,11 +950,12 @@ impl ExchangeTable {
                     ResponseOwnedVariant::CodecZenohErr(_) => entry.errs += 1,
                     _ => entry.replies += 1,
                 }
+                let since_request_ns = Measured::between(entry.requested_at_ns, at)
+                    .interval()
+                    .map(|i| i.ns);
                 let round_trip_ns = if first_reply {
                     entry.first_reply_at_ns = at;
-                    Measured::between(entry.requested_at_ns, at)
-                        .interval()
-                        .map(|i| i.ns)
+                    since_request_ns
                 } else {
                     None
                 };
@@ -962,6 +971,7 @@ impl ExchangeTable {
                         kind: entry.kind,
                         first_reply,
                         round_trip_ns,
+                        since_request_ns,
                     });
             }
             NetworkMessage::ResponseFinal(f) => {
@@ -1782,7 +1792,7 @@ pub(crate) mod tests {
     }
 
     /// A `Response` carrying an `Err`, echoing `request_id`.
-    fn response_err(
+    pub(crate) fn response_err(
         request_id: wz_session_core::wire_id::RequestId,
         keyexpr: Wireexpr<'static>,
     ) -> Vec<u8> {
