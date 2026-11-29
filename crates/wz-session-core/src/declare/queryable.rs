@@ -46,9 +46,12 @@ use crate::wireexpr_resolve::MappingSpaces;
     any(feature = "codec-declare", feature = "session-matching")
 ))]
 use super::remote::Criterion;
-use super::remote::{DeclKind, RemoteDeclPeer, RemoteDeclTable};
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
+use super::remote::DeclKind;
+use super::remote::{RemoteDeclPeer, RemoteDeclTable};
 
 /// The kind every body of this table and this peer is passed.
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
 const KIND: DeclKind = DeclKind::Queryable;
 
 // One peer-declared queryable, as the membership table holds it, is a
