@@ -537,13 +537,15 @@ type BoxedFinalFn = Box<dyn FnMut(crate::wire_id::RequestId) + Send + 'static>;
 pub struct BoxedReplySink {
     reply_fn: BoxedReplyFn,
     final_fn: BoxedFinalFn,
+    /// How the get these closures are the caller's of is told that its deadline ended it.
+    told: DeadlineTold,
 }
 
 #[cfg(feature = "alloc")]
 impl BoxedReplySink {
     /// Wrap the `on_reply` + `on_final` capturing closures as a heap-
     /// stored sink. Mirrors the registry's `register(rid, on_reply,
-    /// on_final)` pairing.
+    /// on_final)` pairing. Its get's deadline is told by reply, as upstream zenoh tells it.
     pub fn new(
         on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
         on_final: impl FnMut(crate::wire_id::RequestId) + Send + 'static,
@@ -551,7 +553,15 @@ impl BoxedReplySink {
         Self {
             reply_fn: Box::new(on_reply),
             final_fn: Box::new(on_final),
+            told: DeadlineTold::Reply,
         }
+    }
+
+    /// This sink, its get's deadline told as `told` says: the get's caller chose it, and the sink
+    /// is what the registry keeps of the get past the call.
+    pub fn with_deadline_told(mut self, told: DeadlineTold) -> Self {
+        self.told = told;
+        self
     }
 }
 
@@ -562,6 +572,13 @@ impl ReplySink for BoxedReplySink {
     }
     fn on_final(&mut self, rid: crate::wire_id::RequestId) {
         (self.final_fn)(rid)
+    }
+    // The trait's default tells every deadline by reply; this sink tells it as its get said.
+    fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
+        if let Some(reply) = self.told.reply(rid) {
+            self.on_reply(&reply);
+        }
+        self.on_final(rid);
     }
 }
 
@@ -972,6 +989,63 @@ mod tests {
         assert_eq!(got[0], "a/b");
         assert_eq!(got[1], "c/d");
         assert_eq!(*finals.lock().unwrap(), std::vec![1]);
+    }
+
+    /// A boxed sink tells its get's deadline as the get said: zenoh's timeout reply and then the
+    /// end, or the end alone; a sink made with nothing said tells it by reply. Behind a `Latest`
+    /// consolidation, what a silent get held is still handed before its end. Turned red by
+    /// `BoxedReplySink::on_timeout` not reading how it is told, or by `with_deadline_told` not
+    /// writing it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_boxed_sink_tells_its_deadline_as_its_get_said() {
+        use std::string::String;
+        use std::sync::{Arc, Mutex};
+        use std::vec::Vec;
+
+        type Seen = Arc<Mutex<Vec<String>>>;
+        fn recording(seen: &Seen) -> BoxedReplySink {
+            let replies = Arc::clone(seen);
+            let ended = Arc::clone(seen);
+            BoxedReplySink::new(
+                move |reply: &dyn ReplyView| {
+                    let payload = String::from_utf8_lossy(reply.payload()).into_owned();
+                    replies.lock().unwrap().push(payload);
+                },
+                move |_rid: crate::wire_id::RequestId| {
+                    ended.lock().unwrap().push(String::from("end"));
+                },
+            )
+        }
+
+        let replied: Seen = Arc::default();
+        recording(&replied).on_timeout(3);
+        assert_eq!(*replied.lock().unwrap(), ["Timeout", "end"]);
+
+        let silent: Seen = Arc::default();
+        recording(&silent)
+            .with_deadline_told(DeadlineTold::Silent)
+            .on_timeout(3);
+        assert_eq!(*silent.lock().unwrap(), ["end"]);
+
+        let held: Seen = Arc::default();
+        {
+            let mut sink = ConsolidatingSink::new(
+                crate::query_mode::ConsolidationMode::Latest,
+                recording(&held).with_deadline_told(DeadlineTold::Silent),
+            );
+            sink.on_reply(&BorrowedReply {
+                rid: 3,
+                keyexpr: "a/b",
+                kind: ReplyKind::Put,
+                payload: b"held",
+                err_encoding: None,
+                attachment: None,
+                put_encoding: None,
+            });
+            sink.on_timeout(3);
+        }
+        assert_eq!(*held.lock().unwrap(), ["held", "end"]);
     }
 }
 
