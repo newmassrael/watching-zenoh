@@ -323,18 +323,6 @@ B2's owner, or after B2 has landed.
   before. Expected: -100 to -400 B where a build reads finals (`rx-response` with
   `rx-lent-control`), receive Ir of a final lower, of a data record unchanged.
 
-- **RD2, the Oam.** An Oam is read as `OamView::decode_with` with `Judging` against the Oam's
-  space (`read_oam`) and handed to the walk as the view (`WalkedRecord::Oam`, which only the
-  counters' class reads, by the view's walk of the chain); `oam_view_admission` is gone and
-  `Judging` is compiled where either reader is. The Interest is RD2's rest: its consumers include
-  the group's `multicast_reply_sink::asked_lent`, which waits for B2's owner. Tests:
-  `ext_admit::tests::the_judging_hook_judges_an_oams_chain_against_the_oams_space` (new; red if
-  `read_oam`'s carrier were another's, which this test does not reach, or the hook answered
-  otherwise than the rule over the view's walk: `0x1E` admitted, or `0x0E` refused), and the
-  lent walk's mandatory-extension test, whose `oam` case refuses as the owned walk does (red if
-  `read_oam` judged against another space). Expected: -100 to -300 B where a build reads Oams
-  lent (`rx-control`, `rx-lent-control`), receive Ir of an Oam lower, of a data record unchanged.
-
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -385,8 +373,3 @@ Listed per step with the commit, in section 5.
   (no heap: `Judging` without `alloc`); the consumers of `InPlaceRecord::response_final`:
   `wz-capi-coop` with `--features group,app-transport,query --all-targets`, `wz-session-mcu`
   and `wz-runtime-coop` (default).
-- RD2 (the Oam): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-response-final,rx-response,rx-lent-control,rx-control,codec-declare,declare-final ext_admit::tests::the_judging_hook`
-  (2 tests) and `... network_message::record_walk_tests::` (as before); clippy of
-  `wz-session-core` with `--features codec-frame,rx-control,rx-lent-control --all-targets` (the
-  Oam's reader without a final's), `--features codec-frame,rx-control,rx-lent-control,transport-stats --all-targets`
-  (the counters' class) and `--no-default-features --features storage-profile,session-multicast,codec-frame,rx-control,rx-lent-control`.

@@ -574,11 +574,9 @@ pub(crate) fn judge_one_header(carrier: ExtCarrier, header: u8) -> Option<ExtAdm
 /// the decode's.
 #[cfg(all(
     feature = "codec-frame",
+    feature = "codec-response-final",
+    feature = "rx-response",
     feature = "rx-lent-control",
-    any(
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -595,11 +593,9 @@ pub(crate) struct Judging {
 
 #[cfg(all(
     feature = "codec-frame",
+    feature = "codec-response-final",
+    feature = "rx-response",
     feature = "rx-lent-control",
-    any(
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -629,11 +625,9 @@ impl Judging {
 
 #[cfg(all(
     feature = "codec-frame",
+    feature = "codec-response-final",
+    feature = "rx-response",
     feature = "rx-lent-control",
-    any(
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -659,11 +653,9 @@ impl sce_forge_runtime::codec::ChainHook for Judging {
 /// read whole, so its decode does not fail; were it to, the entry is refused, never read past.
 #[cfg(all(
     feature = "codec-frame",
+    feature = "codec-response-final",
+    feature = "rx-response",
     feature = "rx-lent-control",
-    any(
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -1255,53 +1247,6 @@ mod tests {
                 .expect("the final reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             assert_eq!(view.request_id, 4, "{wire:02x?}");
-            assert_eq!(judging.verdict(), expected, "{wire:02x?}");
-            let walked = view
-                .extensions
-                .as_ref()
-                .map(|chain| crate::ext_view::walked(Some(chain)));
-            assert_eq!(
-                judging.verdict(),
-                judge_entries(carrier, walked),
-                "{wire:02x?}: as the rule judges the chain's own walk"
-            );
-        }
-    }
-
-    /// An Oam's chain is judged by the same hook against the Oam's space: what its read hands the
-    /// walk, the id read and the chain's verdict the rule's over the chain's own walk.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "rx-control",
-        feature = "rx-lent-control",
-        any(
-            feature = "alloc",
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[test]
-    fn the_judging_hook_judges_an_oams_chain_against_the_oams_space() {
-        use wz_codecs::oam::OamView;
-        let carrier = ExtCarrier::Network(NetworkEnvelope::Oam);
-        let mid = wire_const::N_MID_OAM;
-        let z = wire_const::FLAG_N_Z;
-        // Id 6, a unit body; 0x0E is id 0xE unit, 0x1E the same with M.
-        let cases: [(&[u8], ExtAdmission); 3] = [
-            (&[mid, 6], ExtAdmission::Admissible),
-            (&[mid | z, 6, 0x0E], ExtAdmission::Admissible),
-            (
-                &[mid | z, 6, 0x1E],
-                ExtAdmission::UnknownMandatory { eid: 0x1E },
-            ),
-        ];
-        for (wire, expected) in cases {
-            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
-            let mut view = OamView::default();
-            let mut judging = Judging::new(carrier);
-            OamView::decode_with(&mut cursor, &mut view, &mut judging).expect("the oam reads");
-            assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
-            assert_eq!(view.id, 6, "{wire:02x?}");
             assert_eq!(judging.verdict(), expected, "{wire:02x?}");
             let walked = view
                 .extensions

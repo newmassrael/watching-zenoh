@@ -247,7 +247,7 @@ enum OamBody {}
 
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for OamBody {
-    type View = wz_codecs::oam::OamView<'f>;
+    type View = wz_codecs::lent::Oam<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
