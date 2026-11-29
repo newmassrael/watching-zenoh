@@ -84,22 +84,6 @@ use crate::interest_build::{
 };
 use crate::sample::QosLevel;
 
-#[cfg(all(
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
 use crate::lent_layout::Layout;
 
 /// The chain a control message carries when it carries one extension: the one
@@ -1202,16 +1186,42 @@ pub fn interest_final_propagated<'a>(interest_id: u64) -> Interest<'a> {
     interest_propagated(interest_final(interest_id))
 }
 
+/// An `Interest` written from its parts ([`interest_exact`], [`interest_final`] and their kin),
+/// as the argument of its one writer: the body a link and a group write every Interest they ask
+/// with, not generic, so the codec's writer of an `Interest` is compiled once, over the one
+/// layout, whoever sends it.
+#[derive(Clone, Copy)]
+pub struct InterestOf<'a, 'i>(pub &'a Interest<'i>);
+
+impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
+    // Out of line: a sender that hands it on through a closure of its own calls this body and
+    // does not carry a copy of it.
+    #[inline(never)]
+    fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
+            let Ok(()) = self.0.encode(out);
+            Ok(())
+        })
+    }
+}
+
 // ── ResponseFinal ────────────────────────────────────────────────────────────
 
 /// The bytes [`response_final`] encodes to for the same arguments: what a sender asks a link to
 /// lend for it, since a `ResponseFinal` has no size constant (its extension chain may carry a
 /// u32-long body). Its own frame, not inlined, so the value it counts is on the stack only while
 /// it counts.
+///
+/// Counted by the final's one layout (`Layout::count`), so the codec's writer of a
+/// `ResponseFinal` is one copy, over the layout, for the count and the store.
 #[cfg(feature = "codec-response-final")]
 #[inline(never)]
 pub fn response_final_len(request_id: crate::wire_id::RequestId, qos: QosLevel) -> usize {
-    wz_codecs::response_final::ResponseFinalWire::measure(&response_final(request_id, qos)).len()
+    let mut out = Layout::count();
+    let Ok(()) = response_final(request_id, qos).encode(&mut out);
+    out.counted()
 }
 
 /// A `ResponseFinal` closing the reply stream of `request_id`, carrying `qos` as
@@ -1253,7 +1263,12 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
     // does not carry a copy of it.
     #[inline(never)]
     fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        response_final(self.request_id, self.qos).encode(sink)
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
+            let Ok(()) = response_final(self.request_id, self.qos).encode(out);
+            Ok(())
+        })
     }
 }
 
@@ -2689,11 +2704,41 @@ mod tests {
                     response_final(request_id, qos).encode_to_vec(),
                     "{request_id} {qos:?}"
                 );
+                assert_eq!(
+                    response_final_len(request_id, qos),
+                    bytes.len(),
+                    "the count"
+                );
                 // Counted by the writer where its sink is a transmit buffer a count stands in for.
                 #[cfg(feature = "transport-tx-lend")]
                 assert_eq!(crate::tx_buf::encoded_len(&writer), bytes.len());
             }
         }
+    }
+
+    /// The one writer of an Interest writes the borrowed Interest's bytes, a final, one carrying the
+    /// declare QoS and one with a body alike, and is counted as long as it is. Turned red by a
+    /// writer that lays out another Interest than it is handed.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes() {
+        let mut compared = 0usize;
+        for interest in [
+            interest_final(7),
+            interest_final_propagated(1 << 20),
+            interest_exact(9, InterestKinds::TOKENS, true, true, Some((5, Some("a/b"))))
+                .expect("a short key"),
+        ] {
+            let bytes = written_by(&InterestOf(&interest)).expect("written");
+            assert_eq!(bytes, interest.encode_to_vec());
+            #[cfg(feature = "transport-tx-lend")]
+            assert_eq!(
+                crate::tx_buf::encoded_len(&InterestOf(&interest)),
+                bytes.len()
+            );
+            compared += 1;
+        }
+        assert_eq!(compared, 3);
     }
 
     /// The one writer of the declarations a link and a group send writes each kind as the

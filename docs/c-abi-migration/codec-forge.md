@@ -229,6 +229,24 @@ generated one and each second copy per output, not the message's bytes.
   layout and then stored into a window, where `write_push` appended once; and `Layout::count`'s
   per-byte cold call (`past`), which a count reaches for every byte.
 
+- **F5, the interest and the final.** An Interest written from its parts is written by one body,
+  `lent_control::InterestOf` (`WireWrite`, out of line), which stores the lent Interest's
+  generated writer over `Layout` by `store_tx`; the link's lend-only send
+  (`dispatch_interest_lent`) and the group's (`multicast_tx_interest`) hand it, where each
+  wrote `interest.encode` over `TxSink` in a closure of its own. `ResponseFinalOf` stores the
+  final over `Layout` the same way, and `response_final_len` counts it by `Layout::count` in
+  place of `ResponseFinalWire::measure` (the count's own copy of the writer over `CountSink`).
+  So `lent_layout` is compiled in every build with the storage profile (`lib.rs`: its cfg is
+  `storage-profile` alone). `Retract::tell` (C ABI engine) is a dispatch over the link's senders,
+  whose declaration and Interest writers are now these bodies; it has no writer of its own to
+  move. Tests: `lent_control::tests::the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes`
+  (new; red if `InterestOf` lays out another message than its own, or its count differs from its
+  store) and `the_one_writer_of_a_final_writes_the_borrowed_finals_bytes` (now also
+  `response_final_len` against the stored bytes; red if the count's composition differs).
+  Expected: codec -150 to -500 B in the twin (the Interest writer over `TxSink`, 694 B, and the
+  final's over `TxSink` and `CountSink`, against one copy each over `Layout`), the client alike
+  where it asks an Interest; receive Ir unchanged.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -264,3 +282,9 @@ Listed per step with the commit, in section 5.
   `--no-default-features --features alloc,codec-push --all-targets` and
   `--features codec-response --all-targets`; the senders: `wz-capi-coop` with
   `--features group,app-transport` (`multicast_tx_publication`).
+- F5 interest and final: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final,declare-subscriber,tx-lend-only,transport-tx-lend lent_control::`
+  and `... --features codec-declare,declare-final,codec-response-final lent_control::`; clippy of
+  `wz-session-core` with `--no-default-features --features storage-profile --all-targets` (the
+  layout with the Interest writer alone), `--features declare-interest,tx-lend-only,transport-tx-lend --all-targets`
+  and `--features codec-push,codec-response-final --all-targets`; the group's: `wz-capi-coop`
+  with `--features group,app-transport --all-targets`.

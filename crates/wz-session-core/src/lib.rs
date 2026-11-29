@@ -1545,31 +1545,9 @@ pub mod lent_response;
 
 /// The one layout of a message written from its borrowed parts, into a window of a transmit
 /// buffer, into the codec's sink in turn, or counted: what a lent writer lays its message out over
-/// once, so its count and its writes are one compiled body.
-#[cfg(all(
-    feature = "storage-profile",
-    any(
-        feature = "codec-response",
-        feature = "codec-request",
-        all(feature = "codec-push", feature = "alloc"),
-        all(
-            feature = "codec-declare",
-            any(
-                all(feature = "session-multicast", feature = "alloc"),
-                all(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    any(
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "liveliness-token"
-                    )
-                )
-            )
-        )
-    )
-))]
+/// once, so its count and its writes are one compiled body. Every build with the storage profile
+/// writes an Interest through it (`lent_control::InterestOf`).
+#[cfg(feature = "storage-profile")]
 mod lent_layout;
 
 /// A `get` written into the slot its link lends from its borrowed description
