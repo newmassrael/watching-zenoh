@@ -170,3 +170,14 @@ session of many faces is unchanged.
 - The 54 KB the brief named (`direct`, `slot_map`, `row_pool`, `time_range`) is owners'
   attribution: `direct` and `time_range` hold no rows (section 3.2), and most of `slot_map`'s is
   the per-kind bodies' inlined use of it. This lane's targets are the stores' own share.
+
+## 9. The steps as written
+
+| step | SHA | what it did |
+|---|---|---|
+| RS2 | `f3cd67207f` | one form of the peer relation: a session of one face keeps its peer's rows in the session's pools, as a session of many does; the own-span form (`OwnSpans`, `RowSpace::lent_own`, `RowSource`, `RowLender`, rows handed out by handle), the attach of a table to its pool (`keep_rows_in`, `keep_*_rows_in`, `attach`) and the `PeerPools` type (now `lend_peer_pools` and `peer_pool_counts`, read through the session's key arena) deleted |
+| RS3 | `1619838bb5` | the pools on the slot core: a pool is a slot table (`slot_map::ChainSlots`) whose free list, generations and bound are the one core's, a row its item alone, a table's chain link the slot's metadata link; the pool's own state, link and counts deleted |
+| RS3b | `3a7d21de04` | a pool is a slot map of the lent policy in its own span: its head holds the same two lent columns and core as every lent and region table, its slots taken and added by the same body (`take_lent_slot`); the pool's own lazy growth deleted |
+
+What is left of section 6: RS4 and RS5 as planned there are read again against the explain of RS3,
+since the region form's pools would add to the client the pool code it links none of today.
