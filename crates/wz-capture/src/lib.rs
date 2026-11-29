@@ -1795,58 +1795,74 @@ pub struct QuicStreamDissection {
     /// the call that hands them in, so this is the smallest form of them the
     /// dissection can own, and the messages are read again from it.
     plaintext: [Plaintext; 2],
-    /// When each direction's plaintext was recovered, as the packets read by
-    /// then: what a release of containers lets a message go by.
-    recovered: [Recovered; 2],
+    /// Which capture packet carried each direction's plaintext: what a release
+    /// of containers lets a message go by.
+    carried: [Carried; 2],
     /// How [`Self::frames`] keeps its messages.
     keep: Keep,
 }
 
-/// When each stretch of one direction of a recovered QUIC stream came out of
-/// the capture, counted in the packets the dissection had read by then.
+/// The run map of one direction of a recovered QUIC stream: which capture
+/// packet carried each stretch of its plaintext, as the TCP run map says which
+/// segment carried each stretch of a TCP stream.
 ///
-/// The opener hands a stream's bytes on once they are contiguous, so a stretch
-/// is tied to the packets read when it was handed on and not to the packet
-/// that carried each byte: every byte of it came in a packet numbered below
-/// that count, and a byte that waited behind a hole is tied to the count when
-/// the hole was filled.
-#[derive(Debug, Default)]
-struct Recovered {
-    /// `(stream offset, packets read)`, oldest first: from that offset to the
-    /// next entry's, every byte came in a packet numbered below the count.
-    stretches: Vec<(usize, usize)>,
+/// The packet is the one whose STREAM frame carried the bytes
+/// ([`quic::QuicStreamCarrier`]), so a byte that waited behind a hole is named
+/// by its own packet and not by the later one that filled the hole. Kept as two
+/// rising columns of a `ColumnLog`, the stream offset where a stretch begins
+/// and its packet, so a stretch costs what the two move from the first of its
+/// chunk; a stretch ends where the next begins.
+#[derive(Debug)]
+struct Carried {
+    /// `[stream offset, packet]` of every stretch, oldest first.
+    log: wz_session_core::column_log::ColumnLog<2>,
 }
 
-impl Recovered {
-    /// Note `len` bytes from stream offset `at`, handed on once the packets
-    /// numbered below `read` were read. A count no later than the last one's
-    /// extends its stretch.
-    fn note(&mut self, at: usize, len: usize, read: usize) {
-        if len == 0 {
-            return;
+impl Default for Carried {
+    fn default() -> Self {
+        Self {
+            log: wz_session_core::column_log::ColumnLog::new(
+                [wz_session_core::column_log::Kind::Rising; 2],
+            ),
         }
-        match self.stretches.last() {
-            Some(&(_, last)) if last >= read => {}
-            _ => self.stretches.push((at, read)),
+    }
+}
+
+impl Carried {
+    /// Say the bytes from stream offset `at` on came in packet `packet`. A
+    /// packet that carried the bytes before them too goes on with its stretch,
+    /// and an offset not past the last stretch's adds nothing: the stretches
+    /// tile the stream in order.
+    fn note(&mut self, at: usize, packet: usize) {
+        let (at, packet) = (at as u64, packet as u64);
+        match self.log.back() {
+            Some([from, last]) if from >= at || last == packet => {}
+            _ => self.log.push_back([at, packet]),
         }
     }
 
-    /// How many packets had been read when the byte at stream offset `at` was
-    /// handed on, or `None` for a byte before every stretch held.
-    fn read_by(&self, at: usize) -> Option<usize> {
-        let after = self.stretches.partition_point(|&(from, _)| from <= at);
-        self.stretches
-            .get(after.checked_sub(1)?)
-            .map(|&(_, read)| read)
+    /// The packet that carried the byte at stream offset `at`, or `None` for
+    /// a byte before every stretch held.
+    fn packet_of(&self, at: usize) -> Option<usize> {
+        let begun = self
+            .log
+            .partition_point_by_column(0, |from| from <= at as u64);
+        self.log
+            .column(begun.checked_sub(1)?, 1)
+            .map(|packet| packet as usize)
     }
 
-    /// Let go of the stretches that end at or before stream offset `at`.
+    /// Let go of the stretches that end at or before stream offset `at`,
+    /// keeping the one that holds it.
     fn release_before(&mut self, at: usize) {
-        let cut = self
-            .stretches
-            .partition_point(|&(from, _)| from <= at)
-            .saturating_sub(1);
-        self.stretches.drain(..cut);
+        while self.log.column(1, 0).is_some_and(|next| next <= at as u64) {
+            let _ = self.log.pop_front();
+        }
+    }
+
+    /// Bytes the map holds on the heap.
+    fn allocated_bytes(&self) -> usize {
+        self.log.allocated_bytes()
     }
 }
 
@@ -1963,7 +1979,7 @@ impl QuicStreamDissection {
     }
 
     /// Let go of each direction's plaintext in front of the oldest message the
-    /// list still holds on it, and of when those bytes were recovered: no
+    /// list still holds on it, and of which packets carried those bytes: no
     /// message reads them any more.
     fn release_plaintext_behind_held(&mut self) {
         let oldest = [Direction::A, Direction::B].map(|direction| {
@@ -1975,34 +1991,34 @@ impl QuicStreamDissection {
         for (seat, oldest) in oldest.into_iter().enumerate() {
             if let Some(oldest) = oldest {
                 self.plaintext[seat].release_before(oldest);
-                self.recovered[seat].release_before(oldest);
+                self.carried[seat].release_before(oldest);
             }
         }
     }
 
-    /// How many packets had been read when the first byte of the oldest
-    /// message held was recovered, or `None` when the list is empty. A first
-    /// byte no stretch is held for reads as `0`, as a TCP message nothing can
-    /// place reads as packet `0`.
-    fn oldest_message_read_by(&self) -> Option<usize> {
+    /// The packet the first byte of the oldest message held came in, or `None`
+    /// when the list is empty. A first byte no stretch is held for reads as
+    /// packet `0`, as a TCP message nothing can place does
+    /// (`FlowDissection::oldest_message_packet`).
+    fn oldest_message_packet(&self) -> Option<usize> {
         let head = self.frames().heads_from(0).next()?;
         Some(
-            self.recovered[dir_index(head.direction)]
-                .read_by(FlowDissection::first_byte(&head))
+            self.carried[dir_index(head.direction)]
+                .packet_of(FlowDissection::first_byte(&head))
                 .unwrap_or(0),
         )
     }
 
     /// Let go of the messages at the front of this stream's list whose first
-    /// byte was recovered by the time the packets numbered below `packet` were
-    /// read, each receipt folded into `census`, and of the plaintext before
-    /// the oldest message each direction then holds, as the ceiling where the
-    /// stream is fed lets go of it. Returns how many messages went.
+    /// byte came in a packet numbered below `packet`, each receipt folded into
+    /// `census`, and of the plaintext before the oldest message each
+    /// direction then holds, as the ceiling where the stream is fed lets go of
+    /// it. Returns how many messages went.
     fn release_before_packet(&mut self, packet: usize, census: &mut DroppedFrameCensus) -> u64 {
         let mut released = 0u64;
         while self
-            .oldest_message_read_by()
-            .is_some_and(|read| read <= packet)
+            .oldest_message_packet()
+            .is_some_and(|first| first < packet)
         {
             let Some(receipt) = self.frames.discard_oldest(&Plaintexts(&self.plaintext)) else {
                 break;
@@ -2083,14 +2099,14 @@ impl DatagramDissection {
     /// Let go of what this flow keeps from the packets numbered below
     /// `packet`: the messages at the front of its cleartext, recovered datagram
     /// and scouting lists that came in one, and those at the front of each
-    /// recovered QUIC stream whose first byte was recovered from them, each
-    /// transport message's receipt folded into `census`. Returns how many
-    /// transport messages and how many scouting messages went.
+    /// recovered QUIC stream whose first byte came in one, each transport
+    /// message's receipt folded into `census`. Returns how many transport
+    /// messages and how many scouting messages went.
     ///
     /// Every message of the first three lists is anchored at the packet that
     /// carried it, so the front is where the earliest packets are. A stream's
-    /// messages are offset in its bytes, and the stream says when each byte
-    /// was recovered ([`QuicStreamDissection::release_before_packet`]).
+    /// messages are offset in its bytes, and the stream says which packet
+    /// carried each byte ([`QuicStreamDissection::release_before_packet`]).
     fn release_before_packet(
         &mut self,
         packet: usize,
@@ -2484,8 +2500,8 @@ impl DatagramDissection {
             for plaintext in &stream.plaintext {
                 into.plaintext += wz_session_core::heap_account::vec_bytes(&plaintext.bytes);
             }
-            for recovered in &stream.recovered {
-                into.plaintext += wz_session_core::heap_account::vec_bytes(&recovered.stretches);
+            for carried in &stream.carried {
+                into.plaintext += carried.allocated_bytes();
             }
         }
     }
@@ -5836,8 +5852,8 @@ mod message_list_census {
             fed: _,
             // The bytes `frames` is read again from, not a list.
             plaintext: _,
-            // When those bytes were recovered: offsets and packet counts.
-            recovered: _,
+            // Which packets carried those bytes: offsets and packets.
+            carried: _,
             // How `frames` keeps its messages, not a list of them.
             keep: _,
         } = QuicStreamDissection {
@@ -5846,7 +5862,7 @@ mod message_list_census {
             frames: messages::MessageList::new(),
             fed: [0, 0],
             plaintext: Default::default(),
-            recovered: Default::default(),
+            carried: Default::default(),
             keep: Keep::Entries,
         };
     }
@@ -8744,6 +8760,13 @@ impl Dissection {
     /// last. An offer past [`DissectionLimits::quic_streams_per_flow`] is
     /// refused rather than admitted by eviction — see that field for why the
     /// asymmetry is deliberate.
+    ///
+    /// # Which packet carried the bytes
+    ///
+    /// This door names none, so every byte of the offer is taken as carried by
+    /// the last packet the dissection read: the offer of a caller that hands
+    /// each packet's bytes on as it reads it. A caller that knows better says
+    /// so through [`Self::feed_quic_stream_with_sink`].
     pub fn feed_quic_stream(
         &mut self,
         flow: FlowKey,
@@ -8752,7 +8775,7 @@ impl Dissection {
         handshake: bool,
         bytes: &[u8],
     ) -> quic::QuicStreamFeed {
-        self.feed_quic_stream_with_sink(flow, direction, stream_id, handshake, bytes, &mut ())
+        self.feed_quic_stream_with_sink(flow, direction, stream_id, handshake, bytes, &[], &mut ())
     }
 
     /// R311y718 (§1.2a) — [`Self::feed_quic_stream`], offering the recovered
@@ -8782,6 +8805,18 @@ impl Dissection {
     /// counters stay, because a slice taken at a coordinate nothing holds would
     /// name the wrong bytes as a message's fields, and that is said rather than
     /// done.
+    ///
+    /// # Which packet carried the bytes
+    ///
+    /// `carriers` says, in the order of `bytes`, which capture packet carried
+    /// each stretch of them ([`quic::QuicStreamCarrier`]): the packet whose
+    /// STREAM frame carried a byte, which for a byte held behind a hole is not
+    /// the packet that filled the hole. A release of containers lets a message
+    /// go by the packet its first byte came in. Bytes before the first carrier
+    /// (all of them, for none) are taken as carried by the last packet the
+    /// dissection read, and a carrier whose `at` is not past the one before
+    /// it, or not inside `bytes`, says nothing.
+    #[allow(clippy::too_many_arguments)]
     pub fn feed_quic_stream_with_sink(
         &mut self,
         flow: FlowKey,
@@ -8789,6 +8824,7 @@ impl Dissection {
         stream_id: u64,
         handshake: bool,
         bytes: &[u8],
+        carriers: &[quic::QuicStreamCarrier],
         sink: &mut impl PlaintextSink,
     ) -> quic::QuicStreamFeed {
         let mut feed = quic::QuicStreamFeed::default();
@@ -8801,8 +8837,8 @@ impl Dissection {
         self.settle_touched();
         self.touch(Touched::Datagram(flow));
         let cap = self.limits.quic_streams_per_flow;
-        // Every byte of this offer came in a packet numbered below this.
-        let packets_read = self.next_packet_index;
+        // The packet a byte no carrier names is taken as carried by.
+        let last_read = self.next_packet_index.saturating_sub(1);
         let Some(dg) = self.datagram_flows.find_mut(&flow) else {
             feed.flow_absent += 1;
             return feed;
@@ -8820,7 +8856,7 @@ impl Dissection {
                     frames: messages::MessageList::new(),
                     fed: [0, 0],
                     plaintext: Default::default(),
-                    recovered: Default::default(),
+                    carried: Default::default(),
                     keep: dg.keep,
                 });
                 dg.quic_streams.len() - 1
@@ -8844,7 +8880,20 @@ impl Dissection {
         stream.plaintext[dir_index(direction)]
             .bytes
             .extend_from_slice(bytes);
-        stream.recovered[dir_index(direction)].note(base as usize, bytes.len(), packets_read);
+        if !bytes.is_empty() {
+            let carried = &mut stream.carried[dir_index(direction)];
+            if carriers.first().is_none_or(|first| first.at > 0) {
+                carried.note(base as usize, last_read);
+            }
+            let mut past: Option<usize> = None;
+            for carrier in carriers {
+                if carrier.at >= bytes.len() || past.is_some_and(|at| carrier.at <= at) {
+                    continue;
+                }
+                past = Some(carrier.at);
+                carried.note(base as usize + carrier.at, carrier.packet_index);
+            }
+        }
         stream.session.push(direction, bytes);
         let QuicStreamDissection {
             session,
@@ -10999,8 +11048,9 @@ impl Dissection {
     /// packet numbered below `first_packet` goes: the transport messages of
     /// each TCP flow whose first byte came in one, the datagram flows'
     /// cleartext and recovered datagram messages and their scouting messages,
-    /// the messages of each recovered QUIC stream whose first byte was
-    /// recovered from one, the serial line's messages whose frame began in one
+    /// the messages of each recovered QUIC stream whose first byte came in one
+    /// (by the packet that carried it, not the one that filled a hole before
+    /// it), the serial line's messages whose frame began in one
     /// and the frames it holds undecoded from one, and the skipped packets.
     /// Each TCP flow lets go of the segments it held behind a gap from those
     /// packets and of their stream bytes, keeping whole first a message still
@@ -17970,9 +18020,11 @@ mod datagram_tests {
         let flow = d.datagram_flows()[0].flow;
 
         let mut sink = Recorder::default();
-        let first = d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &mut sink);
+        let first =
+            d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &[], &mut sink);
         assert_eq!(first.messages, 1, "the first offer must decode its unit");
-        let second = d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &mut sink);
+        let second =
+            d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &[], &mut sink);
         assert_eq!(second.messages, 1, "and so must the second");
         assert_eq!(
             second.appends_not_walked, 0,
@@ -18063,11 +18115,11 @@ mod datagram_tests {
         // The length prefix alone: the framer stalls, holding a message whose
         // body has not arrived.
         let head =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &mut sink);
+            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &[], &mut sink);
         assert_eq!(head.messages, 0, "a prefix alone must decode nothing");
         assert_eq!(sink.calls.len(), 0, "and offer nothing to walk");
         let tail =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[2..], &mut sink);
+            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[2..], &[], &mut sink);
         assert_eq!(tail.messages, 1, "the tail completes the message");
         assert_eq!(
             (tail.messages_straddling_offers, tail.appends_not_walked),
@@ -18093,10 +18145,11 @@ mod datagram_tests {
         let mut e = Dissection::with_limits(DissectionLimits::for_live_tap());
         let flow = open(&mut e);
         let mut sink = Recorder::default();
-        e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &mut sink);
+        e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &[], &mut sink);
         let mut rest = alloc::vec::Vec::from(&unit[2..]);
         rest.extend_from_slice(&unit);
-        let both = e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &rest, &mut sink);
+        let both =
+            e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &rest, &[], &mut sink);
         assert_eq!(both.messages, 2, "the completed one and the whole one");
         assert_eq!(
             (both.messages_straddling_offers, both.appends_not_walked),

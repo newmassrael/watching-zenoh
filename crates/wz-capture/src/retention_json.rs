@@ -850,14 +850,15 @@ mod tests {
         assert_eq!(value(&scope_holding(&doc, "containers"), "messages"), "3");
     }
 
-    /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY WHEN THEIR FIRST BYTE WAS
-    /// RECOVERED: two keep-alives and an InitSyn whose first bytes were handed
-    /// on before packet 1 was read go, the InitSyn although its last bytes came
-    /// after, and the keep-alive handed on after it stays. The stream lets go
-    /// of its plaintext before the message it still holds, and no ceiling took
+    /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY THE PACKET THEIR FIRST BYTE
+    /// CAME IN: fed with no carrier named, each offer is carried by the last
+    /// packet read, so two keep-alives and an InitSyn whose first bytes came in
+    /// packet 0 go, the InitSyn although its last bytes came in packet 1, and
+    /// the keep-alive carried in packet 1 stays. The stream lets go of its
+    /// plaintext before the message it still holds, and no ceiling took
     /// anything.
     #[test]
-    fn a_release_takes_the_quic_stream_messages_recovered_before_it() {
+    fn a_release_takes_the_quic_stream_messages_carried_before_it() {
         use crate::Direction;
         let mut d = Dissection::new();
         let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
@@ -886,7 +887,7 @@ mod tests {
                 scouting: 0,
             }
         );
-        assert_eq!(held(&d), 1, "the keep-alive recovered after packet 1");
+        assert_eq!(held(&d), 1, "the keep-alive carried in packet 1");
         let stream = &d.datagram_flows()[0].quic_streams[0];
         assert_eq!(
             stream.plaintext[0].from,
@@ -904,6 +905,98 @@ mod tests {
             "no ceiling took anything"
         );
         assert_eq!(d.containers_released().messages, 3);
+    }
+
+    /// A BYTE HELD BEHIND A HOLE GOES WITH THE PACKET THAT CARRIED IT, NOT
+    /// WITH THE ONE THAT FILLED THE HOLE: an InitSyn's first four bytes came in
+    /// packet 0 and its last five, lost, again in packet 5; a keep-alive behind
+    /// it came in packet 1 and waited for that resend. Handed on after packet
+    /// 5, the stream names packet 5 for the resent bytes and packet 1 for the
+    /// keep-alive. Released below packet 1, the InitSyn goes and the keep-alive
+    /// stays; released below packet 3, the keep-alive goes too, although the
+    /// packet that made it contiguous is kept.
+    #[test]
+    fn a_byte_held_behind_a_hole_goes_with_the_packet_that_carried_it() {
+        use crate::quic::QuicStreamCarrier;
+        use crate::Direction;
+        let mut d = Dissection::new();
+        let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
+        d.push_packet(LINKTYPE_ETHERNET, 0, &quic);
+        let flow = d.datagram_flows()[0].flow;
+        let keepalive = framed_keepalive();
+        // A stream unit: two little-endian length bytes, then an InitSyn.
+        let init = [0x07, 0x00, 0x01, 0x09, 0x32, 0xA1, 0xA1, 0xA1, 0xA1];
+        let carrier = |at: usize, packet_index: usize| QuicStreamCarrier { at, packet_index };
+        d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            &init[..4],
+            &[carrier(0, 0)],
+            &mut (),
+        );
+        for index in 1..=5 {
+            d.push_packet(LINKTYPE_ETHERNET, index, &quic);
+        }
+        // What the opener hands on once packet 5 fills the hole: the resent
+        // tail of the InitSyn, then the keep-alive packet 1 carried.
+        let mut rest = Vec::from(&init[4..]);
+        rest.extend_from_slice(&keepalive);
+        d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            &rest,
+            &[carrier(0, 5), carrier(5, 1)],
+            &mut (),
+        );
+        let held = |d: &Dissection| d.datagram_flows()[0].quic_streams[0].frames().len();
+        let packet_of = |d: &Dissection, at: usize| {
+            d.datagram_flows()[0].quic_streams[0].carried[0].packet_of(at)
+        };
+        assert_eq!(held(&d), 2, "the fixture must frame two messages");
+        assert_eq!(
+            [0, 3, 4, 8, 9, 11].map(|at| packet_of(&d, at)),
+            [Some(0), Some(0), Some(5), Some(5), Some(1), Some(1)],
+            "each byte is named by the packet that carried it"
+        );
+
+        let now = d.release_containers(1, 1);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 1,
+                scouting: 0,
+            },
+            "the InitSyn, whose first byte came in packet 0"
+        );
+        assert_eq!(held(&d), 1, "the keep-alive carried in packet 1 stays");
+        assert_eq!(
+            (packet_of(&d, 4), packet_of(&d, 11)),
+            (None, Some(1)),
+            "the map lets go of what lies behind the message held"
+        );
+
+        let now = d.release_containers(2, 3);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 1,
+                scouting: 0,
+            },
+            "the keep-alive goes by packet 1, not by packet 5 that filled the hole"
+        );
+        assert_eq!(held(&d), 0);
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        assert_eq!(d.containers_released().messages, 2);
     }
 
     /// The skipped-packet list is bounded by its own ceiling and counted

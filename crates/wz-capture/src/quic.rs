@@ -511,6 +511,25 @@ pub struct QuicKeyFinding {
     pub pending: bool,
 }
 
+/// Which capture packet carried the bytes of one offer of a recovered QUIC
+/// stream from one place in it on
+/// ([`crate::Dissection::feed_quic_stream_with_sink`]).
+///
+/// The packet whose QUIC packet's STREAM frame carried the bytes, and not the
+/// one that made them contiguous: a piece held behind a hole is named by its
+/// own packet when a later packet fills the hole. It is what a release of
+/// containers lets a stream's message go by, as a TCP message goes by the
+/// segment its first byte came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicStreamCarrier {
+    /// Where in the offered bytes the stretch begins; it runs to the next
+    /// carrier's `at`, or to the end of the offer for the last.
+    pub at: usize,
+    /// The capture packet the stretch came in, numbered as the dissection
+    /// numbers the packets it reads.
+    pub packet_index: usize,
+}
+
 /// R311y718 (§1.2a) — what [`crate::Dissection::feed_quic_stream`] did with one
 /// offer of recovered stream bytes.
 ///
