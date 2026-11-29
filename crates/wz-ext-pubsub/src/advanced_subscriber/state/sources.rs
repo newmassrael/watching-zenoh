@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The table one kind of an advanced subscriber's sources lies in: a row for each source, as
+//! The table an advanced subscriber's sources lie in, of both kinds: a row for each source, as
 //! many as the build states ([`caps::MAX_ADVANCED_SOURCES`]), kept with the subscriber, so
 //! meeting a new source takes no memory.
 //!
@@ -94,7 +94,7 @@ struct Row<K, V> {
     met: u64,
 }
 
-/// The sources of one kind a subscriber orders at once.
+/// The sources a subscriber orders at once.
 pub(super) struct Sources<K, V> {
     rows: [Option<Row<K, V>>; caps::MAX_ADVANCED_SOURCES],
     /// The generation of each row, which a get's tag names it by.
