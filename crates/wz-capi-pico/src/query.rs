@@ -349,6 +349,15 @@ impl QueryText<[u8]> {
     }
 }
 
+/// What an escaped copy of a query owns of the query it was copied from
+/// ([`QueryMarshal::escaped_parts`]).
+struct EscapedParts {
+    payload: crate::bytes::ByteBuf,
+    attachment: crate::bytes::ByteBuf,
+    encoding: Option<crate::encoding::EncodingState>,
+    texts: (QueryText<str>, QueryText<[u8]>),
+}
+
 /// A query kept past its dispatch: the id of the engine's keep, released once, at the drop, and
 /// the session, held weakly as zenoh-pico's `_z_query_t` holds its session, so a copy kept past its
 /// session holds none of the session's memory. The query's key and parameters are the copy's own
@@ -610,6 +619,23 @@ impl QueryMarshal {
         Ok(texts)
     }
 
+    /// What a copy kept past the dispatch owns of this query, each in a place of its own: its
+    /// payload and its attachment, its encoding's schema, and its key and parameters
+    /// ([`Self::kept_texts`]). Made in one body before the hold is taken, so that the want of room
+    /// for any of them holds nothing open and lets go of what was copied before it.
+    fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
+        Ok(EscapedParts {
+            payload: self.payload.try_clone()?,
+            attachment: self.attachment.try_clone()?,
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(crate::encoding::EncodingState::kept)
+                .transpose()?,
+            texts: self.kept_texts()?,
+        })
+    }
+
     /// An INDEPENDENT copy bound to a DEFERRED responder — what
     /// `z_query_take_from_loaned` hands back.
     ///
@@ -617,18 +643,15 @@ impl QueryMarshal {
     /// long as the C program keeps it; the cached views stay UNBOUND until
     /// [`Self::bind`] runs at the copy's final address (see
     /// [`crate::pubsub::SampleParts::kept`]). It holds no responder of
-    /// the dispatch: its replies go through `held`. `texts` ([`Self::kept_texts`]), `payload`
-    /// and `attachment` are the copy's own, made before the hold is taken, so that no room for
-    /// them holds nothing open.
-    fn deep_copy_deferred(
-        &self,
-        held: Deferred,
-        texts: (QueryText<str>, QueryText<[u8]>),
-        payload: crate::bytes::ByteBuf,
-        attachment: crate::bytes::ByteBuf,
-        encoding: Option<crate::encoding::EncodingState>,
-    ) -> Self {
-        let (keyexpr, parameters) = texts;
+    /// the dispatch: its replies go through `held`. `parts` ([`Self::escaped_parts`]) are the
+    /// copy's own, made before the hold is taken, so that no room for them holds nothing open.
+    fn deep_copy_deferred(&self, held: Deferred, parts: EscapedParts) -> Self {
+        let EscapedParts {
+            payload,
+            attachment,
+            encoding,
+            texts: (keyexpr, parameters),
+        } = parts;
         Self {
             keyexpr,
             parameters,
@@ -998,66 +1021,53 @@ unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_voi
     let Some(marshal) = query_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // Only a marshal the DISPATCH built can be escaped: the session it must
-    // reply through comes from there. A marshal with no holder is one this
-    // crate built outside a dispatch (a unit-test fixture), and escaping it
-    // would produce an owned query with no way to answer — reported as a
-    // failure rather than silently handed back. An escaped copy is the end of
-    // the chain and is not escaped again.
+    // Only a marshal the DISPATCH built can be escaped: the session it must reply through, held
+    // weakly by the copy, and the holder the keep is taken through both come from there. A
+    // marshal with neither is one this crate built outside a dispatch (a unit-test fixture), and
+    // escaping it would produce an owned query with no way to answer, reported as a failure rather
+    // than silently handed back. An escaped copy is the end of the chain and is not escaped again.
     if marshal.deferred.is_some() {
         return Err(crate::result::Z_ERR_GENERIC);
     }
-    let Some(holder) = marshal.holder() else {
+    let (Some(holder), Some(engine)) = (marshal.holder(), marshal.session()) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // The place is taken before the hold, so a full pool refuses the escape and holds nothing
-    // open.
+    // The place is taken before the copies and the hold, so a full pool refuses the escape and
+    // holds nothing open.
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Query) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    // The bytes the view lent are copied before the hold, so no room for them holds nothing open.
-    let (payload, attachment) = match (marshal.payload.try_clone(), marshal.attachment.try_clone())
-    {
-        (Ok(payload), Ok(attachment)) => (payload, attachment),
-        (Err(no_room), _) | (_, Err(no_room)) => return Err(no_room.code()),
+    // The copies are made before the hold, so no room for them holds nothing open; a refused hold
+    // lets the copies go with the place, at the one refusal below.
+    let escaped = match marshal.escaped_parts() {
+        Ok(parts) => keep_escaped(marshal, holder, engine).map(|held| (held, parts)),
+        Err(no_room) => Err(no_room.code()),
     };
-    // The encoding's schema is kept in a slot of the pool of encodings before the hold too.
-    let encoding = match marshal
-        .encoding
-        .as_ref()
-        .map(crate::encoding::EncodingState::kept)
-        .transpose()
-    {
-        Ok(encoding) => encoding,
-        Err(no_room) => return Err(no_room.code()),
-    };
-    // And the key and the parameters, which the copy owns.
-    let texts = match marshal.kept_texts() {
-        Ok(texts) => texts,
-        Err(no_room) => return Err(no_room.code()),
-    };
-    // R2953 — the hold is taken HERE, inside the C callback: the handler job
-    // every terminator job of its drain batch runs after, which is what makes
-    // the hold visible to the job it must suppress. One hold per escape.
-    // The escape holds its session weakly; a keep the session has no row for is pico's failed
-    // allocation of the copy, and a query the engine cannot keep is not escaped.
-    let held = {
-        let Some(engine) = marshal.session() else {
-            return Err(crate::result::Z_ERR_GENERIC);
-        };
-        match holder.keep_query(marshal) {
-            Ok(Some(id)) => Deferred {
-                engine: Clone::clone(engine),
-                id,
-            },
-            Ok(None) => return Err(crate::result::Z_ERR_GENERIC),
-            Err(wz_capi_port::Refusal::Closed) => return Err(Z_ERR_SESSION_CLOSED),
-            Err(_) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-        }
-    };
-    let owned = slot.fill(marshal.deep_copy_deferred(held, texts, payload, attachment, encoding));
+    let (held, parts) = escaped?;
+    let owned = slot.fill(marshal.deep_copy_deferred(held, parts));
     (*owned).bind();
     Ok(owned.cast::<c_void>())
+}
+
+/// The hold of `marshal`'s query an escaped copy keeps, taken through `holder` inside the C
+/// callback, the copy holding `engine` weakly. R2953: the hold is taken HERE, inside the callback,
+/// the handler job every terminator job of its drain batch runs after, which is what makes the hold
+/// visible to the job it must suppress; one hold per escape. A keep the session has no row for is
+/// pico's failed allocation of the copy, and a query the engine cannot keep is not escaped.
+fn keep_escaped(
+    marshal: &QueryMarshal,
+    holder: &dyn QueryHolder,
+    engine: &EngineHandle,
+) -> Result<Deferred, ZResult> {
+    match holder.keep_query(marshal) {
+        Ok(Some(id)) => Ok(Deferred {
+            engine: Clone::clone(engine),
+            id,
+        }),
+        Ok(None) => Err(crate::result::Z_ERR_GENERIC),
+        Err(wz_capi_port::Refusal::Closed) => Err(Z_ERR_SESSION_CLOSED),
+        Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+    }
 }
 
 crate::abi::impl_boxed_element!(
@@ -2900,17 +2910,8 @@ mod tests {
             marshal.attachment.as_slice().as_ptr(),
             view.attachment.as_ptr()
         );
-        let payload = marshal.payload.try_clone().expect("room for the copy");
-        let attachment = marshal.attachment.try_clone().expect("room for the copy");
-        let encoding = marshal
-            .encoding
-            .as_ref()
-            .map(crate::encoding::EncodingState::kept)
-            .transpose()
-            .expect("room for the copy");
-        let texts = marshal.kept_texts().expect("room for the copy");
-        let kept =
-            marshal.deep_copy_deferred(held_by_no_session(), texts, payload, attachment, encoding);
+        let parts = marshal.escaped_parts().expect("room for the copy");
+        let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
         assert_ne!(kept.payload.as_slice().as_ptr(), view.payload.as_ptr());
         assert_eq!(kept.payload.as_slice(), b"in place");
@@ -2951,16 +2952,8 @@ mod tests {
         // A copy kept past the callback.
         {
             let held = held_by_no_session();
-            let payload = marshal.payload.try_clone().expect("room for the copy");
-            let attachment = marshal.attachment.try_clone().expect("room for the copy");
-            let encoding = marshal
-                .encoding
-                .as_ref()
-                .map(crate::encoding::EncodingState::kept)
-                .transpose()
-                .expect("room for the copy");
-            let texts = marshal.kept_texts().expect("room for the copy");
-            let mut kept = marshal.deep_copy_deferred(held, texts, payload, attachment, encoding);
+            let parts = marshal.escaped_parts().expect("room for the copy");
+            let mut kept = marshal.deep_copy_deferred(held, parts);
             drop(marshal);
             kept.bind();
             let kept_query = &kept as *const QueryMarshal as *const z_loaned_query_t;
@@ -3171,6 +3164,32 @@ mod tests {
         let (code, _) = clone_in_callback(&view, &holder, None);
         assert_eq!(code, crate::result::Z_ERR_GENERIC, "no session lent");
         assert_eq!(holder.asked.load(Ordering::SeqCst), 0, "and nothing kept");
+    }
+
+    /// A refused escape gives back what it took: the query's place and its copies go back at the
+    /// refusal, so refusals past any pool's size leave the next escape its place and its room.
+    /// The CONTROL is the escape granted after them. Turned red by a refusal of
+    /// `clone_query_marshal` that keeps the place or a copy.
+    #[test]
+    fn refused_escapes_leave_the_next_one_its_place() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/again".to_owned(),
+            payload: b"p".to_vec(),
+            attachment: b"a".to_vec(),
+        };
+        let session = no_session();
+        for _ in 0..256 {
+            let holder = Keeping::answering(Err(wz_capi_port::Refusal::TableFull));
+            let (code, _) = clone_in_callback(&view, &holder, Some(&session));
+            assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        }
+        let (code, mut owned) = clone_in_callback(&view, &Keeping::answering(KEPT), Some(&session));
+        assert_eq!(
+            code, Z_OK,
+            "each refusal gave its place and its copies back"
+        );
+        // SAFETY: the copy is live and owned here.
+        unsafe { z_query_drop(z_query_move(&mut owned)) };
     }
 
     /// The context the C callback of the row test was last handed, and how many times the
