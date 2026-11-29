@@ -3222,7 +3222,9 @@ pub trait CoopLinks: SessionLinks<LinkCount> {
     /// type the links' sessions send through, which the group's stage sends through, and the driver
     /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
     #[cfg(feature = "group")]
-    fn hold_group(driver: group::FaceDriver) -> Option<group::HeldGroup<SinkOf<Self>>>;
+    fn hold_group(
+        driver: group::FaceDriver<GroupOf<Self>>,
+    ) -> Option<group::HeldGroup<SinkOf<Self>, GroupOf<Self>>>;
 }
 
 #[cfg(not(feature = "group"))]
@@ -3233,16 +3235,23 @@ impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L {}
 #[cfg(feature = "group")]
 impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L
 where
-    SinkOf<L>: HoldsLink<group::FaceDriver, LinkCount>,
+    SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
 {
-    fn hold_group(driver: group::FaceDriver) -> Option<group::HeldGroup<SinkOf<L>>> {
-        <SinkOf<L> as HoldsLink<group::FaceDriver, LinkCount>>::hold(driver)
+    fn hold_group(
+        driver: group::FaceDriver<GroupOf<L>>,
+    ) -> Option<group::HeldGroup<SinkOf<L>, GroupOf<L>>> {
+        <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver)
     }
 }
 
 /// The type the actions of a link of the stack `L` send through the link as: the stack's own type
 /// where its set of links is closed, the driver's trait where it is open (`SharedPump::Sink`).
 pub(crate) type SinkOf<L> = <<L as SessionLinks<LinkCount>>::Pump as SharedPump<LinkCount>>::Sink;
+
+/// The transport of a group the stack `L` joins (`SessionLinks::Group`): the stack's own type,
+/// which the group's face holds by value and calls with no table between.
+#[cfg(feature = "group")]
+pub(crate) type GroupOf<L> = <L as SessionLinks<LinkCount>>::Group;
 
 /// The runtime a link's session runs on, read under [`SessionLock`], sending through its link as
 /// `D`.
@@ -7080,7 +7089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         row: usize,
         join: GroupJoin,
-    ) -> Result<GroupJoining, OpenError> {
+    ) -> Result<GroupJoining<GroupOf<L>>, OpenError> {
         let halves = self
             .transport
             .open_group(&join.endpoint)
@@ -7157,7 +7166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         row: usize,
         join: GroupJoin,
-    ) -> Result<GroupFace<SinkOf<L>, C>, OpenError> {
+    ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
         let joining = self.group_joining(face, row, join)?;
         #[cfg(feature = "queryable")]
         let generation = joining.generation;
@@ -7165,14 +7174,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // SAFETY: the dispatch is held by the group's task, which the engine's links' end stops
         // and runs to its end (`Core::end_links`) before the session's state, which owns the
         // plane, is dropped.
-        let dispatch = group::dispatch::<SinkOf<L>, C>(
+        let dispatch = group::dispatch::<SinkOf<L>, C, GroupOf<L>>(
             self.registry_lend.clone(),
             face,
             unsafe { self.session.plane.share() },
             generation,
         );
         #[cfg(not(feature = "queryable"))]
-        let dispatch = group::dispatch::<SinkOf<L>, C>(self.registry_lend.clone(), face);
+        let dispatch =
+            group::dispatch::<SinkOf<L>, C, GroupOf<L>>(self.registry_lend.clone(), face);
         let group = GroupFace::join(&self.local, joining, dispatch, L::hold_group)
             .map_err(OpenError::NoTask)?;
         self.run_tasks();
@@ -7203,7 +7213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         row: usize,
         join: GroupJoin,
-    ) -> Result<GroupFace<SinkOf<L>, C>, OpenError> {
+    ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
         let joining = self.group_joining(face, row, join)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`DirectFaces::leave_groups`), a read that holds the
@@ -15176,10 +15186,17 @@ pub trait ComposedLinks {
     /// the set is closed over the group's driver too, as the one kind the engine adds
     /// (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
     type Closed;
+    /// The links `closed` makes where the build wraps them in stacks of its own that add the kinds
+    /// `K` (`wz_runtime_coop::ip_link::Kinds`, of WebSocket, serial and unixpipe links): each link
+    /// a wrapping stack makes is placed as a variant of the same one type, so the sessions read
+    /// every link of the build with no table between. [`Self::Closed`] is these over no kind.
+    type ClosedOver<K>;
 }
 
 impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, W, F> ComposedLinks
     for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, W, F>
+where
+    G: wz_runtime_coop::group_transport::GroupJoiner,
 {
     type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, W, F>;
     type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, W, F>;
@@ -15192,18 +15209,29 @@ impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, W, F> ComposedLinks
         wz_runtime_coop::session_drive::WaitedByOwner,
         F,
     >;
+    type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]
-    type Closed =
-        wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, W, wz_runtime_coop::ip_link::ClosedSet>;
-    #[cfg(feature = "group")]
-    type Closed = wz_runtime_coop::ip_stack::IpLinks<
+    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
         U,
         D,
         L,
         G,
         N,
         W,
-        wz_runtime_coop::ip_link::ClosedSet<group::FaceDriver>,
+        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
+    >;
+    #[cfg(feature = "group")]
+    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
+        U,
+        D,
+        L,
+        G,
+        N,
+        W,
+        wz_runtime_coop::ip_link::ClosedSet<
+            group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
+            K,
+        >,
     >;
 }
 

@@ -22,7 +22,7 @@
 use core::cell::RefCell;
 use core::marker::PhantomData;
 
-use wz_runtime_coop::group_transport::{GroupBuffer, GroupJoiner, GroupRx, GroupTransport};
+use wz_runtime_coop::group_transport::{GroupBuffer, GroupJoiner, GroupRx};
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -79,13 +79,16 @@ impl<S> HostGroups<S> {
 }
 
 impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
+    // The host's transport, held by the group's session as its own type.
+    type Transport = HostGroupTransport<S>;
+
     /// A buffer of the group's own the heap refuses is exhausted before any socket is made; a
     /// group's own buffer reads the largest UDP payload whole where the session sized none.
     fn join(
         &self,
         group: &GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    ) -> Result<Self::Transport, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::Exhausted)?;
         let named_port = group.group().port();
@@ -99,7 +102,7 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
                 .borrow_mut()
                 .push((group.clone(), transport.group().port()));
         }
-        Ok(Box::new(transport))
+        Ok(transport)
     }
 }
 
@@ -138,6 +141,7 @@ fn join<S: MulticastSocket>(
 #[cfg(all(test, feature = "std", unix))]
 mod tests {
     use super::*;
+    use wz_runtime_coop::group_transport::GroupTransport;
     use wz_runtime_posix::net::PosixUdpSocket;
 
     /// The joiner of a session under the build's policies, over the POSIX host's sockets.

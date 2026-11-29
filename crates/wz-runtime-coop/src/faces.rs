@@ -39,12 +39,12 @@ use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
-#[cfg(feature = "listen")]
-use crate::session_drive::Locator;
 use crate::session_drive::{
     DynLink, LinkFacts, LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial,
     SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
+#[cfg(feature = "listen")]
+use crate::session_drive::{LinkListener, Locator};
 use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
@@ -1812,8 +1812,8 @@ pub enum HandshakeEnd {
 /// A port the session listens on, and the row of the endpoint its links are stated for, when the
 /// session states one. A build without `listen` opens no port, so it holds none of them.
 #[cfg(feature = "listen")]
-struct Listening<P: SharedPump<N>, N: CountKind> {
-    listener: alloc::boxed::Box<dyn crate::session_drive::LinkListener<P, N>>,
+struct Listening<T> {
+    listener: T,
     endpoint: Option<usize>,
     /// What the port gave the last read's wait to wait on, when the port is asked for a
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
@@ -2714,7 +2714,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, P, N: CountKind = OneTask> {
     /// holds the dial under way of its face in its row of the dials ([`FacePlaces::face_and_row`]).
     faces: P,
     #[cfg(feature = "listen")]
-    listeners: Vec<Listening<L::Pump, N>>,
+    listeners: Vec<Listening<L::Listener>>,
     /// The one buffer a read's waits are gathered in, reserved at the open for every link, port
     /// and wake a read waits on at once; `None` while a read waits with it, so that a read on
     /// another thread then makes no buffer of its own after the open. Empty whenever it is here:
@@ -3804,6 +3804,8 @@ mod tests {
     impl SessionLinks for Net {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Busy;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3818,11 +3820,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(
-            &self,
-            _at: Locator,
-        ) -> Result<Box<dyn LinkListener<Rc<Quiet>>>, LinkOpenError> {
-            Ok(Box::new(Busy(Cell::new(0))))
+        fn open_listener(&self, _at: Locator) -> Result<Busy, LinkOpenError> {
+            Ok(Busy(Cell::new(0)))
         }
     }
 
@@ -3835,6 +3834,8 @@ mod tests {
     impl SessionLinks for Ports {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Empty;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3849,11 +3850,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(
-            &self,
-            _at: Locator,
-        ) -> Result<Box<dyn LinkListener<Rc<Quiet>>>, LinkOpenError> {
-            Ok(Box::new(Empty(self.0.clone(), self.1)))
+        fn open_listener(&self, _at: Locator) -> Result<Empty, LinkOpenError> {
+            Ok(Empty(self.0.clone(), self.1))
         }
     }
 
@@ -3971,6 +3969,8 @@ mod tests {
     impl SessionLinks for Hosts {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<Rc<Quiet>>;
         type Waits = crate::session_drive::NoWaits;
 
         const RESOLVES: bool = true;

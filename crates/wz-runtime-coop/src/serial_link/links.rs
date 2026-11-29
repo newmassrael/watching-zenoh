@@ -24,7 +24,6 @@
 //! (`io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `if release_on_close {`); a dialled link
 //! lets its line go with it either way, as upstream's dialled link does when it is dropped.
 
-use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::mem::ManuallyDrop;
@@ -44,15 +43,14 @@ use wz_session_core::serial_link::{
 };
 
 use super::{SerialDevice, SerialOpen};
-use crate::group_transport::GroupTransport;
-use crate::ip_stack::HeapLink;
+use crate::ip_link::{PlacesLink, SerialKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
     BufferSource, RxBuffer, RxOf, RxStore, TxBuffer, TxLender, TxOf, TxStore,
 };
 use crate::session_drive::{
-    LinkListener, LinkOpenError, Locator, OpenedLink, PendingDial, SerialLine, SerialLocator,
-    SessionDatagramLink, SessionLinks, WaitOn,
+    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
+    SerialLocator, SessionDatagramLink, SessionLinks, WaitOn,
 };
 use crate::udp_link::SERVICE_WAIT_MS;
 
@@ -581,12 +579,12 @@ impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: C
 }
 
 /// A serial link of a stack whose sessions count its handles as `N` does: its buffers are of
-/// tables flagged as `N` flags the cells it is placed in.
-type SerialDriverOf<D, N> = SerialDriver<D, RxOf<N>, TxOf<N>, <N as CountKind>::Shared>;
+/// tables flagged as `N` flags the cells it is placed in. The stack the serial links wrap places
+/// it as one of its own links ([`PlacesLink`]).
+pub type SerialDriverOf<D, N> = SerialDriver<D, RxOf<N>, TxOf<N>, <N as CountKind>::Shared>;
 
-/// The handle a stack's sessions hold a serial link by: on the cell it is made in, counted as they
-/// count their handles.
-type SerialCellOf<D, N> = CellRc<SerialDriverOf<D, N>, N>;
+/// The kind a serial link over the line `D` is to the stack that places it.
+type SerialKindOf<D, N> = SerialKind<SerialDriverOf<D, N>>;
 
 /// What a listener keeps of its line between the links over it: the line, while the listener
 /// keeps it open and no link holds it, and whether a link holds it now. The line has one owner at
@@ -718,64 +716,78 @@ impl<N: CountKind> Default for SerialShape<N> {
 }
 
 impl<N: CountKind> SerialShape<N> {
-    /// The link over `line`, which `at` named, made in a cell before its handshake: its receive
-    /// buffer holds the largest frame, and its buffers and cell are claimed as every link's of the
-    /// stack are, [`LinkOpenError::Exhausted`] when the session's have none left.
-    fn link<D: SerialDevice + 'static>(
+    /// The link over `line`, which `at` named, placed in a cell by the stack `T` as one of its
+    /// own before its handshake: its receive buffer holds the largest frame, and its buffers and
+    /// cell are claimed as every link's of the stack are, [`LinkOpenError::Exhausted`] when the
+    /// session's have none left.
+    fn link<D, T>(
         &self,
         line: LineLease<D, N::Shared>,
         at: SerialLocator,
-    ) -> Result<SerialCellOf<D, N>, LinkOpenError> {
+    ) -> Result<T::Placed, LinkOpenError>
+    where
+        D: SerialDevice + 'static,
+        T: PlacesLink<SerialKindOf<D, N>, N>,
+    {
         let (rx, tx) = self
             .lent
             .buffers(SERIAL_MAX_COBS_BUF, self.tx_slots, self.tx_capacity)?;
         let owner_waits = self.owner_waits;
-        CellRc::<_, N>::claim_of(&self.cells)
-            .ok_or(LinkOpenError::Exhausted)?
-            .made(|place| {
-                let link = place.write(SerialDriver::over(line, at, rx, tx));
-                if owner_waits {
-                    link.wait_by_owner();
-                }
-                link
-            })
-            .ok_or(LinkOpenError::Exhausted)
+        // A line's ends are its device's name, which every row of the build holds.
+        T::place(&self.cells, true, |place| {
+            let link = place.write(SerialDriver::over(line, at, rx, tx));
+            if owner_waits {
+                link.wait_by_owner();
+            }
+            link
+        })
     }
 }
 
 /// A `serial/` dial under way ([`SessionLinks::begin_initiator`]): its line open, its `INIT`
-/// written, and the peer's answer asked for at each poll, timed on the opener's clock.
-pub struct SerialDial<O: SerialOpen, N: CountKind = OneTask> {
-    link: Option<SerialCellOf<O::Device, N>>,
+/// written, and the peer's answer asked for at each poll, timed on the opener's clock. Its link is
+/// placed by the stack `T` the serial links wrap.
+pub struct SerialDial<O: SerialOpen, T, N: CountKind = OneTask>
+where
+    O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+{
+    link: Option<T::Placed>,
     opener: O,
 }
 
-impl<O: SerialOpen, N: CountKind> PendingDial<HeapLink<N>, N> for SerialDial<O, N>
+impl<O: SerialOpen, T, N: CountKind> PendingDial<T::Pump, N> for SerialDial<O, T, N>
 where
     O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
-        let answer = self.link.as_ref()?.dial_step(self.opener.now_us())?;
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+        let answer = T::driver(self.link.as_ref()?)?.dial_step(self.opener.now_us())?;
         let link = self.link.take()?;
-        Some(answer.map(|()| OpenedLink::behind_tables(link)))
+        Some(answer.map(|()| T::opened(link)))
     }
 }
 
-impl<O: SerialOpen, N: CountKind> SerialDial<O, N>
+impl<O: SerialOpen, T, N: CountKind> SerialDial<O, T, N>
 where
     O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
 {
     /// The dial, waited out: asked again each time the line has something to read or the
     /// `INIT` is due again, until the peer answers or [`OPEN_WAIT_US`] has passed on the
     /// opener's clock, which refuses it as an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
         let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
         loop {
             if let Some(made) = self.poll() {
                 return made;
             }
             let now = self.opener.now_us();
-            let link = self.link.as_ref().ok_or(LinkOpenError::Refused)?;
+            let link = self
+                .link
+                .as_ref()
+                .and_then(T::driver)
+                .ok_or(LinkOpenError::Refused)?;
             if now >= deadline {
                 return Err(LinkOpenError::Refused);
             }
@@ -787,20 +799,27 @@ where
     }
 }
 
-/// A dial of [`SerialLinks`]: the stack's, or a serial one.
-pub enum SerialLinksDial<D, O: SerialOpen, N: CountKind = OneTask> {
+/// A dial of [`SerialLinks`] over the stack `T`: the stack's, or a serial one.
+pub enum SerialLinksDial<D, O: SerialOpen, T, N: CountKind = OneTask>
+where
+    O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+{
     /// A dial of the stack the serial links stand beside.
     Links(D),
     /// A `serial/` dial.
-    Serial(SerialDial<O, N>),
+    Serial(SerialDial<O, T, N>),
 }
 
-impl<D: PendingDial<HeapLink<N>, N>, O: SerialOpen, N: CountKind> PendingDial<HeapLink<N>, N>
-    for SerialLinksDial<D, O, N>
+impl<D, O, T, N> PendingDial<T::Pump, N> for SerialLinksDial<D, O, T, N>
 where
+    D: PendingDial<T::Pump, N>,
+    O: SerialOpen,
     O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    N: CountKind,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         match self {
             Self::Links(dial) => dial.poll(),
             Self::Serial(dial) => dial.poll(),
@@ -809,10 +828,15 @@ where
 }
 
 /// A link made at once is the stack's: a serial link is made by its handshake.
-impl<D: From<OpenedLink<HeapLink<N>, N>>, O: SerialOpen, N: CountKind>
-    From<OpenedLink<HeapLink<N>, N>> for SerialLinksDial<D, O, N>
+impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for SerialLinksDial<D, O, T, N>
+where
+    D: From<OpenedLink<T::Pump, N>>,
+    O: SerialOpen,
+    O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    N: CountKind,
 {
-    fn from(opened: OpenedLink<HeapLink<N>, N>) -> Self {
+    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
         Self::Links(D::from(opened))
     }
 }
@@ -823,20 +847,25 @@ impl<D: From<OpenedLink<HeapLink<N>, N>>, O: SerialOpen, N: CountKind>
 /// for the link over it to end, as upstream's waits while its link is connected
 /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `while is_connected.load(Ordering::Acquire) {`).
 /// A link made waits on the line for the peer's `INIT` (`waiting`) and is handed over once it
-/// is answered.
-struct SerialListener<O: SerialOpen, N: CountKind> {
+/// is answered. Its links are placed by the stack `T` the serial links wrap.
+pub struct SerialListener<O: SerialOpen, T, N: CountKind>
+where
+    O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+{
     opener: O,
     at: SerialLocator,
     shape: SerialShape<N>,
-    waiting: RefCell<Option<SerialCellOf<O::Device, N>>>,
+    waiting: RefCell<Option<T::Placed>>,
     /// Where the line is kept between links when the locator does not release it on close, and
     /// whether a link holds it now ([`LineLease`]).
     home: HomeOf<O::Device, N::Shared>,
 }
 
-impl<O: SerialOpen, N: CountKind> SerialListener<O, N>
+impl<O: SerialOpen, T, N: CountKind> SerialListener<O, T, N>
 where
     O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
 {
     /// Take the line for the next link and wait on it for the peer's `INIT` (`waiting`): the
     /// line kept between links, or the line opened now. `false`, with nothing taken, while a link
@@ -855,35 +884,32 @@ where
             None => self.opener.open(&self.at)?,
         };
         let line = LineLease::homed(line, self.home.clone());
-        let link = self.shape.link(line, self.at)?;
+        let link = self.shape.link::<O::Device, T>(line, self.at)?;
         *self.waiting.borrow_mut() = Some(link);
         Ok(true)
     }
 }
 
-impl<O: SerialOpen, N: CountKind> LinkListener<HeapLink<N>, N> for SerialListener<O, N>
+impl<O: SerialOpen, T, N: CountKind> LinkListener<T::Pump, N> for SerialListener<O, T, N>
 where
     O::Device: 'static,
+    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
 {
     fn local(&self) -> Locator {
         Locator::Serial(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
         if self.waiting.borrow().is_none() && !self.wait_on_line()? {
             return Ok(None);
         }
-        let step = match self.waiting.borrow().as_ref() {
+        let step = match self.waiting.borrow().as_ref().and_then(T::driver) {
             Some(link) => link.accept_step(),
             None => return Ok(None),
         };
         match step {
             Ok(false) => Ok(None),
-            Ok(true) => Ok(self
-                .waiting
-                .borrow_mut()
-                .take()
-                .map(OpenedLink::behind_tables)),
+            Ok(true) => Ok(self.waiting.borrow_mut().take().map(T::opened)),
             // A line that failed is let go, kept or not, and opened again by the next call.
             Err(_) => {
                 self.waiting.borrow_mut().take();
@@ -901,14 +927,15 @@ where
         self.waiting
             .borrow()
             .as_ref()
+            .and_then(T::driver)
             .and_then(|link| link.line.input_wait())
     }
 }
 
 /// The links of the stack `S` and serial links beside them, over the lines `O` opens: a
 /// `serial/` locator is dialled and listened on here, any other is the stack's. Serial links take
-/// their buffers and cells from what the session lends the stack, and are placed and waited on as
-/// the stack's links of the heap profile are ([`HeapLink`]). `N` is how the sessions they serve
+/// their buffers and cells from what the session lends the stack, and are placed by the stack as
+/// one of its own links ([`PlacesLink`]). `N` is how the sessions they serve
 /// count the handles on a link, as `S`'s sessions do.
 pub struct SerialLinks<S, O, N: CountKind = OneTask> {
     links: S,
@@ -959,15 +986,17 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
     /// A dial of the line `at` names: the line opened and what it holds thrown away before the
     /// `INIT`, as upstream clears its port before it connects; the link is made then, so the
     /// peer's answer is read into its buffer.
-    fn dial_serial(&self, at: SerialLocator) -> Result<SerialDial<O, N>, LinkOpenError>
+    fn dial_serial(&self, at: SerialLocator) -> Result<SerialDial<O, S, N>, LinkOpenError>
     where
         O: Clone,
         O::Device: 'static,
+        S: PlacesLink<SerialKindOf<O::Device, N>, N>,
     {
         let line = LineLease::owned(self.opener.open(&at)?);
         line.discard_queued().map_err(|_| LinkOpenError::Refused)?;
-        let link = self.shape.link(line, at)?;
-        if link.send_frame(SERIAL_FLAG_INIT, &[]) != LinkSendOutcome::Sent {
+        let link = self.shape.link::<O::Device, S>(line, at)?;
+        let driver = S::driver(&link).ok_or(LinkOpenError::Refused)?;
+        if driver.send_frame(SERIAL_FLAG_INIT, &[]) != LinkSendOutcome::Sent {
             return Err(LinkOpenError::Refused);
         }
         Ok(SerialDial {
@@ -988,13 +1017,20 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for SerialLinks<S, O, N>
 where
-    S: SessionLinks<N, Pump = HeapLink<N>>,
+    S: PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
     O: SerialOpen + Clone + 'static,
     O::Device: 'static,
 {
-    type Pump = HeapLink<N>;
+    // A serial link is one of the wrapped stack's own, placed by it: its set closed over the kind
+    // reads it with no table, an open one behind the link's tables.
+    type Pump = S::Pump;
 
-    type Dial = SerialLinksDial<S::Dial, O, N>;
+    type Dial = SerialLinksDial<S::Dial, O, S, N>;
+
+    // The groups of the stack these links wrap, which joins every group they are asked for.
+    type Group = S::Group;
+
+    type Listener = ListenerBeside<S::Listener, SerialListener<O, S, N>>;
 
     const IPV6: bool = S::IPV6;
 
@@ -1019,14 +1055,14 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         self.links.open_acceptor(port)
     }
 
     // A serial link is made by its handshake, which waits for the peer: a caller that opens and
     // does not ask again (a node's dialer over an endpoint its config names) is held until the
     // peer answers, as a waiting open is (`SerialDial::wait`).
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_serial() {
             Some(at) => self.dial_serial(at)?.wait(),
             None => self.links.open_initiator(to),
@@ -1068,12 +1104,9 @@ where
         }
     }
 
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<HeapLink<N>, N>>, LinkOpenError> {
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_serial() else {
-            return self.links.open_listener(at);
+            return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
         let listener = SerialListener {
             opener: self.opener.clone(),
@@ -1093,15 +1126,40 @@ where
         // listen of a device does
         // (`vendor/zenoh-pico/src/link/transport/serial/tty_posix.c` @ `static z_result_t _z_posix_tty_listen_from_dev(`).
         listener.wait_on_line()?;
-        Ok(Box::new(listener))
+        Ok(ListenerBeside::Own(listener))
     }
 
-    fn open_group(
-        &self,
-        endpoint: &str,
-        group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
+    }
+}
+
+/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
+/// own.
+impl<K, S, O, N> PlacesLink<K, N> for SerialLinks<S, O, N>
+where
+    K: crate::ip_link::AddedKind,
+    S: PlacesLink<K, N> + PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
+    O: SerialOpen + Clone + 'static,
+    O::Device: 'static,
+    N: CountKind,
+{
+    type Placed = <S as PlacesLink<K, N>>::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        <S as PlacesLink<K, N>>::place(cells, fits, make)
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
+        <S as PlacesLink<K, N>>::driver(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        <S as PlacesLink<K, N>>::opened(placed)
     }
 }
 
@@ -1116,6 +1174,7 @@ mod tests {
     use wz_session_core::locator_grammar::SerialOptions;
     use wz_session_core::serial_link::{encode_frame, SERIAL_FLAG_RESET};
 
+    use crate::ip_stack::HeapLink;
     use crate::session_drive::{Dialled, NoWaits, SerialPath};
 
     /// One direction of a line: the bytes written into it and not read yet.
@@ -1238,6 +1297,8 @@ mod tests {
     impl SessionLinks for NoLinks {
         type Pump = HeapLink;
         type Dial = Dialled<HeapLink>;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<HeapLink>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
@@ -1253,6 +1314,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
     }
+
+    crate::ip_link::places_behind_tables!(NoLinks);
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
         SerialLinks::new(NoLinks::default(), open.clone())

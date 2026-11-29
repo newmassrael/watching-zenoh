@@ -218,12 +218,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 /// one peer a declaration watch is told of, and none of which names a key by the shared
 /// dictionary a reply mirrors.
 #[cfg(feature = "group")]
-impl<K, C> RecordActions for &super::group::GroupReplies<K, C>
+impl<K, C, G> RecordActions for &super::group::GroupReplies<K, C, G>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,
+    G: wz_runtime_coop::group_transport::GroupTransport + 'static,
 {
-    type Sink = super::group::GroupReplies<K, C>;
+    type Sink = super::group::GroupReplies<K, C, G>;
 
     #[inline(always)]
     fn sink(&self) -> &Self::Sink {
@@ -292,8 +293,10 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
 #[cfg(not(feature = "group"))]
 type FaceAnswer<'a, L, C> = &'a LinkActions<C, SinkOf<L>>;
 #[cfg(feature = "group")]
-type FaceAnswer<'a, L, C> =
-    FaceSink<&'a LinkActions<C, SinkOf<L>>, &'a super::group::GroupReplies<SinkOf<L>, C>>;
+type FaceAnswer<'a, L, C> = FaceSink<
+    &'a LinkActions<C, SinkOf<L>>,
+    &'a super::group::GroupReplies<SinkOf<L>, C, GroupOf<L>>,
+>;
 
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
 /// serves, what its records are answered through (a link's actions, a group's replies), and the
@@ -517,7 +520,7 @@ struct DirectSink<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
 /// while each event is dispatched and taken again after it.
 #[cfg(feature = "group")]
 struct GroupHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    notes: super::group::GroupNotes<'a, SinkOf<L>, C>,
+    notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>>,
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C>>,
 }
@@ -543,8 +546,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     #[cfg(feature = "group")]
     fn group(
         engine: &'a CoopEngine<L, C>,
-        records: &'a mut super::group::GroupRecords<SinkOf<L>, C>,
-        notes: super::group::GroupNotes<'a, SinkOf<L>, C>,
+        records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>>,
+        notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>>,
     ) -> Self {
         Self {
             engine,
@@ -831,7 +834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
 #[cfg(feature = "group")]
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
-    pump: &'a mut super::group::GroupPump<SinkOf<L>, C>,
+    pump: &'a mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
     /// The Router of the group's face, its members' chains staged there.
     router: &'a mut SessionReassembly,
 }
@@ -1826,7 +1829,7 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The session of the group whose place the row is, from the first seat its joins owed the row
     /// (`Self::seat_group`); `None` in the row of every other place.
     #[cfg(feature = "group")]
-    group: Option<super::group::GroupPump<SinkOf<L>, C>>,
+    group: Option<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>>,
     /// What a wait waits on for the link's input, read once as the link is placed: how a pass that
     /// steps the face with no look tells whether the wait found the link ready
     /// (`CoopEngine::quiet_step`). `None` while no pump is written.
@@ -2010,7 +2013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         &mut self,
         runtime: &CoopRuntime<C>,
         clock: &wz_runtime_coop::CoopTime<C>,
-        seat: super::group::GroupSeat<SinkOf<L>, C>,
+        seat: super::group::GroupSeat<SinkOf<L>, C, GroupOf<L>>,
     ) {
         match &mut self.group {
             Some(pump) => pump.rejoin(seat),
@@ -4065,7 +4068,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "group")]
     fn step_group(
         &self,
-        pump: &mut super::group::GroupPump<SinkOf<L>, C>,
+        pump: &mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
         router: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,

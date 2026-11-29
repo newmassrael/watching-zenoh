@@ -844,10 +844,12 @@ impl Retract<'_> {
     /// group announced it under, and a key expression's; an Interest's Final is told no group, a
     /// liveliness subscriber's ask of the groups being ended apart.
     #[cfg(feature = "group")]
-    fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
-        self,
-        group: &super::group::GroupFace<K, C>,
-    ) {
+    fn tell_group<K, C, G>(self, group: &super::group::GroupFace<K, C, G>)
+    where
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+    {
         match self {
             Self::Keyexpr(id) => group.retract_keyexpr(id),
             Self::Interest(_) => {}
@@ -861,11 +863,15 @@ impl Retract<'_> {
 /// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
 /// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
 #[cfg(feature = "group")]
-fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+fn tell_group<K, C, G>(
     tables: &super::CoopTables,
-    group: &super::group::GroupFace<K, C>,
+    group: &super::group::GroupFace<K, C, G>,
     declared: DeclaredRow,
-) {
+) where
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+{
     if declared.table == DeclaredTable::Keyexprs {
         if let Some(row) =
             Handle::from_bits(declared.row).and_then(|handle| tables.keyexprs().get(handle))
