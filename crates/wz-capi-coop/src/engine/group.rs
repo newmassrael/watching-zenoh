@@ -28,7 +28,9 @@ use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::net::SocketAddr;
 
-use wz_capi_port::group::{GroupDeclarations, GroupJoin};
+use wz_capi_port::group::GroupDeclarations;
+#[cfg(feature = "connectivity")]
+use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
@@ -372,14 +374,15 @@ pub(super) type GroupReplies<K, C> = MulticastReplySink<GroupStage<K, C>>;
 /// know, as on the tokio engine's group over a program's stack), and whether its transports are
 /// shared-memory ones.
 #[cfg(feature = "connectivity")]
-struct GroupLabel {
+pub(super) struct GroupLabel {
     endpoint: GroupEndpoint,
     is_shm: bool,
 }
 
 #[cfg(feature = "connectivity")]
 impl GroupLabel {
-    fn of(join: &GroupJoin) -> Self {
+    /// The label of the group `join` states.
+    pub(super) fn of(join: &GroupJoin) -> Self {
         Self {
             endpoint: GroupEndpoint::of(&join.endpoint),
             is_shm: join.is_shm,
@@ -815,8 +818,13 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
 pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource> {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
-    pub(super) join: GroupJoin,
-    /// The config's row the group is stated in, which a refusal of it names.
+    /// What the session tells the group of its declarations, as the config's group states it.
+    pub(super) declarations: GroupDeclarations,
+    /// How the group's members are reported as transports, from the config's group.
+    #[cfg(feature = "connectivity")]
+    pub(super) label: GroupLabel,
+    /// The config's row the group is stated in, which a refusal of it names, and the one copy of
+    /// the group, the config's, is read by.
     pub(super) row: usize,
     /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
@@ -901,7 +909,8 @@ where
 /// session's links are sent through, `K` (`SinkOf`).
 pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     face: HeldFace,
-    join: GroupJoin,
+    /// What the session tells the group of its declarations, as the config's group states it.
+    declarations: GroupDeclarations,
     /// The group's row of the session's table of groups: this join's transport, transmit state and
     /// cells, which the group's next join places its own in, and the member table this join's
     /// session is stepped over and its face reads under the session's lock.
@@ -1086,7 +1095,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     fn made(joining: GroupJoining<K, C>, hold: HoldGroup<K>) -> Option<(Self, GroupParts)> {
         let GroupJoining {
             face,
-            join,
+            declarations,
+            #[cfg(feature = "connectivity")]
+            label,
             row,
             transport,
             receive,
@@ -1118,10 +1129,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(not(wz_round))]
             row_due: Cell::new(None),
             #[cfg(feature = "connectivity")]
-            events: MemberEvents {
-                watchers,
-                label: GroupLabel::of(&join),
-            },
+            events: MemberEvents { watchers, label },
         });
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
@@ -1168,10 +1176,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(wz_round)]
             record_room,
         };
-        let keyexpr_ask_owed = Cell::new(join.declarations.declares_keyexprs());
+        let keyexpr_ask_owed = Cell::new(declarations.declares_keyexprs());
         let face = Self {
             face,
-            join,
+            declarations,
             slot,
             row,
             #[cfg(wz_round)]
@@ -1367,7 +1375,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         wire: &WireKey,
         query: QueryParts<'_>,
     ) -> bool {
-        let key = self.join.declarations.key(keyexpr, wire);
+        let key = self.declarations.key(keyexpr, wire);
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
             return false;
@@ -1393,12 +1401,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
 
     /// What the session tells the group of its declarations.
     pub(super) fn declarations(&self) -> GroupDeclarations {
-        self.join.declarations
-    }
-
-    /// The group as the ABI stated it, which it is joined again by.
-    pub(super) fn group_join(&self) -> &GroupJoin {
-        &self.join
+        self.declarations
     }
 
     /// Whether the group's session has ended: it left the group, lost its link, or could not
@@ -1657,7 +1660,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         if self.has_ended() {
             return;
         }
-        let told = self.join.declarations;
+        let told = self.declarations;
         let Some(id) = told.announced_id(entity.what, entity.entity, entity.allowed_origin) else {
             return;
         };
@@ -1678,7 +1681,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
     /// that hears an undeclaration of an id it never heard does not.
     pub(super) fn retract(&self, entity: GroupEntity<'_>) {
-        let told = self.join.declarations;
+        let told = self.declarations;
         if self.has_ended() || !told.retracts() {
             return;
         }
@@ -1703,7 +1706,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         wire: &WireKey,
         history: bool,
     ) {
-        let told = self.join.declarations;
+        let told = self.declarations;
         if self.has_ended() || !told.asks_for_liveliness() {
             return;
         }
@@ -1724,7 +1727,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// (`liveliness`).
     #[cfg(feature = "liveliness")]
     pub(super) fn end_liveliness_ask(&self, id: EntityId) {
-        if self.has_ended() || !self.join.declarations.asks_for_liveliness() {
+        if self.has_ended() || !self.declarations.asks_for_liveliness() {
             return;
         }
         multicast_tx_interest(&interest_final(u64::from(id)), |message| {
@@ -1739,7 +1742,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let Some(declared) = core::num::NonZero::new(id) else {
             return;
         };
-        if self.has_ended() || !self.join.declarations.declares_keyexprs() {
+        if self.has_ended() || !self.declarations.declares_keyexprs() {
             return;
         }
         // A keyexpr the wire cannot carry is neither held for the members that ask nor sent.
@@ -1758,7 +1761,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
 
     /// Retract from the group the keyexpr [`Self::announce_keyexpr`] told it as `id`.
     pub(super) fn retract_keyexpr(&self, id: ExprId) {
-        if self.has_ended() || !self.join.declarations.declares_keyexprs() {
+        if self.has_ended() || !self.declarations.declares_keyexprs() {
             return;
         }
         self.cells().keyexprs.borrow_mut().retracted(id);
@@ -1807,7 +1810,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         keyexpr: &str,
         wire: &WireKey,
     ) {
-        let told = self.join.declarations;
+        let told = self.declarations;
         if self.has_ended() || !told.asks_for_filters() {
             return;
         }
@@ -1833,7 +1836,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// told the end of an Interest it was not asked (one asked before this join of the group) has
     /// nothing to end.
     pub(super) fn end_filter(&self, interest_id: u64) {
-        if self.has_ended() || !self.join.declarations.asks_for_filters() {
+        if self.has_ended() || !self.declarations.asks_for_filters() {
             return;
         }
         multicast_tx_interest(&interest_final(interest_id), |message| {
@@ -1854,7 +1857,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         }
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
-        let key = self.join.declarations.key(put.keyexpr, put.wire);
+        let key = self.declarations.key(put.keyexpr, put.wire);
         // Written from its parts, the bytes of the owned Push the builders would make; a key, a
         // payload or a field past its bound is refused as the builders refuse it.
         let suffix = match key.mapping_id {
