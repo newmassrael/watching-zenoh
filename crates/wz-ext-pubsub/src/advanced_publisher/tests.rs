@@ -1,886 +1,158 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
 use super::*;
+
+use std::sync::Mutex;
 
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
-/// A plane that records, in order, what the composite asks of it and what
-/// it lets go of — so the ORDER the composite declares its entities in and
-/// retracts them in is read off a witness and not off the code.
-struct RecordingPlane {
-    events: Arc<std::sync::Mutex<Vec<String>>>,
-    /// `stamps` as the plane answers it, so a test can refuse timestamps
-    /// without a node clock.
-    stamps: bool,
-    /// The ticks the composite handed the plane's timer, so a test can be the clock.
-    ticks: std::sync::Mutex<Vec<Arc<dyn Fn() -> bool + Send + Sync>>>,
-    /// The next word `order_stamp` answers, counting up, for a plane that orders the stamps of
-    /// its session itself; `None` carries the proposal, as the default does. The word
-    /// `u64::MAX` is refused, as a session with no time left refuses it.
-    order_from: Option<std::sync::atomic::AtomicU64>,
-    /// The time word and the sequence number of each sample sent, in order.
-    stamped: std::sync::Mutex<Vec<(Option<u64>, Option<u32>)>>,
-    /// The kind and the payload's length of each sample sent, in order.
-    sent: std::sync::Mutex<Vec<(SampleKind, usize)>>,
-    /// The node clock the plane answers with; `NodeHlc::disabled()` unless a test gives one.
-    node: NodeHlc,
-    /// The bytes of the ring the session keeps its caches in; `None` keeps them on the heap.
-    ring: Option<usize>,
-    /// The entity whose declaration the plane refuses: `"cache"`, `"token"` or `"beacon"`.
-    refuses: Option<&'static str>,
-    /// Whether the cache's queryable keeps a clone of the samples, as a queryable's row holds its
-    /// handler while a call of it runs past the retraction.
-    keeps_store: bool,
-    /// The samples the cache's queryable kept, when it keeps them.
-    kept: std::sync::Mutex<Option<CacheStore>>,
-}
+/// One sample a host sent: its kind, its payload's length, its time word and its number.
+type SentSample = (SampleKind, usize, Option<u64>, Option<u32>);
 
-/// A handle that writes its own name when it is dropped.
-struct Named {
-    events: Arc<std::sync::Mutex<Vec<String>>>,
-    name: &'static str,
-}
+/// What a host sent through its publisher, in order.
+#[derive(Default)]
+struct Sent(Mutex<Vec<SentSample>>);
 
-impl Drop for Named {
-    fn drop(&mut self) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("drop {}", self.name));
-    }
-}
-
-impl RecordingPlane {
-    fn new(stamps: bool) -> Self {
-        Self {
-            events: Arc::new(std::sync::Mutex::new(Vec::new())),
-            stamps,
-            ticks: std::sync::Mutex::new(Vec::new()),
-            order_from: None,
-            stamped: std::sync::Mutex::new(Vec::new()),
-            sent: std::sync::Mutex::new(Vec::new()),
-            node: NodeHlc::disabled(),
-            ring: None,
-            refuses: None,
-            keeps_store: false,
-            kept: std::sync::Mutex::new(None),
-        }
-    }
-
-    /// A plane whose cache's queryable keeps a clone of the samples it answers from.
-    fn keeping_store() -> Self {
-        Self {
-            keeps_store: true,
-            ..Self::new(true)
-        }
-    }
-
-    /// A plane that refuses to declare `entity`.
-    fn refusing(entity: &'static str) -> Self {
-        Self {
-            refuses: Some(entity),
-            ..Self::new(true)
-        }
-    }
-
-    /// `entity` declared, or refused when the plane refuses it.
-    fn declared(&self, entity: &'static str) -> Result<Named, AdvancedPublisherError> {
-        if self.refuses == Some(entity) {
-            self.events.lock().unwrap().push(format!("refuse {entity}"));
-            return Err(AdvancedPublisherError::Plane { entity, code: -1 });
-        }
-        Ok(self.handle(entity))
-    }
-
-    /// `handle` handed back to be retracted: written, then let go of.
-    fn retracted(&self, handle: Named) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("retract {}", handle.name));
-        drop(handle);
-    }
-
-    /// A plane whose session keeps its caches in a ring of `span` bytes.
-    fn with_ring(span: usize) -> Self {
-        Self {
-            ring: Some(span),
-            ..Self::new(true)
-        }
-    }
-
-    /// A plane that orders its session's stamps itself, from `word` up.
-    fn ordering_from(word: u64) -> Self {
-        Self {
-            order_from: Some(std::sync::atomic::AtomicU64::new(word)),
-            ..Self::new(true)
-        }
-    }
-
-    /// A plane over the node clock `node`.
-    fn over_node(node: NodeHlc) -> Self {
-        Self {
-            node,
-            ..Self::new(true)
-        }
-    }
-
-    /// The time word and sequence number of each sample sent, in order.
-    fn stamped(&self) -> Vec<(Option<u64>, Option<u32>)> {
-        self.stamped.lock().unwrap().clone()
-    }
-
-    fn handle(&self, name: &'static str) -> Named {
-        self.events.lock().unwrap().push(format!("declare {name}"));
-        Named {
-            events: Arc::clone(&self.events),
-            name,
-        }
-    }
-
-    fn events(&self) -> Vec<String> {
-        self.events.lock().unwrap().clone()
-    }
-
-    /// The publisher every declaration on this plane is answered with, from a plane held by
-    /// value or through an `Arc` alike.
-    fn declared_publisher(&self) -> DeclaredPublisher<Named> {
-        DeclaredPublisher {
-            handle: self.handle("publisher"),
-            eid: 7,
-        }
-    }
-
-    /// Run the beacon's tick once, as the plane's timer would at the end of a period.
-    #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-    fn tick(&self) -> bool {
-        let tick = Arc::clone(
-            self.ticks
-                .lock()
-                .unwrap()
-                .last()
-                .expect("a timer was started"),
-        );
-        tick()
-    }
-}
-
-impl AdvancedPublisherPlane for RecordingPlane {
-    type Publisher = Named;
-    type Queryable = Named;
-    type Token = Named;
-    type Beacon = Named;
-    type Timer = Named;
-
-    fn node_hlc(&self) -> &NodeHlc {
-        // The plane's one clock, held for its life: a fresh clock per call would be the
-        // duplicate-`ID` defect the node clock exists to remove.
-        &self.node
-    }
-
-    fn stamps(&self) -> bool {
-        self.stamps
-    }
-
-    fn order_stamp(&self, proposed: u64) -> Result<u64, PublishError> {
-        match &self.order_from {
-            Some(next) => match next.fetch_add(1, Ordering::SeqCst) {
-                u64::MAX => Err(PublishError::TimestampExhausted),
-                word => Ok(word),
-            },
-            None => Ok(proposed),
-        }
-    }
-
-    fn declare_publisher(
-        &mut self,
-        _keyexpr: &str,
-        _options: PublishOptions,
-    ) -> Result<DeclaredPublisher<Named>, AdvancedPublisherError> {
-        Ok(self.declared_publisher())
-    }
-
-    fn declare_cache_queryable(
-        &self,
-        keyexpr: &str,
-        store: &CacheStore,
-    ) -> Result<Named, AdvancedPublisherError> {
-        self.events.lock().unwrap().push(format!("on {keyexpr}"));
-        if self.keeps_store {
-            *self.kept.lock().unwrap() = Some(store.clone());
-        }
-        self.declared("cache")
-    }
-
-    fn declare_token(&self, keyexpr: &str) -> Result<Named, AdvancedPublisherError> {
-        self.events.lock().unwrap().push(format!("on {keyexpr}"));
-        self.declared("token")
-    }
-
-    fn declare_beacon(
-        &self,
-        _keyexpr: &str,
-        _sporadic: bool,
-    ) -> Result<Named, AdvancedPublisherError> {
-        self.declared("beacon")
-    }
-
-    fn retract_publisher(&self, publisher: Named) {
-        self.retracted(publisher);
-    }
-
-    fn retract_queryable(&self, queryable: Named) {
-        self.retracted(queryable);
-    }
-
-    fn retract_token(&self, token: Named) {
-        self.retracted(token);
-    }
-
-    fn start_beacon_timer(
-        &self,
-        period: Duration,
-        tick: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Named {
-        assert!(
-            period >= Duration::from_millis(1),
-            "the composite hands the timer a period it cannot spin on"
-        );
-        self.ticks.lock().unwrap().push(tick);
-        self.handle("timer")
-    }
-
-    fn publish(
-        &self,
-        _publisher: &Named,
-        _keyexpr: &str,
-        payload: &[u8],
-        options: PublishOptions,
-    ) -> Result<usize, PublishError> {
-        self.events.lock().unwrap().push(String::from("publish"));
-        self.sent
-            .lock()
-            .unwrap()
-            .push((options.kind, payload.len()));
-        self.stamped.lock().unwrap().push((
+impl Sent {
+    /// Send one sample, as a host's publisher does: every byte taken.
+    fn send(&self, payload: &[u8], options: PublishOptions<'_>) -> Result<usize, PublishError> {
+        self.0.lock().unwrap().push((
+            options.kind,
+            payload.len(),
             options.timestamp.map(|timestamp| timestamp.time),
             options.source_info.map(|source| source.sn),
         ));
         Ok(payload.len())
     }
 
-    fn send_beacon(beacon: &Named, _keyexpr: &str, payload: &[u8], sporadic: bool) {
-        beacon
-            .events
-            .lock()
-            .unwrap()
-            .push(format!("beacon {payload:02x?} sporadic={sporadic}"));
-    }
-
-    fn publish_beacon(&self, _keyexpr: &str, payload: &[u8], sporadic: bool) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("beacon {payload:02x?} sporadic={sporadic}"));
-    }
-
-    fn cache_store(&self, config: CacheConfig) -> Result<CacheStore, AdvancedPublisherError> {
-        match self.ring {
-            None => Ok(CacheStore::new(config)),
-            Some(span) => CacheStore::in_ring(
-                config,
-                Box::new(crate::advanced_cache::test_ring::HeapRing::new(span)),
-            )
-            .ok_or(AdvancedPublisherError::CacheRingUnavailable),
-        }
-    }
-
-    fn retained_key(&self, _publisher: &Named) -> Option<Retained> {
-        Some(Retained::new(Arc::new(Named {
-            events: Arc::clone(&self.events),
-            name: "retained key",
-        })))
+    fn all(&self) -> Vec<SentSample> {
+        self.0.lock().unwrap().clone()
     }
 }
 
-/// The recording plane as a test holds it, so the test reads what the composite asked of the plane
-/// it was declared on.
-impl AdvancedPublisherPlane for Arc<RecordingPlane> {
-    type Publisher = Named;
-    type Queryable = Named;
-    type Token = Named;
-    type Beacon = Named;
-    type Timer = Named;
-
-    fn node_hlc(&self) -> &NodeHlc {
-        RecordingPlane::node_hlc(self)
-    }
-
-    fn stamps(&self) -> bool {
-        RecordingPlane::stamps(self)
-    }
-
-    fn order_stamp(&self, proposed: u64) -> Result<u64, PublishError> {
-        RecordingPlane::order_stamp(self, proposed)
-    }
-
-    fn declare_publisher(
-        &mut self,
-        _keyexpr: &str,
-        _options: PublishOptions<'static>,
-    ) -> Result<DeclaredPublisher<Named>, AdvancedPublisherError> {
-        Ok(self.declared_publisher())
-    }
-
-    fn declare_cache_queryable(
-        &self,
-        keyexpr: &str,
-        store: &CacheStore,
-    ) -> Result<Named, AdvancedPublisherError> {
-        RecordingPlane::declare_cache_queryable(self, keyexpr, store)
-    }
-
-    fn cache_store(&self, config: CacheConfig) -> Result<CacheStore, AdvancedPublisherError> {
-        RecordingPlane::cache_store(self, config)
-    }
-
-    fn declare_token(&self, keyexpr: &str) -> Result<Named, AdvancedPublisherError> {
-        RecordingPlane::declare_token(self, keyexpr)
-    }
-
-    fn declare_beacon(
-        &self,
-        keyexpr: &str,
-        sporadic: bool,
-    ) -> Result<Named, AdvancedPublisherError> {
-        RecordingPlane::declare_beacon(self, keyexpr, sporadic)
-    }
-
-    fn retract_publisher(&self, publisher: Named) {
-        RecordingPlane::retract_publisher(self, publisher);
-    }
-
-    fn retract_queryable(&self, queryable: Named) {
-        RecordingPlane::retract_queryable(self, queryable);
-    }
-
-    fn retract_token(&self, token: Named) {
-        RecordingPlane::retract_token(self, token);
-    }
-
-    fn start_beacon_timer(
-        &self,
-        period: Duration,
-        tick: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Named {
-        RecordingPlane::start_beacon_timer(self, period, tick)
-    }
-
-    fn publish(
-        &self,
-        publisher: &Named,
-        keyexpr: &str,
-        payload: &[u8],
-        options: PublishOptions,
-    ) -> Result<usize, PublishError> {
-        RecordingPlane::publish(self, publisher, keyexpr, payload, options)
-    }
-
-    fn send_beacon(beacon: &Named, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        RecordingPlane::send_beacon(beacon, keyexpr, payload, sporadic);
-    }
-
-    fn publish_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        RecordingPlane::publish_beacon(self, keyexpr, payload, sporadic);
-    }
-
-    fn retained_key(&self, publisher: &Named) -> Option<Retained> {
-        RecordingPlane::retained_key(self, publisher)
-    }
-}
-
-/// The composition is the reference library's, in both directions: the plain
-/// publisher first and then the cache, the token; retracted in the order the
-/// reference retracts them (`_ze_undeclare_advanced_publisher_clear`) — the
-/// publisher, the token, and the cache LAST, after which the ring lets go of
-/// the samples whose key it kept. A host that declares key ids shows the
-/// order to a peer, so it is asserted here and not left to the field order
-/// of a struct.
-#[test]
-fn a_plane_sees_the_entities_declared_and_retracted_in_the_reference_order() {
-    let plane = Arc::new(RecordingPlane::new(true));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig::default()),
-        publisher_detection: true,
+/// Options with no cache and no detection, numbered by sequence number.
+fn plain() -> AdvancedPublisherOptions {
+    AdvancedPublisherOptions {
+        cache: None,
+        publisher_detection: false,
         ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/order",
-        options,
-        SessionZid::from([0x01]),
+    }
+}
+
+/// The block of a publisher on `key` with `options`, its plain publisher holding id 7.
+fn block_on(
+    key: &str,
+    options: AdvancedPublisherOptions,
+    cache: Option<CacheStore>,
+) -> PublisherBlock {
+    PublisherPlan::check(key, options, SessionZid::from([0x01]), true)
+        .expect("the plan is accepted")
+        .into_block(7, cache)
+}
+
+/// A cache in a ring of `span` bytes, as a session that reserved one at its open keeps it.
+fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
+    CacheStore::in_ring(
+        config,
+        Box::new(crate::advanced_cache::test_ring::HeapRing::new(span)),
     )
-    .expect("the declaration is accepted");
-    publisher.put(b"x").expect("a put is accepted");
-    drop(publisher);
-
-    let adv = format!("on demo/order/@adv/pub/{}/7/_", zid_to_zenoh_hex(&[0x01]));
-    assert_eq!(
-        plane.events(),
-        [
-            "declare publisher".to_string(),
-            adv.clone(),
-            "declare cache".to_string(),
-            adv,
-            "declare token".to_string(),
-            "publish".to_string(),
-            "retract publisher".to_string(),
-            "drop publisher".to_string(),
-            "retract token".to_string(),
-            "drop token".to_string(),
-            "retract cache".to_string(),
-            "drop cache".to_string(),
-            // The ring goes with the cache, and the sample in it keeps the
-            // publisher's key until it does.
-            "drop retained key".to_string(),
-        ],
-        "the plane was not asked in the reference library's order"
-    );
 }
 
-/// The publisher's key a cached sample took goes once the cache is retracted, even while the
-/// queryable's handler still holds the samples (a call of it running as the queryable goes), as
-/// zenoh-pico's cache lets its samples' keys go when it is freed. Turned red by a key the samples
-/// hold (it would go only with the handler's clone), or one let go of before the cache.
+/// A plan that cannot stamp refuses timestamp sequencing and one that can accepts it: the
+/// precondition is the host's answer, which is what lets a host with its own clock answer for
+/// itself. Turned red by a plan that ignores `stamps`.
 #[test]
-fn a_cached_key_goes_with_the_cache_while_its_handler_still_holds_the_samples() {
-    let plane = Arc::new(RecordingPlane::keeping_store());
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig::default()),
-        ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/order",
-        options,
-        SessionZid::from([0x01]),
-    )
-    .expect("the declaration is accepted");
-    publisher.put(b"x").expect("a put is accepted");
-    drop(publisher);
-
-    let events = plane.events();
-    let at = |event: &str| events.iter().position(|e| e == event);
-    let cache_gone = at("drop cache").expect("the cache's queryable was let go of");
-    assert_eq!(
-        at("drop retained key"),
-        Some(cache_gone + 1),
-        "the key goes right after the cache: {events:?}"
-    );
-    assert_eq!(events.last().map(String::as_str), Some("drop retained key"));
-    let kept = plane
-        .kept
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the queryable kept the samples");
-    assert_eq!(
-        kept.len(),
-        1,
-        "the handler's samples stand past the publisher"
-    );
-}
-
-/// The beacon's publisher is declared AFTER the token and retracted between
-/// the token and the cache, and the timer that drives it is started once the
-/// publisher stands and stopped before it is retracted.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn a_plane_sees_the_beacon_publisher_declared_after_the_token_and_retracted_before_the_cache() {
-    let plane = Arc::new(RecordingPlane::new(true));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig::default()),
-        publisher_detection: true,
-        sample_miss_detection: MissDetectionConfig::default().heartbeat(Duration::from_secs(3600)),
-        ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/order",
-        options,
-        SessionZid::from([0x01]),
-    )
-    .expect("the declaration is accepted");
-    drop(publisher);
-
-    let declared: Vec<String> = plane
-        .events()
-        .into_iter()
-        .filter(|e| !e.starts_with("on "))
-        .collect();
-    assert_eq!(
-        declared,
-        [
-            "declare publisher",
-            "declare cache",
-            "declare token",
-            "declare beacon",
-            "declare timer",
-            "retract publisher",
-            "drop publisher",
-            // No sample was cached, so the cache never took the key: it goes with the publisher.
-            "drop retained key",
-            "retract token",
-            "drop token",
-            "drop timer",
-            "drop beacon",
-            "retract cache",
-            "drop cache",
-        ],
-        "the beacon's publisher was not declared and retracted where the reference does, \
-         or its timer was not stopped before the publisher it sends on"
-    );
-}
-
-/// The beacon's timer sends through the beacon and holds no plane: the publisher is the plane's
-/// one holder, so a host keeps the plane in the publisher's own place. Turned red by a tick that
-/// keeps a hold of the plane.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn the_beacons_timer_holds_no_plane() {
-    let plane = Arc::new(RecordingPlane::new(true));
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/beacon",
-        AdvancedPublisherOptions {
-            cache: None,
-            publisher_detection: false,
-            sample_miss_detection: MissDetectionConfig::default().heartbeat(Duration::from_secs(1)),
-            ..AdvancedPublisherOptions::default()
-        },
-        SessionZid::from([0x01]),
-    )
-    .expect("the declaration is accepted");
-    assert_eq!(
-        Arc::strong_count(&plane),
-        2,
-        "the test and the publisher hold the plane, the timer's tick does not"
-    );
-    publisher.put(b"a").unwrap();
-    assert!(plane.tick());
-    assert_eq!(
-        plane
-            .events()
-            .iter()
-            .filter(|e| e.starts_with("beacon "))
-            .count(),
-        1,
-        "the tick sent its beacon through the beacon"
-    );
-    drop(publisher);
-    assert_eq!(
-        Arc::strong_count(&plane),
-        1,
-        "the publisher let its plane go"
-    );
-}
-
-/// A publisher declared in a place of the host's is the publisher `declare_on` hands back, in
-/// that place: refused, the place is left unwritten and the plane given to it is let go; accepted,
-/// the place holds the publisher, whose drop retracts what it declared. Turned red by a refusal
-/// that keeps the plane, or by a field `declare_in` leaves unwritten.
-#[test]
-fn a_publisher_is_declared_in_the_place_its_host_gives() {
-    let plane = Arc::new(RecordingPlane::new(false));
-    let mut place = MaybeUninit::uninit();
-    let refused = AdvancedPublisherOn::declare_in(
-        &mut place,
-        Arc::clone(&plane),
-        "demo/in",
-        AdvancedPublisherOptions {
-            sequencing: Sequencing::Timestamp,
-            cache: None,
-            publisher_detection: false,
-            ..AdvancedPublisherOptions::default()
-        },
-        SessionZid::from([0x01]),
-    );
-    assert!(matches!(
-        refused,
-        Err(AdvancedPublisherError::TimestampingDisabled)
-    ));
-    assert_eq!(Arc::strong_count(&plane), 1, "the refused plane was let go");
-    assert!(plane.events().is_empty(), "nothing was declared");
-
-    let plane = Arc::new(RecordingPlane::new(true));
-    let declared = AdvancedPublisherOn::declare_in(
-        &mut place,
-        Arc::clone(&plane),
-        "demo/in",
-        AdvancedPublisherOptions {
-            cache: None,
-            publisher_detection: true,
-            ..AdvancedPublisherOptions::default()
-        },
-        SessionZid::from([0x01]),
-    )
-    .expect("the declaration is accepted");
-    assert_eq!(declared.keyexpr(), "demo/in");
-    assert_eq!(declared.eid(), 7);
-    assert_eq!(declared.put(b"x"), Ok(1));
-    // SAFETY: `declare_in` answered `Ok`, so the place holds the publisher, dropped once here.
-    unsafe { place.assume_init_drop() };
-    let events = plane.events();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.starts_with("drop "))
-            .collect::<Vec<_>>(),
-        ["drop publisher", "drop token"],
-        "the publisher in the place retracted what it declared, in the reference order: {events:?}"
-    );
-    assert_eq!(Arc::strong_count(&plane), 1, "and let its plane go");
-}
-
-/// A declaration refused after the publisher stood hands what stands back to the plane to
-/// retract, in the order the drop retracts it, and lets the plane go: a refused cache queryable
-/// hands back the publisher, a refused token the publisher and then the cache. Turned red by a
-/// refusal that lets go of an entity without handing it to the plane, or in another order.
-#[test]
-fn a_refused_declaration_hands_what_stands_back_to_the_plane_in_order() {
-    let declare = |entity: &'static str| {
-        let plane = Arc::new(RecordingPlane::refusing(entity));
-        let refused = AdvancedPublisherOn::declare_on(
-            Arc::clone(&plane),
-            "demo/refused",
-            AdvancedPublisherOptions {
-                cache: Some(CacheConfig::default()),
-                publisher_detection: true,
-                ..AdvancedPublisherOptions::default()
-            },
-            SessionZid::from([0x01]),
-        );
-        assert!(
-            matches!(&refused, Err(AdvancedPublisherError::Plane { entity: e, .. }) if *e == entity),
-            "the plane's refusal of the {entity} is the declaration's"
-        );
-        drop(refused);
-        assert_eq!(Arc::strong_count(&plane), 1, "the refused plane was let go");
-        plane
-            .events()
-            .into_iter()
-            .filter(|e| !e.starts_with("on "))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        declare("cache"),
-        [
-            "declare publisher",
-            "refuse cache",
-            "retract publisher",
-            "drop publisher",
-        ]
-    );
-    assert_eq!(
-        declare("token"),
-        [
-            "declare publisher",
-            "declare cache",
-            "refuse token",
-            "retract publisher",
-            "drop publisher",
-            "retract cache",
-            "drop cache",
-        ]
-    );
-}
-
-/// A refused beacon publisher hands back the publisher, the token and the cache in the drop's
-/// order, and starts no timer. Turned red by a refusal of the beacon that lets go of the token or
-/// the cache without handing it to the plane.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn a_refused_beacon_hands_back_what_stands_before_it() {
-    let plane = Arc::new(RecordingPlane::refusing("beacon"));
-    let refused = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/refused",
-        AdvancedPublisherOptions {
-            cache: Some(CacheConfig::default()),
-            publisher_detection: true,
-            sample_miss_detection: MissDetectionConfig::default()
-                .heartbeat(Duration::from_secs(3600)),
-            ..AdvancedPublisherOptions::default()
-        },
-        SessionZid::from([0x01]),
-    );
-    assert!(matches!(
-        refused,
-        Err(AdvancedPublisherError::Plane {
-            entity: "beacon",
-            ..
-        })
-    ));
-    let events: Vec<String> = plane
-        .events()
-        .into_iter()
-        .filter(|e| !e.starts_with("on "))
-        .collect();
-    assert_eq!(
-        events,
-        [
-            "declare publisher",
-            "declare cache",
-            "declare token",
-            "refuse beacon",
-            "retract publisher",
-            "drop publisher",
-            "retract token",
-            "drop token",
-            "retract cache",
-            "drop cache",
-        ]
-    );
-}
-
-/// The plane's timer calls the composite's tick, and the tick is the beacon's whole decision: a
-/// periodic beacon says the last sequence number every period, a sporadic one only when it moved,
-/// and neither says anything before a first put. The tick answers `false` once the publisher is
-/// gone, which is how a timer that outlives it is told to stop.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn the_tick_is_the_beacons_decision_and_ends_with_the_publisher() {
-    let beacons = |plane: &RecordingPlane| -> Vec<String> {
-        plane
-            .events()
-            .into_iter()
-            .filter(|e| e.starts_with("beacon "))
-            .collect()
-    };
-    let declare = |sporadic: bool| {
-        let plane = Arc::new(RecordingPlane::new(true));
-        let config = MissDetectionConfig::default();
-        let config = if sporadic {
-            config.sporadic_heartbeat(Duration::from_secs(1))
-        } else {
-            config.heartbeat(Duration::from_secs(1))
-        };
-        let publisher = AdvancedPublisherOn::declare_on(
-            Arc::clone(&plane),
-            "demo/beacon",
-            AdvancedPublisherOptions {
-                cache: None,
-                publisher_detection: false,
-                sample_miss_detection: config,
-                ..AdvancedPublisherOptions::default()
-            },
-            SessionZid::from([0x01]),
-        )
-        .expect("the declaration is accepted");
-        (plane, publisher)
-    };
-
-    // Periodic: nothing before a first put, then the last sn (the counter less one) every tick.
-    let (plane, publisher) = declare(false);
-    assert!(plane.tick());
-    assert!(
-        beacons(&plane).is_empty(),
-        "nothing has been published, so there is nothing to announce"
-    );
-    publisher.put(b"a").unwrap();
-    publisher.put(b"b").unwrap();
-    assert!(plane.tick());
-    assert!(plane.tick());
-    assert_eq!(
-        beacons(&plane).len(),
-        2,
-        "a periodic beacon repeats the same number every tick"
-    );
-    assert!(
-        beacons(&plane)
-            .iter()
-            .all(|b| b == &beacons(&plane)[0] && b.ends_with("sporadic=false")),
-        "and says the same thing each time: {:?}",
-        beacons(&plane)
-    );
-
-    // The tick ends with the publisher.
-    drop(publisher);
-    assert!(
-        !plane.tick(),
-        "a tick after the publisher went answers false, so the timer stops"
-    );
-
-    // Sporadic: only when the number moved.
-    let (plane, publisher) = declare(true);
-    publisher.put(b"a").unwrap();
-    assert!(plane.tick());
-    assert!(plane.tick());
-    assert_eq!(
-        beacons(&plane).len(),
-        1,
-        "an unmoved number is not repeated"
-    );
-    publisher.put(b"b").unwrap();
-    assert!(plane.tick());
-    assert_eq!(beacons(&plane).len(), 2, "a moved one is announced");
-    assert!(beacons(&plane)[1].ends_with("sporadic=true"));
-}
-
-/// A plane that cannot stamp refuses timestamp sequencing and one that can
-/// accepts it, whatever the node clock says: the precondition is the
-/// PLANE's, which is what lets a host with its own clock answer for itself.
-#[test]
-fn timestamp_sequencing_follows_the_planes_answer_and_not_the_node_clock() {
+fn timestamp_sequencing_follows_the_hosts_answer() {
     let options = AdvancedPublisherOptions {
         sequencing: Sequencing::Timestamp,
-        cache: None,
-        publisher_detection: false,
-        ..AdvancedPublisherOptions::default()
+        ..plain()
     };
-    assert!(
-        matches!(
-            AdvancedPublisherOn::declare_on(
-                Arc::new(RecordingPlane::new(false)),
-                "demo/ts",
-                options.clone(),
-                SessionZid::from([0x01]),
-            ),
-            Err(AdvancedPublisherError::TimestampingDisabled)
-        ),
-        "a plane that cannot stamp must refuse timestamp sequencing"
-    );
-    assert!(
-        AdvancedPublisherOn::declare_on(
-            Arc::new(RecordingPlane::new(true)),
-            "demo/ts",
-            options,
-            SessionZid::from([0x01]),
-        )
-        .is_ok(),
-        "a plane that stamps must accept it with no node clock at all"
+    assert!(matches!(
+        PublisherPlan::check("demo/ts", options.clone(), SessionZid::from([0x01]), false),
+        Err(AdvancedPublisherError::TimestampingDisabled)
+    ));
+    assert!(PublisherPlan::check("demo/ts", options, SessionZid::from([0x01]), true).is_ok());
+}
+
+/// Asking for miss detection asks for sequence numbers: a publisher asked for a heartbeat under
+/// timestamp sequencing is numbered, so a host with no clock accepts it and its `@adv` key names
+/// its entity id. Turned red by a plan that keeps the sequencing it was given.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn miss_detection_numbers_the_samples_whatever_the_sequencing_said() {
+    let options = AdvancedPublisherOptions {
+        sequencing: Sequencing::Timestamp,
+        sample_miss_detection: MissDetectionConfig::default().heartbeat(Duration::from_secs(1)),
+        ..plain()
+    };
+    let plan = PublisherPlan::check("demo/hb", options, SessionZid::from([0x01]), false)
+        .expect("a numbered publisher needs no clock");
+    assert_eq!(
+        plan.adv_keyexpr(7),
+        format!("demo/hb/@adv/pub/{}/7/_", zid_to_zenoh_hex(&[0x01]))
     );
 }
 
-/// A plane that orders its session's stamps itself is what a Put and a Del carry: the
-/// composite asks it for every sample, and sends the word it answers rather than the node
-/// clock's proposal (here the wall clock, the plane having no node clock).
+/// The `@adv` key names the entity id under sequence numbers and the timestamped chunk otherwise.
+/// Turned red by a key that names the id whatever the sequencing.
 #[test]
-fn a_put_and_a_delete_carry_the_time_the_plane_orders() {
-    let plane = Arc::new(RecordingPlane::ordering_from(42));
-    let options = AdvancedPublisherOptions {
-        cache: None,
-        publisher_detection: false,
-        ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/ordered",
-        options,
+fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
+    let zid = zid_to_zenoh_hex(&[0x01]);
+    let numbered =
+        PublisherPlan::check("demo/k", plain(), SessionZid::from([0x01]), true).expect("accepted");
+    assert_eq!(
+        numbered.adv_keyexpr(7),
+        format!("demo/k/@adv/pub/{zid}/7/_")
+    );
+    let stamped = PublisherPlan::check(
+        "demo/k",
+        AdvancedPublisherOptions {
+            sequencing: Sequencing::Timestamp,
+            ..plain()
+        },
         SessionZid::from([0x01]),
+        true,
     )
-    .expect("the declaration is accepted");
-    publisher.put(b"x").expect("a put is accepted");
-    publisher.delete().expect("a delete is accepted");
-    assert_eq!(plane.stamped(), [(Some(42), Some(0)), (Some(43), Some(1))]);
+    .expect("accepted");
+    assert_eq!(
+        stamped.adv_keyexpr(7),
+        format!(
+            "demo/k/@adv/pub/{zid}/{}/_",
+            crate::advanced_ke::KE_ADV_UHLC
+        )
+    );
+}
+
+/// A base whose `@adv` key the declare seam refuses is refused by the plan, before anything is
+/// declared, whatever the publisher declares: the beacon is a push, which no send seam checks.
+/// Turned red by a plan that checks the base alone, which is canonical.
+#[test]
+fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
+    assert!(matches!(
+        PublisherPlan::check("demo/**/c/*", plain(), SessionZid::from([0x01]), true),
+        Err(AdvancedPublisherError::InvalidAdvKeyexpr(_))
+    ));
+}
+
+/// The plain publisher is declared with the publisher's own wire knobs, so its matching reads the
+/// locality its samples go out with. Turned red by a publisher declared with a bare put's options.
+#[test]
+fn the_plain_publisher_is_declared_with_the_samples_knobs() {
+    let plan = PublisherPlan::check(
+        "demo/local",
+        AdvancedPublisherOptions {
+            allowed_destination: Locality::SessionLocal,
+            ..plain()
+        },
+        SessionZid::from([0x01]),
+        true,
+    )
+    .expect("accepted");
+    assert_eq!(
+        plan.publisher_options().allowed_destination,
+        Locality::SessionLocal
+    );
 }
 
 /// A delete is the put's one body with the Del kind and no value: it goes out as a Del with no
@@ -888,27 +160,30 @@ fn a_put_and_a_delete_carry_the_time_the_plane_orders() {
 /// Turned red by a delete that leaves the kind of the put it is written with.
 #[test]
 fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
-    let plane = Arc::new(RecordingPlane::new(true));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig {
-            max_samples: 3,
-            ..CacheConfig::default()
-        }),
-        publisher_detection: false,
-        ..AdvancedPublisherOptions::default()
+    let config = CacheConfig {
+        max_samples: 3,
+        ..CacheConfig::default()
     };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/del",
-        options,
-        SessionZid::from([0x01]),
-    )
-    .expect("the declaration is accepted");
-    publisher.put(b"xy").expect("a put is accepted");
-    assert_eq!(publisher.delete(), Ok(0), "a Del carries no payload");
-    publisher.put(b"z").expect("a put is accepted");
+    let block = block_on("demo/del", plain(), Some(CacheStore::new(config)));
+    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    block
+        .put_with(&hlc, b"xy", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
+        .expect("a put is accepted");
     assert_eq!(
-        *plane.sent.lock().unwrap(),
+        block.delete(&hlc, |p, o| sent.send(p, o)),
+        Ok(0),
+        "a Del carries no payload"
+    );
+    block
+        .put_with(&hlc, b"z", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
+        .expect("a put is accepted");
+    let all = sent.all();
+    assert_eq!(
+        all.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(),
         [
             (SampleKind::Put, 2),
             (SampleKind::Del, 0),
@@ -916,66 +191,15 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
         ]
     );
     assert_eq!(
-        plane
-            .stamped()
-            .iter()
-            .map(|(_, sn)| *sn)
-            .collect::<Vec<_>>(),
+        all.iter().map(|s| s.3).collect::<Vec<_>>(),
         [Some(0), Some(1), Some(2)],
         "one counter numbers the puts and the Del"
     );
+    assert!(all.iter().all(|s| s.2.is_some()), "every sample is stamped");
     assert_eq!(
-        publisher.cache().map(CacheStore::len),
+        block.cache().map(CacheStore::len),
         Some(3),
-        "the cache kept the Del too"
-    );
-}
-
-/// A plane that does not order stamps carries the node clock's proposal as it is.
-#[test]
-fn a_plane_that_orders_nothing_carries_the_proposal() {
-    let plane = Arc::new(RecordingPlane::new(true));
-    let publisher = declare_plain(&plane, "demo/proposed");
-    publisher.put(b"x").expect("a put is accepted");
-    let stamped = plane.stamped();
-    assert_eq!(stamped.len(), 1);
-    let time = stamped[0].0.expect("an advanced put is stamped");
-    assert!(
-        time >> 32 > 1_700_000_000,
-        "the wall clock's seconds, the plane having no node clock: {}",
-        time >> 32
-    );
-}
-
-/// An advanced publisher on `plane` with no cache and no detection, sequenced by number.
-fn declare_plain(
-    plane: &Arc<RecordingPlane>,
-    key: &str,
-) -> AdvancedPublisherOn<Arc<RecordingPlane>> {
-    let options = AdvancedPublisherOptions {
-        cache: None,
-        publisher_detection: false,
-        ..AdvancedPublisherOptions::default()
-    };
-    AdvancedPublisherOn::declare_on(Arc::clone(plane), key, options, SessionZid::from([0x01]))
-        .expect("the declaration is accepted")
-}
-
-/// A session with no time left refuses the sample, as zenoh-pico refuses the put whose
-/// `z_timestamp_new` failed: nothing is sent, and the refused sample takes no sequence number,
-/// so the next one is not reported to a subscriber as a miss.
-#[test]
-fn a_session_with_no_time_left_refuses_the_sample_and_takes_no_sequence_number() {
-    let plane = Arc::new(RecordingPlane::ordering_from(u64::MAX - 1));
-    let publisher = declare_plain(&plane, "demo/exhausted");
-    publisher.put(b"x").expect("the last time there is");
-    assert_eq!(publisher.put(b"y"), Err(PublishError::TimestampExhausted));
-    // The test plane's counter has wrapped to 0: the next sample is given a time again.
-    publisher.delete().expect("the plane gives a time again");
-    assert_eq!(
-        plane.stamped(),
-        [(Some(u64::MAX - 1), Some(0)), (Some(0), Some(1))],
-        "the refused put sent nothing and took no sequence number"
+        "the Del is kept too"
     );
 }
 
@@ -993,45 +217,295 @@ fn node_clock(trusted_only: bool) -> NodeHlc {
 }
 
 /// `trusted-only` stamps no data with a clock that is not trusted, and an advanced publisher's
-/// sample cannot go out without a time: it is refused, nothing is sent, and no sequence number is
-/// taken. Once the host reports the clock synchronised the sample carries the clock's time.
+/// sample cannot go out without a time: it is refused, nothing is sent, and no number is taken.
+/// Once the clock is reported synchronised the sample carries its time. Turned red by a refused
+/// sample that took a number, or one stamped from the wall clock instead.
 #[test]
 fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
-    let plane = Arc::new(RecordingPlane::over_node(node_clock(true)));
-    let publisher = declare_plain(&plane, "demo/untrusted");
-    assert_eq!(publisher.put(b"x"), Err(PublishError::ClockUntrusted));
-    assert_eq!(publisher.delete(), Err(PublishError::ClockUntrusted));
-    assert!(plane.stamped().is_empty(), "nothing went out");
+    let hlc = node_clock(true);
+    let block = block_on("demo/untrusted", plain(), None);
+    let sent = Sent::default();
+    assert_eq!(
+        block.put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| sent
+            .send(p, o)),
+        Err(PublishError::ClockUntrusted)
+    );
+    assert_eq!(
+        block.delete(&hlc, |p, o| sent.send(p, o)),
+        Err(PublishError::ClockUntrusted)
+    );
+    assert!(sent.all().is_empty(), "nothing went out");
 
-    assert!(plane.node.report_sync_acquired());
-    publisher
-        .put(b"x")
+    assert!(hlc.report_sync_acquired());
+    block
+        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
         .expect("a trusted clock stamps the sample");
-    let stamped = plane.stamped();
-    assert_eq!(stamped.len(), 1);
-    assert_eq!(stamped[0].1, Some(0), "the refused samples took no number");
-    let time = stamped[0].0.expect("the sample carries a time");
+    let all = sent.all();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].3, Some(0), "the refused samples took no number");
+    let time = all[0].2.expect("the sample carries a time");
     assert!(
         time >> 32 > 1_700_000_000,
-        "the node clock's time, over the system clock: {}",
+        "the clock's time: {}",
         time >> 32
     );
 }
 
-/// With the policy off (`always`, the default and what upstream does) a node's clock stamps every
-/// sample whatever its standing.
+/// With the policy off (`always`, the default and upstream's) the node's clock stamps every
+/// sample whatever its standing. Turned red by a refusal under `always`.
 #[test]
 fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
-    let plane = Arc::new(RecordingPlane::over_node(node_clock(false)));
-    let publisher = declare_plain(&plane, "demo/always");
-    publisher
-        .put(b"x")
+    let hlc = node_clock(false);
+    let block = block_on("demo/always", plain(), None);
+    let sent = Sent::default();
+    block
+        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
         .expect("stamped with the clock as it stands");
-    publisher.delete().expect("and a delete too");
-    let stamped = plane.stamped();
-    assert_eq!(stamped.len(), 2);
-    let (first, second) = (stamped[0].0.unwrap(), stamped[1].0.unwrap());
+    block
+        .delete(&hlc, |p, o| sent.send(p, o))
+        .expect("and a delete too");
+    let all = sent.all();
+    let (first, second) = (all[0].2.unwrap(), all[1].2.unwrap());
     assert!(second > first, "one clock: {first} then {second}");
+}
+
+/// A refusal of the host's send is the put's, and the sample is not kept: a cache never answers a
+/// recovery with a sample no peer was sent. Turned red by a sample kept before it is sent.
+#[test]
+fn a_sample_the_host_could_not_send_is_not_kept() {
+    let block = block_on(
+        "demo/held",
+        plain(),
+        Some(CacheStore::new(CacheConfig::default())),
+    );
+    let refused = block.put_with(
+        &NodeHlc::disabled(),
+        b"x",
+        AdvancedPutOptions::default(),
+        |_, _| Err(PublishError::HeldConduit),
+    );
+    assert_eq!(refused, Err(PublishError::HeldConduit));
+    assert_eq!(block.cache().map(CacheStore::len), Some(0));
+}
+
+/// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample
+/// takes a time or a number, and nothing is sent; a record of the ring's length is sent and kept,
+/// numbered as if the refusal had not been. Turned red by a room check after the send.
+#[test]
+fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
+    // Room for 256 bytes of records: a header of 88, the key's 9 and a payload of 159.
+    let config = CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    };
+    let block = block_on("demo/ring", plain(), in_ring(config, 32 + 256));
+    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    assert_eq!(
+        block.put_with(&hlc, &[0u8; 160], AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        }),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    assert!(sent.all().is_empty(), "nothing was sent");
+    assert_eq!(
+        block.put_with(&hlc, &[0u8; 159], AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        }),
+        Ok(159)
+    );
+    assert_eq!(sent.all().first().map(|s| s.3), Some(Some(0)));
+    assert_eq!(block.cache().map(CacheStore::len), Some(1));
+}
+
+/// Put options lending an attachment and an encoding of `text/plain`, as a C program's put lends
+/// them.
+fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
+    AdvancedPutOptions::default()
+        .with_attachment_lent(attachment)
+        .with_encoding_ref(EncodingRef {
+            packed_id: 3,
+            schema: Some(b"text/plain"),
+        })
+}
+
+/// A lent attachment and a lent schema count in a record as owned ones do: beside a payload of
+/// one byte they pass the ring, and alone they fill it. Turned red by a record that leaves the
+/// lent parts out of its length.
+#[test]
+fn a_lent_attachment_and_schema_count_in_the_record() {
+    // 256 bytes of records: a header of 88, the key's 9, the schema's 10 and an attachment of 149.
+    let block = block_on(
+        "demo/ring",
+        plain(),
+        in_ring(CacheConfig::default(), 32 + 256),
+    );
+    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    let attachment = [7u8; 149];
+    assert_eq!(
+        block.put_with(&hlc, b"x", lent_options(&attachment), |p, o| sent
+            .send(p, o)),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    assert_eq!(block.cache().map(CacheStore::len), Some(0));
+    assert_eq!(
+        block.put_with(&hlc, b"", lent_options(&attachment), |p, o| sent.send(p, o)),
+        Ok(0)
+    );
+    assert_eq!(block.cache().map(CacheStore::len), Some(1));
+}
+
+/// What a test's beacon was sent: the key, the payload and the arm.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[derive(Default)]
+struct Beacons(Mutex<Vec<(String, Vec<u8>, bool)>>);
+
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+impl Beacons {
+    fn record(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((keyexpr.to_owned(), payload.to_vec(), sporadic));
+    }
+
+    fn all(&self) -> Vec<(String, Vec<u8>, bool)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The job's tick is the beacon's whole decision: a periodic beacon says the last number every
+/// period, a sporadic one only when it moved, and neither says anything before a first sample. The
+/// tick answers `false` once its host let go of what the beacon is sent on, which is how a job that
+/// outlives the publisher is told to stop. Turned red by a sporadic beacon repeated unmoved, or a
+/// tick that holds the beacon strongly.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
+    let declare = |sporadic: bool| {
+        let config = MissDetectionConfig::default();
+        let config = if sporadic {
+            config.sporadic_heartbeat(Duration::from_secs(1))
+        } else {
+            config.heartbeat(Duration::from_secs(1))
+        };
+        block_on(
+            "demo/beacon",
+            AdvancedPublisherOptions {
+                sample_miss_detection: config,
+                ..plain()
+            },
+            None,
+        )
+    };
+    let hlc = NodeHlc::disabled();
+    let sent = Sent::default();
+    let put = |block: &PublisherBlock| {
+        block
+            .put_with(
+                &hlc,
+                b"x",
+                AdvancedPutOptions::default(),
+                |payload, options| sent.send(payload, options),
+            )
+            .expect("a put is accepted");
+    };
+
+    let block = declare(false);
+    let beacons = Arc::new(Beacons::default());
+    let (period, tick) = block
+        .beacon_tick(&beacons, Beacons::record)
+        .expect("a heartbeat was asked for");
+    assert_eq!(period, Duration::from_secs(1));
+    assert!(tick());
+    assert!(beacons.all().is_empty(), "nothing published, nothing said");
+    put(&block);
+    put(&block);
+    assert!(tick());
+    assert!(tick());
+    let said = beacons.all();
+    assert_eq!(said.len(), 2, "a periodic beacon repeats every tick");
+    assert!(said.iter().all(|b| b.1 == 1u32.to_le_bytes() && !b.2));
+    assert!(said[0].0.starts_with("demo/beacon/@adv/pub/"));
+    drop(beacons);
+    assert!(!tick(), "a tick after its holder let go answers false");
+
+    let block = declare(true);
+    let beacons = Arc::new(Beacons::default());
+    let (_, tick) = block
+        .beacon_tick(&beacons, Beacons::record)
+        .expect("a heartbeat was asked for");
+    put(&block);
+    assert!(tick());
+    assert!(tick());
+    assert_eq!(beacons.all().len(), 1, "an unmoved number is not repeated");
+    put(&block);
+    assert!(tick());
+    assert_eq!(beacons.all().len(), 2, "a moved one is announced");
+    assert!(beacons.all()[1].2, "on the sporadic arm");
+}
+
+/// A publisher asked for no heartbeat has no job; one asked for a period under a millisecond gets
+/// one of a millisecond, on which a job cannot spin. Turned red by a period taken as given.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn no_heartbeat_is_no_job_and_a_period_is_at_least_a_millisecond() {
+    let beacons = Arc::new(Beacons::default());
+    let none = block_on("demo/none", plain(), None);
+    assert!(none.beacon_tick(&beacons, Beacons::record).is_none());
+    let fast = block_on(
+        "demo/fast",
+        AdvancedPublisherOptions {
+            sample_miss_detection: MissDetectionConfig::default()
+                .heartbeat(Duration::from_micros(10)),
+            ..plain()
+        },
+        None,
+    );
+    let (period, _) = fast
+        .beacon_tick(&beacons, Beacons::record)
+        .expect("a heartbeat was asked for");
+    assert_eq!(period, Duration::from_millis(1));
+}
+
+/// An on-demand beacon says the last number on the `@adv` key once a sample was numbered, and
+/// nothing before or from a publisher that numbers none. Turned red by a beacon of the next number.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn an_on_demand_beacon_says_the_last_number() {
+    let hlc = NodeHlc::disabled();
+    let sent = Sent::default();
+    let block = block_on("demo/once", plain(), None);
+    let beacons = Beacons::default();
+    assert!(!block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
+    block
+        .put_with(
+            &hlc,
+            b"x",
+            AdvancedPutOptions::default(),
+            |payload, options| sent.send(payload, options),
+        )
+        .expect("a put is accepted");
+    assert!(block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
+    let said = beacons.all();
+    assert_eq!(said.len(), 1);
+    let plan = PublisherPlan::check("demo/once", plain(), SessionZid::from([0x01]), true)
+        .expect("accepted");
+    assert_eq!(said[0].0, plan.adv_keyexpr(7));
+    assert_eq!(said[0].1, 0u32.to_le_bytes());
+
+    let unnumbered = block_on(
+        "demo/once",
+        AdvancedPublisherOptions {
+            sequencing: Sequencing::None,
+            ..plain()
+        },
+        None,
+    );
+    assert!(!unnumbered.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
 }
 
 /// R311y93 (review V1) — the sporadic-heartbeat emit gate. Non-sporadic emits
@@ -1198,102 +672,4 @@ fn the_publisher_knobs_reach_the_publish_options_and_default_changes_nothing() {
          that includes not ATTACHING one where a bare put() has none, \
          which is the way this could regress silently"
     );
-}
-
-/// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample
-/// takes a time or a sequence number, and nothing is sent; a record of the ring's length is sent
-/// and kept, numbered as if the refusal had not been.
-#[test]
-fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
-    // Room for 256 bytes of records: a header of 88, the key's 9 and a payload of 159.
-    let plane = Arc::new(RecordingPlane::with_ring(32 + 256));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig {
-            max_samples: 2,
-            ..CacheConfig::default()
-        }),
-        sequencing: Sequencing::SequenceNumber,
-        ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/ring",
-        options,
-        SessionZid::from([0x01]),
-    )
-    .expect("the ring holds a record");
-
-    assert_eq!(
-        publisher.put(&[0u8; 160]),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-    assert!(plane.stamped().is_empty(), "nothing was sent");
-
-    assert_eq!(publisher.put(&[0u8; 159]), Ok(159));
-    assert_eq!(
-        plane.stamped().first().map(|(_, sn)| *sn),
-        Some(Some(0)),
-        "the refused sample took no sequence number"
-    );
-    assert_eq!(publisher.cache().map(CacheStore::len), Some(1));
-}
-
-/// A session whose ring holds no record refuses the cache before anything is declared.
-#[test]
-fn a_cache_in_a_ring_that_holds_no_record_is_refused_before_anything_is_declared() {
-    let plane = Arc::new(RecordingPlane::with_ring(32 + 80));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig::default()),
-        ..AdvancedPublisherOptions::default()
-    };
-    let refused = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/ring",
-        options,
-        SessionZid::from([0x01]),
-    );
-    assert!(matches!(
-        refused,
-        Err(AdvancedPublisherError::CacheRingUnavailable)
-    ));
-    assert!(plane.events().is_empty(), "nothing was declared");
-}
-
-/// Put options lending an attachment and an encoding of `text/plain`, as a C program's put lends
-/// them.
-fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
-    AdvancedPutOptions::default()
-        .with_attachment_lent(attachment)
-        .with_encoding_ref(EncodingRef {
-            packed_id: 3,
-            schema: Some(b"text/plain"),
-        })
-}
-
-/// A lent attachment and a lent schema count in a record as owned ones do: beside a payload of
-/// one byte they pass the ring, and alone they fill it.
-#[test]
-fn a_lent_attachment_and_schema_count_in_the_record() {
-    // 256 bytes of records: a header of 88, the key's 9, the schema's 10 and an attachment of 149.
-    let plane = Arc::new(RecordingPlane::with_ring(32 + 256));
-    let options = AdvancedPublisherOptions {
-        cache: Some(CacheConfig::default()),
-        ..AdvancedPublisherOptions::default()
-    };
-    let publisher = AdvancedPublisherOn::declare_on(
-        Arc::clone(&plane),
-        "demo/ring",
-        options,
-        SessionZid::from([0x01]),
-    )
-    .expect("the ring holds a record");
-
-    let attachment = [7u8; 149];
-    assert_eq!(
-        publisher.put_with(b"x", lent_options(&attachment)),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-    assert_eq!(publisher.cache().map(CacheStore::len), Some(0));
-    assert_eq!(publisher.put_with(b"", lent_options(&attachment)), Ok(0));
-    assert_eq!(publisher.cache().map(CacheStore::len), Some(1));
 }

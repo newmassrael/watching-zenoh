@@ -609,7 +609,7 @@ fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Op
 /// session it is a plain queryable, and on a C session it is declared on the
 /// session's own key table and announced per peer. The ring and its answer are
 /// the same on both, so they are one type and the host brings only the
-/// declaration (`AdvancedPublisherPlane::declare_cache_queryable` of the runtime).
+/// declaration (the cache's queryable each host declares on its own session).
 ///
 /// The samples lie on the heap (`CacheStore::new`, in a build with `cache-heap`) or as records of
 /// the session's ring ([`Self::in_ring`]), memory the session reserved at its open and shares among
