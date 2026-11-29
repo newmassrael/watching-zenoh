@@ -491,17 +491,6 @@ pub fn timeout_reply(rid: crate::wire_id::RequestId) -> BorrowedReply<'static> {
     }
 }
 
-/// Whether `reply` is the one [`timeout_reply`] makes: a get's deadline, told as upstream zenoh
-/// tells it. A preset whose get ends at its deadline with no reply reads it here, so what it drops
-/// is read off the one constructor and cannot drift from it.
-pub fn is_timeout_reply(reply: &dyn ReplyView) -> bool {
-    let timeout = timeout_reply(reply.rid());
-    reply.kind() == timeout.kind()
-        && reply.keyexpr() == timeout.keyexpr()
-        && reply.payload() == timeout.payload()
-        && reply.err_encoding() == timeout.err_encoding()
-}
-
 /// Heap reply-closure type backing [`BoxedReplySink`]. Factored to a
 /// `type` per `clippy::type_complexity` — the nested `&dyn ReplyView`
 /// trait object pushes the inline `Box<dyn FnMut(...)>` over the
@@ -848,54 +837,6 @@ mod tests {
         assert_eq!(sink.last_rid, 11);
         assert_eq!(sink.finals, 1, "and then the final");
         assert_eq!(sink.last_final_rid, 11);
-    }
-
-    /// The deadline's reply is told apart from every reply that differs from it in one part: a
-    /// peer's error naming a key, a data reply of the same bytes, and an error of other bytes or
-    /// another encoding. Turned red by `is_timeout_reply` leaving out any one of the parts it
-    /// compares.
-    #[test]
-    fn the_deadlines_reply_is_told_apart_from_a_reply_that_differs_in_one_part() {
-        /// A reply of these parts, of the deadline's request id.
-        fn differing(
-            keyexpr: &'static str,
-            kind: ReplyKind,
-            payload: &'static [u8],
-            err_encoding: Option<(u32, Option<&'static [u8]>)>,
-        ) -> BorrowedReply<'static> {
-            BorrowedReply {
-                rid: 3,
-                keyexpr,
-                kind,
-                payload,
-                err_encoding,
-                attachment: None,
-                put_encoding: None,
-            }
-        }
-        assert!(is_timeout_reply(&timeout_reply(3)));
-        let deadline = Some((2, None));
-        let cases = [
-            (
-                "a peer's error names a key",
-                differing("a/b", ReplyKind::Err, b"Timeout", deadline),
-            ),
-            (
-                "a data reply",
-                differing("", ReplyKind::Put, b"Timeout", deadline),
-            ),
-            (
-                "other bytes",
-                differing("", ReplyKind::Err, b"Refused", deadline),
-            ),
-            (
-                "another encoding",
-                differing("", ReplyKind::Err, b"Timeout", None),
-            ),
-        ];
-        for (what, reply) in &cases {
-            assert!(!is_timeout_reply(reply), "{what}");
-        }
     }
 
     #[test]

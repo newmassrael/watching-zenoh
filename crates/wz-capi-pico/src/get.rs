@@ -583,13 +583,6 @@ pub(crate) fn fire_reply(closure: &CReplyClosure, gate: Option<&ReplyGate>, view
         Some(f) => f,
         None => return,
     };
-    // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and its
-    // dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
-    // `_Z_INFO("Dropping query because of timeout");`). Each engine tells a deadline as upstream
-    // zenoh does, as an error reply, which the door does not hand on.
-    if wz_session_core::reply_sink::is_timeout_reply(view) {
-        return;
-    }
     // pico drops a reply the query does not accept BEFORE building it
     // (`query.c:121-127`) — the callback never sees it.
     if gate.is_some_and(|gate| !gate.admits(view)) {
@@ -2492,45 +2485,6 @@ mod tests {
             handed(None, "z/b", ReplyKind::Put),
             1,
             "no gate: the row judged it, and the door hands it"
-        );
-    }
-
-    /// A get's deadline reaches the C callback as nothing, whether the door keeps a gate or not,
-    /// as zenoh-pico's get ends at its deadline with its drop alone; a peer's error of the same
-    /// bytes, naming a key, is still handed (the CONTROL). Turned red by `fire_reply` handing on
-    /// the reply `timeout_reply` makes, which every engine tells a deadline by.
-    #[test]
-    fn a_gets_deadline_reaches_the_callback_as_nothing() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::reply_sink::{timeout_reply, BorrowedReply};
-
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn counted(_reply: *mut z_loaned_reply_t, _context: *mut c_void) {
-            CALLS.fetch_add(1, Ordering::SeqCst);
-        }
-        let closure = CReplyClosure::uncounted(core::ptr::null_mut(), Some(counted), None);
-        let gate = ReplyGate {
-            query_keyexpr: crate::keyexpr::KeyText::owned("a/**").expect("the test's heap"),
-        };
-        let handed = |gate: Option<&ReplyGate>, view: &dyn ReplyView| {
-            let before = CALLS.load(Ordering::SeqCst);
-            fire_reply(&closure, gate, view);
-            CALLS.load(Ordering::SeqCst) - before
-        };
-        let peers = BorrowedReply {
-            keyexpr: "a/b",
-            ..timeout_reply(7)
-        };
-        assert_eq!(handed(None, &peers), 1, "CONTROL: a peer's error is handed");
-        assert_eq!(
-            handed(None, &timeout_reply(7)),
-            0,
-            "a get the door keeps no gate for"
-        );
-        assert_eq!(
-            handed(Some(&gate), &timeout_reply(7)),
-            0,
-            "a get the door judges"
         );
     }
 
