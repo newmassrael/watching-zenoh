@@ -289,8 +289,8 @@ mod tests;
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
 pub use engine::{
-    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, EndpointRefusal,
-    EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds, Refusal,
+    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, EndpointAt,
+    EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds, Refusal,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

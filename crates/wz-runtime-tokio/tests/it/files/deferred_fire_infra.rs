@@ -53,6 +53,29 @@ fn drain_runs_jobs_in_stage_order() {
     assert_eq!(queue.drain(&serializer()), 0);
 }
 
+/// A drain that finds nothing staged takes no lock: it returns while another thread holds the
+/// serializer, which a drain took before only to find the queue empty. Red on a drain that takes
+/// the serializer before it knows something is staged.
+#[test]
+fn a_drain_with_nothing_staged_takes_no_lock() {
+    let queue = Queue::new();
+    let serializer = Arc::new(serializer());
+    let (answer, answered) = std::sync::mpsc::channel();
+    let heard = <TokioRuntime as wz_runtime_core::Runtime>::with_mutex_mut(&*serializer, |_held| {
+        let queue = queue.clone();
+        let serializer = Arc::clone(&serializer);
+        std::thread::spawn(move || {
+            let _ = answer.send(queue.drain(&*serializer));
+        });
+        answered.recv_timeout(std::time::Duration::from_secs(5))
+    });
+    assert_eq!(
+        heard,
+        Ok(0),
+        "the drain returned, running nothing, with the serializer held by this thread"
+    );
+}
+
 /// R311li/R311lj/R311lm — the Reply-before-Final contiguity guarantee,
 /// now STRUCTURAL. A queryable handler ("reply") job and the
 /// ResponseFinal ("final") job staged after it in ONE window are emptied

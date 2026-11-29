@@ -166,9 +166,9 @@ impl<P: Storage> Default for RemoteSubscriberPeer<P> {
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the one peer side is (`RemoteDeclPeer`'s), and
-// the kind is no byte of it.
-unsafe impl crate::bounded::ZeroEmpty for RemoteSubscriberPeer<crate::bounded::Region> {}
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> RemoteSubscriberPeer<P> {
@@ -1392,6 +1392,45 @@ mod tests {
         assert_eq!(table.matching_listener_len(), 1);
         assert!(table.undeclare_matching_listener(id));
         assert_eq!(table.matching_listener_len(), 0);
+    }
+
+    /// One table's watch over two peers matches while either declares a subscriber for it: the
+    /// first peer's withdrawal, while the second still declares one, tells the listener nothing,
+    /// and the second's tells it `false`. Red on a watch whose one verdict is re-judged against
+    /// whichever peer's declaration arrived last.
+    #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
+    #[test]
+    fn a_watch_over_two_peers_matches_while_either_declares() {
+        let mut table: RemoteSubscriberTable<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        > = RemoteSubscriberTable::default();
+        let mut first: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let mut second: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log_cb = log.clone();
+        table
+            .declare_matching_listener(
+                &first,
+                "home/temp",
+                crate::declare::matching::BoxedMatchingSink::new(move |matching| {
+                    log_cb.lock().unwrap().push(matching);
+                }),
+            )
+            .expect("a short key");
+        let declare =
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(1, 0, Some("home/temp")));
+        let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(1));
+        table.dispatch_declare(&mut first, &declare, &HashMap::new());
+        table.dispatch_declare(&mut second, &declare, &HashMap::new());
+        table.dispatch_declare(&mut first, &undeclare, &HashMap::new());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![true],
+            "the second peer still declares one"
+        );
+        table.dispatch_declare(&mut second, &undeclare, &HashMap::new());
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
     /// A criterion holds its keyexpr in place: a key of the bound is held, one byte more is

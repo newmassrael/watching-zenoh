@@ -374,7 +374,7 @@ mod tests {
     #[cfg(feature = "advanced-recovery")]
     #[test]
     fn a_tag_reaches_the_row_it_was_made_for() {
-        assert!(caps::MAX_ADVANCED_SOURCES >= 4, "the case needs four rows");
+        const { assert!(caps::MAX_ADVANCED_SOURCES >= 4, "the case needs four rows") };
         let mut table = Sources::new();
         for key in 0..3 {
             meet(&mut table, key);

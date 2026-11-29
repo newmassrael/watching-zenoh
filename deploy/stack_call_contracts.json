@@ -165,9 +165,9 @@
     },
     {
       "id": "tx-encoder",
-      "where": {"file": "tx_buf.rs", "anchor": "self.write_wire(sink)"},
-      "callees": "(send_response_final|dispatch_declare_lent|send_reply_parts|send_get_parts|tx_buf::wire_body)::\\{closure",
-      "why": "a call of the writer the send's dispatch was handed (`as_encoder`, a `WireWrite` trait object), made in the dispatch and in the frame writer under it that a batching window uses: the closure of `send_response_final`, of `dispatch_declare_lent` or of `send_reply_parts`, each written at the call that sends and passed by reference for the length of it, reached through its `write_wire`; or the closure `wire_body` makes of such a writer for a frame writer that takes a closure. Every call of a handed writer is the one line of `write_body` (`tx_buf.rs`), inlined where it is called, so the rule is that line's place and not the function that makes the call, and the calls through a `TxBuf` that sit in the same functions stay the rules of `tx_buf.rs` below; its number of sites is pinned for each image, so another call through a writer is read before it is claimed"
+      "where": {"file": "tx_buf/encode.rs", "anchor": "self.write_wire(sink)"},
+      "callees": "(send_response_final|dispatch_declare_lent|send_reply_parts|send_get_parts|tx_buf::encode::wire_body)::\\{closure",
+      "why": "a call of the writer the send's dispatch was handed (`as_encoder`, a `WireWrite` trait object), made in the dispatch and in the frame writer under it that a batching window uses: the closure of `send_response_final`, of `dispatch_declare_lent` or of `send_reply_parts`, each written at the call that sends and passed by reference for the length of it, reached through its `write_wire`; or the closure `wire_body` makes of such a writer for a frame writer that takes a closure. Every call of a handed writer is the one line of `write_body` (`tx_buf/encode.rs`), inlined where it is called, so the rule is that line's place and not the function that makes the call, and the calls through a `TxBuf` that sit in the same functions stay the rules of `tx_buf.rs` below; its number of sites is pinned for each image, so another call through a writer is read before it is claimed"
     },
     {
       "id": "walk-entry-tables",
@@ -217,7 +217,7 @@
       "id": "lent-write",
       "where": {"file": "transport_tx.rs", "anchor": "write.write_lent(slot.frame_mut())"},
       "callees": "LentWrite>::write_lent$",
-      "why": "the writer of the one message a lend puts into its slot (send_lent_on), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent), a fragment's (send_fragment) or a lean frame's (dispatch_network_message_in). An image whose lends have one writer may call it directly, and then this site has no call by register"
+      "why": "the writer of the one message a lend puts into its slot (send_lent_on), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent) or a lean frame's (dispatch_network_message_in); a fragment is written by its chain's own lend (send_fragment). An image whose lends have one writer may call it directly, and then this site has no call by register"
     },
     {
       "id": "record",

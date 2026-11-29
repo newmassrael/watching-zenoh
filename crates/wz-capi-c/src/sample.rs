@@ -367,7 +367,7 @@ fn payload_of(view: &dyn SampleView) -> Payload {
 /// views it points at itself stay where they were bound.
 ///
 /// `Send` because the callback that owns it is: it is touched only from inside that
-/// callback, which the subscriber's deferred cell runs one call at a time, and the
+/// callback, under the lock the callback keeps it behind, so one call at a time, and the
 /// pointers in it aim at the box it lives in.
 pub(crate) struct MarshalCache(Option<Box<SampleMarshal>>);
 

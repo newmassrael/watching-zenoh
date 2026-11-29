@@ -135,7 +135,8 @@
 # PICO_CMP_WINDOW_S (10) set the round trips and the window of the free-running throughput pair (a diagnostic of
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
-# measured runs on (the transport of subprofile and opprofile, below).
+# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
+# the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 #
 # What it does NOT show: anything about an MCU, and the cost in CPU of a lower round trip: read the
 # per-process CPU separately before claiming a latency win.
@@ -1217,8 +1218,64 @@ subprofile_words() {
         perfrecord)
             SUBPROF_WORDS=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$2.perf.data" --)
             ;;
-        *) SUBPROF_WORDS=(valgrind --tool=callgrind "--callgrind-out-file=$2.callgrind") ;;
+        *)
+            SUBPROF_WORDS=(valgrind --tool=callgrind "--callgrind-out-file=$2.callgrind")
+            if subprofile_separate; then
+                SUBPROF_WORDS+=(--separate-threads=yes)
+            fi
+            ;;
     esac
+}
+
+# subprofile_separate: whether the subscriber's runs under callgrind keep each thread apart, and the arm is judged
+# by its receiving threads (subprofile_arm_threads): always for the zenoh-c family (subprofile-c), whose arms run
+# several threads a process that take turns at the receive, and on request (PICO_CMP_SEPARATE_THREADS=1).
+subprofile_separate() {
+    [ "${subprofile_by_thread:-0}" = 1 ] || [ "${PICO_CMP_SEPARATE_THREADS:-0}" = 1 ]
+}
+
+# subprofile_window_ir <stem>: the instructions the window of a run kept apart by thread executed in all, its
+# threads' totals (<stem>.callgrind.<part>-<T>) summed; nothing where a file left no total or there is none.
+subprofile_window_ir() {
+    local files=() glob file ir sum=0
+    glob="$(shopt -p nullglob)"
+    shopt -s nullglob
+    files=("$1".callgrind.[0-9]*-[0-9]*)
+    eval "$glob"
+    [ "${#files[@]}" -gt 0 ] || return 0
+    for file in "${files[@]}"; do
+        ir="$(subprofile_ir "$file")"
+        [ -n "$ir" ] || return 0
+        sum=$((sum + ir))
+    done
+    echo "$sum"
+}
+
+# subprofile_arm_threads <variant> <idle> <lo> <hi> <base> <count> <messages> <run>: subprofile_arm's callgrind
+# lines where the runs kept each thread apart: every thread's line with the idle run's net, then the verdict, the
+# receiving threads' instructions per received message (op_stages.py received: the threads that called count_sub's
+# callback, PICO_CMP_SUBPROF_CALLBACK, in the window), which goes to <run>/per-message.tsv with every thread's.
+# Another thread's work (a runtime's timers, the program's own thread) is then not charged to the receive.
+subprofile_arm_threads() {
+    local variant="$1" idle="$2" lo="$3" hi="$4" base="$5" count="$6" messages="$7" run="$8"
+    local ir_0 ir_lo ir_hi recv_0 recv_hi net rc=0
+    ir_0="$(subprofile_window_ir "$idle")"
+    ir_lo="$(subprofile_window_ir "$lo")"
+    ir_hi="$(subprofile_window_ir "$hi")"
+    recv_0="$(subprofile_number "$idle.sub" in_window)"
+    recv_hi="$(subprofile_number "$hi.sub" in_window)"
+    if [ -z "$ir_0" ] || [ -z "$ir_lo" ] || [ -z "$ir_hi" ] || [ -z "$recv_0" ] || [ "$recv_hi" -le "$recv_0" ]; then
+        echo "  callgrind sub=$variant: NOT-MEASURED, a window left no thread's total or the idle run no count (see $idle.sub, $lo.sub and $hi.sub)"
+        return 2
+    fi
+    net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
+    echo "  callgrind sub=$variant: every thread, Ir in the window n=0 $ir_0 (received $recv_0), n=$base $ir_lo, n=$count $ir_hi; net $net (n=$count past the idle run, over $((recv_hi - recv_0)))"
+    python3 -I "$root/scripts/host-bench/op_stages.py" received --lo "$lo" --hi "$hi" --messages "$messages" \
+        --callback "${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}" --arm "$variant" --tsv "$run/per-message.tsv" 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then
+        echo "  callgrind sub=$variant: NOT-MEASURED, op_stages.py received exit $rc (2: refused)"
+        return 2
+    fi
 }
 
 # subprofile_refusal <tool> <stem>: <tool>'s words (subprofile_words) run on true(1): says nothing and answers 0
@@ -1317,6 +1374,10 @@ subprofile_arm() {
     for stem in "$idle" "$lo" "$hi"; do
         window_lead_ok "$stem.pub" "$guard" "callgrind sub=$variant" || return 2
     done
+    if subprofile_separate; then
+        subprofile_arm_threads "$variant" "$idle" "$lo" "$hi" "$base" "$count" "$messages" "$run"
+        return
+    fi
     if ! cg_0="$(callgrind_window "$idle")" || ! cg_lo="$(callgrind_window "$lo")" \
         || ! cg_hi="$(callgrind_window "$hi")"; then
         echo "  callgrind sub=$variant: NOT-MEASURED, a subscriber left no window dump (see $idle.sub, $lo.sub and $hi.sub)"
@@ -1345,11 +1406,14 @@ subprofile_arm() {
     subprofile_table annotate "$idle.inclusive-no.txt" "$hi.inclusive-no.txt" $((recv_hi - recv_0)) 25
 }
 
-# subprofile_summary <per-message.tsv>: callgrind's two figures of each arm, P and W and W over P.
+# subprofile_summary <per-message.tsv> [first] [second]: callgrind's two figures of each arm, P and W and W over P,
+# named first and second (per and net; receiving and process where the arms were judged by thread).
 subprofile_summary() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$@" <<'PY'
 import sys
 
+first = sys.argv[2] if len(sys.argv) > 3 else "per"
+second = sys.argv[3] if len(sys.argv) > 3 else "net"
 rows = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     arm, per, net = line.rstrip("\n").split("\t")
@@ -1364,10 +1428,14 @@ def ratio(i):
     return f"{rows['W'][i] / rows['P'][i]:>7.2f}" if "P" in rows and "W" in rows and rows["P"][i] else f"{'-':>7}"
 
 
-print("  summary, callgrind Ir per received message (net: the larger run past the idle run of the same window):")
+if first == "receiving":
+    print("  summary, callgrind Ir per received message (receiving: the threads that called the callback; "
+          "process: every thread), the larger run past the smaller:")
+else:
+    print("  summary, callgrind Ir per received message (net: the larger run past the idle run of the same window):")
 print(f"    {'':<10} {'P':>12} {'W':>12} {'W/P':>7}")
-print(f"    {'per':<10} {show('P', 0)} {show('W', 0)} {ratio(0)}")
-print(f"    {'net':<10} {show('P', 1)} {show('W', 1)} {ratio(1)}")
+print(f"    {first:<10} {show('P', 0)} {show('W', 0)} {ratio(0)}")
+print(f"    {second:<10} {show('P', 1)} {show('W', 1)} {ratio(1)}")
 PY
 }
 
@@ -1402,6 +1470,7 @@ subprofile() {
         echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness (count_sub's ready line; under callgrind -a -)"
         echo "transport=$bench_transport"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
+        echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
     } >"$run/record.txt"
     echo "subscriber profile over $bench_transport, $size B, n=$base and n=$count over the seconds n=$count takes at $rate msg/s (callgrind $cg_rate, in a window with an idle run); subscriber on $sub_cpus, publisher on $pub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
@@ -1437,7 +1506,13 @@ subprofile() {
             rm -f "$run/arm.txt"
         done
     done
-    [ -s "$run/per-message.tsv" ] && subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
+    if [ -s "$run/per-message.tsv" ]; then
+        if subprofile_separate; then
+            subprofile_summary "$run/per-message.tsv" receiving process | tee -a "$run/report.txt"
+        else
+            subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
+        fi
+    fi
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
     return "$status"
 }
@@ -1450,7 +1525,10 @@ subprofile() {
 # parity_build_c as `parity c` builds its arms.
 # So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
-# apply: the preset states its library. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
+# apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
+# verdict is the receiving threads' instructions per received message, those that called count_sub's callback
+# (subprofile_arm_threads); every thread's figure is printed beside it. Read the same tree three times to see it
+# repeat. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
 # record naming the family.
 # subprofile_c_build <dir>: the zenoh-c family's arms built afresh into <dir>, as `parity c` builds them.
 subprofile_c_build() {
@@ -1468,6 +1546,9 @@ subprofile_c() {
     subprofile_bin="$dir/bin"
     subprofile_family="c: P $PARITY_REFERENCE, W $PARITY_IMAGE"
     wz_engine="wz-capi-c for its preset"
+    # Judged by the receiving threads: both arms run several threads a process (zenoh-c's runtime, wz-capi-c's
+    # face threads), whose other work the whole process's figure charges to the receive.
+    subprofile_by_thread=1
     subprofile "$@"
 }
 
@@ -1524,12 +1605,79 @@ subprofile_c() {
 # into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
 # instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
 # add up to its line. Left as stages-<op>.tsv and in report.txt.
+#
+# THE THREADS. With PICO_CMP_SEPARATE_THREADS=1 the op role runs under callgrind's --separate-threads=yes, which
+# leaves a file a thread, <stem>.callgrind-<T>, numbered by valgrind's slot for it: a thread started after another
+# ended may take its slot, and the slot's file then holds both (the read task of each open of a run, one after
+# another). The op role's line is then the sum of its threads' totals, the same figure as one file's, and beside
+# it the line by thread (op_stages.py threads): each thread's instructions per operation, the larger run past the
+# smaller, the calls per operation of the turn of the arm's read task in it (opprofile_thread_turn) and what the
+# thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
+# where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,open,none
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
 # performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
 OPPROF_GROUP_OPS=put,none
+
+# opprofile_separate: whether the op role's runs keep each thread apart (PICO_CMP_SEPARATE_THREADS=1).
+opprofile_separate() {
+    [ "${PICO_CMP_SEPARATE_THREADS:-0}" = 1 ]
+}
+
+# opprofile_files <stem>: the op role's callgrind files of one run into OPPROF_FILES: <stem>.callgrind, or each
+# thread's <stem>.callgrind-<T> where the run kept the threads apart; none where it left no thread's file.
+OPPROF_FILES=()
+opprofile_files() {
+    local glob
+    if opprofile_separate; then
+        glob="$(shopt -p nullglob)"
+        shopt -s nullglob
+        OPPROF_FILES=("$1".callgrind-[0-9]*)
+        eval "$glob"
+    else
+        OPPROF_FILES=("$1.callgrind")
+    fi
+}
+
+# opprofile_ir <stem>: the instructions the op role's run executed in all, its threads' totals summed where the
+# run kept them apart; nothing where a file left no total or the run left no file.
+opprofile_ir() {
+    local file ir sum=0
+    opprofile_files "$1"
+    [ "${#OPPROF_FILES[@]}" -gt 0 ] || return 0
+    for file in "${OPPROF_FILES[@]}"; do
+        ir="$(subprofile_ir "$file")"
+        [ -n "$ir" ] || return 0
+        sum=$((sum + ir))
+    done
+    echo "$sum"
+}
+
+# opprofile_calls <stem> <function>: callgrind_calls over the op role's files of one run, summed.
+opprofile_calls() {
+    local file n sum=0
+    opprofile_files "$1"
+    [ "${#OPPROF_FILES[@]}" -gt 0 ] || return 0
+    for file in "${OPPROF_FILES[@]}"; do
+        n="$(callgrind_calls "$file" "$2")"
+        [ -n "$n" ] || return 0
+        sum=$((sum + n))
+    done
+    echo "$sum"
+}
+
+# opprofile_thread_turn <variant>: the shell pattern over callgrind's names of the function the arm's read task
+# calls once a turn, which the line by thread counts in each thread: zenoh-pico's unicast read task, which its
+# executor calls once a spin; a face's turn of wz's read (`face_turn`, out of line), which a read of the dial role's
+# one face makes once. PICO_CMP_OPPROF_THREAD_TURN_<P|W> names another.
+opprofile_thread_turn() {
+    case "$1" in
+        P) echo "${PICO_CMP_OPPROF_THREAD_TURN_P:-_zp_unicast_read_task_fn}" ;;
+        *) echo "${PICO_CMP_OPPROF_THREAD_TURN_W:-*CoopEngine*>::face_turn}" ;;
+    esac
+}
 
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
@@ -1564,13 +1712,14 @@ opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate
-    local send_end=()
+    local send_end=() threads=()
+    opprofile_separate && threads=(--separate-threads=yes)
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + (start_ms + 3 * guard) / 1000 + 150))
     for try in $(seq 1 "$tries"); do
         port="$(bench_port)"
         bench_ends "$port"
-        rm -f "$stem".peer.callgrind* "$stem.relay" "$stem.op"
+        rm -f "$stem".peer.callgrind* "$stem.relay" "$stem.op" "$stem.callgrind" "$stem".callgrind-[0-9]*
         why=""
         probe=""
         probe_gate=""
@@ -1598,7 +1747,7 @@ opprofile_trial() {
             fi
         fi
         if [ -z "$why" ]; then
-            compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind \
+            compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind "${threads[@]}" \
                 "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
                 "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
             bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
@@ -1676,12 +1825,13 @@ opprofile_tables() {
 
 # opprofile_role <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the line of the operation's process
 # of one arm (op_probe doing <op>), its per-operation instructions appended to <run>/per-op.tsv, and its top
-# functions; returns 2 when it was not measured.
+# functions, by thread where the runs kept the threads apart (opprofile_threads); returns 2 when it was not
+# measured.
 opprofile_role() {
     local op="$1" variant="$2" lo="$3" hi="$4" ops="$5" base="$6" count="$7" run="$8"
     local ir_lo ir_hi per
-    ir_lo="$(subprofile_ir "$lo.callgrind")"
-    ir_hi="$(subprofile_ir "$hi.callgrind")"
+    ir_lo="$(opprofile_ir "$lo")"
+    ir_hi="$(opprofile_ir "$hi")"
     if [ -z "$ir_lo" ] || [ -z "$ir_hi" ]; then
         echo "  op=$op arm=$variant role=op: NOT-MEASURED, callgrind left no total (see $lo and $hi)"
         return 2
@@ -1689,9 +1839,32 @@ opprofile_role() {
     per="$(awk -v a="$ir_lo" -v b="$ir_hi" -v m="$ops" 'BEGIN { printf "%.1f", (b - a) / m }')"
     echo "  op=$op arm=$variant role=op: Ir n=$base $ir_lo, n=$count $ir_hi; per operation $per (over $ops)"
     printf '%s\t%s\t%s\t%s\t%s\n' "$op" "$variant" op "$per" - >>"$run/per-op.tsv"
+    if opprofile_separate; then
+        opprofile_threads "$op" "$variant" "$lo" "$hi" "$ops" "$base" "$count" "$run"
+        return 0
+    fi
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
+# thread (THE THREADS above), from the files of its two runs under --separate-threads=yes, into report.txt and
+# <run>/threads-<op>-<variant>.tsv; then the top functions of each thread both runs had. A reading aid beside the
+# line, which is the threads' sum: a read op_stages.py refuses is reported and changes no exit status.
+opprofile_threads() {
+    local op="$1" variant="$2" lo="$3" hi="$4" ops="$5" base="$6" count="$7" run="$8" file thread rc=0
+    python3 -I "$root/scripts/host-bench/op_stages.py" threads --run "$run" --op "$op" --arm "$variant" \
+        --base "$base" --count "$count" --turn "$(opprofile_thread_turn "$variant")" \
+        --tsv "$run/threads-$op-$variant.tsv" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || echo "  op=$op arm=$variant role=op: op_stages.py threads exit $rc (2: refused)"
+    opprofile_files "$hi"
+    for file in "${OPPROF_FILES[@]}"; do
+        thread="${file##*.callgrind-}"
+        [ -e "$lo.callgrind-$thread" ] || continue
+        echo "  op=$op arm=$variant role=op thread=$thread: top 20 functions by Ir per operation, self (inclusive=no):"
+        opprofile_tables "$ops" "$lo.thread-$thread" "$hi.thread-$thread" "$lo.callgrind-$thread" "$hi.callgrind-$thread"
+    done
 }
 
 # opprofile_executor_fn <turn|read> <variant>: the function each turn of the arm's executor calls once, and the task
@@ -1798,8 +1971,8 @@ opprofile_relay_ok() {
 # apart from the instructions so that a line is read against the turns it was made of.
 opprofile_reads() {
     local variant="$1" lo="$2" hi="$3" base="$4" count="$5" ops="$6" n_lo n_hi
-    n_lo="$(callgrind_calls "$lo.callgrind" recv)"
-    n_hi="$(callgrind_calls "$hi.callgrind" recv)"
+    n_lo="$(opprofile_calls "$lo" recv)"
+    n_hi="$(opprofile_calls "$hi" recv)"
     { [ -n "$n_lo" ] && [ -n "$n_hi" ]; } || return 0
     echo "  op=get arm=$variant role=op: socket reads (recv) n=$base $n_lo, n=$count $n_hi; per get $(awk -v a="$n_lo" -v b="$n_hi" -v m="$ops" 'BEGIN { printf "%.3f", (b - a) / m }')"
 }
@@ -1848,13 +2021,32 @@ opprofile_arm() {
 # line and not its verdict (docs/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
 # functions no row names, is reported and changes no exit status.
 opprofile_stages() {
-    local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc=0
+    local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc thread
+    local threads=("") file tsv
     grep -q "^$op"$'\t' "$table" || return 0
-    python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op "$op" --base "$base" --count "$count" \
-        --tsv "$run/stages-$op.tsv" >"$run/stages.txt" 2>&1 || rc=$?
-    [ "$rc" = 0 ] || echo "  op=$op stages: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
-    tee -a "$run/report.txt" <"$run/stages.txt"
-    rm -f "$run/stages.txt"
+    # Where the runs kept the threads apart: every thread as one, the line's stages, then each thread W's larger
+    # run had.
+    if opprofile_separate; then
+        threads=(all)
+        opprofile_files "$run/$op-W-$count"
+        for file in "${OPPROF_FILES[@]}"; do
+            threads+=("${file##*.callgrind-}")
+        done
+    fi
+    for thread in "${threads[@]}"; do
+        rc=0
+        # Every thread as one is the line's stages, under the name a run of one file gives them.
+        tsv="$run/stages-$op.tsv"
+        case "$thread" in
+            "" | all) ;;
+            *) tsv="$run/stages-$op-thread-$thread.tsv" ;;
+        esac
+        python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op "$op" --base "$base" --count "$count" \
+            --thread "$thread" --tsv "$tsv" >"$run/stages.txt" 2>&1 || rc=$?
+        [ "$rc" = 0 ] || echo "  op=$op stages${thread:+ thread=$thread}: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
+        tee -a "$run/report.txt" <"$run/stages.txt"
+        rm -f "$run/stages.txt"
+    done
 }
 
 # opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
@@ -1946,6 +2138,7 @@ opprofile() {
         echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard"
         echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
+        echo "separate_threads=${PICO_CMP_SEPARATE_THREADS:-0}"
         echo "get_link=get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier; its port the system's)"
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
@@ -2640,6 +2833,15 @@ selftest() {
         '0 40' 'cfn=(4) _z_executor_spin_once' 'calls=100 0' '0 1' 'fn=(2)' '0 5' >"$dir/calls.callgrind"
     selftest_check "callgrind_calls sums the calls of one name, given once and then by its number" \
         "$(callgrind_calls "$dir/calls.callgrind" _z_executor_spin)" 7
+    printf '%s\n' 'events: Ir' 'summary: 30' 'fn=(1) main' '0 27' 'cfn=(2) recv' 'calls=2 0' '0 3' 'fn=(2)' '0 3' \
+        >"$dir/threads.callgrind-01"
+    printf '%s\n' 'events: Ir' 'summary: 12' 'fn=(1) start_thread' '0 11' 'cfn=(2) recv' 'calls=1 0' '0 1' 'fn=(2)' \
+        '0 1' >"$dir/threads.callgrind-02"
+    held="$(PICO_CMP_SEPARATE_THREADS=1 opprofile_ir "$dir/threads")/$(PICO_CMP_SEPARATE_THREADS=0 opprofile_ir "$dir/threads")"
+    selftest_check "opprofile_ir: the totals of a run's threads kept apart are summed, a run of one file is read alone" \
+        "$held" "42/"
+    selftest_check "opprofile_calls: a function's calls are summed over a run's threads kept apart" \
+        "$(PICO_CMP_SEPARATE_THREADS=1 opprofile_calls "$dir/threads" recv)" 3
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"

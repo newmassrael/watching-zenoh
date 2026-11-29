@@ -74,7 +74,7 @@ use crate::deliveries::Deliveries;
 use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
 use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
-use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId};
+use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId, HeldFace};
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
 #[cfg(feature = "gossip")]
@@ -105,13 +105,15 @@ use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 ))]
 use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
-    InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListener, MatchingStatus,
-    PublishAliasError, PublishError, PublishOptions, QueryAliasError, QueryOptions, Queryable,
-    QueryableOptions, RetractionKey, RetractionName, SubscribeOptions, Subscriber,
+    InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListenerAnnouncement,
+    MatchingListenerRow, MatchingStatus, PublishAliasError, PublishError, PublishOptions,
+    QueryAliasError, QueryOptions, QueryableAnnouncement, QueryableOptions, QueryableRow,
+    RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement, SubscriberRow,
     TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
-    LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions, LivelinessToken,
+    LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
+    LivelinessSubscriberRow, LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
@@ -129,6 +131,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables,
 };
@@ -200,9 +203,11 @@ pub(crate) fn face_liveliness_sink(
 
 /// Mints one subscriber callback per face: what this registry keeps for one C subscription, since
 /// each face's session registers a callback of its own. A port's callback
-/// ([`wz_capi_port::SubscriberSink`]) becomes one by `face_sink`.
+/// ([`wz_capi_port::SubscriberSink`]) becomes one by `face_sink`. Each is shared (`Fn + Sync`), as a
+/// C closure of this ABI is: a face's session calls it from the dispatch that matched it, with no
+/// deferred cell between its row and the call.
 pub type SubscriberSink =
-    Arc<dyn Fn() -> Box<dyn FnMut(&dyn SampleView) + Send + 'static> + Send + Sync>;
+    Arc<dyn Fn() -> Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static> + Send + Sync>;
 
 /// The port's callback `sink` as a per-face factory: each face's callback calls the one sink
 /// through a shared borrow, as a delivery of the session of `deliveries`, and the sink is let go
@@ -1172,8 +1177,8 @@ fn declare_subscriber_on(
     wire: &WireKey,
     options: SubscribeOptions,
     ends: FaceEnds,
-    mut callback: impl FnMut(&dyn SampleView) + Send + 'static,
-) -> Option<Subscriber<TokioRuntime>> {
+    callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+) -> Option<FaceSub> {
     let callback = move |sample: &dyn SampleView| {
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} receives from {}: key={} ts={}",
@@ -1184,14 +1189,28 @@ fn declare_subscriber_on(
         ));
         callback(sample);
     };
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_subscriber(keyexpr.to_string(), options, callback)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_subscriber_aliased(mapping_id, suffix, options, callback)
-            .ok(),
-    }
+    let row = session
+        .register_subscriber_row_shared(keyexpr, options, callback)
+        .ok()?;
+    // The link's naming of the key outlives the announcement that borrows its suffix.
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_subscriber_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceSub {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C subscription: its row in the application half the face reaches, and
+/// what the face's link was told of it. The row is the first field so that it is dropped first
+/// (`SubscriberRow`): no drive loop announces the subscription after its retraction.
+struct FaceSub {
+    _row: SubscriberRow<TokioRuntime>,
+    _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
 /// `wire` as the link of `session` names the key `keyexpr`: the link's key-wire form decides,
@@ -1226,49 +1245,89 @@ fn declare_queryable_on(
     wire: &WireKey,
     options: QueryableOptions,
     callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
-) -> Option<Queryable<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_queryable(keyexpr.to_string(), options, callback)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_queryable_aliased(mapping_id, suffix, options, callback)
-            .ok(),
-    }
+) -> Option<FaceQbl> {
+    let row = session
+        .register_queryable_row(keyexpr, options, callback)
+        .ok()?;
+    // The link's naming of the key outlives the announcement that borrows its suffix.
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_queryable_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceQbl {
+        _row: row,
+        _announced: announced,
+    })
 }
 
-/// Declare a liveliness token on one face in `wire`'s form.
+/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, so
+/// that it is dropped before the retraction is sent.
+struct FaceQbl {
+    _row: QueryableRow<TokioRuntime>,
+    _announced: QueryableAnnouncement,
+}
+
+/// Declare liveliness token `id` on one face in `wire`'s form: its row in the face's half, then what
+/// the face's link is told of it, both under the id the session issued the token. A face does
+/// not number a token on its own: the half answers an interest with the id the link was told.
 fn declare_token_on(
     session: &TokioSession,
+    id: TokenId,
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessOptions,
-) -> Option<LivelinessToken<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session.declare_token(keyexpr.to_string(), options).ok(),
-        (mapping_id, suffix) => session
-            .declare_token_aliased(mapping_id, suffix, options)
-            .ok(),
-    }
+) -> Option<FaceToken> {
+    let row = session.register_token_row(id, keyexpr, options).ok()?;
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session.announce_token_row(&row, mapping_id, suffix).ok()?;
+    Some(FaceToken {
+        _row: row,
+        _announced: announced,
+    })
 }
 
-/// Declare a liveliness subscriber on one face in `wire`'s form: its Interest names the key as
-/// the face's key-wire form says, as a token's declaration does.
+/// One face's hold of a C liveliness token, as [`FaceSub`] is of a subscription: the row first,
+/// so that it is dropped before the retraction is sent.
+struct FaceToken {
+    _row: LivelinessTokenRow<TokioRuntime>,
+    _announced: LivelinessTokenAnnouncement<TokioRuntime>,
+}
+
+/// Declare liveliness subscriber `id` on one face in `wire`'s form: its row in the face's half,
+/// under the id the session issued it, then the face's `Interest`, which names the key as the
+/// face's key-wire form says, as a token's declaration does.
 fn declare_liveliness_subscriber_on(
     session: &TokioSession,
+    id: SubId,
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessSubscriberOptions,
     sink: impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static,
-) -> Option<LivelinessSubscriber<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_liveliness_subscriber(keyexpr.to_string(), options, sink)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_liveliness_subscriber_aliased(mapping_id, suffix, options, sink)
-            .ok(),
-    }
+) -> Option<FaceLiveSub> {
+    let row = session
+        .register_liveliness_subscriber_row(id, keyexpr, options, sink)
+        .ok()?;
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the interest takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_liveliness_subscriber_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceLiveSub {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C liveliness subscription, as [`FaceSub`] is of a subscription: the row
+/// first, so that its callback is killed before the face's interest is ended.
+struct FaceLiveSub {
+    _row: LivelinessSubscriberRow<TokioRuntime>,
+    _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
 
 /// The first face id of the dial (`connect`) role: a client's one face is this
@@ -1289,19 +1348,19 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 /// the session.
 struct FaceEntry {
     session: TokioSession,
-    subs: BTreeMap<SubId, Subscriber<TokioRuntime>>,
-    qbls: BTreeMap<QblId, Queryable<TokioRuntime>>,
+    subs: BTreeMap<SubId, FaceSub>,
+    qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
-    tokens: BTreeMap<TokenId, LivelinessToken<TokioRuntime>>,
+    tokens: BTreeMap<TokenId, FaceToken>,
     /// Per-face liveliness SUBSCRIBERS, keyed by the C subscription id so they
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
-    live_subs: BTreeMap<SubId, LivelinessSubscriber<TokioRuntime>>,
+    live_subs: BTreeMap<SubId, FaceLiveSub>,
     /// Per-face matching listeners, keyed by the C listener id. Holding the
     /// handle is what keeps the watch installed; dropping it undeclares that
     /// face's half of one C listener.
-    matches: BTreeMap<MatchId, MatchingListener<TokioRuntime>>,
+    matches: BTreeMap<MatchId, FaceMatch>,
     /// Per-face WRITE FILTER interests. Holding one is what keeps this peer
     /// answering the filter's question; dropping it sends that face's
     /// `Interest(Final)`. Only filters that ask carry an entry.
@@ -2066,27 +2125,40 @@ fn install_matching_watch(
     keyexpr: &str,
     upstream_rule: bool,
     callback: impl FnMut(MatchingStatus) + Send + 'static,
-) -> Option<MatchingListener<TokioRuntime>> {
+) -> Option<FaceMatch> {
     // What a face's watch counts is what the peer behind the face declares: a subscriber or a
     // queryable of the session itself is also declared on the face's session, and counts through
     // the local fold of the aggregate when the listener asks for it, not here, so that a listener
     // of remote declarations alone is never told of a local one.
-    match plane {
+    let row = match plane {
         FilterPlane::Subscribers => session
             .declare_publisher(
                 keyexpr.to_owned(),
                 PublishOptions::put().with_locality(Locality::Remote),
             )
-            .declare_matching_listener(callback)
-            .ok(),
+            .register_matching_row(callback)
+            .ok()?,
         FilterPlane::Queryables { complete_required } => session
             .declare_querier(
                 keyexpr.to_owned(),
                 querier_watching_remote(complete_required, upstream_rule),
             )
-            .declare_matching_listener(callback)
-            .ok(),
-    }
+            .register_matching_row(callback)
+            .ok()?,
+    };
+    // A link that refuses the interest takes the row with it, as a refused declare did.
+    let announced = session.announce_matching_row(&row).ok()?;
+    Some(FaceMatch {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C matching listener, as [`FaceSub`] is of a subscription: the row
+/// first, so that its watch is out before the face's interest is ended.
+struct FaceMatch {
+    _row: MatchingListenerRow<TokioRuntime>,
+    _announced: MatchingListenerAnnouncement<TokioRuntime>,
 }
 
 /// The options of the querier a queryable watch is made through: one whose target is
@@ -2156,8 +2228,8 @@ fn querier_watching_remote(complete_required: bool, upstream_rule: bool) -> Quer
 /// registry lock with only this aggregate held, and nothing takes them the other
 /// way round. A re-entrant declare allocates a NEW entry with a NEW aggregate,
 /// so it cannot block on this one; `z_undeclare_matching_listener` for this very
-/// id takes the registry lock, removes the entry and calls
-/// `MatchingListener::undeclare`, which retracts the watch without firing
+/// id takes the registry lock, removes the entry and drops each face's
+/// [`FaceMatch`], whose row takes the watch out without firing
 /// (`wz-runtime-tokio/src/session/matching_listener.rs`), so it never re-enters
 /// this function. The `state` and `sink` handles are `Arc` clones held by the
 /// caller, so that undeclare cannot free what this call is using.
@@ -2473,7 +2545,7 @@ struct Inner {
     transports: Arc<TransportsCell>,
     subs: Vec<SubEntry>,
     /// The session's one table set (`docs/c-abi-l3-tables.md`): its key expression declarations,
-    /// replayed onto every face that comes up, and its entity ids.
+    /// replayed onto every face that comes up.
     ///
     /// A key expression's mapping id is allocated ONCE per declaration and reused on every face,
     /// which is pico's model rather than a shortcut: `_z_get_resource_id` is a session-global
@@ -2485,8 +2557,13 @@ struct Inner {
     /// [`SharedSession::release_keyexpr`] lets go of the last hold, which is zenoh-pico's resource
     /// table (`_refcount` in `vendor/zenoh-pico/src/session/resource.c`).
     ///
-    /// The session-scope ENTITY ids come from the same set: the `eid` of every entity the session
-    /// declares, the one the C ABIs' `z_*_id` accessors report.
+    tables: SessionTables<CoreRows, Heap>,
+    /// The node's one id space ([`NodeIds`]): the `eid` of every entity the session declares, the
+    /// one the C ABIs' `z_*_id` accessors report, and every token, interest and entity id the
+    /// link of a face or of the plane takes, each bundle handed it as it is made
+    /// (`SessionLinkActions::share_node_ids`): a row of the half the faces share and what each
+    /// link is asked or told of it are named alike on every link, and no id one link hands out is
+    /// handed out by another.
     ///
     /// Open-debt item 913 — ONE counter for every kind, from 1, and the registry's own keys
     /// (`SubId`, `QblId`, `TokenId`) are drawn from it. Both upstreams number every entity of a
@@ -2503,7 +2580,7 @@ struct Inner {
     ///
     /// The ids are `u32`, upstream's `EntityId`, and the space refuses once spent rather than
     /// wrap as both upstream counters do ([`Inner::take_entity_id`]).
-    tables: SessionTables<CoreRows, Heap>,
+    node_ids: Arc<NodeIds>,
     qbls: Vec<QblEntry>,
     tokens: Vec<TokenEntry>,
     live_subs: Vec<LiveSubEntry>,
@@ -2535,11 +2612,11 @@ impl Inner {
         WatchesUpTo(self.next_face_watcher_id)
     }
 
-    /// The next session-scope entity id ([`Inner::tables`]), or `None` once every `u32` one has
-    /// been handed out: a declaration is retracted by its id, and an id handed out twice would
+    /// The next session-scope entity id ([`Inner::node_ids`]), or `None` once every `u32` one
+    /// has been handed out: a declaration is retracted by its id, and an id handed out twice would
     /// retract a live one.
-    fn take_entity_id(&mut self) -> Option<EntityId> {
-        self.tables.take_entity_id()
+    fn take_entity_id(&self) -> Option<EntityId> {
+        self.node_ids.take()
     }
 
     /// Rebuild [`Self::face_set`] from `faces`. Call it right after `faces` changes, with the
@@ -2768,6 +2845,9 @@ pub struct SharedSession {
     /// timestamping reached none of them: the key was read by the config reader and ignored by
     /// the node.
     node_hlc: NodeHlc,
+    /// The node's one id space, the registry's own (`Inner::node_ids`), held here as well so a
+    /// face's bundle is handed it before the registry is locked for the face.
+    node_ids: Arc<NodeIds>,
     /// R3065 -- the shared-memory reader this node was opened over, installed on the plane and on
     /// every face session for the same reason the clock is one: a descriptor arrives on whichever
     /// session the peer's face is, and each must read it through the node's own clients.
@@ -3256,6 +3336,9 @@ impl SharedSession {
         // Nothing establishes the plane, whose link no handshake runs over: its sends (the
         // declarations of its own registrations) are let through from the start.
         actions.open_without_handshake();
+        // The plane numbers what it declares and asks from the node's space, as every face does.
+        let node_ids = Arc::new(NodeIds::new());
+        actions.share_node_ids(node_ids.clone());
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::with_limits(
             &session_limits,
         )));
@@ -3312,7 +3395,7 @@ impl SharedSession {
                 peer_zid: None,
                 dialled: false,
             }),
-            // Both upstreams number a session's first entity 1, as the table set does.
+            node_ids: node_ids.clone(),
             ..Default::default()
         };
         Ok(Self {
@@ -3332,6 +3415,7 @@ impl SharedSession {
             local,
             local_wake,
             node_hlc,
+            node_ids,
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
@@ -3411,6 +3495,17 @@ impl SharedSession {
         }
         #[cfg(not(feature = "interceptors"))]
         let _ = (id, outcome);
+    }
+
+    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
+    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
+        if !self.has_policy() {
+            return;
+        }
+        #[cfg(feature = "interceptors")]
+        session.apply_acl_ingress(outcome);
+        #[cfg(not(feature = "interceptors"))]
+        let _ = (session, outcome);
     }
 
     /// The next timestamp off this node's clock, or `None` when the node holds none (its role does
@@ -3839,6 +3934,9 @@ impl SharedSession {
         // plane's entities on it), so the limits are the plane's to hold, once, where the
         // program declares; a mirror held to them again could refuse what the node admitted.
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
+        // Before the face's session exists, so nothing it declares or asks is numbered by the
+        // link's own counters.
+        actions.share_node_ids(self.node_ids.clone());
         // R311y554 — THE hand-off that makes `allowed_destination` honourable.
         //
         // A FACE session's drain is `DriveTask` for both ABIs, and it is a
@@ -4083,9 +4181,13 @@ impl SharedSession {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(tok) =
-                declare_token_on(&session, &entry.keyexpr, &entry.wire, entry.options.clone())
-            {
+            if let Some(tok) = declare_token_on(
+                &session,
+                entry.id,
+                &entry.keyexpr,
+                &entry.wire,
+                entry.options.clone(),
+            ) {
                 tokens.insert(entry.id, tok);
             }
         }
@@ -4099,6 +4201,7 @@ impl SharedSession {
             opts.history = entry.history;
             if let Some(sub) = declare_liveliness_subscriber_on(
                 &session,
+                entry.id,
                 &entry.keyexpr,
                 &entry.wire,
                 opts,
@@ -4304,11 +4407,12 @@ impl SharedSession {
     /// no one delivers, which measures as "1 slot fired" and reaches the
     /// application as silence.
     ///
-    /// Flushing the WHOLE observer is correct HERE, where it would not be on a
-    /// node with one shared observer: `face_up` builds a fresh
-    /// `ApplicationLayerObserver` per face, so this observer's remote tokens
-    /// all came from THIS face. That per-face scoping is what lets pico's
-    /// single-session "flush everything" transcribe without attribution.
+    /// The flush retracts the tokens of this face's peer and no other: a peer's
+    /// tokens are kept in the face's own peer tables, apart from the
+    /// application half that holds the liveliness subscribers, so pico's
+    /// single-session "flush everything" transcribes per face without
+    /// attribution, and stays per face when the faces share one application
+    /// half (`slot_observer`'s `a_link_loss_retracts_the_tokens_of_its_own_face_alone`).
     pub fn face_down(&self, id: u64) {
         // R3074 -- the node at the far end leaves the gossip graph with its face, so a node that
         // returns is told of as a new one. Upstream's gossip tells nobody that a link went.
@@ -4541,7 +4645,8 @@ impl SharedSession {
 
     /// One inbound iteration event for `id` — dispatched into that face's own
     /// session (and so its own observer, keeping the peer's keyexpr alias id
-    /// space private to it), then that face's expired `z_get`s are swept.
+    /// space private to it); at the face's deadline wake its expired `z_get`s
+    /// are swept too.
     ///
     /// # The sweep must live HERE, and only here
     ///
@@ -4568,9 +4673,11 @@ impl SharedSession {
     /// [`CApiForwarder::next_extra_deadline_ms`] /
     /// [`Self::next_reply_deadline_ms`], so an expiring `z_get` wakes the drive
     /// loop and lands here on time rather than on the ~3333 ms keepalive
-    /// cadence. Sweeping on EVERY event (not only a deadline wake) is
-    /// deliberate: it is idempotent and cheap when nothing is expired, and it
-    /// means inbound traffic also clears the table.
+    /// cadence. The sweeps run at that wake and only there: every wake that
+    /// finds a deadline due reports its lease check (`IterationEvent::Lease`),
+    /// and a frame that arrives in between cannot have expired a get. So when a
+    /// sweep is due is one fact, the face's earliest deadline, held by the wake,
+    /// and a received frame pays neither the sweeps nor a second drain.
     pub fn dispatch(&self, id: u64, event: IterationEvent<'_, '_>) {
         // Clone the session out of the lock first: the dispatch fires the C
         // subscriber callback, which may re-enter this session (`z_put` from
@@ -4580,30 +4687,39 @@ impl SharedSession {
         // the lock released.
         let session = self.lock().faces.get(&id).map(|face| face.session.clone());
         if let Some(session) = session {
-            // R3074 -- a topology list that arrived on this face is gossip's, and what it
-            // answers (a node to be told of, a list to pass on) is sent on the faces it names.
-            // The plane decides under its own lock and returns, so this holds no lock across a
-            // send; the registry's is taken for the lookup of each target alone.
-            #[cfg(feature = "gossip")]
-            if let (
-                Some(gossip),
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-            ) = (&self.gossip, &event)
-            {
-                let outbound = gossip.inbound(id, messages);
-                if !outbound.is_empty() {
-                    let faces = self.lock();
-                    Self::send_gossip(&faces.faces, None, outbound);
-                }
+            self.dispatch_on(&session, id, event);
+        }
+    }
+
+    /// [`Self::dispatch`] to face `id`'s own session, which the caller holds: looked up by the
+    /// id, or held by the face's drive ([`FaceHandle`]).
+    fn dispatch_on(&self, session: &TokioSession, id: u64, event: IterationEvent<'_, '_>) {
+        // R3074 -- a topology list that arrived on this face is gossip's, and what it
+        // answers (a node to be told of, a list to pass on) is sent on the faces it names.
+        // The plane decides under its own lock and returns, so this holds no lock across a
+        // send; the registry's is taken for the lookup of each target alone.
+        #[cfg(feature = "gossip")]
+        if let (
+            Some(gossip),
+            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
+        ) = (&self.gossip, &event)
+        {
+            let outbound = gossip.inbound(id, messages);
+            if !outbound.is_empty() {
+                let faces = self.lock();
+                Self::send_gossip(&faces.faces, None, outbound);
             }
-            // A query by an id of the shared dictionary is kept, so its replies mirror its key
-            // form (`shared-key-ids`).
-            #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
-            session.actions().note_requests(&event);
-            session.dispatch_iteration_event(event);
-            // The sweeps only STAGE what they expire; the one drain at the end of
-            // this call runs it, so a frame that expires nothing pays one drain
-            // and not three.
+        }
+        // A query by an id of the shared dictionary is kept, so its replies mirror its key
+        // form (`shared-key-ids`).
+        #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
+        session.actions().note_requests(&event);
+        // Read before the event is handed on: of the events a face's drive reports, only
+        // the lease check of a wake is due the sweeps below.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        session.dispatch_iteration_event(event);
+        if deadline_wake {
+            // The sweeps only STAGE what they expire; the one drain after them runs it.
             #[cfg(feature = "query")]
             session.sweep_expired_queries_staged();
             // R311y533 — the LIVELINESS-GET table has the same deadline
@@ -4622,21 +4738,16 @@ impl SharedSession {
             // which that is allowed.
             #[cfg(feature = "liveliness-get")]
             session.sweep_expired_liveliness_gets_staged();
-            // R311y554 — the DRIVE-TASK half of the local-delivery hand-off.
-            //
-            // What a C thread staged on THIS face session (and, for an ABI whose
-            // plane drains on the drive task, a C-thread `z_put` whose
-            // `allowed_destination` allows local: it stages its subscriber fires
-            // and returns without running them, `LocalDeliveryDrain::DriveTask`,
-            // set in `face_up`). This is where they run. Explicit rather than
-            // left to the two sweeps above,
-            // because both are feature-gated (`query-get` / `liveliness-get`)
-            // and the hand-off must hold in EVERY feature subset that has a
-            // subscriber plane — which is all of them. Idempotent and cheap: an
-            // empty queue costs one length read, and the drain is re-entrant
-            // (a callback that publishes again is drained by the same loop).
+            // What the sweeps staged. What a C thread staged on THIS face session (R311y554,
+            // the drive-task half of the local-delivery hand-off: a get's wire leg, a
+            // declaration's replay, staged under `LocalDeliveryDrain::DriveTask`, set in
+            // `face_up`) is run by the drain that ends every dispatch, in every feature
+            // subset; this one is for the sweeps alone.
             session.drain_deferred_fires();
         }
+        // The face's id names it to gossip alone.
+        #[cfg(not(feature = "gossip"))]
+        let _ = id;
     }
 
     /// When face `id`'s earliest pending `z_get` is due, or `None` if it has
@@ -4648,39 +4759,43 @@ impl SharedSession {
     /// nothing, so an idle session's cadence is unchanged.
     pub fn next_reply_deadline_ms(&self, id: u64) -> Option<u64> {
         let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-        session.and_then(|session| {
-            // R311y533 — the EARLIER of the two pending tables that carry
-            // deadlines. Sweeping on every event (above) bounds a snapshot's
-            // overrun to the next inbound message or keepalive tick; arming the
-            // wake is what makes it expire ON its deadline instead, and on a
-            // face with no other traffic it is the only thing that gets the
-            // drive loop back at all.
-            // R311y554 — a staged-but-undrained local fire makes this face due
-            // NOW. Without it the hand-off would still be correct but slow: the
-            // fires would wait for the next inbound message or the ~3333 ms
-            // keepalive tick, so an in-process `z_put` into an otherwise idle
-            // session would deliver seconds late. Reported as "now" on this
-            // session's own monotonic scale, so the `min` below and the
-            // driver's `saturating_sub` both read it as a zero-length sleep.
-            //
-            // It cannot hot-spin: `dispatch` drains before the loop re-reads
-            // this, so the second read finds the queue empty.
-            if session.has_pending_fires() {
-                use wz_runtime_core::TimeSource as _;
-                return Some(self.clock.now_monotonic_ms());
-            }
-            #[cfg(feature = "query")]
-            let reply = session.next_reply_deadline_ms();
-            // No get, no pending reply to expire.
-            #[cfg(not(feature = "query"))]
-            let reply: Option<u64> = None;
-            #[cfg(feature = "liveliness-get")]
-            let reply = match (reply, session.next_liveliness_get_deadline_ms()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (only, None) | (None, only) => only,
-            };
-            reply
-        })
+        session.and_then(|session| self.next_reply_deadline_on(&session))
+    }
+
+    /// [`Self::next_reply_deadline_ms`] of the face whose own session the caller holds: looked
+    /// up by its id, or held by the face's drive ([`FaceHandle`]).
+    fn next_reply_deadline_on(&self, session: &TokioSession) -> Option<u64> {
+        // R311y533 — the EARLIER of the two pending tables that carry
+        // deadlines. Sweeping on every event (above) bounds a snapshot's
+        // overrun to the next inbound message or keepalive tick; arming the
+        // wake is what makes it expire ON its deadline instead, and on a
+        // face with no other traffic it is the only thing that gets the
+        // drive loop back at all.
+        // R311y554 — a staged-but-undrained local fire makes this face due
+        // NOW. Without it the hand-off would still be correct but slow: the
+        // fires would wait for the next inbound message or the ~3333 ms
+        // keepalive tick, so an in-process `z_put` into an otherwise idle
+        // session would deliver seconds late. Reported as "now" on this
+        // session's own monotonic scale, so the `min` below and the
+        // driver's `saturating_sub` both read it as a zero-length sleep.
+        //
+        // It cannot hot-spin: `dispatch` drains before the loop re-reads
+        // this, so the second read finds the queue empty.
+        if session.has_pending_fires() {
+            use wz_runtime_core::TimeSource as _;
+            return Some(self.clock.now_monotonic_ms());
+        }
+        #[cfg(feature = "query")]
+        let reply = session.next_reply_deadline_ms();
+        // No get, no pending reply to expire.
+        #[cfg(not(feature = "query"))]
+        let reply: Option<u64> = None;
+        #[cfg(feature = "liveliness-get")]
+        let reply = match (reply, session.next_liveliness_get_deadline_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (only, None) | (None, only) => only,
+        };
+        reply
     }
 
     /// Publish to every connected peer (pico `z_put` / `z_publisher_put`
@@ -5777,7 +5892,8 @@ impl SharedSession {
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
         for face in guard.declaration_targets_on(links) {
-            if let Some(tok) = declare_token_on(&face.session, &keyexpr, &wire, options.clone()) {
+            if let Some(tok) = declare_token_on(&face.session, id, &keyexpr, &wire, options.clone())
+            {
                 face.tokens.insert(id, tok);
             }
         }
@@ -5918,6 +6034,7 @@ impl SharedSession {
         for face in guard.declaration_targets_on(links) {
             if let Some(sub) = declare_liveliness_subscriber_on(
                 &face.session,
+                id,
                 &keyexpr,
                 &wire,
                 options.clone(),
@@ -6719,6 +6836,21 @@ impl SharedSession {
         self.lock().faces.get(&id).map(|face| face.revised.clone())
     }
 
+    /// Face `id` as its drive holds it, from the moment it is registered until the drive ends
+    /// ([`FaceHandle`]); `None` for a face the registry does not hold.
+    pub fn face_handle(self: &Arc<Self>, id: u64) -> Option<FaceHandle> {
+        let session = self
+            .lock()
+            .faces
+            .get(&id)
+            .map(|face| face.session.clone())?;
+        Some(FaceHandle {
+            shared: Arc::clone(self),
+            session,
+            id,
+        })
+    }
+
     /// Allocate the next session-scope ENTITY id (R311y559).
     ///
     /// The `eid` half of the `(zid, eid)` global id `z_publisher_id` /
@@ -7504,12 +7636,8 @@ impl SharedSession {
     }
 
     /// Drop a C matching listener: remove the SSOT entry so no future face
-    /// installs it, and undeclare every face's watch.
-    ///
-    /// The per-face `MatchingListener::undeclare` is called explicitly rather
-    /// than left to the handle's drop, because wz's handle has no `Drop` hook —
-    /// dropping it leaves the watch installed, which would keep firing the
-    /// aggregate for a listener C has already released.
+    /// installs it, and drop every face's [`FaceMatch`], whose row takes the watch
+    /// out and whose announcement ends the face's interest.
     pub fn undeclare_matching_listener(&self, id: MatchId) {
         let mut removed = Vec::new();
         let mut entry = None;
@@ -7525,11 +7653,9 @@ impl SharedSession {
                 }
             }
         }
-        // OUTSIDE the lock: `undeclare` reaches into the face session's
+        // OUTSIDE the lock: a row's drop reaches into the face session's
         // observer.
-        for listener in removed {
-            listener.undeclare();
-        }
+        drop(removed);
         // R311y535 — RETIRE the sink, which is what makes this call free the C
         // context before it returns rather than whenever the last `Arc` clone
         // happened to fall. Taking the aggregate mutex is the exclusion: a
@@ -8016,6 +8142,49 @@ fn queryable_options(complete: bool, allowed_origin: Locality) -> QueryableOptio
         .with_allowed_origin(allowed_origin)
 }
 
+/// One face of the session as its drive holds it: the face's own session, resolved once when
+/// the drive starts ([`SharedSession::face_handle`]), so each event and each wake of the drive
+/// reaches it with no lock of the registry, no lookup by the face's id and no count taken on the
+/// session. A drive lets it go when it ends, before the face goes down, so the registry's entry
+/// stays the session's last holder, which is what lets the face's writer end with it.
+pub struct FaceHandle {
+    shared: Arc<SharedSession>,
+    session: TokioSession,
+    id: u64,
+}
+
+impl FaceHandle {
+    /// [`SharedSession::dispatch`] to this face.
+    pub fn dispatch(&self, event: IterationEvent<'_, '_>) {
+        self.shared.dispatch_on(&self.session, self.id, event);
+    }
+
+    /// [`SharedSession::next_reply_deadline_ms`] of this face.
+    pub fn next_reply_deadline_ms(&self) -> Option<u64> {
+        self.shared.next_reply_deadline_on(&self.session)
+    }
+
+    /// [`SharedSession::ingress`] of this face.
+    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
+        self.shared.ingress_on(&self.session, outcome);
+    }
+}
+
+#[cfg(feature = "peer")]
+impl HeldFace for FaceHandle {
+    fn forward(&self, event: IterationEvent<'_, '_>) {
+        self.dispatch(event);
+    }
+
+    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
+        FaceHandle::ingress(self, outcome);
+    }
+
+    fn next_extra_deadline_ms(&self) -> Option<u64> {
+        self.next_reply_deadline_ms()
+    }
+}
+
 /// The [`FaceForwarder`] the accept loop threads its held faces through. The
 /// stock forwarders route BETWEEN faces (a router); this one instead lands
 /// each face in the C session's registry and dispatches its inbound events
@@ -8157,6 +8326,13 @@ impl FaceForwarder for CApiForwarder {
     fn deadline_revised(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
         self.shared.deadline_revised(id.0 + self.base)
     }
+
+    /// The face's own session, held by its drive: each event and each wake reaches it with no
+    /// lookup in the registry ([`FaceHandle`]).
+    fn held_face(&self, id: FaceId) -> Option<Arc<dyn HeldFace>> {
+        let face = self.shared.face_handle(id.0 + self.base)?;
+        Some(Arc::new(face))
+    }
 }
 
 #[cfg(test)]
@@ -8243,7 +8419,7 @@ mod matching_aggregate_tests {
             declare(&shared).is_ok(),
             "CONTROL: an open session with ids left declares"
         );
-        shared.lock().tables.entity_ids_from(None);
+        shared.lock().node_ids.hand_out_from(None);
         assert_eq!(declare(&shared), Err(Refusal::NoEntityId));
         shared
             .closed_latch()
@@ -8273,7 +8449,7 @@ mod matching_aggregate_tests {
             declare(&shared).is_ok(),
             "CONTROL: an open session with ids left declares"
         );
-        shared.lock().tables.entity_ids_from(None);
+        shared.lock().node_ids.hand_out_from(None);
         assert_eq!(declare(&shared), Err(Refusal::NoEntityId));
         shared
             .closed_latch()
@@ -8428,7 +8604,7 @@ mod matching_aggregate_tests {
                 wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
             )
         };
-        let next = shared.lock().tables.next_entity_id();
+        let next = shared.lock().node_ids.next();
         assert_eq!(declare(&shared), Err(Refusal::KeyHoldsFull));
         // The registry's door, the declaration named by the retraction alone.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
@@ -8444,7 +8620,7 @@ mod matching_aggregate_tests {
             Err(Refusal::KeyHoldsFull)
         );
         assert_eq!(
-            shared.lock().tables.next_entity_id(),
+            shared.lock().node_ids.next(),
             next,
             "no entity id was taken"
         );
@@ -8535,7 +8711,7 @@ mod matching_aggregate_tests {
     fn a_session_hands_out_its_last_entity_id_and_then_refuses() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
-        shared.lock().tables.entity_ids_from(Some(u32::MAX));
+        shared.lock().node_ids.hand_out_from(Some(u32::MAX));
         let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
 
         let last = shared
@@ -8583,11 +8759,7 @@ mod matching_aggregate_tests {
         assert_eq!(guard.subs.len(), 1, "only the last id's subscriber is held");
         assert!(guard.qbls.is_empty() && guard.tokens.is_empty());
         assert!(guard.live_subs.is_empty() && guard.filters.is_empty());
-        assert_eq!(
-            guard.tables.next_entity_id(),
-            None,
-            "a spent space stays spent"
-        );
+        assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
     }
 
     /// zenoh-pico with its local subscriber switch on: a write filter and a matching
@@ -11878,7 +12050,7 @@ mod sink_release_tests {
             )
         };
         *slot.lock().unwrap_or_else(|held| held.into_inner()) = Some(release);
-        let mut minted = factory();
+        let minted = factory();
         let sample = SampleRef::new("wz/release", b"", SampleKind::Put, Reliability::Reliable);
         minted(&sample);
         assert!(
@@ -12728,5 +12900,530 @@ mod send_deferral_tests {
             (0, 0),
             "a limited publish reaches no group"
         );
+    }
+}
+
+/// The ids a face holds C liveliness entities under.
+#[cfg(all(test, feature = "liveliness"))]
+mod token_id_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A face holds each token under the id the session issued it, the id the C ABI was handed,
+    /// whether the token was declared before the face came up (its replay) or after (the walk
+    /// over the faces). The session's first id goes to a subscriber, so a face that numbered its
+    /// tokens on its own would hold the first under `1`. Red when `declare_token_on` registers
+    /// the row under an id other than the `id` it is given.
+    #[tokio::test]
+    async fn a_face_holds_a_token_under_the_id_the_session_issued() {
+        let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .declare_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        let replayed = shared
+            .declare_liveliness_token("wz/token/replayed".to_owned())
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_liveliness_token("wz/token/walked".to_owned())
+            .expect("the id space has room");
+        assert!(
+            replayed != 1 && walked != 1,
+            "the subscriber took the session's first id"
+        );
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let held = |id: TokenId| {
+            session.observer().guard().read_app(|app_half| {
+                app_half
+                    .local_tokens
+                    .keyexpr_for(u64::from(id))
+                    .map(str::to_owned)
+            })
+        };
+        assert_eq!(held(replayed).as_deref(), Some("wz/token/replayed"));
+        assert_eq!(held(walked).as_deref(), Some("wz/token/walked"));
+        assert_eq!(
+            held(1),
+            None,
+            "no token is held under an id of the face's own"
+        );
+    }
+
+    /// A face's link and the plane take their interest, token and entity ids from the node's one
+    /// space, the one the registry numbers the C entities by, so no id one link hands out is
+    /// handed out by another. Red when `face_up_announced` makes the face's session without
+    /// `actions.share_node_ids(..)`, or `new_with_resources` hands the plane's bundle no ids.
+    #[tokio::test]
+    async fn a_face_and_the_plane_number_from_the_node_space() {
+        let pair = establish_capability_pair_between(0x0b, 0x0c, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let first = shared.next_entity_id().expect("the id space has room");
+        assert_eq!(
+            pair.resp_actions.alloc_next_interest_id(),
+            first.checked_add(1),
+            "the face's link asks under the node's next id"
+        );
+        assert_eq!(
+            shared.local_session().actions().alloc_next_token_id(),
+            first.checked_add(2),
+            "the plane's link declares under the node's next id"
+        );
+        assert_eq!(shared.next_entity_id(), first.checked_add(3));
+    }
+
+    /// A face holds a C liveliness subscription under the id the session issued it, whether the
+    /// subscription was declared before the face came up (its replay) or after (the walk), and
+    /// not under an interest id of the face's own. Red when `declare_liveliness_subscriber_on`
+    /// registers the row under an id other than the `id` it is given.
+    #[tokio::test]
+    async fn a_face_holds_a_liveliness_subscription_under_the_id_the_session_issued() {
+        let pair = establish_capability_pair_between(0x09, 0x0a, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
+        let replayed = shared
+            .declare_liveliness_subscriber(
+                "wz/live/replayed/**".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                Arc::clone(&sink),
+            )
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_liveliness_subscriber(
+                "wz/live/walked/**".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                sink,
+            )
+            .expect("the id space has room");
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let pattern = |id: SubId| {
+            session.observer().guard().read_app(|app_half| {
+                app_half
+                    .liveliness_subscribers
+                    .keyexpr(u64::from(id))
+                    .map(str::to_owned)
+            })
+        };
+        assert_eq!(pattern(replayed).as_deref(), Some("wz/live/replayed/**"));
+        assert_eq!(pattern(walked).as_deref(), Some("wz/live/walked/**"));
+    }
+}
+
+/// What a face holds of a C matching listener.
+#[cfg(test)]
+mod face_match_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A face holds a C matching listener as a watch in its half for as long as the listener is
+    /// declared, whether it was declared before the face came up (its replay) or after (the walk
+    /// over the faces), and the undeclaration takes each face's watch out. Red when the drop of a
+    /// face's `FaceMatch` leaves its watch in (`MatchingListenerRow`'s drop), or a face installs
+    /// none.
+    #[tokio::test]
+    async fn a_face_holds_a_matching_watch_until_the_listener_is_undeclared() {
+        let pair = establish_capability_pair_between(0x0b, 0x0c, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let replayed = shared.declare_matching_listener(
+            "wz/match/replayed".to_owned(),
+            MatchingSink::shared(|_| {}),
+        );
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_matching_listener("wz/match/walked".to_owned(), MatchingSink::shared(|_| {}));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let watches = || {
+            session
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.remote_subscribers.matching_listener_len())
+        };
+        assert_eq!(watches(), 2, "one watch for each listener");
+        shared.undeclare_matching_listener(walked);
+        assert_eq!(watches(), 1, "the walked listener's watch is out");
+        shared.undeclare_matching_listener(replayed);
+        assert_eq!(watches(), 0, "and the replayed one's");
+    }
+}
+
+#[cfg(all(test, feature = "query"))]
+mod dispatch_wake_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
+    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
+    /// The get's deadline is a millisecond away and the test waits well past it before either
+    /// event, so no clock reading decides what the assertions read.
+    #[tokio::test]
+    async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
+        let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let finals = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&finals);
+        session
+            .query(
+                "wz/wake/sweep",
+                QueryOptions::default()
+                    .with_timeout_ms(1)
+                    .with_allowed_destination(Locality::Remote),
+                |_reply: &dyn ReplyView| {},
+                move |_rid| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the get is issued on the face");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        shared.dispatch(
+            face,
+            IterationEvent::Poll(&DriverLoopOutcome::SideEffectOnly),
+        );
+        assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
+
+        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            1,
+            "the wake sweeps the get whose deadline passed"
+        );
+    }
+
+    /// The face as its drive holds it reaches the face's own session with no lock of the
+    /// registry: with the registry held by this thread, the handle reads the face's deadline and
+    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
+    /// up by the id, as `SharedSession::dispatch` does.
+    #[tokio::test]
+    async fn a_face_handle_reaches_its_session_with_the_registry_held() {
+        let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = Arc::new(
+            SharedSession::new(
+                TokioTime::new(),
+                [0x11; 16].into(),
+                SessionPolicy::defaults(),
+            )
+            .expect("test host entropy"),
+        );
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let finals = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&finals);
+        session
+            .query(
+                "wz/handle/sweep",
+                QueryOptions::default()
+                    .with_timeout_ms(1)
+                    .with_allowed_destination(Locality::Remote),
+                |_reply: &dyn ReplyView| {},
+                move |_rid| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the get is issued on the face");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let handle = shared.face_handle(face).expect("the face is registered");
+
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let registry = shared.lock();
+        let drive = std::thread::spawn(move || {
+            let deadline = handle.next_reply_deadline_ms();
+            handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+            let _ = done_tx.send(deadline);
+        });
+        let answered = done.recv_timeout(std::time::Duration::from_secs(5));
+        drop(registry);
+        drive.join().expect("the drive's thread does not panic");
+        assert!(
+            matches!(answered, Ok(Some(_))),
+            "the handle read the face's deadline with the registry held: {answered:?}"
+        );
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            1,
+            "and swept the get whose deadline passed"
+        );
+    }
+
+    /// How long the gets below wait for an answer nobody gives, in milliseconds; the peer sends
+    /// the face a frame each millisecond before then.
+    const STEADY_DEADLINE_MS: u32 = 8;
+
+    /// Counts the end of the get's leg whose reply callback holds it: a C get's leg ends so,
+    /// whether its final came, its deadline passed or its face went down.
+    struct LegEnd(Arc<AtomicUsize>);
+
+    impl Drop for LegEnd {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A reply callback that holds the end of its leg.
+    fn leg_reply(ends: &Arc<AtomicUsize>) -> ReplyCallback {
+        let end = LegEnd(Arc::clone(ends));
+        Box::new(move |_reply: &dyn ReplyView| {
+            let _ = &end;
+        })
+    }
+
+    /// The link of the face's drive, which the test hands the peer's frames one at a time: the
+    /// drive waits on it as on a socket with nothing to read.
+    struct FedLink(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
+
+    impl wz_runtime_tokio::LinkDriver for FedLink {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn send(
+            &mut self,
+            _frame: &wz_runtime_tokio::TxFrame<'_>,
+            _reliability: wz_runtime_tokio::Reliability,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn poll_event(&mut self) -> wz_runtime_tokio::LinkEvent {
+            match self.0.recv().await {
+                Some(bytes) => {
+                    wz_runtime_tokio::LinkEvent::Rx(wz_runtime_tokio::RxFrame::new(bytes))
+                }
+                None => wz_runtime_tokio::LinkEvent::Lost {
+                    cause: wz_runtime_tokio::LostCause::PeerClosed,
+                },
+            }
+        }
+    }
+
+    /// One event the face's drive handed the face's session.
+    #[derive(Debug)]
+    struct Seen {
+        /// A frame of the peer's.
+        frame: bool,
+        /// The lease check of a deadline wake.
+        wake: bool,
+        /// A leg of the get ended while the session handled it.
+        ended: bool,
+        /// The face's clock then.
+        at_ms: u64,
+    }
+
+    /// The event in which the face leg of the get `issue` asks ends, while the peer sends the face
+    /// a frame each millisecond until the get's deadline and nobody answers the get. The face is
+    /// driven by the drive loop with the hooks every face of a session is driven with (its
+    /// dispatch, its ingress, its deadline and its re-arm signal), over a link the test feeds.
+    /// `issue` is handed the session and the count of the legs' ends.
+    ///
+    /// On paused time, and the drive and the test are one task: the clock moves only when both
+    /// wait, to the earliest of the test's sleep and the drive's wake. So each frame is handled at
+    /// the millisecond it is sent, and after the last one the clock goes to whichever wake the
+    /// drive armed, the deadline's if the get's leg rang the face's re-arm signal and the face's
+    /// keepalive if it did not: what the test reads is an order of events, not a measured time.
+    async fn the_event_a_get_under_steady_traffic_ends_in(
+        issue: impl FnOnce(&SharedSession, &Arc<AtomicUsize>),
+    ) -> Seen {
+        use wz_runtime_core::TimeSource as _;
+        use wz_runtime_tokio::session_glue::{
+            drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+        };
+        use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let clock = **shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session")
+            .clock();
+        let revised = shared.deadline_revised(face);
+        assert!(revised.is_some(), "the face has a re-arm signal");
+        let ends = Arc::new(AtomicUsize::new(0));
+        let (frames, fed) = tokio::sync::mpsc::unbounded_channel();
+        let mut link = FedLink(fed);
+        let (seen, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let timeouts = wz_session_core::session_timeouts::SessionTimeouts::from_build();
+
+        let drive = drive_session_until_terminal_with_extra_deadline(
+            &mut link,
+            &pair.resp_actions,
+            &mut engine,
+            None,
+            &clock,
+            &timeouts,
+            |event: IterationEvent<'_, '_>| {
+                let frame = matches!(event, IterationEvent::Poll(_));
+                let wake = matches!(event, IterationEvent::Lease(_));
+                let before = ends.load(Ordering::SeqCst);
+                shared.dispatch(face, event);
+                let _ = seen.send(Seen {
+                    frame,
+                    wake,
+                    ended: ends.load(Ordering::SeqCst) > before,
+                    at_ms: clock.now_monotonic_ms(),
+                });
+            },
+            ExtraDeadline {
+                next_ms: || shared.next_reply_deadline_ms(face),
+                revised: revised.as_deref(),
+            },
+            LoopStages {
+                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                after_dispatch: || core::future::ready(()),
+            },
+        );
+        let script = async {
+            issue(&shared, &ends);
+            for sent in 0..STEADY_DEADLINE_MS {
+                if sent > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                pair.init_actions
+                    .send_push_literal("wz/wake/traffic", &sent.to_le_bytes(), true)
+                    .expect("the peer sends a put");
+                let put = pair
+                    .init_driver
+                    .snapshot()
+                    .sends
+                    .last()
+                    .map(|(bytes, _)| bytes.clone())
+                    .expect("the peer's put was written");
+                frames.send(put).expect("the drive reads its link");
+                loop {
+                    let event = events.recv().await.expect("the drive runs");
+                    if event.ended {
+                        return event;
+                    }
+                    if event.frame {
+                        break;
+                    }
+                }
+            }
+            loop {
+                let event = events.recv().await.expect("the drive runs");
+                if event.ended {
+                    return event;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = drive => panic!("the face's drive ended while the get waited"),
+            ended = script => ended,
+        }
+    }
+
+    /// The leg ended in the lease check of the wake armed for its deadline: not before, in a
+    /// frame, and not later, at the face's keepalive wake.
+    fn assert_ended_at_the_deadline_wake(ended: &Seen) {
+        assert!(
+            ended.wake && ended.at_ms == u64::from(STEADY_DEADLINE_MS),
+            "the get's face leg ends in the lease check of the wake at its deadline, \
+             {STEADY_DEADLINE_MS} ms, with the peer's frames arriving each millisecond before \
+             it; it ended in {ended:?}. A wake at the face's keepalive is a leg that did not \
+             ring the face's re-arm signal."
+        );
+    }
+
+    /// A get whose face receives a frame every millisecond ends at its deadline wake: a frame
+    /// sweeps no get, so the deadline is kept by the wake alone, and the wake stands for the
+    /// get's deadline only when the get's leg rang the face's re-arm signal. Red on the face
+    /// leg's `notify_one` taken out of `fan_query`.
+    #[tokio::test(start_paused = true)]
+    async fn a_get_under_steady_traffic_ends_at_its_deadline_wake() {
+        let ended = the_event_a_get_under_steady_traffic_ends_in(|shared, ends| {
+            let mut legs = 0;
+            shared.fan_query(Locality::Remote, QueryReach::default(), None, |leg| {
+                let mut reply = leg_reply(ends);
+                let issued = leg
+                    .query(
+                        "wz/wake/steady",
+                        QueryOptions::default().with_timeout_ms(STEADY_DEADLINE_MS),
+                        move |view: &dyn ReplyView| reply(view),
+                    )
+                    .map(|handle| handle.rid());
+                assert!(issued.is_ok(), "the leg is issued on the face");
+                legs += 1;
+                issued.ok()
+            });
+            assert_eq!(legs, 1, "the get has one leg, on the face");
+        })
+        .await;
+        assert_ended_at_the_deadline_wake(&ended);
+    }
+
+    /// The liveliness get's face leg, under the same traffic, ends at its deadline wake too. Red
+    /// on the face leg's `notify_one` taken out of `liveliness_get_on_links`.
+    #[cfg(feature = "liveliness-get")]
+    #[tokio::test(start_paused = true)]
+    async fn a_liveliness_get_under_steady_traffic_ends_at_its_deadline_wake() {
+        let ended = the_event_a_get_under_steady_traffic_ends_in(|shared, ends| {
+            let mut leg = || leg_reply(ends);
+            let asked = shared.liveliness_get_on_links(
+                "wz/wake/steady",
+                STEADY_DEADLINE_MS,
+                LinkRestriction::Any,
+                None,
+                &mut leg,
+            );
+            assert_eq!(asked, 1, "the get is asked on the face");
+        })
+        .await;
+        assert_ended_at_the_deadline_wake(&ended);
     }
 }

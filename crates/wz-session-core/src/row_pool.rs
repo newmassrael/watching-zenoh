@@ -511,10 +511,12 @@ struct Place {
 /// (`space` below): a table cannot reach its rows without it, and two tables of one owner never
 /// carry a copy of where the owner's rows lie.
 ///
-/// Invariant: `first` is [`BARE`] and `len` zero for a table handed no space; [`DENSE`] for a
-/// table whose rows are an own span, the first `len` rows of that span holding items; otherwise the
-/// table takes rows of a shared pool, `first` the index plus one of the first of the `len` rows it
-/// holds, linked in push order, or [`NO_ROW`] while it holds none. Every row the table holds holds
+/// Invariant: `first` is [`BARE`] and `len` zero for a table made with no space ([`Self::new`]);
+/// [`DENSE`] for a table whose rows are an own span, the first `len` rows of that span holding
+/// items; otherwise the table takes rows of a shared pool, `first` the index plus one of the first
+/// of the `len` rows it holds, linked in push order, or [`NO_ROW`] while it holds none. A head of
+/// all zero bytes is the last: a table made over zeroed memory and handed no space reads a pool
+/// as its own and any other space as none. Every row the table holds holds
 /// an item of the kind of the shape every caller passes it, in the space every caller passes it: the
 /// one the table was attached to ([`Self::attach`]). A space whose form disagrees with the head's
 /// (a pool for a dense head, an own span for a pooled one) is read as none: the table holds nothing
@@ -1677,6 +1679,11 @@ impl<K: RowKind, const N: usize> Default for PooledRows<K, N> {
         Self::new()
     }
 }
+
+// SAFETY: two `u16`s and a marker: at all zero bytes the head is `NO_ROW` and a count of none, a
+// table of a shared pool holding no row, which `Self::attach` keeps for a pool and moves to an own
+// span, and which reads a space of another form as none. It holds nothing to drop.
+unsafe impl<K: RowKind, const N: usize> crate::bounded::ZeroEmpty for PooledRows<K, N> {}
 
 impl<K: RowKind, const N: usize> fmt::Debug for PooledRows<K, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

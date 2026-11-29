@@ -3370,12 +3370,10 @@ mod tokio_engine {
             options.wire_ts_stack = None;
             options
         };
-        // One leg: the router's. The face holds the callback of the leg for as long as the query
+        // One leg: the router's. The face holds the query's one callback for as long as the query
         // is under way and lets go of it when the router tells it the end, which is what ends the
         // query for the callback.
-        let mut leg = leg_minter(callback, fan, consolidation);
-        let on_reply = leg();
-        drop(leg);
+        let on_reply = reply_callback(callback, fan, consolidation);
         // A reply of an instrumented query is completed as the node hands it to the session, on
         // the thread that hands it and ahead of the consolidation: upstream's session records the
         // receive of a reply as it arrives, so the first of two replies is received before the

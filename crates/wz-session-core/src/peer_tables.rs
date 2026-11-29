@@ -45,9 +45,7 @@
 //! does (the registry is generic over the application's reply sink); it is
 //! bounded already ([`crate::caps::MAX_PENDING_QUERIES`]).
 
-use crate::bounded::{
-    Arena, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
-};
+use crate::bounded::{Arena, LendRefused, Lent, Profile, RegionLines, Static, Storage, ZeroEmpty};
 use crate::declare::liveliness_subscriber::PeerTokens;
 use crate::declare::queryable::RemoteQueryablePeer;
 use crate::declare::subscriber::RemoteSubscriberPeer;
@@ -193,10 +191,11 @@ pub struct PeerRows {
     pub finals: usize,
 }
 
-// SAFETY: every table of the region policy is `ZeroEmpty` (the peer's side, its remote
-// declarations, its tokens, the reply and final stages, the query side) and holds no value at all
-// zero bytes; the liveliness staging is `ZeroEmpty` as the final stage is.
-unsafe impl ZeroEmpty for PeerTables<Region> {}
+// SAFETY: every table of a policy whose peer's tables are empty at zero bytes (`ZeroTables`) is
+// `ZeroEmpty` (the peer's side, its remote declarations, its tokens; the reply and final stages,
+// of a `ZeroSeqs` policy; the query side) and holds no value at all zero bytes; the liveliness
+// staging is `ZeroEmpty` as the final stage is.
+unsafe impl<P: crate::bounded::ZeroTables> ZeroEmpty for PeerTables<P> {}
 
 /// The lines a description holds for one [`PeerTables`] in its own lines ([`PeerTables::places`]),
 /// at most: the side's staging and the liveliness staging; and the key arena handles of the side's
@@ -1164,7 +1163,7 @@ mod lent_tests {
     //! The tables of a peer lent from a session's arena: the rows lent are what bound them, what
     //! they are lent is what their plan states, and a drain leaves them the rows it found.
     use super::*;
-    use crate::bounded::ARENA_ALIGN;
+    use crate::bounded::{Region, ARENA_ALIGN};
     use crate::caps;
     use crate::limits::SessionLimits;
     use crate::query_sink::ReplyError;
@@ -1504,6 +1503,88 @@ mod lent_tests {
         }
         // SAFETY: `init_in` wrote the whole tables into `place`, and they are dropped once.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// Tables of the lent policy made by their place written zero, then lent their rows and held
+    /// to the session's limits, are the tables `init_in` writes and lends: the same bytes of the
+    /// arena, one row of each table that bounds them, and a subscriber the peer declares held in
+    /// the session's pools and matched. Turned red by a table of the lent policy whose zero bytes
+    /// are not an empty one (a pooled head that takes no row of its pool, a compose row read as
+    /// lent), or by a bound the session's limits leave unstated.
+    #[test]
+    fn lent_peer_tables_of_zero_bytes_are_the_tables_init_in_writes() {
+        let rows = rows(1);
+        let limits = SessionLimits::defaults();
+        let mut written_memory = arena(1 << 16);
+        let written_keys = keys(1024);
+        let mut written_pools = pools(4, written_keys);
+        let mut written_place = MaybeUninit::<PeerTables<Lent>>::uninit();
+        let written = PeerTables::init_in(&mut written_place);
+        written
+            .lend_rows(
+                &mut written_memory,
+                written_keys,
+                rows,
+                &mut written_pools,
+                &limits,
+            )
+            .expect("the arena has the rows");
+
+        let mut memory = arena(1 << 16);
+        let zero_keys = keys(1024);
+        let mut zero_pools = pools(4, zero_keys);
+        let mut place = MaybeUninit::<PeerTables<Lent>>::zeroed();
+        // SAFETY: `PeerTables<Lent>` is `ZeroEmpty`: the zeroed place is whole tables of no rows.
+        let zeroed = unsafe { place.assume_init_mut() };
+        assert!(zeroed.replies.is_empty());
+        assert_eq!(zeroed.finals.owed(), 0);
+        #[cfg(feature = "storage-profile")]
+        assert_eq!(zeroed.remote_subscribers.declared_count(), 0);
+        zeroed
+            .lend_rows(&mut memory, zero_keys, rows, &mut zero_pools, &limits)
+            .expect("the arena has the rows");
+        assert_eq!(
+            memory.high_water(),
+            written_memory.high_water(),
+            "the same tables lent in the same order take the same bytes"
+        );
+        for tables in [&mut *written, &mut *zeroed] {
+            assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
+            assert_eq!(
+                tables.replies.stage_parts(reply(2, None, None)),
+                Err(ReplyError::StagingFull)
+            );
+            tables.finals.owe(1, QosLevel::DEFAULT);
+            assert!(!tables.finals.has_room(), "one row of Finals");
+        }
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "declare-subscriber"
+        ))]
+        {
+            let mut table = RemoteSubscribers::default();
+            for tables in [&mut *written, &mut *zeroed] {
+                declare_subscriber(&mut table, tables, 1, "demo/z/1");
+                assert!(tables.remote_subscribers.has_matching("demo/z/1"));
+                assert_eq!(tables.remote_subscribers.declared_count(), 1);
+            }
+            #[cfg(feature = "peer-row-pools")]
+            for pools in [&written_pools, &zero_pools] {
+                assert_eq!(
+                    pools.counts().expect("shared pools").subscribers.used,
+                    1,
+                    "the declaration lies in a row of the session's pool"
+                );
+            }
+        }
+        // SAFETY: each place holds whole tables, made by `init_in` or by their zero bytes, and
+        // each is dropped once.
+        unsafe {
+            written_place.assume_init_drop();
+            place.assume_init_drop();
+        }
     }
 
     /// A refusal of the rows leaves the tables written in place whole: they are dropped as tables,

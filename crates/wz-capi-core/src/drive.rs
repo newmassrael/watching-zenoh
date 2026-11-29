@@ -2163,26 +2163,6 @@ async fn drive_face(
 
     let mut driver = inbound;
     let timeouts = SessionTimeouts::from_build();
-    let dispatch_shared = shared.clone();
-    // The `IterationEvent<'_, '_>` annotation is load-bearing: `drive_session_until_terminal`
-    // needs a HIGHER-RANKED `FnMut(IterationEvent<'_, '_>)`, and without it inference
-    // pins the closure to one specific lifetime ("implementation of `FnMut` is not
-    // general enough").
-    let dispatch = |event: IterationEvent<'_, '_>| dispatch_shared.dispatch(face, event);
-    // R311y296 — the dial role does NOT go through `accept_loop`, so the
-    // `FaceForwarder::next_extra_deadline_ms` hook that arms the accepted
-    // faces' wakes cannot reach it; this closure is the dial role's equivalent,
-    // passed straight to the drive. Both roles therefore sweep expired `z_get`s
-    // on their own drive thread at the deadline rather than on the ~3333 ms
-    // keepalive cadence — a `connect` session is the ordinary pico get client
-    // (a `z_get` to a router), so leaving this path on the plain drive would
-    // have made the sweep late exactly where it matters most.
-    let deadline_shared = shared.clone();
-    let next_deadline = move || deadline_shared.next_reply_deadline_ms(face);
-    // The node's traffic policy, applied to each decoded frame before dispatch: the dial role
-    // does not go through `accept_loop` either, so `FaceForwarder::ingress` cannot reach it and
-    // this closure is its equivalent. Nothing to do for a node that states no policy.
-    let ingress_shared = shared.clone();
     // `face_up` above registered the face, so its re-arm signal exists.
     let revised = shared.deadline_revised(face);
 
@@ -2193,6 +2173,28 @@ async fn drive_face(
     // Skipped when the session closed while the face was held above: a face that
     // was told to go must not read one frame on its way out.
     if !closed_while_held {
+        // The face as its drive holds it: each event and each wake reaches the face's session
+        // with no lookup in the registry (`FaceHandle`). Held in this block alone, so it is let
+        // go before `face_down` below and the registry's entry stays the session's last holder.
+        let held = shared.face_handle(face);
+        // The `IterationEvent<'_, '_>` annotation is load-bearing: `drive_session_until_terminal`
+        // needs a HIGHER-RANKED `FnMut(IterationEvent<'_, '_>)`, and without it inference
+        // pins the closure to one specific lifetime ("implementation of `FnMut` is not
+        // general enough").
+        let dispatch = |event: IterationEvent<'_, '_>| {
+            if let Some(held) = &held {
+                held.dispatch(event);
+            }
+        };
+        // R311y296 — the dial role does NOT go through `accept_loop`, so the
+        // `FaceForwarder::next_extra_deadline_ms` hook that arms the accepted
+        // faces' wakes cannot reach it; this closure is the dial role's equivalent,
+        // passed straight to the drive. Both roles therefore sweep expired `z_get`s
+        // on their own drive thread at the deadline rather than on the ~3333 ms
+        // keepalive cadence — a `connect` session is the ordinary pico get client
+        // (a `z_get` to a router), so leaving this path on the plain drive would
+        // have made the sweep late exactly where it matters most.
+        let next_deadline = || held.as_ref().and_then(|held| held.next_reply_deadline_ms());
         // Through the runtime's one type-erased loop ([`drive_session_dyn_send`]), which the
         // node's accepted faces are driven by too: the loop is compiled once for every face of
         // the library, whichever role and whichever close the face was made with.
@@ -2203,11 +2205,16 @@ async fn drive_face(
         let mut hooks = DriveClosures {
             on_event: dispatch,
             next_extra_deadline: next_deadline,
-            // The parameter type is named rather than inferred: `|_| {}` infers a closure
-            // that is not general enough over the outcome's lifetime ("implementation of
-            // `FnMut` is not general enough").
+            // The node's traffic policy, applied to each decoded frame before dispatch: the dial
+            // role does not go through `accept_loop` either, so `FaceForwarder::ingress` cannot
+            // reach it and this closure is its equivalent. Nothing to do for a node that states
+            // no policy. The parameter type is named rather than inferred: `|_| {}` infers a
+            // closure that is not general enough over the outcome's lifetime ("implementation
+            // of `FnMut` is not general enough").
             ingress: |outcome: &mut wz_runtime_tokio::session_glue::DriverLoopOutcome| {
-                ingress_shared.ingress(face, outcome)
+                if let Some(held) = &held {
+                    held.ingress(outcome);
+                }
             },
             after_dispatch: || None::<SendHostStage<'_>>,
         };

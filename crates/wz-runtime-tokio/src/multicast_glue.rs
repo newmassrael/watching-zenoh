@@ -308,13 +308,29 @@ impl TokioReplyBacking {
     }
 }
 
-impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReplyBacking {
-    fn enqueue(&self, item: MulticastTxItem) {
+impl TokioReplyBacking {
+    /// Push `item` through the producer, once the gate admits it.
+    fn send(&self, item: MulticastTxItem) {
         #[cfg(feature = "access-acl-multicast")]
         let Some(item) = self.admitted(item) else {
             return;
         };
         let _ = self.producer.push(item);
+    }
+}
+
+impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReplyBacking {
+    fn enqueue(&self, item: MulticastTxItem) {
+        self.send(item);
+    }
+
+    // The producer carries owned items: a reply lent for the call is pushed as its owned item,
+    // and one the wire cannot carry is not pushed.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        if let Some(item) = reply.to_item() {
+            self.send(item);
+        }
     }
 }
 

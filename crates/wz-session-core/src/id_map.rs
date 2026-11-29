@@ -355,6 +355,10 @@ pub struct PooledIdMap<V, const N: usize> {
     high: crate::pool_gauge::HighWater,
 }
 
+// SAFETY: its rows are `PooledRows` (`ZeroEmpty`), its count of refusals zero and its mark of the
+// most ids held a `HighWater` (`ZeroEmpty`); it gives nothing back when dropped.
+unsafe impl<V, const N: usize> crate::bounded::ZeroEmpty for PooledIdMap<V, N> {}
+
 impl<V, const N: usize> PooledIdMap<V, N> {
     /// An empty table with no rows. `const`, as [`FixedIdMap::new`] is.
     pub const fn new() -> Self {

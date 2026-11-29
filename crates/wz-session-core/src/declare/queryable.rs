@@ -217,9 +217,9 @@ impl<P: Storage> Default for RemoteQueryablePeer<P> {
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the one peer side is (`RemoteDeclPeer`'s), and
-// the kind is no byte of it.
-unsafe impl crate::bounded::ZeroEmpty for RemoteQueryablePeer<crate::bounded::Region> {}
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteQueryablePeer<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> RemoteQueryablePeer<P> {
