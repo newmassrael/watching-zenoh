@@ -819,6 +819,32 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
     })
 }
 
+/// [`any_local_queryable`] over every row, whatever origin it accepts.
+#[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
+    rows: &R,
+    query_keyexpr: &str,
+    require_complete: bool,
+) -> bool {
+    rows.any_row(|queryable| {
+        if require_complete {
+            // `shared-application-half` holds no watch without `session-matching`, which
+            // forwards `keyexpr-includes`; see `any_local_queryable`.
+            #[cfg(feature = "keyexpr-includes")]
+            {
+                queryable.complete
+                    && crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+            }
+            #[cfg(not(feature = "keyexpr-includes"))]
+            {
+                false
+            }
+        } else {
+            crate::keyexpr_match::keyexpr_intersects(queryable.pattern, query_keyexpr)
+        }
+    })
+}
+
 /// Stage into `staged` the interest-response chain a peer through the face of `to` is owed for
 /// its QUERYABLE `Interest` out of `rows`, of the queryables whose links admit `to` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
 /// `Declared` items.
@@ -889,6 +915,11 @@ pub trait LocalQueryables {
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool;
 
+    /// [`Self::has_local_queryable`] counting every queryable whatever origin it accepts: the
+    /// local half of a matching criterion that counts as zenoh's session does.
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool;
+
     /// Stage the interest-response chain a peer's QUERYABLE `Interest` is owed
     /// ([`QueryableRegistry::respond_to_queryable_interest`]): how many `Declared` items.
     #[cfg(feature = "alloc")]
@@ -925,6 +956,11 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
         any_local_queryable(&self.queryables, query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        any_local_queryable_any_origin(&self.queryables, query_keyexpr, require_complete)
     }
 
     #[cfg(feature = "alloc")]
@@ -8330,6 +8366,33 @@ mod local_matching_tests {
     /// (`_z_locality_allows_local(queryable->_allowed_origin)`,
     /// `vendor/zenoh-pico/src/net/filtering.c:146`); zenoh reads only the
     /// keyexpr, and this atom's `P=` is pico.
+    /// A criterion that counts as zenoh's session does sees a queryable that answers peers
+    /// alone, and still asks a complete one of a complete target. Red on
+    /// `QuerierCriterion::matches_local` asking `has_local_queryable` whatever
+    /// `local_any_origin` says, or on `any_local_queryable_any_origin` dropping the
+    /// completeness gate.
+    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
+    #[test]
+    fn a_criterion_of_any_origin_counts_a_queryable_that_answers_peers_alone() {
+        use crate::declare::queryable::QuerierCriterion;
+        let mut reg = QueryableRegistry::new();
+        reg.register_with_locality("home/temp", Locality::Remote, |_q, _r| {})
+            .expect("no quota is stated on this table");
+        let pico = QuerierCriterion::new("home/temp", Locality::Any, false).expect("a short key");
+        assert!(
+            !pico.matches_local(&reg),
+            "the pico rule counts only queryables that answer the session"
+        );
+        assert!(pico.clone().with_local_any_origin(true).matches_local(&reg));
+        let complete = QuerierCriterion::new("home/temp", Locality::Any, true)
+            .expect("a short key")
+            .with_local_any_origin(true);
+        assert!(
+            !complete.matches_local(&reg),
+            "an incomplete queryable answers no complete target"
+        );
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_queryable() {
         let mut reg = QueryableRegistry::new();

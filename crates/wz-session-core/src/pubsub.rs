@@ -2713,6 +2713,13 @@ pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
     })
 }
 
+/// [`any_local_match`] over every row, whatever origin it accepts.
+#[cfg(feature = "shared-application-half")]
+pub(crate) fn any_local_match_any_origin<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+    let facts = KeyFacts::of(key);
+    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+}
+
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
 /// holding other fields of the registry borrowed (the in-place delivery, whose keyexpr may be the
 /// peer table's own literal) can fire with them still borrowed. A key remembered at this epoch
@@ -5136,6 +5143,11 @@ pub trait LocalSubscribers {
     /// Whether a subscription that hears what the session itself publishes intersects `key`.
     fn has_local_matching(&self, key: &str) -> bool;
 
+    /// Whether any subscription intersects `key`, whatever origin it accepts: the local half of
+    /// a matching criterion that counts as zenoh's session does.
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool;
+
     /// Hand `deliver` the sink of each subscription whose pattern intersects `key` and whose
     /// origins admit a sample from the session itself (`local`) or from a peer, in the table's
     /// order: how many. The match is the receive path's: a key that came before at this
@@ -5299,6 +5311,11 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn has_local_matching(&self, key: &str) -> bool {
         any_local_match(&self.subscribers, key)
+    }
+
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        any_local_match_any_origin(&self.subscribers, key)
     }
 
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
@@ -8302,6 +8319,37 @@ mod tests {
         // The prediction agrees with the delivery.
         let sample = Sample::new_put("home/temp", b"1".to_vec());
         assert_eq!(registry.local_publish(&mut (), &sample), 1);
+    }
+
+    /// A criterion that counts as zenoh's session does sees a subscriber that hears peers alone,
+    /// and one of a publisher that admits no local destination still sees none. Red on
+    /// `PublisherCriterion::matches_local` asking `has_local_matching` whatever
+    /// `local_any_origin` says, or on `any_local_match_any_origin` keeping the origin gate.
+    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
+    #[test]
+    fn a_criterion_of_any_origin_counts_a_subscriber_that_hears_peers_alone() {
+        use crate::declare::subscriber::PublisherCriterion;
+        use crate::locality::Locality;
+        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
+        table
+            .register_with_locality("home/temp", Locality::Remote, |_s| {})
+            .expect("no quota is stated on this table");
+        let pico = PublisherCriterion::new("home/*", Locality::Any).expect("a short key");
+        assert!(
+            !pico.matches_local(&table),
+            "the pico rule counts only subscribers that hear the session"
+        );
+        assert!(pico
+            .clone()
+            .with_local_any_origin(true)
+            .matches_local(&table));
+        let remote = PublisherCriterion::new("home/*", Locality::Remote)
+            .expect("a short key")
+            .with_local_any_origin(true);
+        assert!(
+            !remote.matches_local(&table),
+            "a publisher of remote destinations counts no subscriber of its own session"
+        );
     }
 
     #[test]

@@ -1199,6 +1199,11 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LocalSubscribers for RegistryTab
         LocalSubscribers::has_local_matching(&self.subscribers, key)
     }
 
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        LocalSubscribers::has_local_matching_any_origin(&self.subscribers, key)
+    }
+
     fn fire_matching<D: FnMut(SubscriptionId, crate::sink::RowAccess<'_, S>)>(
         &mut self,
         key: &str,
@@ -2175,9 +2180,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peer_table,
                 &|c| {
                     crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && subscribers.has_local_matching(c.keyexpr.as_str()))
-                            || others.subscribes(c))
+                        && (c.matches_local(subscribers) || others.subscribes(c))
                 },
             );
         }
@@ -2190,11 +2193,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peer_table,
                 &|c| {
                     crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && queryables.is_some_and(|queryables| {
-                                queryables
-                                    .has_local_queryable(c.keyexpr.as_str(), c.complete_required)
-                            }))
+                        && (queryables.is_some_and(|queryables| c.matches_local(queryables))
                             || others.answers(c))
                 },
             );
@@ -2335,9 +2334,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peer_table,
                 &|c| {
                     crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && subscribers.has_local_matching(c.keyexpr.as_str()))
-                            || others.subscribes(c))
+                        && (c.matches_local(subscribers) || others.subscribes(c))
                 },
             );
         }
@@ -2350,11 +2347,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peer_table,
                 &|c| {
                     crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && queryables.is_some_and(|queryables| {
-                                queryables
-                                    .has_local_queryable(c.keyexpr.as_str(), c.complete_required)
-                            }))
+                        && (queryables.is_some_and(|queryables| c.matches_local(queryables))
                             || others.answers(c))
                 },
             );
@@ -2648,9 +2641,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     &mut peers.remote_subscribers,
                     &|c| {
                         crate::declare::holds_watches::<M>()
-                            && ((c.locality.allows_local()
-                                && subscribers.has_local_matching(c.keyexpr.as_str()))
-                                || others.subscribes(c))
+                            && (c.matches_local(subscribers) || others.subscribes(c))
                     },
                 ));
         }
@@ -2666,13 +2657,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     &mut peers.remote_queryables,
                     &|c| {
                         crate::declare::holds_watches::<M>()
-                            && ((c.locality.allows_local()
-                                && queryables.is_some_and(|queryables| {
-                                    queryables.has_local_queryable(
-                                        c.keyexpr.as_str(),
-                                        c.complete_required,
-                                    )
-                                }))
+                            && (queryables.is_some_and(|queryables| c.matches_local(queryables))
                                 || others.answers(c))
                     },
                 ));

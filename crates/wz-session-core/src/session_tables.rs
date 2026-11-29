@@ -4908,6 +4908,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         any_local_match(&self.subscribers, key)
     }
 
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        crate::pubsub::any_local_match_any_origin(&self.subscribers, key)
+    }
+
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
@@ -5211,6 +5216,15 @@ impl<T: crate::query::LocalQueryables> crate::query::LocalQueryables for AbsentT
         false
     }
 
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(
+        &self,
+        _query_keyexpr: &str,
+        _require_complete: bool,
+    ) -> bool {
+        false
+    }
+
     #[cfg(feature = "alloc")]
     fn respond_to_queryable_interest(
         &self,
@@ -5246,6 +5260,11 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> crate::query::LocalQueryables
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
         any_local_queryable(self, query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
     }
 
     #[cfg(feature = "alloc")]
