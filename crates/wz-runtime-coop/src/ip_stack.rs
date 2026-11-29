@@ -2502,6 +2502,12 @@ mod tests {
                 self.0.take()
             }
         }
+        impl crate::group_transport::SplitGroup for Held {
+            type Receive = crate::group_transport::NoReceive;
+            fn split_receive(&mut self) -> Option<Self::Receive> {
+                None
+            }
+        }
 
         /// Joins every group, and records whether each was handed a buffer.
         struct Joiner {
@@ -2614,6 +2620,12 @@ mod tests {
                 false
             }
         }
+        impl crate::group_transport::SplitGroup for Quiet {
+            type Receive = crate::group_transport::NoReceive;
+            fn split_receive(&mut self) -> Option<Self::Receive> {
+                None
+            }
+        }
 
         /// Joins every group, and records the length of each buffer it was handed, `None` for
         /// the widest and for a lent one.
@@ -2678,6 +2690,12 @@ mod tests {
             fn send_to_group(&mut self, _datagram: &[u8]) {}
             fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
                 false
+            }
+        }
+        impl crate::group_transport::SplitGroup for Quiet {
+            type Receive = crate::group_transport::NoReceive;
+            fn split_receive(&mut self) -> Option<Self::Receive> {
+                None
             }
         }
 

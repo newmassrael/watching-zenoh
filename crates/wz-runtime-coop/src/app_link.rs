@@ -73,7 +73,7 @@ use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 
 use crate::group_transport::{
-    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
+    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
 use crate::ip_stack::{heap_link, HeapLink};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
@@ -1079,12 +1079,12 @@ impl DatagramSocket for AppDatagramSocket {
 /// reply its reader answers) reaches the program.
 pub struct AppGroupTransport {
     held: Option<Rc<Held>>,
-    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
     receive: Option<AppGroupReceive>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
-struct AppGroupReceive {
+pub struct AppGroupReceive {
     held: Option<Rc<Held>>,
     /// What each datagram the program hands in is copied into, and kept until the next receive so
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
@@ -1318,10 +1318,13 @@ impl GroupTransport for AppGroupTransport {
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         GroupReceive::give_back_rx(self.receive.as_mut()?)
     }
+}
 
-    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
-        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
-        Some(receive)
+impl SplitGroup for AppGroupTransport {
+    type Receive = AppGroupReceive;
+
+    fn split_receive(&mut self) -> Option<AppGroupReceive> {
+        self.receive.take()
     }
 }
 

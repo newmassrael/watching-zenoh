@@ -1265,7 +1265,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// The transport of a group this stack joins ([`Self::open_group`]): one type for every group
     /// it joins, which the group's session holds by value and calls with no table between.
-    /// [`NoGroup`](crate::group_transport::NoGroup) for a stack that joins none.
+    /// [`NoGroup`](crate::group_transport::NoGroup) for a stack that joins none. Its half that
+    /// receives is of a type it names too, which the session holds apart from its senders.
+    #[cfg(feature = "alloc")]
+    type Group: crate::group_transport::SplitGroup + 'static;
+    /// The transport of a group this stack joins: none is joined in a build with no allocator.
+    #[cfg(not(feature = "alloc"))]
     type Group: crate::group_transport::GroupTransport + 'static;
 
     /// The port this stack listens on ([`Self::open_listener`]): one type for every port it

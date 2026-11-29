@@ -8,8 +8,6 @@
 //! faces of [`crate::faces`] answers its program with these refusals, inside its own refusal of
 //! an open where the open has reasons of its own (an identity, an arena).
 
-#[cfg(feature = "group")]
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use wz_session_core::caps;
@@ -23,7 +21,7 @@ use wz_session_core::response_sink::ResponseSink;
 use crate::executor::SpawnRefusal;
 use crate::faces::{DialEndpoint, EndpointRole, FaceId, FaceSession, HandshakeEnd};
 #[cfg(feature = "group")]
-use crate::group_transport::GroupReceive;
+use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellRc, CountKind};
 use crate::locator_text::DialRefused;
 use crate::session_drive::{DynLink, LinkOpenError, LinkWait, SessionDatagramLink};
@@ -409,11 +407,11 @@ pub trait GroupRecord {
 // Here and not beside the state that opens it: the module that names it is where its path is, so
 // the one feature that gates it is the one that gates the path.
 #[cfg(feature = "group")]
-pub struct GroupHalves<G> {
+pub struct GroupHalves<G: SplitGroup> {
     /// The half that sends: the transport its receive was taken out of, the stack's own type.
     pub transport: G,
-    /// The half that receives.
-    pub receive: Box<dyn GroupReceive>,
+    /// The half that receives, of the type the transport names.
+    pub receive: G::Receive,
 }
 
 #[cfg(test)]

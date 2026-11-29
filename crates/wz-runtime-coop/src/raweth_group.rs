@@ -33,6 +33,7 @@ use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_
 
 use crate::group_transport::{
     EitherGroup, GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
+    SplitGroup,
 };
 use crate::session_drive::{LinkOpenError, WaitOn};
 
@@ -77,7 +78,7 @@ pub struct RawEthGroup<D> {
     device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
     routes: RethRoutes,
-    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
     receive: Option<RawEthReceive<D>>,
     /// What each frame is written into before it is sent.
     tx: Box<[u8]>,
@@ -208,10 +209,13 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
     fn frame_budget(&self) -> Option<u16> {
         Some(self.endpoint.frame_budget())
     }
+}
 
-    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
-        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
-        Some(receive)
+impl<D: RawEthDevice + 'static> SplitGroup for RawEthGroup<D> {
+    type Receive = RawEthReceive<D>;
+
+    fn split_receive(&mut self) -> Option<RawEthReceive<D>> {
+        self.receive.take()
     }
 }
 
@@ -352,7 +356,7 @@ mod tests {
         )
     }
 
-    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> impl GroupTransport {
+    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> impl SplitGroup {
         let group = parse_group_locator(endpoint).expect("a group endpoint");
         let mut joined = joiner(medium)
             .join(&group, GroupBuffer::Unsized)

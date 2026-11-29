@@ -32,7 +32,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
+use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::GroupRecord;
@@ -487,22 +487,31 @@ type FaceLink<G> = GroupLink<G>;
 /// as zenoh-pico's read task sends one without the receive's lock
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
-pub(super) struct GroupSide<G> {
+pub(super) struct GroupSide<G, R> {
     link: FaceLink<G>,
-    rx: ReceiveHalf,
+    rx: Rc<RefCell<R>>,
 }
 
+/// The receive half of the stack's group transport `G` as its session reads it: the half the
+/// transport hands out (`SplitGroup::Receive`), held by value, and where each face's session is a
+/// task, inside what lends its datagrams to the round of deliveries (`RoundReceive`).
+#[cfg(not(wz_round))]
+type SessionReceive<G> = <G as SplitGroup>::Receive;
+#[cfg(wz_round)]
+type SessionReceive<G> = RoundReceive<<G as SplitGroup>::Receive>;
+
 /// The group's transport as its session holds it.
-type SessionLink<G> = GroupSide<G>;
+type SessionLink<G> = GroupSide<G, SessionReceive<G>>;
 
 /// The receive half of a group's transport, which its session reads and, where the read steps the
 /// session itself, its read slot waits in (`GroupPump::await_input`): both are stepped by the
 /// one thread that holds the slot.
-type ReceiveHalf = Rc<RefCell<alloc::boxed::Box<dyn GroupReceive>>>;
+#[cfg(not(wz_round))]
+type ReceiveHalf<G> = Rc<RefCell<SessionReceive<G>>>;
 
-impl<G> GroupSide<G> {
+impl<G, R> GroupSide<G, R> {
     /// The session's side of `link`, receiving through `rx`, the half split out of the transport.
-    fn new(link: &FaceLink<G>, rx: alloc::boxed::Box<dyn GroupReceive>) -> Self {
+    fn new(link: &FaceLink<G>, rx: R) -> Self {
         Self {
             link: link.clone(),
             rx: Rc::new(RefCell::new(rx)),
@@ -514,7 +523,7 @@ impl<G> GroupSide<G> {
 /// half's own input, on a half whose receive waits; `None` for a half whose receive returns at
 /// once, which a read waits on beside the session's links instead.
 #[cfg(not(wz_round))]
-fn awaited_input(rx: &(dyn GroupReceive + 'static)) -> Option<WaitOn> {
+fn awaited_input(rx: &impl GroupReceive) -> Option<WaitOn> {
     if rx.awaits_input() {
         rx.input_wait()
     } else {
@@ -568,8 +577,8 @@ fn run_entry(facts: RunFacts, now_us: u64) -> Option<(Option<WaitOn>, u64)> {
 /// the session's round of deliveries, whose records read it there, and the buffer it gives back as
 /// the group is left goes back through the round ([`Round::keep_rx`]).
 #[cfg(wz_round)]
-struct RoundReceive {
-    inner: alloc::boxed::Box<dyn GroupReceive>,
+struct RoundReceive<R: GroupReceive> {
+    inner: R,
     /// The cells of the join, whose mark of input the half leaves.
     cells: JoinCells,
     /// The session's round of deliveries.
@@ -579,7 +588,7 @@ struct RoundReceive {
 // A read that hands each record out as it is read leaves nothing in the buffer the half gives
 // back, which goes with the half.
 #[cfg(wz_round)]
-impl Drop for RoundReceive {
+impl<R: GroupReceive> Drop for RoundReceive<R> {
     fn drop(&mut self) {
         if let Some(buf) = self.inner.give_back_rx() {
             // SAFETY: the group's receive half is let go of by the session's step, or by the
@@ -591,7 +600,7 @@ impl Drop for RoundReceive {
 }
 
 #[cfg(wz_round)]
-impl GroupReceive for RoundReceive {
+impl<R: GroupReceive> GroupReceive for RoundReceive<R> {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         let took = if self.inner.lends_until_next_receive() {
             let lane = &self.lane;
@@ -639,7 +648,7 @@ impl GroupReceive for RoundReceive {
     }
 }
 
-impl<G: GroupTransport> GroupTransport for GroupSide<G> {
+impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
     fn open(&mut self) -> bool {
         self.link.open()
     }
@@ -760,14 +769,14 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
 /// What a group is joined with: the face its tables are in, the group as the ABI stated it (where
 /// it is, what the session advertises and tells it), the stack's transport, the parameters its
 /// session runs with, and what the session's messages wait with on a full queue.
-pub(super) struct GroupJoining<G> {
+pub(super) struct GroupJoining<G: SplitGroup> {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
     pub(super) join: GroupJoin,
     /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: G,
     /// The half of the transport that receives, held apart from the half that sends.
-    pub(super) receive: alloc::boxed::Box<dyn GroupReceive>,
+    pub(super) receive: G::Receive,
     /// The round's room for one record of the group's batch, which the group's sink asks before
     /// each read of the group (`GroupSink`).
     #[cfg(wz_round)]
@@ -795,7 +804,7 @@ pub(super) struct GroupJoining<G> {
 /// The parts of a group's session one join makes beside its face (`GroupFace::made`), which
 /// each form of the join builds the session of: as the MCU image's task where the faces are
 /// tasks of one set (`wz_round`), and in the group's place where the read steps it.
-struct GroupParts<G> {
+struct GroupParts<G: SplitGroup> {
     config: MulticastConfig,
     link: SessionLink<G>,
     params: MulticastParams,
@@ -843,7 +852,7 @@ where
 /// One group of the session: its face, its task, its stage, its members and its stop, and its
 /// transmit state made in the runtime of the session's clock `C`, sending through the type the
 /// session's links are sent through, `K` (`SinkOf`).
-pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G> {
+pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     face: HeldFace,
     join: GroupJoin,
     /// The group's session; `None` once the session's end was read ([`Self::take_outcome`]).
@@ -902,9 +911,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G> {
     replies: GroupReplies<K, C, G>,
 }
 
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
-    GroupFace<K, C, G>
-{
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupFace<K, C, G> {
     /// Join the group `joining` names, whose tables the registry holds already, its session
     /// spawned on `local`: each event of it goes through `dispatch`, with the sink the group's
     /// replies are queued on, after the members it admits and loses are noted. The task opens the
@@ -1038,7 +1045,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
         let room = transport.room_wait();
         let input = receive.input_wait();
         #[cfg(not(wz_round))]
-        let awaited = awaited_input(&*receive);
+        let awaited = awaited_input(&receive);
         let shared = JoinCells::new(FaceCells {
             members: RefCell::new(MemberRows::new()),
             keyexprs: RefCell::new(GroupKeyexprAnswers::default()),
@@ -1074,11 +1081,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
             hold,
         )?;
         #[cfg(wz_round)]
-        let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
+        let receive = RoundReceive {
             inner: receive,
             cells: shared.clone(),
             lane,
-        });
+        };
         let parts = GroupParts {
             config,
             link: GroupSide::new(&link, receive),
@@ -1851,11 +1858,11 @@ pub(super) type GroupRecords<K, C, G> = FaceRecords<GroupReplies<K, C, G>>;
 /// What one join of a group gives the group's read slot: the seed of the join's session, what
 /// the read notes each event against, and what it hands each record out with.
 #[cfg(not(wz_round))]
-pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource, G> {
+pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     seed: GroupSessionSeed<SessionLink<G>>,
     reads: GroupReads<K, C, G>,
     records: GroupRecords<K, C, G>,
-    rx: ReceiveHalf,
+    rx: ReceiveHalf<G>,
 }
 
 /// A group's dispatcher, its members' gates the type a link's are (`RxConduitWords`) in the
@@ -2256,7 +2263,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
 /// what the read's sink holds while the step runs, the notes its events are noted against and the
 /// records they are handed out with.
 #[cfg(not(wz_round))]
-pub(super) struct GroupLent<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G> {
+pub(super) struct GroupLent<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     pub(super) step: GroupStep<'a, K, C, G>,
     pub(super) notes: GroupNotes<'a, K, C, G>,
     pub(super) records: &'a mut GroupRecords<K, C, G>,
@@ -2265,7 +2272,7 @@ pub(super) struct GroupLent<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G
 /// One step of a group's session, lent apart from what its read hands the step's records out
 /// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
 #[cfg(not(wz_round))]
-pub(super) struct GroupStep<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G> {
+pub(super) struct GroupStep<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     runtime: &'a CoopRuntime<C>,
     clock: &'a CoopTime<C>,
     place: &'a mut GroupPlace<SessionLink<G>>,
@@ -2273,7 +2280,7 @@ pub(super) struct GroupStep<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G
 }
 
 #[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     GroupStep<'_, K, C, G>
 {
     /// One step of the group's session at the read's reading `now_us` of the session's clock,
@@ -2324,7 +2331,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
 /// join again builds its session in the same place (`Self::rejoin`). The slot is one heap place
 /// and a few handles.
 #[cfg(not(wz_round))]
-pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static, G> {
+pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     runtime: CoopRuntime<C>,
     /// The epoch the session's cadences are kept on, one for every join of the group.
     clock: CoopTime<C>,
@@ -2334,13 +2341,11 @@ pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static, G> {
     /// generation a member's query is answered under.
     records: GroupRecords<K, C, G>,
     /// The receive half of the session's transport, which a read waits in before a step.
-    rx: Option<ReceiveHalf>,
+    rx: Option<ReceiveHalf<G>>,
 }
 
 #[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
-    GroupPump<K, C, G>
-{
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupPump<K, C, G> {
     /// The read slot of the group's first join, `seat`, its session built on `runtime`'s clock
     /// in a place of its own, the one place the group's joins take.
     pub(super) fn new(runtime: CoopRuntime<C>, seat: GroupSeat<K, C, G>) -> Self {
@@ -2477,7 +2482,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static>
 
 /// What the session's transport reads of the group (`wz_runtime_coop::transport`): each a reading
 /// of the group's own.
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: GroupTransport + 'static> GroupRecord
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupRecord
     for GroupFace<K, C, G>
 {
     fn id(&self) -> FaceId {
@@ -2883,7 +2888,6 @@ pub(super) fn read_awaited(
 #[cfg(test)]
 mod split_tests {
     use super::*;
-    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
     /// The address a member's datagrams come from.
@@ -2944,7 +2948,7 @@ mod split_tests {
     /// link sent.
     struct Joined {
         link: FaceLink<Socket>,
-        side: GroupSide<Socket>,
+        side: GroupSide<Socket, Half>,
         sent: Rc<RefCell<Vec<Vec<u8>>>>,
     }
 
@@ -2953,7 +2957,7 @@ mod split_tests {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut link: FaceLink<Socket> = GroupLink::new(Socket(Rc::clone(&sent)));
         assert!(link.open());
-        let side = GroupSide::new(&link, Box::new(Half { failed }));
+        let side = GroupSide::new(&link, Half { failed });
         Joined { link, side, sent }
     }
 

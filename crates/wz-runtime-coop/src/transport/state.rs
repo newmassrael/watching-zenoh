@@ -49,7 +49,7 @@ use crate::faces::{
     IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
 };
 #[cfg(feature = "group")]
-use crate::group_transport::GroupTransport;
+use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
