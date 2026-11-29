@@ -1212,6 +1212,50 @@ impl RowWordRead for core::cell::Cell<u64> {
     const UNLOCKED: bool = false;
 }
 
+/// The session's own due beside its lock (`CoreLock`), where a read task reads the faces on the
+/// kept set of its waits: one word as a face row's due is (`RowWord`), in the links' milliseconds,
+/// in the one form of a due (`wz_session_core::due_word`). Every hold of the lock writes it as it
+/// lets go (`Core::quiet_due_ms`), and a pass on the kept set reads it, with the session's clock,
+/// with nothing of the session held (`CoopEngine::quiet_now_us`), as zenoh-pico's read task reads
+/// its peers with no look at its session's own timers.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+pub(super) struct SessionDue<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    word: RowWord,
+    /// A clone of the session's clock, which shares its source.
+    clock: C,
+    /// What a hold writes as it lets go, bound by the open, whose bounds of the session's types
+    /// the reading needs and a hold's drop does not have.
+    due_of: fn(&Core<L, C>) -> u64,
+}
+
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> SessionDue<L, C> {
+    /// The due of a session no hold has let go of yet: to be looked at at once.
+    pub(super) fn new(clock: C, due_of: fn(&Core<L, C>) -> u64) -> Self {
+        Self {
+            word: RowWord(<LinkWord as wz_session_core::runtime_cell::WordCell>::new(
+                wz_session_core::due_word::DUE_READ_ANEW,
+            )),
+            clock,
+            due_of,
+        }
+    }
+
+    /// Write the due `core` leaves, under the hold that lets it go.
+    #[inline]
+    pub(super) fn leave(&self, core: &Core<L, C>) {
+        wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core));
+    }
+
+    /// When a wait is to end for the session's own due, in the links' milliseconds
+    /// (`wz_session_core::due_word::wait_due_ms`): `0` at once, `NO_DUE` never. A cell word,
+    /// the confined form's, is read under the session's lock alone (`RowWord`).
+    #[inline]
+    fn due_ms(&self) -> u64 {
+        wz_session_core::due_word::wait_due_ms(&self.word.0)
+    }
+}
+
 /// What the one take of the session's lock a read makes for the faces found quiet left them
 /// (`CoopEngine::quiet_pass`): the reading of the clock their steps are made at, and what the
 /// read's wait found ready.
@@ -3427,8 +3471,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// A pass of the read task on its kept set (`KeptWaits`): where the last pass was steady and
     /// every face it turns is still found quiet with nothing owed by its facts, the wait is made on
     /// the kept entries with nothing of the session held, bounded by the faces' quiet deadlines and
-    /// dues from the last pass's reading and by `most_ms`, and the session's lock is taken once
-    /// for the clock and the session's own dues (`Self::quiet_dues`). Anything a fact says changed
+    /// dues from the last pass's reading and by `most_ms`, and the clock and the session's own
+    /// due are read with nothing held (`Self::quiet_now_us`). Anything a fact says changed
     /// ends the run on the set: the pass gathers its wait whole. A wait that found an entry no face
     /// of the pass stepped ready (a port, the session's wake) ends it too, the gathered wait then a
     /// look, since the wake this wait took is not there for it to find.
@@ -3499,16 +3543,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
         }
-        let Some(held) = self.live() else {
-            return KeptPass::Pass(None);
+        // The session's own dues are the word its last hold left (`Self::quiet_now_us`), so the
+        // pass takes no lock for them; a cell word, the confined form's, is read under the lock
+        // alone (`Self::quiet_dues`).
+        let now_us = if <LinkWord as RowWordRead>::UNLOCKED {
+            self.quiet_now_us()
+        } else {
+            let Some(held) = self.live() else {
+                return KeptPass::Pass(None);
+            };
+            let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+            self.quiet_dues(&held.0).map(|(now_us, _)| now_us)
         };
-        let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-        KeptPass::Pass(self.quiet_dues(&held.0).map(|(now_us, now_ms)| QuietPass {
+        // On the epoch the links' sessions measure on, as `CoopTime::ms_at` reads it.
+        KeptPass::Pass(now_us.map(|now_us| QuietPass {
             now_us,
-            now_ms,
+            now_ms: now_us.saturating_sub(self.direct.epoch_us) / 1000,
             ready,
             every,
         }))
+    }
+
+    /// The session's clock, read with nothing of the session held, where the session owes no look
+    /// of its own at that reading, as its last hold left its due (`SessionDue`): what a pass on the
+    /// kept set steps its faces at with no take of the lock. `None` where it owes one, its faces
+    /// then each turned whole, and once it is closed. A hold another thread makes meanwhile is read
+    /// by the next pass, as one made after a take of the lock would be.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline]
+    fn quiet_now_us(&self) -> Option<u64> {
+        let due = &self.core.1;
+        let due_ms = due.due_ms();
+        if due_ms == 0 || self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let now_us = due.clock.now_us();
+        let due_us = self
+            .direct
+            .epoch_us
+            .saturating_add(due_ms.saturating_mul(1000));
+        (now_us < due_us).then_some(now_us)
+    }
+
+    /// The session's due as its last hold left it (`SessionDue`), in the links' milliseconds:
+    /// what a test of the word reads.
+    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(crate) fn quiet_due_word(&self) -> u64 {
+        self.core.1.due_ms()
+    }
+
+    /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
+    /// of the word moves.
+    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(crate) fn owe_bookkeeping(&self) {
+        self.core.lock().0.ledger.owe();
     }
 
     /// The clock read and the session asked whether it owes a look of its own (its bookkeeping, a

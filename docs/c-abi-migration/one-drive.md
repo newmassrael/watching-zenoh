@@ -517,3 +517,20 @@ and bytes; built only where the links are tasks).
 Expected: the client unchanged (`OneRow`); the build whose read steps each face itself unchanged
 (`RowPlaces`, `ReservedRows` was not built there); the round form loses `ReservedRows`'s bodies
 and its `Vec` growth path for `LentRows`'s, which every other build that takes faces links already.
+
+## 21. The session's own due is one word, as a row's is
+
+A pass of the read task on its kept set took the session's lock once for the clock and the
+session's own dues (`CoopEngine::quiet_dues`), the one take a message cost each side that
+zenoh-pico's read task does not make. The session now keeps its due as a face row keeps its link's:
+one word of the session lock kind (`RowWord`), in the links' milliseconds, in the one form of a
+due (`wz_session_core::due_word`: `DUE_READ_ANEW` at once, `NO_DUE` never, read by `wait_due_ms`),
+beside the lock (`direct::SessionDue`, the second field of `CoreLock`). Every hold writes it as it
+lets go (`CoreGuard`'s drop, `Core::quiet_due_ms`, through `due_word::hold_own`, the writer of a word
+its holder lends to no link); the pass reads it and the session's clock with nothing held
+(`CoopEngine::quiet_now_us`). A word only some holds wrote would be stale after the others, so every
+hold writes it. The confined form's cell word is read under the lock as before.
+
+Tests: `tests::listen_host::a_round_trip_costs_each_side_one_wait_one_read_and_one_write` (cherry-picked
+from the rtt lane, `ONE_TRIP.takes` 3 to 2), `tests::listen_host::each_hold_leaves_the_sessions_next_due_for_the_read_task`,
+`due_word::tests::an_owned_due_word_reads_as_a_lent_one`.

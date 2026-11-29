@@ -614,12 +614,12 @@ impl Work {
 /// its put writes once under its transmit mutex
 /// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
-/// wake, the one read, the one write and the one try of the face's read slot; of its three takes
-/// of the session's lock, the dispatch of the sample and the put's decision stand for zenoh-pico's
-/// two takes of its session's mutexes, and the third is the read pass's for the session's own
-/// dues, which zenoh-pico's read task does not make (`docs/c-abi-migration/rtt.md` D4).
+/// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
+/// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
+/// takes of its session's mutexes. The read pass reads the session's own due off the word its last
+/// hold left, with no take (`CoopEngine::quiet_now_us`).
 const ONE_TRIP: Work = Work {
-    takes: 3,
+    takes: 2,
     waits: 1,
     kept: 1,
     wakes: 1,
@@ -661,9 +661,10 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
 /// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
-/// (the pass's take for the session's dues, `CoopEngine::quiet_dues`, is the one zenoh-pico does
-/// not make), a run's end that takes the lock after the callback (`DirectSink::drain_pushes`), or a
-/// put held for another thread rather than written in its own call.
+/// (a pass that takes the lock for the session's dues, `CoopEngine::quiet_dues`, as zenoh-pico's
+/// read task does not), a run's end that takes the lock after the callback
+/// (`DirectSink::drain_pushes`), or a put held for another thread rather than written in its own
+/// call.
 #[test]
 fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     const SETTLING: usize = 16;
@@ -749,4 +750,41 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         0,
         "CONTROL: an answer was refused"
     );
+}
+
+/// Every hold of the session's lock leaves, as it lets go, the session's own due in its word, which
+/// the read task reads with no take of the lock: a resting listener's word names a time to come, and
+/// the one hold that owes the bookkeeping leaves it to be looked at at once. Both sides' leases are
+/// long, so nothing reaches the listener between the two readings. CONTROL: the resting word owes
+/// nothing now. Turned red by a hold whose drop leaves the word as it stood (`CoreGuard`'s drop),
+/// and the CONTROL by a word no hold writes, which stays to be looked at from the open.
+#[test]
+fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc1),
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    until("the client's face", || listener.faces_up() == 1);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    assert_ne!(
+        listener.quiet_due_word(),
+        0,
+        "CONTROL: a resting session owes a look now"
+    );
+    listener.owe_bookkeeping();
+    assert_eq!(
+        listener.quiet_due_word(),
+        0,
+        "the hold that owed the bookkeeping left its due to be looked at at once"
+    );
+    drop(peer);
 }

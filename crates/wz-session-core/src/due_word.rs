@@ -82,6 +82,14 @@ pub fn end_lend<W: WordCell>(word: &W) {
     }
 }
 
+/// Hold `due_ms` in `word`, a word its holder alone writes and lends to no link (a session's own
+/// due), in the one form a lent word holds a link's due and read as one is ([`wait_due_ms`]):
+/// [`DUE_READ_ANEW`] to be looked at at once, [`NO_DUE`] or any instant past the word's for none.
+#[inline]
+pub fn hold_own<W: WordCell>(word: &W, due_ms: u64) {
+    word.store(due_ms.min(NONE), Ordering::Release);
+}
+
 /// A word a table that outlives a link lends it for its due. Made by the table, which answers
 /// for the word.
 pub struct DueLend<W> {
@@ -297,5 +305,26 @@ mod tests {
             "the next link's due is not the old link's to move"
         );
         assert_eq!(next.held(), Some(5_000));
+    }
+
+    /// A word its holder owns outright holds a due in the form a lent word does: its wait reads
+    /// it at once while it is to be read anew, at the due held, and never where none is or the due
+    /// is past what the word holds.
+    ///
+    /// # Control
+    ///
+    /// A due within the word reads as itself. A `hold_own` that stored past the word's bits reds
+    /// the last assertion, which would read the bits under them as a due.
+    #[test]
+    fn an_owned_due_word_reads_as_a_lent_one() {
+        let word = AtomicU64::new(NO_DUE);
+        hold_own(&word, 1_500);
+        assert_eq!(wait_due_ms(&word), 1_500, "CONTROL: the due held");
+        hold_own(&word, DUE_READ_ANEW);
+        assert_eq!(wait_due_ms(&word), 0, "to be looked at at once");
+        hold_own(&word, NO_DUE);
+        assert_eq!(wait_due_ms(&word), NO_DUE, "no due");
+        hold_own(&word, VALUE + 5);
+        assert_eq!(wait_due_ms(&word), NO_DUE, "past the word's bits is none");
     }
 }

@@ -2109,7 +2109,18 @@ struct Confined<T>(T);
 /// the counts of the session's keys are touched only under this lock, so a key let go of after the
 /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
 /// racing a reader that holds the lock.
-struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(StateLock<Confined<Core<L, C>>>);
+/// Beside the lock, where a read task reads the faces on the kept set of its waits, the session's
+/// own due (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it
+/// lets go and the read task reads with nothing of the session held.
+struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    StateLock<Confined<Core<L, C>>>,
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    direct::SessionDue<L, C>,
+);
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// The lock made in `at`, nobody holding it, and the place of the state it guards handed back,
@@ -2119,10 +2130,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     ///
     /// # Safety
     /// As for [`LockForm::init_lock_at`], of a `Self`.
-    unsafe fn init_lock_at(at: NonNull<Self>) -> NonNull<Core<L, C>> {
-        // SAFETY: the caller's contract, for the one field; the state lies inside the lock's cell,
+    unsafe fn init_lock_at(
+        at: NonNull<Self>,
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        due: direct::SessionDue<L, C>,
+    ) -> NonNull<Core<L, C>> {
+        // SAFETY: the caller's contract, for each field; the state lies inside the lock's cell,
         // so its place is not null.
         unsafe {
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            core::ptr::addr_of_mut!((*at.as_ptr()).1).write(due);
             let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at.as_ptr()).0),
             ));
@@ -2142,13 +2167,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         // Marked before the take, so a take on the thread that holds the lock already fails a
         // debug build instead of waiting on itself.
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        CoreGuard::taken(<CoopForm as LockForm>::lock(&self.0), held)
+        CoreGuard::taken(
+            <CoopForm as LockForm>::lock(&self.0),
+            held,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            &self.1,
+        )
     }
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
         let guard = <CoopForm as LockForm>::try_lock(&self.0)?;
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        Some(CoreGuard::taken(guard, held))
+        Some(CoreGuard::taken(
+            guard,
+            held,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            &self.1,
+        ))
     }
 
     /// The state with no lock, the engine being let go of: the key arena is its owner's alone for
@@ -2178,6 +2221,13 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // A read waits for this lock inside its face's lend, so a face is only tried under it, never
     // waited on: the mark fails a debug build on such a wait (`FacePlace::lend`).
     _no_face_wait: wz_runtime_coop::sync::NoFaceWait,
+    /// The session's due the hold writes as it lets go.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    due: &'a direct::SessionDue<L, C>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
@@ -2194,12 +2244,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     fn taken(
         guard: StateGuard<'a, Confined<Core<L, C>>>,
         held: wz_capi_port::sync::SessionHeld,
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        due: &'a direct::SessionDue<L, C>,
     ) -> Self {
         guard.0.session.keys.owner_lock_taken();
         Self {
             guard,
             _held: held,
             _no_face_wait: wz_runtime_coop::sync::NoFaceWait::enter(),
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            due,
         }
     }
 }
@@ -2219,10 +2281,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L, C> {
-    // Out of line where the body marks the arena, in a debug build: every hold of the session is
-    // let go through it. A release build's body is empty, and a call to it would be all it costs.
-    #[cfg_attr(debug_assertions, inline(never))]
+    // Out of line where the body marks the arena, in a debug build, or writes the session's due:
+    // every hold of the session is let go through it. Elsewhere a release build's body is empty,
+    // and a call to it would be all it costs.
+    #[cfg_attr(
+        any(
+            debug_assertions,
+            all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            )
+        ),
+        inline(never)
+    )]
     fn drop(&mut self) {
+        // Written by every hold, whatever it changed: a word only some holds wrote would be stale
+        // after the others, and a stale word skips a due. Written before the lock is let go of, so
+        // a read of the word after a hold reads at least what that hold left.
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        self.due.leave(&self.guard.0);
         // Before the lock is let go of, which the guard's own drop does after this body.
         self.guard.0.session.keys.owner_lock_released();
     }
@@ -7477,6 +7559,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         None
     }
 
+    /// The session's own due, in the links' milliseconds as a face row's due word holds its link's
+    /// (`wz_session_core::due_word`), for the word every hold writes as it lets go
+    /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
+    /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
+    /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
+    /// the bookkeeping's due and a periodic job's, `NO_DUE` for neither. The same dues the pass's
+    /// take of the lock reads (`CoopEngine::quiet_dues`), read once for every reading of the clock.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_due_ms(&self) -> u64 {
+        use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
+        #[cfg(feature = "time-base")]
+        if self.wake.is_none() && self.config.clock_moves.is_some() {
+            return DUE_READ_ANEW;
+        }
+        let owed = self.ledger.owed()
+            || self.ledger.counts_moved(self.seen())
+            || self.transport.links.ports_to_ask();
+        #[cfg(feature = "liveliness")]
+        let owed = owed || self.session.registry.retracting();
+        if owed {
+            return DUE_READ_ANEW;
+        }
+        let due_us = self.ledger.next_due_us();
+        #[cfg(feature = "ticker")]
+        let due_us = self
+            .tickers
+            .next_due_ms()
+            .map_or(due_us, |due_ms| due_us.min(due_ms.saturating_mul(1000)));
+        if due_us == u64::MAX {
+            return NO_DUE;
+        }
+        self.session_time.ms_at(due_us)
+    }
+
     /// What a read waits for before it steps the session: the link's next input, for at most
     /// [`CoopConfig::idle_wait_ms`] and at most `most_ms`, unless the link already holds some or
     /// waits in its own loop;
@@ -8320,9 +8440,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
         // of its lock is too; nothing takes the lock before the engine is handed out.
         let core_at = unsafe {
-            CoreLock::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
-                (*claim.value().as_ptr()).core
-            )))
+            CoreLock::init_lock_at(
+                NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)),
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                direct::SessionDue::new(clock.clone(), Core::<L, C>::quiet_due_ms),
+            )
         };
         let at = core_at.as_ptr();
         // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
