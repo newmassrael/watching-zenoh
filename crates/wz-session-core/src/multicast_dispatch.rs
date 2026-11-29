@@ -1604,9 +1604,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// §5.21 routing-namespace — apply the PER-PEER stateful ingress strip to one
     /// owned drive-loop outcome in place, BEFORE it is fanned to the observer.
-    /// The multicast mirror of the unicast
-    /// `SessionLinkActions::apply_namespace_ingress` (`drive.rs:649-660`), but
-    /// keyed per peer: the inbound batch came from ONE peer (`src`), so it strips
+    /// The multicast mirror of the unicast session's ingress over the records it
+    /// walks (`session_actions::NamespaceAdmit`), but keyed per peer: the inbound batch came from ONE peer (`src`), so it strips
     /// with THAT peer's decorator (lazily seeded from the session namespace),
     /// keeping each sender's blocked-id / incomplete-alias correlation isolated.
     /// This method AND both call sites — the whole-Frame seam (`multicast_rx.rs`)
@@ -1614,8 +1613,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// `#[cfg(routing-namespace)]`, so a non-namespace build (INCLUDING the MCU
     /// `multicast_drive.rs` loop, which never enables the feature) compiles
     /// neither this method nor its calls: no namespace state, no call cost (full
-    /// cfg-gating, matching the unicast twin `SessionLinkActions::apply_namespace_ingress`
-    /// at `session_actions.rs`). The `Some(ns) else return` early-out is the
+    /// cfg-gating, matching the unicast twin `session_actions::NamespaceAdmit`). The `Some(ns) else return` early-out is the
     /// RUNTIME no-op for a feature-compiled session with NO namespace installed
     /// (`set_namespace` never called) — distinct from the feature-off case the
     /// cfg-gate handles. Only an `Admitted` Frame (or a completed fragment chain)

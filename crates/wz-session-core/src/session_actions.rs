@@ -1611,9 +1611,8 @@ pub struct SessionFacts {
     /// against the declares it dropped. Its blocked-id / incomplete-alias state
     /// persists ACROSS frames for the session lifetime, so it lives in this
     /// per-unicast-link bundle (not a per-iteration local). `None` until
-    /// `SessionLinkActions::set_namespace` installs it; driven by
-    /// `SessionLinkActions::apply_namespace_ingress` from both owned-outcome mint points of
-    /// the drive loop.
+    /// `SessionLinkActions::set_namespace` installs it; asked of each record the receive
+    /// walks where its frame lies (`NamespaceAdmit`).
     #[cfg(feature = "routing-namespace")]
     pub namespace_ingress: Option<NamespaceIngress>,
     /// R311y205 (transport-multilink IMPL-2b-ii) — the 0x4 Z_EXT_MULTILINK
@@ -8071,8 +8070,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'
-    /// lock: `true` where no namespace is installed. A push it drops is counted in the trace, as
-    /// [`Self::apply_namespace_ingress`] counts them.
+    /// lock: `true` where no namespace is installed. A push it drops is counted in the trace
+    /// (`ActionTrace::namespace_dropped_pushes`).
     #[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
     fn admit_namespace(
         &self,
@@ -8093,33 +8092,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = push;
             kept
         })
-    }
-
-    /// §5.21 routing-namespace — apply the stateful INGRESS decorator to one
-    /// owned driver-loop outcome IN PLACE (strip + drop a `FramePayload`
-    /// batch's messages before the observer fan-out). No-op when no namespace
-    /// is installed, or for a non-`FramePayload` outcome. The drive loop calls
-    /// this on an owned outcome BEFORE `on_event`, because the
-    /// observer fans the same `&outcome` into every consumer registry. The pushes
-    /// it drops are counted in the trace (`ActionTrace::namespace_dropped_pushes`),
-    /// under the same lock, in a build that keeps one.
-    #[cfg(feature = "routing-namespace")]
-    pub fn apply_namespace_ingress(&self, outcome: &mut crate::driver_loop::DriverLoopOutcome) {
-        self.with_facts(|facts| {
-            let Some(ing) = facts.namespace_ingress.as_mut() else {
-                return;
-            };
-            let dropped_pushes = crate::namespace::strip_outcome(ing, outcome);
-            #[cfg(feature = "action-trace")]
-            {
-                let trace = &mut facts.trace;
-                trace.namespace_dropped_pushes = trace
-                    .namespace_dropped_pushes
-                    .saturating_add(u32::try_from(dropped_pushes).unwrap_or(u32::MAX));
-            }
-            #[cfg(not(feature = "action-trace"))]
-            let _ = dropped_pushes;
-        });
     }
 
     /// §5.21 routing-namespace — re-apply the EGRESS decorator to a `Declare`

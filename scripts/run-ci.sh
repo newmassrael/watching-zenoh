@@ -7736,7 +7736,11 @@ layer_c1ax_cargo_test_routing_namespace() {
     # 22 -> 23: the session counts the pushes its namespace drops on ingress
     # (`ActionTrace::namespace_dropped_pushes`), read by the bundle test
     # `a_push_the_namespace_ingress_drops_is_counted_and_nothing_else`.
-    _runci_guarded_test "C1AX namespace 23" 23 \
+    # 23 -> 27, counted from the source: the four `namespace::tests::lent` cases, the
+    # ingress over records read where their frame lies (`codec-frame`, two of them
+    # `codec-declare`). The reopen case in the bundle tests needs `session-reconnect`,
+    # which this selection does not name.
+    _runci_guarded_test "C1AX namespace 27" 27 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \
@@ -7754,12 +7758,17 @@ layer_c1ax_cargo_test_routing_namespace() {
     _runci_guarded_test "C1AX namespace_reassembly_e2e 1" 1 \
         cargo test -p wz-runtime-tokio --features routing-namespace,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_reconnect_e2e
-    _runci_guarded_test "C1AX namespace_reconnect_e2e 2" 2 \
+    # 2 -> 1: the reopen case reads the namespace's blocks on records read where their
+    # frame lies, in the session core's bundle tests
+    # (`a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace`).
+    _runci_guarded_test "C1AX namespace_reconnect_e2e 1" 1 \
         cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R2220 — 25 -> 28, the same three tests as the unicast guard above seen
     # through the multicast feature set (this selection is the `namespace`
     # filter over a `--no-default-features` build, so it carries them too).
-    _runci_guarded_test "C1AX session-multicast 28" 28 \
+    # 28 -> 32, counted from the source: the four `namespace::tests::lent` cases,
+    # as in the unicast guard above.
+    _runci_guarded_test "C1AX session-multicast 32" 32 \
         cargo test -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --lib namespace --quiet || return 1
     # R311y775: 15 -> 18. R311y772 added three graceful-stop cases to
     # `multicast_glue` and raised the THREE guards in Layer C1q while missing

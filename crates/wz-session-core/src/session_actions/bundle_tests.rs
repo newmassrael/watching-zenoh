@@ -651,77 +651,69 @@ mod action_trace {
         );
     }
 
-    /// The pushes the namespace ingress drops are counted, and nothing else it reads: a push
-    /// under the namespace is kept and a declaration outside it is dropped, neither counted, and
-    /// a session with no namespace drops and counts nothing. Turned red by `strip_outcome`
-    /// counting a record it keeps or a dropped one that is no push, or by the session not
-    /// adding its count to the trace.
+    /// The pushes the session's namespace drops from a frame read where it lies are counted, and
+    /// nothing else it reads: a push under the namespace is kept and a declaration outside it is
+    /// dropped, neither counted, and a session with no namespace drops and counts nothing. Turned
+    /// red by `admit_namespace` counting a record it keeps or a dropped one that is no push, or by
+    /// the session not adding its count to the trace.
     #[cfg(all(
         feature = "routing-namespace",
+        feature = "codec-frame",
         feature = "codec-push",
         feature = "codec-declare"
     ))]
     #[test]
     fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
-        use alloc::boxed::Box;
-        use alloc::vec;
-
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use crate::wireexpr_build::literal_wireexpr;
+        use crate::namespace::LentIngress;
+        use crate::session_actions::NamespaceAdmit;
+        use wz_codecs::decl_subscriber::DeclSubscriberView;
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+        use wz_codecs::wireexpr_local::WireexprLocalView;
 
-        let push = |key: &str| {
-            NetworkMessage::Push(Box::new(
-                crate::push_build::build_push_literal(key, b"v").expect("a push"),
-            ))
-        };
-        let declare = |key: &str| {
-            NetworkMessage::Declare(Box::new(DeclareOwned {
-                header: 0,
-                interest_id: None,
-                extensions: None,
-                body: DV::CodecZenohDeclSubscriber(
-                    wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                        header: 0,
-                        id: 3,
-                        keyexpr: literal_wireexpr(key).expect("a key"),
-                        extensions: None,
-                    },
-                ),
-            }))
-        };
-        let frame = |messages| DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages,
-            has_ext: false,
-            extensions: vec![],
-        };
-        let kept = |outcome: &DriverLoopOutcome| match outcome {
-            DriverLoopOutcome::FramePayload { messages, .. } => messages.len(),
-            _ => panic!("a frame stays a frame"),
-        };
+        /// A literal key expression read where `key` lies.
+        fn literal(key: &str) -> WireexprView<'_> {
+            WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 0,
+                    suffix_len: Some(key.len() as u64),
+                    suffix: Some(
+                        sce_forge_runtime::codec::Bounded::new(key)
+                            .expect("a key within the bound"),
+                    ),
+                }),
+            }
+        }
 
         let (actions, _link) = bundle();
-        let mut bare = frame(vec![push("other/x")]);
-        actions.apply_namespace_ingress(&mut bare);
-        assert_eq!(kept(&bare), 1, "no namespace drops nothing");
+        assert!(
+            NamespaceAdmit(&actions).push(&mut literal("other/x")),
+            "no namespace drops nothing"
+        );
         assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
 
         actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
-        let mut outcome = frame(vec![
-            push("myns/in"),
-            push("other/out"),
-            declare("other/sub"),
-        ]);
-        actions.apply_namespace_ingress(&mut outcome);
-        assert_eq!(
-            kept(&outcome),
-            1,
-            "CONTROL: only the push under myns is kept"
+        let mut admit = NamespaceAdmit(&actions);
+        assert!(
+            admit.push(&mut literal("myns/in")),
+            "CONTROL: the push under myns is kept"
+        );
+        assert!(
+            !admit.push(&mut literal("other/out")),
+            "the push outside is dropped"
+        );
+        let mut declare = DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id: 3,
+                keyexpr: literal("other/sub"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(
+            !admit.declare(&mut declare),
+            "the declaration outside is dropped"
         );
         assert_eq!(
             actions.trace_snapshot().namespace_dropped_pushes,
@@ -5578,4 +5570,82 @@ mod group_tx_tests {
             [conf.wait_before_close_us, conf.wait_before_drop_us]
         );
     }
+}
+
+/// `reset_for_reopen` clears the session's namespace correlation (the ids it blocked) but keeps
+/// the namespace itself: on reopen the peer re-handshakes with empty declaration tables and a
+/// restarted id space, so a block from before must not swallow the re-handshaked peer's id-only
+/// withdrawal, and the node's namespace still strips after it. Read on the records of a frame
+/// read where it lies. CONTROL: the block holds before the reopen. Turned red by a reopen that
+/// keeps the blocked ids, or one that drops the namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "session-reconnect",
+    feature = "codec-frame",
+    feature = "codec-declare"
+))]
+#[test]
+fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
+    use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+    use crate::namespace::LentIngress;
+    use crate::session_actions::NamespaceAdmit;
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+    use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+
+    /// A subscriber declared under `id` on the literal `key`, read where `key` lies.
+    fn declared(id: u64, key: &str) -> DeclareView<'_> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id,
+                keyexpr: WireexprView {
+                    body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                        id: 0,
+                        suffix_len: Some(key.len() as u64),
+                        suffix: Some(
+                            sce_forge_runtime::codec::Bounded::new(key)
+                                .expect("a key within the bound"),
+                        ),
+                    }),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    /// The withdrawal of the subscriber declared under `id`, by its id alone.
+    fn withdrawn(id: u64) -> DeclareView<'static> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                id,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    let (actions, _link) = bundle();
+    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        !admit.declare(&mut declared(5, "other/x")),
+        "a declaration out of the namespace is dropped and its id blocked"
+    );
+    assert!(
+        !admit.declare(&mut withdrawn(5)),
+        "CONTROL: before the reopen the blocked id's withdrawal is dropped"
+    );
+
+    actions.reset_for_reopen();
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        admit.declare(&mut withdrawn(5)),
+        "the reopen cleared the block: the re-handshaked id's withdrawal passes"
+    );
+    assert!(
+        admit.declare(&mut declared(6, "myns/foo")),
+        "the namespace survived the reopen: a declaration under it is kept"
+    );
 }
