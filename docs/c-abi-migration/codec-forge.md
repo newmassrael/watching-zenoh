@@ -393,3 +393,35 @@ RD3 (-1,000 to -2,500), RD6 (-400 to -900) leave about 60 to 64 KB with no SCE a
 R4 and R5 (-2,000 to -4,200) and the writer steps on R1, R2 and R6 (-2,750 to -6,900) about
 49 to 59 KB. What stays above zenoh-pico's 36,707 after those is the generated views' own reads
 and the hand dispatch over them, which this table does not yet split.
+
+### 7.1 Generated reads and writes against the hand code above them
+
+Each row of the per-body file names the module its lines come from, so a body splits into
+lines of the generated codec and the SCE runtime (`wz_codecs::*`, `sce_forge_runtime::*`) and
+lines written by hand (`wz_session_core::*` and the crates above it). The twin's codec area is
+35,127 B generated or runtime and 33,357 B by hand.
+
+| kind | twin B | generated or runtime | hand | the hand part is |
+|---|---:|---:|---:|---|
+| hand data readers | 12,222 | 3,458 | 8,764 | the dispatch over each Push, Response and Request read by hand (`body_read`, `push_read`, `response_read`, `request_read`, `pull`, the rule's walks): RD4 |
+| transport control reads | 10,798 | 4,404 | 6,394 | `read_control`'s dispatch and the engine's control drive; H1 and RD6 take the second walks |
+| lent control readers | 9,090 | 6,841 | 2,249 | mostly generated: the lent decodes into node lists that RD1 to RD3 replace by the views' reads |
+| rule, runtime, matching, other | 6,554 | 5,496 | 1,058 | `judge_entry`'s rule |
+| owned group reply writers | 5,415 | 5,415 | 0 | none: a whole second generated writer per message; the transport lane's TR2c |
+| declaration writer | 4,697 | 1,925 | 2,772 | the composers of `LentDeclaration`, one per arm, each building the envelope again: W2 |
+| reply writer | 4,341 | 0 | 4,341 | the hand layout: F2 on R1 and R6 |
+| get writer | 3,594 | 138 | 3,456 | the hand layout: F6 on R1, R2, R6 |
+| body views read with no hook | 2,464 | 2,464 | 0 | none: leave with RD4 |
+| group reads | 2,394 | 1,677 | 717 | B2's |
+| handshake and fragment writers | 2,206 | 650 | 1,556 | L2's |
+| push writer | 2,024 | 426 | 1,598 | `write_push`: F5 on R1 and R6 |
+| Interest, final, retraction | 1,733 | 1,281 | 452 | the senders inlined in `Retract::tell` |
+| extension entry writers | 952 | 952 | 0 | none |
+
+The readers' hand dispatch is 8,764 + 6,394 + 2,249 + 717 = 18,124 B above 16,380 B of generated
+reads; the writers' hand code is 14,175 B beside 10,787 B of generated writers, 5,415 of them the
+owned group copy. The generated part alone (35,127) is about zenoh-pico's whole codec area
+(36,707): the excess is the hand code, so the lane's steps are the hand dispatch and layouts. The only hand
+duplicate of hand code that waits on no SCE answer is the declaration writer's envelope (W2,
+below). The largest are RD4's readers (R4 and R5) and the layouts (R1, R2, R6), now accepted
+into one SCE codec ADR after 0168 stage 1.
