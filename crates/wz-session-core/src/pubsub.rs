@@ -5028,7 +5028,20 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
-        let id = self.register_sink(keyexpr_pattern, allowed_origin, sink)?;
+        self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_sink_for`] of a subscriber that hears, and is told to, only the faces
+    /// whose links `links` admits ([`Self::register_sink_linked`]).
+    pub fn register_sink_for_linked(
+        &mut self,
+        peer: &mut SubscriberPeer<P>,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
+        sink: C,
+    ) -> Result<SubscriptionId, RegisterError> {
+        let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         {
             self.stage_future_subscriber_pushes(&mut peer.interests, id);

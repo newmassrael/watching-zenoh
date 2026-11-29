@@ -147,9 +147,24 @@ pub struct QueryableOptions {
     /// Whether this queryable stamps the replies it is given a time for: see
     /// [`Self::with_stamp_timestamp`].
     stamp_timestamp: wz_session_core::timestamp_visibility::StampTimestamp,
+    /// The links the entity is limited to: see [`Self::with_links`].
+    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl QueryableOptions {
+    /// Limit the queryable to the links `links` admits: a session that several faces open over one
+    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
+    /// ([`crate::session::Session::set_face_link`]). Every link by default.
+    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// The links the queryable is limited to ([`Self::with_links`]).
+    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
+        self.links
+    }
+
     /// Whether a queryable declared with these options takes a time per reply and stamps it, through
     /// the [`NodeStamp`] that [`Session::queryable_stamp`] makes of them. The stamp supplies this
     /// session's node identity beside the caller's time, so a caller cannot sign a reply as another

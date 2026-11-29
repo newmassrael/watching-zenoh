@@ -37,6 +37,8 @@ pub struct SubscribeOptions {
     expose_timestamp: Option<bool>,
     /// What a full delivery lane does, when the declaration says: see [`Self::with_overload`].
     overload: Option<wz_session_core::policy::SubscriberOverload>,
+    /// The links the entity is limited to: see [`Self::with_links`].
+    links: wz_session_core::link_restriction::RowLinks,
 }
 
 /// The key an entity's `Undeclare*` names beside its id, in the wire form it
@@ -68,6 +70,19 @@ impl RetractionName {
 }
 
 impl SubscribeOptions {
+    /// Limit the subscriber to the links `links` admits: a session that several faces open over one
+    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
+    /// ([`crate::session::Session::set_face_link`]). Every link by default.
+    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// The links the subscriber is limited to ([`Self::with_links`]).
+    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
+        self.links
+    }
+
     /// Default options — `allowed_origin = Locality::Any`, id-only retraction.
     pub fn new() -> Self {
         Self::default()

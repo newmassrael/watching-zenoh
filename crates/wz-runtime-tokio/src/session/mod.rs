@@ -1836,6 +1836,15 @@ pub type TokioMulticastSession = Session<TokioRuntime, TokioTime, Multicast>;
 // compile time; the loopback / observer / clock / zid surface touches no
 // transport payload at all.
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, Tp> {
+    /// Say which link this session's face came in on: the rows of an application half several
+    /// faces share are reached through this session's peer, and told to it, only when their links
+    /// admit it (each kind's `with_links` option, [`SubscribeOptions::with_links`]). A session
+    /// that is never told reads as a face with no slot, which only a row without a restriction
+    /// admits.
+    pub fn set_face_link(&self, face: wz_session_core::link_restriction::FaceLink) {
+        R::with_mutex_mut(&self.observer, |observer| observer.set_face_link(face));
+    }
+
     /// R311nb (Level B, B5b-2b tail) — publish a literal-keyexpr Sample. The
     /// single, TRANSPORT-AGNOSTIC publish SSOT: it supersedes BOTH the prior
     /// `transport-unicast` `publish` and the multicast-only
@@ -3323,7 +3332,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // The table admits what the quota its creator stated admits, on every backing, so a
         // refusal is the caller's to report.
         let id = R::with_mutex_mut(&self.observer, |observer| {
-            let id = observer.register_subscriber(keyexpr, options.allowed_origin, sink)?;
+            let id = observer.register_subscriber_linked(
+                keyexpr,
+                options.allowed_origin,
+                options.links(),
+                sink,
+            )?;
             // R311y788 — a LOCAL declaration can flip a publisher's
             // matching status just as an inbound remote one can, and pico
             // reports both (`_z_write_filter_ctx_add_local_match`,
@@ -7500,9 +7514,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // A registration the registry refuses changes nothing and is
                 // announced to no one.
                 let id = observer.with_app(|app| {
-                    app.queryables.register_sink(
+                    app.queryables.register_sink_linked(
                         keyexpr,
                         options.allowed_origin,
+                        options.links(),
                         options.complete,
                         crate::query_sink::BoxedQuerySink::new(sink),
                     )
@@ -9226,7 +9241,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             let keyexpr = keyexpr.into();
             R::with_mutex_mut(&self.observer, |observer| {
-                observer.with_app(|app| app.local_tokens.register(u64::from(token_id), &keyexpr))
+                observer.with_app(|app| {
+                    app.local_tokens
+                        .register_linked(u64::from(token_id), &keyexpr, options.links())
+                })
             })
             .map_err(LivelinessAliasError::Refused)?;
             Ok(LivelinessTokenRow::new(
@@ -9763,10 +9781,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let (cell, sink) = self.deferred_liveliness_sample_sink(callback);
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_app(|app| -> Result<(), RegisterError> {
-                    let registered = app.liveliness_subscribers.register_unreplayed(
+                    let registered = app.liveliness_subscribers.register_unreplayed_linked(
                         u64::from(id),
                         &keyexpr,
                         history,
+                        options.links(),
                         sink,
                     )?;
                     // The keys alive in the half, whichever face's peer holds each: one face's

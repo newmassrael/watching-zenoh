@@ -10326,6 +10326,100 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
     );
 }
 
+/// A session told the link of its face tells a liveliness subscriber row a peer's token only when
+/// the row's links admit that face: the row limited to the face's slot and the row limited to no
+/// slot are told the token's `Put`, the row limited to another slot nothing. Red on a
+/// `register_liveliness_subscriber_row` that registers without `options.links()` (the other
+/// slot's row told), or on a `Session::set_face_link` that does not reach the peer's token table
+/// (the face's own row told nothing).
+#[cfg(all(feature = "liveliness-subscriber", feature = "liveliness-token"))]
+#[test]
+fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_it() {
+    use crate::declare::LivelinessSampleKind;
+    use std::sync::Mutex;
+    use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+
+    let (session, _driver) = build_session();
+    session.set_face_link(FaceLink::of(LinkSlot::new(2)));
+    let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+    type Told = Arc<Mutex<Vec<LivelinessSampleKind>>>;
+    let row = |id: u32, links: RowLinks, told: &Told| {
+        let told = told.clone();
+        session
+            .register_liveliness_subscriber_row(
+                id,
+                "live/x/**",
+                LivelinessSubscriberOptions::default().with_links(links),
+                move |sample| told.lock().unwrap().push(sample.kind),
+            )
+            .expect("the table has room")
+    };
+    let (near, far, open): (Told, Told, Told) = Default::default();
+    let _near = row(40, only(2), &near);
+    let _far = row(41, only(1), &far);
+    let _open = row(42, RowLinks::ANY, &open);
+    let declare = wz_codecs::declare::DeclareOwned {
+        header: 0,
+        interest_id: None,
+        extensions: None,
+        body: make_decl_token(9, "live/x/a"),
+    };
+    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        priority: wz_session_core::qos::Priority::DEFAULT,
+        reliable: true,
+        sn: 0,
+        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
+            Box::new(declare),
+        )],
+        has_ext: false,
+        extensions: Vec::new(),
+    };
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    session.drain_deferred_fires();
+    assert_eq!(*near.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+    assert!(far.lock().unwrap().is_empty(), "another slot's row");
+    assert_eq!(*open.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+}
+
+/// A session told the link of its face delivers a peer's sample to a subscriber row only when the
+/// row's links admit that face: of three rows on the key, the one limited to the face's slot and
+/// the one limited to no slot are called, the one limited to another slot is not. Red on a
+/// `register_subscriber_local` that registers without `options.links()` (the other slot's row
+/// called).
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_session_told_its_face_link_delivers_a_restricted_subscriber_row_only_through_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+
+    let (session, _driver) = build_session();
+    session.set_face_link(FaceLink::of(LinkSlot::new(2)));
+    let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+    let row = |links: RowLinks| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let row = session
+            .register_subscriber_row_shared(
+                "home/**",
+                SubscribeOptions::default().with_links(links),
+                move |_sample| {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the table has room");
+        (row, calls)
+    };
+    let (_near_row, near) = row(only(2));
+    let (_far_row, far) = row(only(1));
+    let (_open_row, open) = row(RowLinks::ANY);
+    let outcome = plain_puts_frame(&[(0, Some("home/a"), b"1")]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    session.drain_deferred_fires();
+    assert_eq!(near.load(Ordering::SeqCst), 1, "the face's own slot");
+    assert_eq!(far.load(Ordering::SeqCst), 0, "another slot's row");
+    assert_eq!(open.load(Ordering::SeqCst), 1, "a row limited to no slot");
+}
+
 /// A link that refuses the `Interest` leaves the row registered and holds no announcement.
 /// Red on an announce that takes the row with its refusal.
 #[cfg(feature = "liveliness-subscriber")]

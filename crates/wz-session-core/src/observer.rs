@@ -726,11 +726,33 @@ impl ApplicationLayerObserver {
         allowed_origin: crate::locality::Locality,
         sink: crate::sink::BoxedSink,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
+        self.register_subscriber_linked(
+            keyexpr_pattern,
+            allowed_origin,
+            crate::link_restriction::RowLinks::ANY,
+            sink,
+        )
+    }
+
+    /// [`Self::register_subscriber`] of a subscriber that hears, and is told to, only the faces
+    /// whose links `links` admits: what a host that opens several faces over one shared half
+    /// registers an entity restricted to some links with.
+    pub fn register_subscriber_linked(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: crate::link_restriction::RowLinks,
+        sink: crate::sink::BoxedSink,
+    ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
         let peers = &mut self.peers.subscribers;
         self.app.with(|app| {
-            app.tables
-                .subscribers
-                .register_sink_for(peers, keyexpr_pattern, allowed_origin, sink)
+            app.tables.subscribers.register_sink_for_linked(
+                peers,
+                keyexpr_pattern,
+                allowed_origin,
+                links,
+                sink,
+            )
         })
     }
 
