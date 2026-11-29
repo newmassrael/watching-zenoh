@@ -691,6 +691,82 @@ unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its re
 300 to 450 bytes, which may or may not take it below MC4's 656,201; main's explain should show one
 `walk_lent_payload` instance, `DirectSink`'s. Not measured.
 
+### 6.8 The fragment stage and the work form's sink: what one instance asks
+
+Read at `c43e2423de` (main's `cbdfcef433` merged into this lane). Nothing of this section is written in
+code: each of the two steps meets a cost the budget's rule refuses unless it is ruled or done in
+the order below.
+
+**(a) A group's fragments through the links' stage.** The two stages differ in data, not in kind:
+
+| | a link's (`drive.rs` `fragment_in_place`) | a member's (`multicast_dispatch.rs` `ingest_multicast_fragment_in_place`) |
+|---|---|---|
+| gate | `admit_head_in_place` on the session's words | `ingest_fragment_by_src_qos` on the member's row |
+| armed by | the session's facts (markers, caps, zid), `set_max_message_bytes` | the member's markers, its row's ring |
+| chain key | the peer's zid (`P::KEYED`) | `multicast_chain_key(peer_idx)` |
+| hand | `ingest_keeping`, `lend_rejoined` / `end_rejoined` | `ingest` (borrowed) |
+| walk | `walk_records_in_place` (no column; a rejoined record counts nothing) | `walk_lent` with the member's column and its count |
+| before the records | nothing | `MulticastSource(member)` |
+| a chain that does not decode | reported (`ParseError`) | dropped |
+
+Each row is a column the arm fills before one stage body (the hand can be `ingest_keeping` for both:
+the sinks a group reaches take the default `lend_rejoined` / `end_rejoined`, so a kept chain is let go
+as the walk ends; the decode error the body returns, and only the link's arm reports it). What decides
+whether one body is one instance is the delivery closure: the Router's `ingest_delivering`, `judge`,
+`drive_open_chain` and `finish` are generic over it, and it holds the sink. A link's sink is a type
+parameter from the read (`ReadSink<DirectSink>` in the twin); a member's is `&mut dyn EventSink`
+since `8985169f4d`. A stage generic over the sink keeps two instances and only moves today's two
+bodies: no shrink. Two ways to one instance:
+
+- (i) The link's cold fragment arm hands its sink as an object where the build has a member's stage:
+  `ReadSink::new(false, on_event)` is `Sized` over a `?Sized` sink and forwards every method,
+  `walk_lent` included, so `&mut read as &mut dyn EventSink` needs no bound changed up the public
+  `dispatch_datagram_reassembling` and `RxReassembly::dispatch_in_place`. The stage is then one
+  instance over `dyn EventSink` for both faces, with `cfg_attr` out of line there and inlined in a
+  build of links alone, whose code stays as it is (the client: 0). Receive Ir: a link's fragment pays
+  the indirect calls of the stage (its events, the rejoined lend and end, `walk_lent`): about two a
+  fragment and four a completed chain; a member's none more; a `Frame` none.
+- (ii) The stage as a provided `EventSink` method, as `walk_lent` is, with the Router behind a table:
+  one instance in every build, but the client pays the Router's table and an indirect delivery with
+  nothing taken out. Refused by the rule.
+
+(i) has one precondition. The one-walk form (`walk_records_in_place` over `walk_lent`) is off
+without `rx-lent-control` and where `alloc` meets `test` or `routing-namespace`, while a member's
+stage is on in a test build with `alloc` and in a build with no allocator whatever it lends; there a
+link's rejoined chain is walked by the old walk, which needs the link's actions a member has none
+of. So the first step makes the one walk the walk of every build a member's stage is on in (the
+namespace build with an allocator keeps its owned walk, and its member stage is off already), and
+the second folds the stage. Expected for the fold: the client 0; the twin lower by the member's stage body and its
+own `judge` / `drive_open_chain` / `finish` instance, less one table of the read's sink (about
+-1,000 to -2,500, to be priced by an explain: `ReassemblyDispatcher::judge::<{closure}>` instances).
+
+**(b) One sink type for the work form.** `FaceDispatch<C, D>` (a link's task; its cell is reserved at
+`FaceDispatch<C, dyn BoxedLinkDriver>`'s size by `link_task_bytes`) and `GroupSink<F, K, C>` (the
+closure of `group::dispatch`, `answer_asks` and `note_members`; the stage, the round and the room)
+become one type as `DirectSink` did: a face column, `Link { actions, admission }` or
+`Group { shared, replies }` (the stage inside the replies), the registry, face, plane, generation,
+lane and room shared. What it costs and changes:
+
+- With `group` the column is an enum of two two-word variants, with no niche for its tag: every link's
+  task cell grows by a word in the work form (a build without `group` keeps one variant, no tag).
+  The alternative, the group's column found through its face row, needs the engine's group table
+  reachable from the registry's lend, which it is not today.
+- A group's records take the link's Push and reply paths (`dispatch_push`, `dispatch_reply`, the
+  drains once a frame at `end_records`), which the direct form's group already takes
+  (`DirectSink::hand`): a behaviour change in the work form's group.
+- `takes_another`: the link's round and admission; the group's stage (`sending`) and the round's
+  lends. `group::dispatch` (both forms) and `GroupSink` go; `GroupFace::join` takes the registry's
+  lend and the plane in place of a closure.
+- Size: one `walk_lent_payload` instance and one table less in a work-form build that joins groups.
+  Neither C1cs case builds the work form (`wz_round`): both 0. Needs main's word on the cell's word.
+
+**(c) The second session's rest.** Section 3.1 of `twin-budget.md` prices bodies of a build before
+MC4b; the fold goes largest first by an explain of this lane's tree. Asked of main: the explain of
+`c43e2423de` for `pico-api-coop-nostd`, the group's bodies by whole-body bytes (`Core::join_group`,
+`GroupRun::step` and its closures, `poll_groups`, `step_group_row`, `GroupPlace::build`, the
+`multicast_dispatch` owner, `multicast_rx`, `multicast_tx`, `multicast_reply_sink`, the group's
+`drain_declare_replies`), with the `judge` instances (a).
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
