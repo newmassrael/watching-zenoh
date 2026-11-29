@@ -597,7 +597,7 @@ struct Subscription<E: EngineHolder> {
 impl<E: EngineHolder> Drop for Subscription<E> {
     fn drop(&mut self) {
         if self.retract {
-            self.engine.undeclare_subscriber(self.id);
+            self.engine.undeclare_entity(self.id);
         }
     }
 }
@@ -612,7 +612,7 @@ struct Token<E: EngineHolder> {
 impl<E: EngineHolder> Drop for Token<E> {
     fn drop(&mut self) {
         if self.retract {
-            self.engine.undeclare_liveliness_token(self.id);
+            self.engine.undeclare_entity(self.id);
         }
     }
 }
@@ -1199,12 +1199,14 @@ fn declare_subscription<E: EngineHolder>(
     sink: SubscriberSink,
 ) -> Result<Held<Subscription<E>>, HostError> {
     let id = engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             keyexpr,
             wire_of(&form),
-            origin,
             form.retraction().copied(),
-            sink,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: origin,
+                sink,
+            },
         )
         .map_err(HostError::of("the engine has no subscribers"))?
         .id;
@@ -1227,7 +1229,12 @@ fn declare_liveliness_subscription<E: EngineHolder>(
     sink: LivelinessSink,
 ) -> Result<Held<Subscription<E>>, HostError> {
     let id = engine
-        .declare_liveliness_subscriber_on_wire(keyexpr, wire_of(&form), history, sink)
+        .declare_entity_on_wire(
+            keyexpr,
+            wire_of(&form),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+        )
         .map_err(HostError::of("the engine has no liveliness plane"))?
         .id;
     Ok(Held {
@@ -1268,7 +1275,13 @@ fn declare_detection_token<E: EngineHolder>(
         }
     });
     let token = engine
-        .declare_liveliness_token_on_wire(&ke, wire_of(&form), retraction)
+        .declare_entity_on_wire(
+            &ke,
+            wire_of(&form),
+            retraction,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .map_err(HostError::of("the engine has no liveliness plane"))?;
     Ok(Some(Held {
         entity: Token {

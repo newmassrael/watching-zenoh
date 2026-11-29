@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey, TokenRef};
 use wz_capi_port::{
-    BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, LivelinessSink, MatchId,
-    MatchingSink, Refusal, ReplyCallback, SessionEngine, SubId, SubscriberSink, Tick, TickerId,
-    WireKey,
+    BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
+    LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine, SubId,
+    SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -88,6 +88,8 @@ struct Script {
     events: Mutex<Vec<String>>,
     subscriptions: Mutex<Vec<SubscriptionRecord>>,
     liveliness: Mutex<Vec<LivelinessRecord>>,
+    /// The ids of the tokens declared, which a retraction is told apart by.
+    tokens: Mutex<Vec<SubId>>,
     gets: Mutex<Vec<GetRecord>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
@@ -260,31 +262,60 @@ impl SessionEngine for Script {
     ) -> Result<usize, FanoutError> {
         Ok(0)
     }
-    fn declare_subscriber_on_wire(
+    fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         wire: WireKey,
-        _allowed_origin: Locality,
         _retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: EntityOrder,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        if self.ids_spent.load(Ordering::SeqCst) {
-            return Err(Refusal::NoEntityId);
+        match order {
+            EntityOrder::Subscriber { sink, .. } => {
+                if self.ids_spent.load(Ordering::SeqCst) {
+                    return Err(Refusal::NoEntityId);
+                }
+                let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
+                self.event(format!("declare subscriber {keyexpr}"));
+                // The script's record keeps the text in a buffer of its own, which stays where it
+                // is when the records move.
+                let key = keyexpr.to_owned();
+                let lent = wz_capi_port::KeyView::literal(&key);
+                self.subscriptions
+                    .lock()
+                    .unwrap()
+                    .push((id, key, wire, Arc::new(sink)));
+                Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+            }
+            EntityOrder::Token => {
+                let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
+                self.event(format!("declare token {keyexpr}"));
+                self.tokens.lock().unwrap().push(id);
+                Ok(wz_capi_port::Declared {
+                    id: EntityRow::by_id(id),
+                    key: wz_capi_port::KeyView::ABSENT,
+                })
+            }
+            EntityOrder::LivelinessSubscriber { history, sink } => {
+                let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
+                self.event(format!("declare liveliness {keyexpr}"));
+                let key = keyexpr.to_owned();
+                let lent = wz_capi_port::KeyView::literal(&key);
+                self.liveliness
+                    .lock()
+                    .unwrap()
+                    .push((id, key, history, Arc::new(sink)));
+                Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+            }
+            EntityOrder::Queryable { .. } => Err(Refusal::NotBuilt),
         }
-        let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
-        self.event(format!("declare subscriber {keyexpr}"));
-        // The script's record keeps the text in a buffer of its own, which stays where it is when
-        // the records move.
-        let key = keyexpr.to_owned();
-        let lent = wz_capi_port::KeyView::literal(&key);
-        self.subscriptions
-            .lock()
-            .unwrap()
-            .push((id, key, wire, Arc::new(sink)));
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
     }
-    fn undeclare_subscriber(&self, row: EntityRow) {
+    fn undeclare_entity(&self, row: EntityRow) {
         let id = row.as_id();
+        let token = self.tokens.lock().unwrap().iter().any(|t| Some(*t) == id);
+        if token {
+            self.event("retract token");
+            return;
+        }
         let known = self
             .subscriptions
             .lock()
@@ -375,36 +406,6 @@ impl SessionEngine for Script {
     fn batch_all(&self, _step: BatchStep) -> usize {
         0
     }
-    fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        _retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
-        self.event(format!("declare token {keyexpr}"));
-        Ok(EntityRow::by_id(id))
-    }
-    fn undeclare_liveliness_token(&self, _row: EntityRow) {
-        self.event("retract token");
-    }
-    fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        history: bool,
-        sink: LivelinessSink,
-    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
-        self.event(format!("declare liveliness {keyexpr}"));
-        let key = keyexpr.to_owned();
-        let lent = wz_capi_port::KeyView::literal(&key);
-        self.liveliness
-            .lock()
-            .unwrap()
-            .push((id, key, history, Arc::new(sink)));
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
-    }
     fn get_on_wire(
         &self,
         keyexpr: &str,
@@ -443,17 +444,6 @@ impl SessionEngine for Script {
             fan: tag,
         });
         Ok(count)
-    }
-    fn declare_queryable_on_wire(
-        &self,
-        _keyexpr: &str,
-        _wire: WireKey,
-        _complete: bool,
-        _allowed_origin: Locality,
-        _retraction: Option<RetractionKey>,
-        _sink: wz_capi_port::QueryableSink,
-    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        Err(Refusal::NotBuilt)
     }
 }
 

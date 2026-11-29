@@ -67,8 +67,8 @@ pub struct z_liveliness_token_options_t {
 
 /// pico `z_liveliness_subscriber_options_t` — `{ bool history }`
 /// (`api/liveliness.h:89-91`), 1 B measured. `history` requests the peer's
-/// CURRENT-state replay at declare time, which wz carries as the `history` argument of the
-/// port's `declare_liveliness_subscriber_on_wire`.
+/// CURRENT-state replay at declare time, which wz carries as the `history` of the port's
+/// liveliness subscriber order (`EntityOrder::LivelinessSubscriber`).
 #[repr(C)]
 pub struct z_liveliness_subscriber_options_t {
     pub history: bool,
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn z_liveliness_undeclare_token(
             // `z_liveliness_token_drop` takes this same path — deliberately, so an explicit
             // undeclare and an implicit one cannot drift apart.
             let state = handle as *mut TokenState;
-            crate::object_slot::entity_engine(state).undeclare_liveliness_token((*state).row);
+            crate::object_slot::entity_engine(state).undeclare_entity((*state).row);
             crate::object_slot::release_entity(state);
             (*token)._this = z_owned_liveliness_token_t::null_value();
         }

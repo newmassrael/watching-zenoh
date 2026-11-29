@@ -28,13 +28,15 @@ fn declare(
     answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) {
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             keyexpr,
             WireKey::literal(),
-            false,
-            Locality::Remote,
             None,
-            QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+            },
         )
         .expect("the engine has queryables in this build");
 }

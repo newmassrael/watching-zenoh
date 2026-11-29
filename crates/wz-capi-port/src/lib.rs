@@ -140,7 +140,7 @@ pub mod time_base;
 pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareKind, DeclareRefusal, DeclareRequest, DeclaredFiltered,
+    non_wild_prefix, DeclareKind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
 pub use deliveries::EngineDeliveries;
@@ -148,8 +148,7 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    DeclarationReach, EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
-    Tickers,
+    EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

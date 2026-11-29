@@ -273,7 +273,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_subscriber`]).
+/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
 pub struct SinkRelease {
     done: Arc<std::sync::atomic::AtomicBool>,
     /// The deliveries of the session the callback was declared on.
@@ -7947,6 +7947,31 @@ impl SharedSession {
         }
     }
 
+    /// Retract the entity `id` names, of whichever kind: the registry hands every kind its id
+    /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
+    /// read off the list that holds it, and its kind's own undeclaration retracts it. An id no
+    /// list holds does nothing.
+    pub fn undeclare_entity(&self, id: EntityId) {
+        let undeclare: Option<fn(&Self, EntityId)> = {
+            let guard = self.lock();
+            if guard.subs.iter().any(|entry| entry.id == id)
+                || guard.live_subs.iter().any(|entry| entry.id == id)
+            {
+                Some(Self::undeclare_subscriber)
+            } else if guard.qbls.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_queryable)
+            } else if guard.tokens.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_liveliness_token)
+            } else {
+                None
+            }
+        };
+        // Its own undeclaration takes the lock again: none is held across it.
+        if let Some(undeclare) = undeclare {
+            undeclare(self, id);
+        }
+    }
+
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
     /// wait on ([`Self::undeclare_subscriber`]).
     pub(crate) fn keep_sink_release(&self, id: SubId, release: SinkRelease) {
@@ -8547,13 +8572,15 @@ mod matching_aggregate_tests {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
-                wz_session_core::locality::Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: wz_session_core::locality::Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         assert!(
@@ -8706,13 +8733,15 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
-                Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         let next = shared.lock().node_ids.next();
@@ -8759,7 +8788,7 @@ mod matching_aggregate_tests {
                 .map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_subscriber(&shared, sub);
+        SessionEngine::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -11871,14 +11900,16 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {});
-        let limited = SessionEngine::declare_subscriber_on_link_set(
+        let limited = SessionEngine::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
-            Locality::Any,
             LinkRestriction::only([2]).expect("one slot"),
             None,
-            sink,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
         );
         assert!(
             limited.is_ok(),
@@ -12196,18 +12227,20 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_subscriber_on_wire(
+        let id = SessionEngine::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
-            wz_session_core::locality::Locality::Any,
             None,
-            sink_dropping(&flag),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink: sink_dropping(&flag),
+            },
         )
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_subscriber(&shared, id);
+        SessionEngine::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -12216,6 +12249,84 @@ mod sink_release_tests {
             shared.lock().sink_releases.is_empty(),
             "the undeclare took its release"
         );
+    }
+
+    /// The port's one undeclaration retracts the entity of whichever kind its row names: the
+    /// registry hands every kind its id from one count, so the id is in one list alone and that
+    /// kind's own undeclaration runs, the others left standing; a row retracted already takes
+    /// nothing. Turned red by an undeclaration that reads the subscribers' list alone, or that
+    /// retracts by the id from a list of another kind.
+    #[test]
+    fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
+        use wz_capi_port::{EntityOrder, SessionEngine};
+
+        let shared = session(0x14);
+        let flag = Arc::new(AtomicBool::new(false));
+        let subscriber = SessionEngine::declare_entity_on_wire(
+            &*shared,
+            "wz/one/sub",
+            WireKey::literal(),
+            None,
+            EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink_dropping(&flag),
+            },
+        )
+        .expect("an open session declares")
+        .id;
+        #[cfg(feature = "liveliness")]
+        {
+            let token = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/token",
+                WireKey::literal(),
+                None,
+                EntityOrder::Token,
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
+            SessionEngine::undeclare_entity(&*shared, token);
+            assert!(
+                shared.lock().tokens.is_empty(),
+                "the token's row takes the token"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+            SessionEngine::undeclare_entity(&*shared, token);
+        }
+        #[cfg(feature = "queryable")]
+        {
+            let queryable = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/qbl",
+                WireKey::literal(),
+                None,
+                EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                },
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
+            SessionEngine::undeclare_entity(&*shared, queryable);
+            assert!(
+                shared.lock().qbls.is_empty(),
+                "the queryable's row takes the queryable"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+        }
+        assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
+        SessionEngine::undeclare_entity(&*shared, subscriber);
+        assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
+        assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
 
     /// A session of its own, with no face.
@@ -12256,20 +12367,22 @@ mod sink_release_tests {
 
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                let _ = &held;
-                entered.store(true, Ordering::SeqCst);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    let _ = &held;
+                    entered.store(true, Ordering::SeqCst);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }),
+            },
         )
         .expect("an open session declares")
         .id
@@ -12319,22 +12432,24 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_queryable_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            wz_capi_port::QueryableSink::shared(move |_, _, _| {
-                if let Some(engine) = weak.upgrade() {
-                    let start = std::time::Instant::now();
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = seen_dropped.load(Ordering::SeqCst);
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) =
-                        Some((start.elapsed(), at_return));
-                }
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
+                    if let Some(engine) = weak.upgrade() {
+                        let start = std::time::Instant::now();
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = seen_dropped.load(Ordering::SeqCst);
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) =
+                            Some((start.elapsed(), at_return));
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
@@ -12393,22 +12508,24 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                if let Some(engine) = weak.upgrade() {
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = (
-                        seen_go.load(Ordering::SeqCst),
-                        seen_dropped.load(Ordering::SeqCst),
-                    );
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    if let Some(engine) = weak.upgrade() {
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = (
+                            seen_go.load(Ordering::SeqCst),
+                            seen_dropped.load(Ordering::SeqCst),
+                        );
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let releasing = {

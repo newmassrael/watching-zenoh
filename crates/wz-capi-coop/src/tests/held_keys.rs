@@ -198,16 +198,18 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
             let held = hold(&engine, &key).expect("the room given back");
             release(&engine, held);
             let id = engine
-                .declare_subscriber_on_wire(
+                .declare_entity_on_wire(
                     &key,
                     WireKey::literal(),
-                    Locality::Any,
                     None,
-                    sink(&dropped),
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: sink(&dropped),
+                    },
                 )
                 .expect("the room given back takes the subscriber")
                 .id;
-            engine.undeclare_subscriber(id);
+            engine.undeclare_entity(id);
         }
         let after = engine.key_counts();
         assert_eq!(after.used, before.used, "every block went back");
@@ -320,12 +322,14 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
         let id = handed.mapping_id();
         let dropped = Arc::new(AtomicUsize::new(0));
         let sub = engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/handed/**",
                 WireKey::literal().handing_own(&handed),
-                Locality::Any,
                 None,
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared")
             .id;
@@ -337,7 +341,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
             vec![(id, "demo/handed".to_owned())],
             "the record holds the hold it was handed"
         );
-        engine.undeclare_subscriber(sub);
+        engine.undeclare_entity(sub);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "the declaration goes with the record's hold"
@@ -366,32 +370,38 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let id = program.mapping_id();
         let dropped = Arc::new(AtomicUsize::new(0));
         let named_by_key = engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/holds/a",
                 WireKey::aliased_tail(id, "/a".len()),
-                Locality::Any,
                 Some(RetractionKey::declared(id, "/a")),
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared")
             .id;
         let named_by_retraction = engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/holds/b",
                 WireKey::literal(),
-                Locality::Any,
                 Some(RetractionKey::declared(id, "/b")),
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared")
             .id;
         let named_as_own = engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/holds/o",
                 WireKey::literal().with_own(KeyexprRef::by_id(id)),
-                Locality::Any,
                 None,
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared")
             .id;
@@ -402,19 +412,19 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
             vec![(id, "demo/holds".to_owned())],
             "the rows hold it past the program's release"
         );
-        engine.undeclare_subscriber(named_by_key);
+        engine.undeclare_entity(named_by_key);
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/holds".to_owned())],
             "the row whose retraction names it holds it still"
         );
-        engine.undeclare_subscriber(named_by_retraction);
+        engine.undeclare_entity(named_by_retraction);
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/holds".to_owned())],
             "the row whose key states it as its own holds it still"
         );
-        engine.undeclare_subscriber(named_as_own);
+        engine.undeclare_entity(named_as_own);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "and lets it go with the last row"
@@ -425,12 +435,14 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
             .expect("room for a declaration");
         let again = program.mapping_id();
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/holds/c",
                 WireKey::aliased_tail(again, "/c".len()),
-                Locality::Any,
                 None,
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared");
         SessionDrive::close(&*engine);
@@ -461,12 +473,14 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
         let id = program.mapping_id();
         let dropped = Arc::new(AtomicUsize::new(0));
         let subscriber = engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/named/x",
                 WireKey::aliased_tail(id, "/x".len()),
-                Locality::Any,
                 None,
-                sink(&dropped),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: sink(&dropped),
+                },
             )
             .expect("declared")
             .id;
@@ -481,7 +495,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
             vec![(id, "demo/named".to_owned())],
             "the subscriber's row holds it past the program's release"
         );
-        engine.undeclare_subscriber(subscriber);
+        engine.undeclare_entity(subscriber);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "and lets it go with the subscriber"
@@ -513,11 +527,14 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
             .expect("room for a declaration");
         let id = program.mapping_id();
         let subscriber = engine
-            .declare_liveliness_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/alive/**",
                 WireKey::aliased_tail(id, "/**".len()),
-                false,
-                wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                },
             )
             .expect("the engine has liveliness")
             .id;
@@ -532,7 +549,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
             vec![(id, "demo/alive".to_owned())],
             "the subscriber's row holds it past the program's release"
         );
-        engine.undeclare_subscriber(subscriber);
+        engine.undeclare_entity(subscriber);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "and lets it go with the subscriber"
@@ -574,13 +591,15 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         };
         let declare = |rest: &str| {
             engine
-                .declare_queryable_on_wire(
+                .declare_entity_on_wire(
                     &format!("demo/named{rest}"),
                     WireKey::aliased_tail(id, rest.len()),
-                    false,
-                    Locality::Any,
                     None,
-                    sink(),
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        allowed_origin: Locality::Any,
+                        sink: sink(),
+                    },
                 )
                 .map(|declared| declared.id)
         };
@@ -602,7 +621,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
             vec![(id, "demo/named".to_owned())],
             "the queryable's row holds it past the program's release"
         );
-        engine.undeclare_queryable(queryable);
+        engine.undeclare_entity(queryable);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "and lets it go with the queryable"
@@ -810,7 +829,7 @@ fn a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold() {
             Some((*id, "demo/req".len())),
             "the key is lent with its own declaration"
         );
-        engine.undeclare_subscriber(declared.id);
+        engine.undeclare_entity(declared.id);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "the declaration goes with the subscriber"
@@ -888,8 +907,8 @@ fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
             ["demo/own", "demo/own/x"],
             "the whole key is declared"
         );
-        engine.undeclare_subscriber(named);
-        engine.undeclare_subscriber(whole);
+        engine.undeclare_entity(named);
+        engine.undeclare_entity(whole);
         assert!(engine.keyexpr_declarations().is_empty());
         assert_eq!(live_holds(&engine), 0, "no hold is live");
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
@@ -918,7 +937,7 @@ fn a_request_whose_key_opens_wild_declares_no_key() {
             .expect("declared");
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
         assert!(declared.key.own.is_none(), "no declaration names the key");
-        engine.undeclare_subscriber(declared.id);
+        engine.undeclare_entity(declared.id);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
 }
@@ -992,7 +1011,7 @@ fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
             2,
             "the refused sink let go of"
         );
-        engine.undeclare_subscriber(first);
+        engine.undeclare_entity(first);
 
         SessionDrive::close(&*engine);
         assert_eq!(
@@ -1056,8 +1075,8 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
             .collect();
         assert_eq!(texts, ["demo/tok/*", "demo/ls/**"], "each whole key");
         assert_eq!(live_holds(&engine), 0, "each row took its key's hold");
-        engine.undeclare_liveliness_token(token.id);
-        engine.undeclare_subscriber(subscriber.id);
+        engine.undeclare_entity(token.id);
+        engine.undeclare_entity(subscriber.id);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "each declaration went with its entity"
@@ -1106,7 +1125,7 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
             .collect();
         assert_eq!(texts, ["demo/qr"], "up to the non-wild prefix");
         assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
-        engine.undeclare_queryable(queryable.id);
+        engine.undeclare_entity(queryable.id);
         assert!(engine.keyexpr_declarations().is_empty());
     });
 }

@@ -4540,7 +4540,7 @@ mod arena_key_tests {
         // subscriber is undeclared below, after the last read of the count.
         let count = unsafe { &*(own.row_address() as *const KeyexprCount) };
         assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
-        engine.undeclare_subscriber(subscriber.id);
+        engine.undeclare_entity(subscriber.id);
         let again = engine
             .acquire_keyexpr("demo/hand")
             .expect("room for a declaration");

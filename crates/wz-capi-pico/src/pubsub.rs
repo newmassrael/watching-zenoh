@@ -2059,7 +2059,7 @@ unsafe fn free_publisher(h: *mut c_void) {
 /// Let go of a subscriber: its subscription is retracted, which returns once its row's callback
 /// has been let go of after its last call (pico's `_z_sync_group_wait`), unless it is made from
 /// inside a callback of this session, as the engine keeps the port's contract
-/// ([`wz_capi_port::SessionEngine::undeclare_subscriber`]); the key goes after, and the place
+/// ([`wz_capi_port::SessionEngine::undeclare_entity`]); the key goes after, and the place
 /// with it, as the closure lies in the row.
 ///
 /// # Safety
@@ -2067,7 +2067,7 @@ unsafe fn free_publisher(h: *mut c_void) {
 unsafe fn free_subscriber(h: *mut c_void) {
     let state = h as *mut SubscriberState;
     if let Some(row) = (*state).row() {
-        crate::object_slot::entity_engine(state).undeclare_subscriber(row);
+        crate::object_slot::entity_engine(state).undeclare_entity(row);
     }
     crate::object_slot::release_entity(state);
 }

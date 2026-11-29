@@ -77,23 +77,27 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
 
     let declares_before = router.seen(|s| s.declares);
     assert_eq!(
-        engine.declare_subscriber_on_link_set(
+        engine.declare_entity_on_link_set(
             "demo/links/**",
             WireKey::literal(),
-            Locality::Any,
             one_link(),
             None,
-            sink(),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink()
+            }
         ),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links))
     );
-    let taken = engine.declare_subscriber_on_link_set(
+    let taken = engine.declare_entity_on_link_set(
         "demo/links/**",
         WireKey::literal(),
-        Locality::Any,
         LinkRestriction::Any,
         None,
-        sink(),
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: sink(),
+        },
     );
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");
     until(&engine, "the router to see the subscriber", || {
@@ -150,20 +154,26 @@ fn a_limited_liveliness_token_is_refused_by_name() {
     let engine = open(&router);
 
     assert_eq!(
-        engine.declare_liveliness_token_on_link_set(
-            "demo/links/token",
-            WireKey::literal(),
-            one_link(),
-            None,
-        ),
+        engine
+            .declare_entity_on_link_set(
+                "demo/links/token",
+                WireKey::literal(),
+                one_link(),
+                None,
+                wz_capi_port::EntityOrder::Token
+            )
+            .map(|declared| declared.id),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links))
     );
-    let taken = engine.declare_liveliness_token_on_link_set(
-        "demo/links/token",
-        WireKey::literal(),
-        LinkRestriction::Any,
-        None,
-    );
+    let taken = engine
+        .declare_entity_on_link_set(
+            "demo/links/token",
+            WireKey::literal(),
+            LinkRestriction::Any,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id);
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");
 }
 

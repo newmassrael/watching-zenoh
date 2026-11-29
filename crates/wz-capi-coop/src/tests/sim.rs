@@ -2807,14 +2807,16 @@ fn counting_subscriber<L: CoopLinks + 'static>(
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     received
@@ -3630,16 +3632,18 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "demo/q/**",
             WireKey::literal(),
-            false,
-            Locality::Remote,
             None,
-            wz_capi_port::QueryableSink::shared(move |query, out, _| {
-                out.reply_keyed(query.keyexpr(), b"one")
-                    .expect("a reply on the query's own key");
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                    out.reply_keyed(query.keyexpr(), b"one")
+                        .expect("a reply on the query's own key");
+                }),
+            },
         )
         .expect("the engine has queryables in this build");
     sim.steps_until(&engine, 0, "the stand-in to see the queryable", || {

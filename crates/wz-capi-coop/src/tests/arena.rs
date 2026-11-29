@@ -2630,7 +2630,15 @@ fn the_pico_preset_holds_an_advanced_subscribers_two_liveliness_subscribers() {
         let engine = open_under(&sim, limits);
         let sink = || LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
         let declare = |key: &str| {
-            engine.declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink())
+            engine.declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: sink(),
+                },
+            )
         };
         assert!(
             declare("demo/@adv/pub/**").is_ok(),

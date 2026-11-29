@@ -226,19 +226,23 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
     let asked = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&asked);
     let id = engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "wz/port/q/**",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            QueryableSink::shared(
-                move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    out.reply_keyed(query.keyexpr(), b"from the router")
-                        .expect("a reply on the query's own key");
-                },
-            ),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        out.reply_keyed(query.keyexpr(), b"from the router")
+                            .expect("a reply on the query's own key");
+                    },
+                ),
+            },
         )
         .expect("a node has queryables")
         .id;
@@ -286,7 +290,7 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
     assert!(asked.load(Ordering::SeqCst) >= 2);
 
     // Undeclared, it is asked no more.
-    engine.undeclare_queryable(id);
+    engine.undeclare_entity(id);
     let before = asked.load(Ordering::SeqCst);
     replies.lock().unwrap().clear();
     assert!(ask(&other, "wz/port/q/c") >= 1);
@@ -323,20 +327,28 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         )
     };
 
-    let token =
-        engine.declare_liveliness_token_on_wire("wz/port/spent/t/last", WireKey::literal(), None);
+    let token = engine
+        .declare_entity_on_wire(
+            "wz/port/spent/t/last",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id);
     assert_eq!(
         token,
         Ok(EntityRow::by_id(u32::MAX)),
         "the last entity id is handed out"
     );
-    let refused = engine.declare_queryable_on_wire(
+    let refused = engine.declare_entity_on_wire(
         "wz/port/spent/q",
         WireKey::literal(),
-        false,
-        Locality::Any,
         None,
-        answer(),
+        wz_capi_port::EntityOrder::Queryable {
+            complete: false,
+            allowed_origin: Locality::Any,
+            sink: answer(),
+        },
     );
     assert_eq!(
         refused,
@@ -349,11 +361,14 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         "a refused queryable is not hosted"
     );
     assert_eq!(
-        engine.declare_liveliness_token_on_wire(
-            "wz/port/spent/t/refused",
-            WireKey::literal(),
-            None,
-        ),
+        engine
+            .declare_entity_on_wire(
+                "wz/port/spent/t/refused",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token
+            )
+            .map(|declared| declared.id),
         Err(Refusal::NoEntityId),
         "a token past the last id is refused"
     );
@@ -363,11 +378,84 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         "only the token that took the last id is alive"
     );
 
-    engine.undeclare_liveliness_token(EntityRow::by_id(u32::MAX));
+    engine.undeclare_entity(EntityRow::by_id(u32::MAX));
     assert!(
         router.liveliness.alive("wz/port/spent/**").is_empty(),
         "the last id retracts the token that holds it"
     );
+}
+
+/// The port's one undeclaration retracts a node's entity of whichever kind its row names: the
+/// node hands every kind its id from one count, so the id is in one map alone. A token's row takes
+/// the token and leaves the subscriber and the queryable standing, a queryable's the queryable,
+/// and a row retracted already takes nothing. Turned red by an undeclaration that reads the
+/// subscriptions alone, or that takes from a map of another kind.
+#[test]
+fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
+    let router = open_node();
+    let engine = router.as_engine();
+    let counts = || {
+        (
+            router.engine.subscriptions.lock().unwrap().len(),
+            router.engine.queryables.lock().unwrap().len(),
+            router.engine.tokens.lock().unwrap().len(),
+        )
+    };
+    let subscriber = engine
+        .declare_entity_on_wire(
+            "wz/port/one/s",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+            },
+        )
+        .expect("a node has subscribers")
+        .id;
+    let queryable = engine
+        .declare_entity_on_wire(
+            "wz/port/one/q",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    |_: &dyn QueryView, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {},
+                ),
+            },
+        )
+        .expect("a node has queryables")
+        .id;
+    let token = engine
+        .declare_entity_on_wire(
+            "wz/port/one/t",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .expect("a node has tokens")
+        .id;
+    assert_eq!(counts(), (1, 1, 1), "CONTROL: one of each kind stands");
+
+    engine.undeclare_entity(token);
+    assert_eq!(counts(), (1, 1, 0), "the token's row takes the token alone");
+    assert!(
+        router.liveliness.alive("wz/port/one/**").is_empty(),
+        "the token is gone"
+    );
+    engine.undeclare_entity(queryable);
+    assert_eq!(
+        counts(),
+        (1, 0, 0),
+        "the queryable's row takes the queryable alone"
+    );
+    engine.undeclare_entity(token);
+    engine.undeclare_entity(queryable);
+    assert_eq!(counts(), (1, 0, 0), "a row retracted already takes nothing");
+    engine.undeclare_entity(subscriber);
+    assert_eq!(counts(), (0, 0, 0), "the subscriber's row takes it");
 }
 
 /// A group joined on a node whose event subscriber takes the last entity id is refused when its
@@ -420,15 +508,20 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
         let seen: Seen = Arc::default();
         let sink = Arc::clone(&seen);
         let id = engine
-            .declare_liveliness_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "wz/port/live/**",
                 WireKey::literal(),
-                history,
-                wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-                    sink.lock()
-                        .unwrap()
-                        .push((sample.kind, sample.keyexpr.to_owned()));
-                }),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history,
+                    sink: wz_capi_port::LivelinessSink::shared(
+                        move |sample: LivelinessSample<'_>| {
+                            sink.lock()
+                                .unwrap()
+                                .push((sample.kind, sample.keyexpr.to_owned()));
+                        },
+                    ),
+                },
             )
             .expect("a node has liveliness subscriptions")
             .id;
@@ -441,7 +534,13 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
     let (on_router, router_sub) = watch(&engine, false);
 
     let token = engine
-        .declare_liveliness_token_on_wire("wz/port/live/router", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "wz/port/live/router",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("a node has tokens");
     let put = (LivelinessSampleKind::Put, "wz/port/live/router".to_owned());
     assert!(
@@ -453,7 +552,7 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
         "the node's own subscription was not told of its own token"
     );
 
-    engine.undeclare_liveliness_token(token);
+    engine.undeclare_entity(token);
     let delete = (
         LivelinessSampleKind::Delete,
         "wz/port/live/router".to_owned(),
@@ -470,7 +569,13 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
     // A subscription made with its history is told of the token that is already alive, and one
     // that was undeclared is told of nothing more.
     let alive = engine
-        .declare_liveliness_token_on_wire("wz/port/live/again", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "wz/port/live/again",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("a node has tokens");
     let (with_history, history_sub) = watch(&other, true);
     let again = (LivelinessSampleKind::Put, "wz/port/live/again".to_owned());
@@ -478,9 +583,9 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
         eventually(|| with_history.lock().unwrap().contains(&again)),
         "a subscription with history was not told of the token that was alive"
     );
-    other.undeclare_subscriber(peer_sub);
+    other.undeclare_entity(peer_sub);
     let told = on_peer.lock().unwrap().len();
-    engine.undeclare_liveliness_token(alive);
+    engine.undeclare_entity(alive);
     assert!(
         eventually(|| with_history.lock().unwrap().contains(&(
             LivelinessSampleKind::Delete,
@@ -493,8 +598,8 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
         told,
         "an undeclared liveliness subscription was told"
     );
-    other.undeclare_subscriber(history_sub);
-    engine.undeclare_subscriber(router_sub);
+    other.undeclare_entity(history_sub);
+    engine.undeclare_entity(router_sub);
 }
 
 /// A liveliness get through the port finds the tokens alive that meet its key, the other node's
@@ -547,10 +652,22 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
     };
 
     let from_peer = other
-        .declare_liveliness_token_on_wire("wz/port/lg/peer", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "wz/port/lg/peer",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("a client has tokens");
     let _own = engine
-        .declare_liveliness_token_on_wire("wz/port/lg/router", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "wz/port/lg/router",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("a node has tokens");
     let both = vec!["wz/port/lg/peer".to_owned(), "wz/port/lg/router".to_owned()];
     assert!(
@@ -561,7 +678,7 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
     assert!(alive("wz/port/lg/**").1, "a leg of the get never ended");
     assert_eq!(alive("wz/port/other/**").0, Vec::<String>::new());
 
-    other.undeclare_liveliness_token(from_peer);
+    other.undeclare_entity(from_peer);
     assert!(
         eventually(|| alive("wz/port/lg/**").0 == ["wz/port/lg/router"]),
         "a get through the port still found the token the client retracted: {:?}",
@@ -597,12 +714,16 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
     );
 
     let subscriber = other
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "wz/port/match/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(
+                    |_: &dyn wz_session_core::sink::SampleView| {},
+                ),
+            },
         )
         .expect("a node with ids left declares")
         .id;
@@ -628,7 +749,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
         Some(false)
     );
 
-    other.undeclare_subscriber(subscriber);
+    other.undeclare_entity(subscriber);
     assert!(
         eventually(|| told.lock().unwrap().last() == Some(&false)),
         "the listener was not told the subscriber went"
@@ -646,12 +767,16 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
     engine.undeclare_matching_listener(listener);
     let count = told.lock().unwrap().len();
     let again = other
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "wz/port/match/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(
+                    |_: &dyn wz_session_core::sink::SampleView| {},
+                ),
+            },
         )
         .expect("a node with ids left declares")
         .id;
@@ -668,7 +793,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
         count,
         "an undeclared matching listener was told"
     );
-    other.undeclare_subscriber(again);
+    other.undeclare_entity(again);
 }
 
 /// The face watch of the port is told of a link as it comes up and as it goes down, with the
@@ -875,39 +1000,58 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
 
     let sink = || SubscriberSink::shared(|_: &dyn SampleView| {});
     assert_eq!(
-        engine.declare_subscriber_on_link_set(
+        engine.declare_entity_on_link_set(
             key,
             WireKey::literal(),
-            Locality::Any,
             one,
             None,
-            sink()
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink()
+            }
         ),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
         "a limited subscriber"
     );
     let taken = engine
-        .declare_subscriber_on_link_set(
+        .declare_entity_on_link_set(
             key,
             WireKey::literal(),
-            Locality::Any,
             LinkRestriction::Any,
             None,
-            sink(),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink(),
+            },
         )
         .expect("no set is never refused, and a node has an id for a subscriber")
         .id;
-    engine.undeclare_subscriber(taken);
+    engine.undeclare_entity(taken);
 
     assert_eq!(
-        engine.declare_liveliness_token_on_link_set(key, WireKey::literal(), one, None),
+        engine
+            .declare_entity_on_link_set(
+                key,
+                WireKey::literal(),
+                one,
+                None,
+                wz_capi_port::EntityOrder::Token
+            )
+            .map(|declared| declared.id),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
         "a limited token"
     );
     let token = engine
-        .declare_liveliness_token_on_link_set(key, WireKey::literal(), LinkRestriction::Any, None)
+        .declare_entity_on_link_set(
+            key,
+            WireKey::literal(),
+            LinkRestriction::Any,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("no set is never refused, and a node has an id for a token");
-    engine.undeclare_liveliness_token(token);
+    engine.undeclare_entity(token);
 
     router.close();
 }
@@ -986,23 +1130,27 @@ fn a_kept_query_answers_and_ends_through_the_port(
     let kept: Arc<Mutex<Vec<(String, HeldQueryId)>>> = Arc::default();
     let into = Arc::clone(&kept);
     let queryable = keeper
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             &format!("{key}/*"),
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            QueryableSink::shared(
-                move |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                    let held = holder
-                        .keep_query(query)
-                        .expect("room to keep the query")
-                        .expect("the query this handler answers");
-                    into.lock()
-                        .unwrap()
-                        .push((query.keyexpr().to_owned(), held));
-                },
-            ),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          _out: &mut dyn ReplyOut,
+                          holder: &dyn QueryHolder| {
+                        let held = holder
+                            .keep_query(query)
+                            .expect("room to keep the query")
+                            .expect("the query this handler answers");
+                        into.lock()
+                            .unwrap()
+                            .push((query.keyexpr().to_owned(), held));
+                    },
+                ),
+            },
         )
         .expect("a session has queryables")
         .id;
@@ -1097,7 +1245,7 @@ fn a_kept_query_answers_and_ends_through_the_port(
     let mut answered = false;
     keeper.reply_held(held, &asked, &mut |_out| answered = true);
     assert!(!answered, "a keep released was answered");
-    keeper.undeclare_queryable(queryable);
+    keeper.undeclare_entity(queryable);
 }
 
 /// A query a node's own queryable keeps past its handler is answered and ended through the node's
@@ -1258,20 +1406,22 @@ mod shared_memory {
     fn subscribe(engine: &Arc<dyn SessionEngine>) -> (Got, EntityRow) {
         let got: Got = Arc::default();
         let sink = Arc::clone(&got);
-        let id = engine.declare_subscriber_on_wire(
+        let id = engine.declare_entity_on_wire(
             KEY,
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
-                let shared = sample
-                    .payload_shared()
-                    .and_then(|bytes| bytes.shm_chunk())
-                    .is_some();
-                sink.lock()
-                    .unwrap()
-                    .push((sample.payload().to_vec(), shared));
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    let shared = sample
+                        .payload_shared()
+                        .and_then(|bytes| bytes.shm_chunk())
+                        .is_some();
+                    sink.lock()
+                        .unwrap()
+                        .push((sample.payload().to_vec(), shared));
+                }),
+            },
         );
         (got, id.expect("a node with ids left declares").id)
     }
@@ -1356,14 +1506,12 @@ mod shared_memory {
         let got: Got = Arc::default();
         let sink = Arc::clone(&got);
         let id = engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
-                // Not complete, so that a query of best matching is routed to every one.
-                false,
-                Locality::Any,
                 None,
-                QueryableSink::shared(
+                wz_capi_port::EntityOrder::Queryable { complete: // Not complete, so that a query of best matching is routed to every one.
+                false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
                     move |query: &dyn QueryView,
                           _out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
@@ -1375,7 +1523,7 @@ mod shared_memory {
                             .unwrap()
                             .push((query.payload().unwrap_or_default().to_vec(), shared));
                     },
-                ),
+                ) },
             )
             .expect("a session has queryables")
             .id;
@@ -1529,25 +1677,27 @@ mod shared_memory {
         let replied = Arc::clone(&value);
         let _queryable = shared
             .as_engine()
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                QueryableSink::shared(
-                    move |_query: &dyn QueryView,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        let handle = replied.send_handle();
-                        let _ = out.reply_keyed_meta(
-                            ASKED,
-                            BODY,
-                            wz_session_core::query_sink::ReplyMeta::new()
-                                .with_shared(Some(&handle)),
-                        );
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(
+                        move |_query: &dyn QueryView,
+                              out: &mut dyn ReplyOut,
+                              _holder: &dyn QueryHolder| {
+                            let handle = replied.send_handle();
+                            let _ = out.reply_keyed_meta(
+                                ASKED,
+                                BODY,
+                                wz_session_core::query_sink::ReplyMeta::new()
+                                    .with_shared(Some(&handle)),
+                            );
+                        },
+                    ),
+                },
             )
             .expect("a session has queryables")
             .id;
@@ -1626,25 +1776,27 @@ mod shared_memory {
 
         let replied = chunk();
         let _queryable = engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                QueryableSink::shared(
-                    move |_query: &dyn QueryView,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        let handle = replied.send_handle();
-                        let _ = out.reply_keyed_meta(
-                            ASKED,
-                            BODY,
-                            wz_session_core::query_sink::ReplyMeta::new()
-                                .with_shared(Some(&handle)),
-                        );
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(
+                        move |_query: &dyn QueryView,
+                              out: &mut dyn ReplyOut,
+                              _holder: &dyn QueryHolder| {
+                            let handle = replied.send_handle();
+                            let _ = out.reply_keyed_meta(
+                                ASKED,
+                                BODY,
+                                wz_session_core::query_sink::ReplyMeta::new()
+                                    .with_shared(Some(&handle)),
+                            );
+                        },
+                    ),
+                },
             )
             .expect("a node has queryables")
             .id;
@@ -1714,21 +1866,23 @@ fn subscribe_holding(node: &Arc<RouterState>, key: &str, holding: &Arc<Holding>)
     let told = Arc::clone(holding);
     let deliveries = node.engine.deliveries;
     node.as_engine()
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                let _ = &held;
-                told.inside
-                    .store(deliveries.delivers_here(), Ordering::SeqCst);
-                told.entered.store(true, Ordering::SeqCst);
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !told.go.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    let _ = &held;
+                    told.inside
+                        .store(deliveries.delivers_here(), Ordering::SeqCst);
+                    told.entered.store(true, Ordering::SeqCst);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !told.go.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }),
+            },
         )
         .expect("an open node declares")
         .id
@@ -1761,7 +1915,7 @@ fn a_nodes_undeclare_returns_with_the_callback_let_go_of() {
         !holding.dropped.load(Ordering::SeqCst),
         "held while declared"
     );
-    node.as_engine().undeclare_subscriber(id);
+    node.as_engine().undeclare_entity(id);
     assert!(
         holding.dropped.load(Ordering::SeqCst),
         "let go of when the undeclare returns"
@@ -1790,7 +1944,7 @@ fn an_undeclare_inside_a_delivery_of_the_node_returns_at_once() {
     let engine = node.as_engine();
     node.engine
         .deliveries
-        .within(|| engine.undeclare_subscriber(id));
+        .within(|| engine.undeclare_entity(id));
     assert!(
         !holding.dropped.load(Ordering::SeqCst),
         "the undeclare returned while the call held the callback"
@@ -1825,7 +1979,7 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
         })
     };
     let engine = node.as_engine();
-    crate::deliveries::Deliveries::new().within(|| engine.undeclare_subscriber(id));
+    crate::deliveries::Deliveries::new().within(|| engine.undeclare_entity(id));
     assert!(
         holding.go.load(Ordering::SeqCst),
         "the undeclare returned before the call could end"
@@ -1853,12 +2007,16 @@ fn the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted()
     let engine = router.as_engine();
     let asked = String::from("wz/port/lent/**");
     let wz_capi_port::Declared { id, key: view } = engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             &asked,
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(
+                    |_: &dyn wz_session_core::sink::SampleView| {},
+                ),
+            },
         )
         .expect("a node with ids left declares");
     let asked_at = asked.as_ptr();
@@ -1882,7 +2040,7 @@ fn the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted()
         Some((view.start, view.len)),
         "CONTROL: the record keeps the text the declaration lent"
     );
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(kept(id), None, "retracted, the record and its key are gone");
 }
 
@@ -1900,13 +2058,15 @@ fn the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted() {
     let engine = router.as_engine();
     let asked = String::from("wz/port/lent/qbl/**");
     let wz_capi_port::Declared { id, key: view } = engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             &asked,
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            QueryableSink::shared(|_, _, _| {}),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(|_, _, _| {}),
+            },
         )
         .expect("a node with ids left declares");
     let asked_at = asked.as_ptr();
@@ -1930,6 +2090,6 @@ fn the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted() {
         Some((view.start, view.len)),
         "CONTROL: the record keeps the text the declaration lent"
     );
-    engine.undeclare_queryable(id);
+    engine.undeclare_entity(id);
     assert_eq!(kept(id), None, "retracted, the record and its key are gone");
 }

@@ -317,7 +317,7 @@ impl AdvancedPublisherPlane for PicoPlane {
     }
 
     fn retract_token(&self, token: wz_capi_port::EntityRow) {
-        self.engine.undeclare_liveliness_token(token);
+        self.engine.undeclare_entity(token);
     }
 
     fn publish(

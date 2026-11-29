@@ -1568,13 +1568,21 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     let count = received.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                assert_eq!(sample.payload(), b"hello");
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        assert_eq!(sample.payload(), b"hello");
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
@@ -1631,12 +1639,14 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     );
     let declared_before = router.seen(|s| s.subscribers.len());
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/a",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("the session declares the subscriber");
     // Waited for with the session unstepped.
@@ -1704,12 +1714,14 @@ fn a_build_without_the_answer_answers_no_interest_on_a_link() {
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     let declared_before = router.seen(|s| s.subscribers.len());
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/a",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("the session declares the subscriber");
     until(&engine, "CONTROL: the declaration", || {
@@ -1783,12 +1795,14 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
     let id = engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/a",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("the session declares the subscriber")
         .id;
@@ -1798,7 +1812,7 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
         1,
         "CONTROL: one hold for the declaration"
     );
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(takes() - declared, 1, "one hold for the undeclaration");
 }
 
@@ -1922,16 +1936,24 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
     let session = EngineHold::downgrade(&engine);
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            let free = free.clone();
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    free.lock().unwrap().push(engine.session_is_free());
-                }
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    let free = free.clone();
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        if let Some(engine) = session.upgrade() {
+                            free.lock().unwrap().push(engine.session_is_free());
+                        }
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
@@ -1994,12 +2016,20 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
     let count = received.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
@@ -2043,18 +2073,26 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
     let session = EngineHold::downgrade(&engine);
     let declares_before = router.seen(|s| s.declares);
     let id = engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            let own_id = own_id.clone();
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
-                    let id = own_id.lock().unwrap().take();
-                    if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                        engine.undeclare_subscriber(id);
-                    }
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    let own_id = own_id.clone();
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                            let id = own_id.lock().unwrap().take();
+                            if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                                engine.undeclare_entity(id);
+                            }
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared")
         .id;
     *own.lock().unwrap() = Some(id);
@@ -2120,16 +2158,24 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
     let session = EngineHold::downgrade(&engine);
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire("demo/o", WireKey::literal(), Locality::Any, None, {
-            let seen = seen.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    seen.lock()
-                        .unwrap()
-                        .push(engine.write_filter_active(filter));
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/o",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let seen = seen.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        if let Some(engine) = session.upgrade() {
+                            seen.lock()
+                                .unwrap()
+                                .push(engine.write_filter_active(filter));
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
@@ -2160,14 +2206,16 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
     let into = got.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().push(sample.payload().to_vec());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2202,14 +2250,16 @@ fn settled_links_are_moved_only_once_a_link_ends() {
     let into = got.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().push(sample.payload().to_vec());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2270,14 +2320,16 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
     let into = got.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().push(sample.payload().to_vec());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2340,32 +2392,34 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
         let handed = handed.clone();
         let published = published.clone();
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/**",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    handed
-                        .lock()
-                        .unwrap()
-                        .push((tag, sample.payload().to_vec()));
-                    if tag != 2 {
-                        return;
-                    }
-                    // From inside the call: a step and a put, each of which takes the session's
-                    // lock.
-                    if let Some(engine) = session.upgrade() {
-                        let _ = SessionDrive::read(&*engine, false);
-                        let put = engine.publish_on_wire_all(
-                            "echo/two",
-                            &WireKey::literal(),
-                            sample.payload(),
-                            &PublishOptions::put().with_locality(Locality::Remote),
-                        );
-                        published.lock().unwrap().push(put.is_ok());
-                    }
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        handed
+                            .lock()
+                            .unwrap()
+                            .push((tag, sample.payload().to_vec()));
+                        if tag != 2 {
+                            return;
+                        }
+                        // From inside the call: a step and a put, each of which takes the session's
+                        // lock.
+                        if let Some(engine) = session.upgrade() {
+                            let _ = SessionDrive::read(&*engine, false);
+                            let put = engine.publish_on_wire_all(
+                                "echo/two",
+                                &WireKey::literal(),
+                                sample.payload(),
+                                &PublishOptions::put().with_locality(Locality::Remote),
+                            );
+                            published.lock().unwrap().push(put.is_ok());
+                        }
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
     }
@@ -2948,12 +3002,20 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     let filter = engine
         .declare_write_filter(
@@ -3056,12 +3118,20 @@ fn a_stepped_session_keeps_its_lease() {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let count = count.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let count = count.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     let quiet = Instant::now() + Duration::from_millis(3 * lease_ms);
     while Instant::now() < quiet {
@@ -3333,14 +3403,16 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     let delivered = Arc::new(Mutex::new(None::<(usize, usize)>));
     let noted = delivered.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                noted.lock().unwrap().get_or_insert(WATCHED.ends());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    noted.lock().unwrap().get_or_insert(WATCHED.ends());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -3394,21 +3466,23 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
     let returned = Arc::new(AtomicUsize::new(0));
     let after = returned.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/in/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _ = entered.send(());
-                let sent = put_seen
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
-                if sent == Ok(true) {
-                    after.fetch_add(1, Ordering::SeqCst);
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _ = entered.send(());
+                    let sent = put_seen
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                    if sent == Ok(true) {
+                        after.fetch_add(1, Ordering::SeqCst);
+                    }
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -3817,19 +3891,21 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
     let record = seen.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/named",
             WireKey::aliased(id, None),
-            Locality::Any,
             None,
-            {
-                let record = record.clone();
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    record
-                        .lock()
-                        .unwrap()
-                        .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
-                })
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let record = record.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        record
+                            .lock()
+                            .unwrap()
+                            .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
+                    })
+                },
             },
         )
         .expect("the session declares the subscriber");

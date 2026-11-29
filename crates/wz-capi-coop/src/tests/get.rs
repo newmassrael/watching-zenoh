@@ -299,14 +299,16 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
         let samples = Arc::new(AtomicUsize::new(0));
         let count = samples.clone();
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/g/**",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
         settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));

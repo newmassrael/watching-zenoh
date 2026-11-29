@@ -176,11 +176,19 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
-        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
     for peer in &peers {
@@ -222,11 +230,19 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
-        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
@@ -268,11 +284,19 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
-        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
@@ -317,11 +341,19 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
-        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let first = Stepped::new(open_with(CoopConfig {
         endpoints: vec![endpoint.clone()],
@@ -499,18 +531,20 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         lease_ms: 60_000,
         ..client_config()
     }));
-    peer.declare_queryable_on_wire(
+    peer.declare_entity_on_wire(
         "demo/qg/**",
         WireKey::literal(),
-        false,
-        Locality::Any,
         None,
-        QueryableSink::shared(
-            |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                out.reply_keyed(query.keyexpr(), b"a")
-                    .expect("a reply on the query's key");
-            },
-        ),
+        wz_capi_port::EntityOrder::Queryable {
+            complete: false,
+            allowed_origin: Locality::Any,
+            sink: QueryableSink::shared(
+                |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                    out.reply_keyed(query.keyexpr(), b"a")
+                        .expect("a reply on the query's key");
+                },
+            ),
+        },
     )
     .expect("the engine has queryables in this build");
     until("the client's face", || listener.faces_up() == 1);
@@ -685,32 +719,48 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     let unanswered = Arc::new(AtomicUsize::new(0));
     let session = EngineHold::downgrade(&pong.0);
     let (after, refused) = (pong_after.clone(), unanswered.clone());
-    pong.declare_subscriber_on_wire(PING, WireKey::literal(), Locality::Any, None, {
-        SubscriberSink::shared(move |sample: &dyn SampleView| {
-            let Some(engine) = session.upgrade() else {
-                return;
-            };
-            if engine
-                .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload(), &remote())
-                .is_err()
-            {
-                refused.fetch_add(1, Ordering::SeqCst);
-            }
-            after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
-        })
-    })
+    pong.declare_entity_on_wire(
+        PING,
+        WireKey::literal(),
+        None,
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: {
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    let Some(engine) = session.upgrade() else {
+                        return;
+                    };
+                    if engine
+                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload(), &remote())
+                        .is_err()
+                    {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+                })
+            },
+        },
+    )
     .expect("the listener declares the subscriber");
     let heard = Arc::new(AtomicUsize::new(0));
     let session = EngineHold::downgrade(&ping.0);
     let (after, count) = (ping_after.clone(), heard.clone());
-    ping.declare_subscriber_on_wire(PONG, WireKey::literal(), Locality::Any, None, {
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
-            if let Some(engine) = session.upgrade() {
-                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
-            }
-            count.fetch_add(1, Ordering::SeqCst);
-        })
-    })
+    ping.declare_entity_on_wire(
+        PONG,
+        WireKey::literal(),
+        None,
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: {
+                SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        },
+    )
     .expect("the client declares the subscriber");
     until("the client's face", || {
         pong.faces_up() == 1 && ping.faces_up() == 1
@@ -805,11 +855,19 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
-        .declare_subscriber_on_wire(QUIET, WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc3);
     until_known(&peer);

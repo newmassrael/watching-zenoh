@@ -63,12 +63,14 @@ fn a_declaration_and_a_put_reach_every_face() {
     let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::Held);
     let engine = open(&first);
     let subscribe = |keyexpr: &str| {
-        engine.declare_subscriber_on_wire(
+        engine.declare_entity_on_wire(
             keyexpr,
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
     };
     subscribe("demo/early/**").expect("a session with ids left declares");
@@ -263,18 +265,22 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
     let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
     let engine = on_two_faces(&first, &second);
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "demo/q/**",
             WireKey::literal(),
-            false,
-            Locality::Remote,
             None,
-            QueryableSink::shared(
-                move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.reply_keyed(query.keyexpr(), b"mine")
-                        .expect("a reply on the query's own key");
-                },
-            ),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        out.reply_keyed(query.keyexpr(), b"mine")
+                            .expect("a reply on the query's own key");
+                    },
+                ),
+            },
         )
         .expect("the engine has queryables in this build");
     until(&engine, "both routers to see the queryable", || {

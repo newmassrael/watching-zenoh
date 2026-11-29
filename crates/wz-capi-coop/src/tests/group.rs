@@ -381,12 +381,20 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = Arc::clone(&heard);
     engine
-        .declare_subscriber_on_wire(keyexpr, WireKey::literal(), Locality::Any, None, {
-            let into = Arc::clone(&into);
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            })
-        })
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let into = Arc::clone(&into);
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.payload().to_vec());
+                    })
+                },
+            },
+        )
         .expect("a session with ids left declares");
     heard
 }
@@ -707,19 +715,21 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
         "CONTROL: no member holds a subscriber yet"
     );
     let subscriber = second
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/group/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("a session with ids left declares")
         .id;
     eventually("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
-    second.undeclare_subscriber(subscriber);
+    second.undeclare_entity(subscriber);
     eventually("the retraction to shut the first's filter", || {
         first.write_filter_active(filter)
     });
@@ -799,20 +809,22 @@ mod asked {
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
     fn serve(engine: &Engine, keyexpr: &str, payload: &'static [u8]) {
         engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 keyexpr,
                 WireKey::literal(),
-                false,
-                Locality::Remote,
                 None,
-                QueryableSink::shared(
-                    move |query: &dyn QueryView,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        out.reply_keyed(query.keyexpr(), payload)
-                            .expect("a reply on the query's own key");
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(
+                        move |query: &dyn QueryView,
+                              out: &mut dyn ReplyOut,
+                              _holder: &dyn QueryHolder| {
+                            out.reply_keyed(query.keyexpr(), payload)
+                                .expect("a reply on the query's own key");
+                        },
+                    ),
+                },
             )
             .expect("the engine has queryables in this build");
     }
@@ -873,20 +885,22 @@ mod asked {
         let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&kept);
         second
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 "demo/group/**",
                 WireKey::literal(),
-                false,
-                Locality::Remote,
                 None,
-                QueryableSink::shared(
-                    move |query: &dyn QueryView,
-                          _out: &mut dyn ReplyOut,
-                          holder: &dyn QueryHolder| {
-                        *slot.lock().unwrap() =
-                            holder.keep_query(query).expect("room to keep the query");
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(
+                        move |query: &dyn QueryView,
+                              _out: &mut dyn ReplyOut,
+                              holder: &dyn QueryHolder| {
+                            *slot.lock().unwrap() =
+                                holder.keep_query(query).expect("room to keep the query");
+                        },
+                    ),
+                },
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second);
@@ -1046,7 +1060,12 @@ mod alive {
                 .push((sample.kind, sample.keyexpr.to_owned()));
         });
         let id = engine
-            .declare_liveliness_subscriber_on_wire(keyexpr, WireKey::literal(), history, sink)
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+            )
             .expect("the engine has liveliness")
             .id;
         (id, heard)
@@ -1061,7 +1080,13 @@ mod alive {
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         let _token = first
-            .declare_liveliness_token_on_wire("demo/alive/one", WireKey::literal(), None)
+            .declare_entity_on_wire(
+                "demo/alive/one",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .map(|declared| declared.id)
             .expect("the engine has liveliness");
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -2537,24 +2562,32 @@ mod in_place {
         let deepest = Arc::new(AtomicUsize::new(0));
         let hold = crate::EngineHold::downgrade(&session);
         session
-            .declare_subscriber_on_wire("demo/inner/**", WireKey::literal(), Locality::Any, None, {
-                let got = Arc::clone(&got);
-                let inner = Arc::clone(&inner);
-                let depth = Arc::clone(&depth);
-                let deepest = Arc::clone(&deepest);
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    let now = depth.fetch_add(1, SeqCst) + 1;
-                    deepest.fetch_max(now, SeqCst);
-                    got.lock().unwrap().push(sample.keyexpr().to_owned());
-                    if let Some(engine) = hold.upgrade() {
-                        let turns = engine.takes.face_turns.load(SeqCst);
-                        let open = SessionDrive::read(&*engine, false).is_ok();
-                        let turned = engine.takes.face_turns.load(SeqCst) - turns;
-                        inner.lock().unwrap().push((open, turned));
-                    }
-                    depth.fetch_sub(1, SeqCst);
-                })
-            })
+            .declare_entity_on_wire(
+                "demo/inner/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: {
+                        let got = Arc::clone(&got);
+                        let inner = Arc::clone(&inner);
+                        let depth = Arc::clone(&depth);
+                        let deepest = Arc::clone(&deepest);
+                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                            let now = depth.fetch_add(1, SeqCst) + 1;
+                            deepest.fetch_max(now, SeqCst);
+                            got.lock().unwrap().push(sample.keyexpr().to_owned());
+                            if let Some(engine) = hold.upgrade() {
+                                let turns = engine.takes.face_turns.load(SeqCst);
+                                let open = SessionDrive::read(&*engine, false).is_ok();
+                                let turned = engine.takes.face_turns.load(SeqCst) - turns;
+                                inner.lock().unwrap().push((open, turned));
+                            }
+                            depth.fetch_sub(1, SeqCst);
+                        })
+                    },
+                },
+            )
             .expect("a session with ids left declares");
         let mut datagram = beacon(7);
         datagram.extend_from_slice(&frame_of_puts(0, &KEYS));

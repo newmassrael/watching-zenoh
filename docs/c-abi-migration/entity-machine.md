@@ -344,3 +344,14 @@ fixed from; the base is not an ancestor of the lane, so only the bodies the lane
   `declare_entity_on_wire` (+1,209 in the twin) and the one-caller costs of the walks (`declared_value`
   kept apart for its one caller, two holds in the pinned walk) in the client: `64a72ae2f2` admits
   and writes every kind's row by one body each, `cae4d41765` takes the one-caller costs back out.
+
+E5, the port's half: the seven per-kind declare and undeclare methods of the port and its four
+per-kind link-set declarations are one `declare_entity_on_wire` taking an `EntityOrder` (the
+kind and the facts only it states), one `declare_entity_on_link_set` and one `undeclare_entity`
+taking the row, in every engine (the cooperative one, the registry, the router node and the
+advanced subscriber's scripted test engine). The key step's one body turns the door's
+`DeclareKind` into the order, so a door still states what its ABI states and no engine reads a
+door's vocabulary. An undeclaration reads the kind off the row: given a row of another kind it
+retracts that row's entity, every kind being a row of the one table, so the per-kind refusal the
+port documented is gone with the per-kind methods. The doors' half (pico's queryable door family
+into the subscriber's, `clone_query_marshal`'s drops) is the next step.

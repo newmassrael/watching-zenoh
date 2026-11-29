@@ -109,6 +109,38 @@ pub enum DeclareKind {
     },
 }
 
+/// What an engine records of an entity past its key ([`SessionEngine::declare_entity_on_wire`]):
+/// its kind, as data the engine reads the row it keeps by, and the facts only that kind states.
+/// A door states a [`DeclareKind`]; the key step names the entity's key on the wire and its
+/// retraction, and what is left of the kind is this.
+pub enum EntityOrder {
+    /// A subscriber.
+    Subscriber {
+        /// Whose publications it receives.
+        allowed_origin: Locality,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: SubscriberSink,
+    },
+    /// A queryable.
+    Queryable {
+        /// Whether its declaration says it answers completely.
+        complete: bool,
+        /// Whose queries it answers.
+        allowed_origin: Locality,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: QueryableSink,
+    },
+    /// A liveliness token.
+    Token,
+    /// A liveliness subscriber.
+    LivelinessSubscriber {
+        /// Whether the tokens already alive are delivered first.
+        history: bool,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: LivelinessSink,
+    },
+}
+
 /// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
 pub struct DeclareRequest<'a> {
     /// The entity's key, read where the caller keeps it for the call.
@@ -319,50 +351,48 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
     let retraction = own.retraction(keyexpr);
-    let declared = match kind {
+    // Every kind but the subscriber is announced on its own declaration; a token's retraction
+    // names its key always, and a liveliness subscriber's Interest ends by its id alone.
+    let (wire, retraction, order) = match kind {
         DeclareKind::Subscriber {
             announced_on,
             allowed_origin,
             retracts_naming_key,
             sink,
-        } => engine.declare_subscriber_on_wire(
-            keyexpr,
+        } => (
             own.owning_in(announced_on),
-            allowed_origin,
             retracts_naming_key.then_some(retraction),
-            sink,
+            EntityOrder::Subscriber {
+                allowed_origin,
+                sink,
+            },
         ),
         DeclareKind::Queryable {
             complete,
             allowed_origin,
             retracts_naming_key,
             sink,
-        } => engine.declare_queryable_on_wire(
-            keyexpr,
+        } => (
             own.owning_in(own.wire(keyexpr)),
-            complete,
-            allowed_origin,
             retracts_naming_key.then_some(retraction),
-            sink,
-        ),
-        DeclareKind::Token => engine
-            .declare_liveliness_token_on_wire(
-                keyexpr,
-                own.owning_in(own.wire(keyexpr)),
-                Some(retraction),
-            )
-            .map(|id| Declared {
-                id,
-                key: KeyView::ABSENT,
-            }),
-        DeclareKind::LivelinessSubscriber { history, sink } => engine
-            .declare_liveliness_subscriber_on_wire(
-                keyexpr,
-                own.owning_in(own.wire(keyexpr)),
-                history,
+            EntityOrder::Queryable {
+                complete,
+                allowed_origin,
                 sink,
-            ),
+            },
+        ),
+        DeclareKind::Token => (
+            own.owning_in(own.wire(keyexpr)),
+            Some(retraction),
+            EntityOrder::Token,
+        ),
+        DeclareKind::LivelinessSubscriber { history, sink } => (
+            own.owning_in(own.wire(keyexpr)),
+            None,
+            EntityOrder::LivelinessSubscriber { history, sink },
+        ),
     };
+    let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
     own.settle(engine, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
 }

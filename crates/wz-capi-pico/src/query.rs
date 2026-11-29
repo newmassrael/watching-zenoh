@@ -1501,7 +1501,7 @@ impl z_owned_queryable_t {
 unsafe fn free_queryable(h: *mut c_void) {
     let state = h as *mut QueryableState;
     if let Some(row) = (*state).declared.as_ref().map(|declared| declared.row) {
-        wz_capi_port::SessionEngine::undeclare_queryable(
+        wz_capi_port::SessionEngine::undeclare_entity(
             crate::session::EngineHold::as_ref(crate::object_slot::entity_engine(state)),
             row,
         );
@@ -1693,7 +1693,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_queryable(
+        wz_capi_port::SessionEngine::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );

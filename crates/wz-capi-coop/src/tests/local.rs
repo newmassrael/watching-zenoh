@@ -31,12 +31,20 @@ fn subscribe(engine: &Engine, key: &str, origin: Locality) -> (EntityRow, Arc<At
     let count = Arc::new(AtomicUsize::new(0));
     let into = count.clone();
     let id = engine
-        .declare_subscriber_on_wire(key, WireKey::literal(), origin, None, {
-            let into = into.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                into.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: origin,
+                sink: {
+                    let into = into.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("a session with ids left declares")
         .id;
     (id, count)
@@ -227,7 +235,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
         "a put the session's own subscriber wants is the general publish's"
     );
 
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     assert_eq!(heard(&counting), [true, false]);
     assert!(engine.write_filter_active(counting_filter));
     assert!(heard(&blind).is_empty());
@@ -252,33 +260,37 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
     let session = EngineHold::downgrade(&engine);
     let (into, said) = (handed.clone(), answers.clone());
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/l/deep",
             WireKey::literal(),
-            Locality::SessionLocal,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                let depth = sample.payload().first().copied().unwrap_or(0);
-                into.lock().unwrap().push((0, sample.payload().to_vec()));
-                if depth < 3 {
-                    if let Some(engine) = session.upgrade() {
-                        let sent = put_own(&engine, "demo/l/deep", &[depth + 1]);
-                        said.lock().unwrap().push(sent);
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::SessionLocal,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    let depth = sample.payload().first().copied().unwrap_or(0);
+                    into.lock().unwrap().push((0, sample.payload().to_vec()));
+                    if depth < 3 {
+                        if let Some(engine) = session.upgrade() {
+                            let sent = put_own(&engine, "demo/l/deep", &[depth + 1]);
+                            said.lock().unwrap().push(sent);
+                        }
                     }
-                }
-            }),
+                }),
+            },
         )
         .expect("a session with ids left declares");
     let into = handed.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/l/*",
             WireKey::literal(),
-            Locality::SessionLocal,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push((1, sample.payload().to_vec()));
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::SessionLocal,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().push((1, sample.payload().to_vec()));
+                }),
+            },
         )
         .expect("a session with ids left declares");
 
@@ -350,23 +362,25 @@ fn subscribe_putting(
             "demo/l/*"
         };
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 key,
                 WireKey::literal(),
-                Locality::SessionLocal,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    handed
-                        .lock()
-                        .unwrap()
-                        .push((subscriber, sample.payload().to_vec()));
-                    if subscriber == 0 && sample.payload() == b"outer" {
-                        if let Some(engine) = session.upgrade() {
-                            let sent = put_own(&engine, inner_key, b"inner");
-                            *inner.lock().unwrap() = Some(sent);
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::SessionLocal,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        handed
+                            .lock()
+                            .unwrap()
+                            .push((subscriber, sample.payload().to_vec()));
+                        if subscriber == 0 && sample.payload() == b"outer" {
+                            if let Some(engine) = session.upgrade() {
+                                let sent = put_own(&engine, inner_key, b"inner");
+                                *inner.lock().unwrap() = Some(sent);
+                            }
                         }
-                    }
-                }),
+                    }),
+                },
             )
             .expect("a session with ids left declares");
     }
@@ -407,16 +421,18 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
     let (entered, released) = (Mutex::new(entered), Mutex::new(released));
     let guard = Dropped(dropped.clone());
     let id = engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/wait/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _held = &guard;
-                let _ = entered.lock().unwrap().send(());
-                let _ = released.lock().unwrap().recv();
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _held = &guard;
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released.lock().unwrap().recv();
+                }),
+            },
         )
         .expect("declared")
         .id;
@@ -432,7 +448,7 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
         let (engine, returned, dropped) =
             (engine.clone(), Arc::clone(&returned), Arc::clone(&dropped));
         std::thread::spawn(move || {
-            engine.undeclare_subscriber(id);
+            engine.undeclare_entity(id);
             returned.store(true, Ordering::SeqCst);
             dropped.load(Ordering::SeqCst)
         })
@@ -479,17 +495,25 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     let guard = Dropped(dropped.clone());
     let session = EngineHold::downgrade(&engine);
     let id = engine
-        .declare_subscriber_on_wire("demo/self/**", WireKey::literal(), Locality::Any, None, {
-            let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _held = &guard;
-                calls.fetch_add(1, Ordering::SeqCst);
-                let id = own.lock().unwrap().take();
-                if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                    engine.undeclare_subscriber(id);
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/self/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        let _held = &guard;
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let id = own.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared")
         .id;
     *own.lock().unwrap() = Some(id);
@@ -545,19 +569,21 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
     let (entered, released) = (Mutex::new(entered), Mutex::new(released));
     let guard = Dropped(dropped.clone());
     let id = one
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/across/sub",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _held = &guard;
-                let _ = entered.lock().unwrap().send(());
-                let _ = released
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _held = &guard;
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                }),
+            },
         )
         .expect("declared")
         .id;
@@ -573,21 +599,23 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
     let session = EngineHold::downgrade(&one);
     let (into, seen_let_go, seen_dropped) = (undeclared.clone(), let_go.clone(), dropped.clone());
     other
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/across/other",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    engine.undeclare_subscriber(id);
-                    let at_return = (
-                        seen_let_go.load(Ordering::SeqCst),
-                        seen_dropped.load(Ordering::SeqCst),
-                    );
-                    *into.lock().unwrap() = Some(at_return);
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        engine.undeclare_entity(id);
+                        let at_return = (
+                            seen_let_go.load(Ordering::SeqCst),
+                            seen_dropped.load(Ordering::SeqCst),
+                        );
+                        *into.lock().unwrap() = Some(at_return);
+                    }
+                }),
+            },
         )
         .expect("declared");
     let releasing = {
@@ -640,32 +668,42 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
     let declared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
     let session = EngineHold::downgrade(&engine);
     engine
-        .declare_subscriber_on_wire("demo/snap/**", WireKey::literal(), Locality::Any, None, {
-            let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                first.fetch_add(1, Ordering::SeqCst);
-                let mut declared = declared.lock().unwrap();
-                if declared.is_some() {
-                    return;
-                }
-                if let Some(engine) = session.upgrade() {
-                    let late = late.clone();
-                    let id = engine
-                        .declare_subscriber_on_wire(
-                            "demo/snap/**",
-                            WireKey::literal(),
-                            Locality::Any,
-                            None,
-                            SubscriberSink::shared(move |_: &dyn SampleView| {
-                                late.fetch_add(1, Ordering::SeqCst);
-                            }),
-                        )
-                        .expect("a callback declares a subscriber")
-                        .id;
-                    *declared = Some(id);
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/snap/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        first.fetch_add(1, Ordering::SeqCst);
+                        let mut declared = declared.lock().unwrap();
+                        if declared.is_some() {
+                            return;
+                        }
+                        if let Some(engine) = session.upgrade() {
+                            let late = late.clone();
+                            let id = engine
+                                .declare_entity_on_wire(
+                                    "demo/snap/**",
+                                    WireKey::literal(),
+                                    None,
+                                    wz_capi_port::EntityOrder::Subscriber {
+                                        allowed_origin: Locality::Any,
+                                        sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                            late.fetch_add(1, Ordering::SeqCst);
+                                        }),
+                                    },
+                                )
+                                .expect("a callback declares a subscriber")
+                                .id;
+                            *declared = Some(id);
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared");
     assert_eq!(
         put_own(&engine, "demo/snap/a", b"v"),
@@ -711,40 +749,59 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
     let undeclared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
     let session = EngineHold::downgrade(&engine);
     engine
-        .declare_subscriber_on_wire("demo/slot/**", WireKey::literal(), Locality::Any, None, {
-            let (first, late, undeclared) = (first.clone(), late.clone(), undeclared.clone());
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                first.fetch_add(1, Ordering::SeqCst);
-                let Some(id) = undeclared.lock().unwrap().take() else {
-                    return;
-                };
-                if let Some(engine) = session.upgrade() {
-                    engine.undeclare_subscriber(id);
-                    let late = late.clone();
-                    engine
-                        .declare_subscriber_on_wire(
-                            "demo/slot/**",
-                            WireKey::literal(),
-                            Locality::Any,
-                            None,
-                            SubscriberSink::shared(move |_: &dyn SampleView| {
-                                late.fetch_add(1, Ordering::SeqCst);
-                            }),
-                        )
-                        .expect("a callback declares a subscriber");
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/slot/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let (first, late, undeclared) =
+                        (first.clone(), late.clone(), undeclared.clone());
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        first.fetch_add(1, Ordering::SeqCst);
+                        let Some(id) = undeclared.lock().unwrap().take() else {
+                            return;
+                        };
+                        if let Some(engine) = session.upgrade() {
+                            engine.undeclare_entity(id);
+                            let late = late.clone();
+                            engine
+                                .declare_entity_on_wire(
+                                    "demo/slot/**",
+                                    WireKey::literal(),
+                                    None,
+                                    wz_capi_port::EntityOrder::Subscriber {
+                                        allowed_origin: Locality::Any,
+                                        sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                            late.fetch_add(1, Ordering::SeqCst);
+                                        }),
+                                    },
+                                )
+                                .expect("a callback declares a subscriber");
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared");
     let guard = Dropped(dropped.clone());
     let id = engine
-        .declare_subscriber_on_wire("demo/slot/**", WireKey::literal(), Locality::Any, None, {
-            let gone = gone.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _held = &guard;
-                gone.fetch_add(1, Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/slot/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let gone = gone.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        let _held = &guard;
+                        gone.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("declared")
         .id;
     *undeclared.lock().unwrap() = Some(id);
@@ -832,15 +889,23 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
     let closing = Arc::new(AtomicUsize::new(0));
     let session = EngineHold::downgrade(&engine);
     engine
-        .declare_subscriber_on_wire("demo/close/**", WireKey::literal(), Locality::Any, None, {
-            let closing = closing.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                closing.fetch_add(1, Ordering::SeqCst);
-                if let Some(engine) = session.upgrade() {
-                    SessionDrive::close(&*engine);
-                }
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/close/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let closing = closing.clone();
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        closing.fetch_add(1, Ordering::SeqCst);
+                        if let Some(engine) = session.upgrade() {
+                            SessionDrive::close(&*engine);
+                        }
+                    })
+                },
+            },
+        )
         .expect("declared");
     let (_, after) = subscribe(&engine, "demo/close/**", Locality::Any);
     assert_eq!(
