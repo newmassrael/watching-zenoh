@@ -522,9 +522,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// How many undeclarations named an id this peer's table does not hold. Each changed nothing
-    /// and was told to no observer, as upstream drops it (`zenoh/src/api/session.rs` @ `Undeclare
-    /// Subscriber for unknown id`; `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t
-    /// _z_interest_process_undeclares(`). Kept when the table is forgotten.
+    /// and was told to no observer, as upstream drops it
+    /// (`zenoh/src/api/session.rs` @ `Undeclare Subscriber for unknown id`;
+    /// `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`).
+    /// Kept when the table is forgotten.
     #[cfg(feature = "storage-profile")]
     pub fn unknown_undeclares(&self) -> u32 {
         self.unknown_undeclares
@@ -782,8 +783,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 
     /// Register a matching listener under `criterion`, seeded with the verdict the poll reports
     /// now: the peer's rows of `kind` or `local_matching`, the session's own half. pico fires
-    /// `true` at registration when already matching (`vendor/zenoh-pico/src/net/filtering.c:341-357`),
-    /// so the seed is the same verdict or the two disagree about the instant the listener was made.
+    /// `true` at registration when already matching
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_ctx_add_callback(`),
+    /// so the seed is the same verdict or the two disagree about the instant the listener was
+    /// made.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
@@ -818,8 +821,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// matching watches. Returns the number of declarations dropped.
     ///
     /// pico's connection-dropped arm drops ALL of that peer's write-filter targets in one sweep
-    /// and then updates the filter's state (`vendor/zenoh-pico/src/net/filtering.c:217-220`); the
-    /// side passed in is one session's, so all of it is that peer's. The observers are not told:
+    /// and then updates the filter's state
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `case _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED: {`); the side passed in is one session's,
+    /// so all of it is that peer's. The observers are not told:
     /// pico's arm touches the filter targets and nothing else.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(

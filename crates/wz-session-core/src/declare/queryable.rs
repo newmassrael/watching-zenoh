@@ -814,7 +814,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// [`Self::declare_matching_listener`] with the querier's whole criterion and the
     /// session-local half of the current verdict supplied by the caller. The seed decides
     /// whether registration fires (pico fires `true` at registration when already matching,
-    /// `vendor/zenoh-pico/src/net/filtering.c:341-357`), so it is the verdict the poll reports.
+    /// `vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_ctx_add_callback(`),
+    /// so it is the verdict the poll reports.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
@@ -849,7 +850,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// The peer's link died: drop every declaration it had made and re-evaluate the matching
     /// watches. Returns the number of declarations dropped. The decl-listener surface
     /// (`on_queryable_undeclared`) is not fired: pico's connection-dropped arm touches the
-    /// write-filter targets and nothing else (`vendor/zenoh-pico/src/net/filtering.c:217-220`).
+    /// write-filter targets and nothing else
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `case _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED: {`).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
