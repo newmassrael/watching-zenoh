@@ -104,6 +104,26 @@ described in it without a copy of what the caller holds:
   more places call it, so a writer is one body by construction and a second sink is a build error,
   not a silent copy.
 
+The readers (section 4.1) add two, both about the hook a generated read shows each chain entry
+to (`sce_forge_runtime::codec::ChainHook`, ADR 0130), which is what lets the generated walk be the
+one walk of a record, its chains judged and kept as they are read:
+
+- **R4. The entry shown as the walk read it, with the frame's lifetime.** `ChainHook::entry` is
+  shown the entry's bytes for the call alone, while `walk_chain` holds the decoded entry
+  (`W::read_with`) and the reader holds the frame for `'f`. A hook can judge an entry by its
+  header, but to judge a body it decodes the entry a second time, and it cannot keep one. Asked:
+  the hook shown the entry the walk decoded (`&W::Entry<'f>`, here `ExtEntryView<'f>`) and its
+  bytes as `&'f [u8]`, so a receive hook keeps the entries its delivery reads (`PushExts`: the
+  QoS, the attachment, the source info) and judges a body-ruled entry from the one decode. Uses:
+  a Push, a Response and a Request read by the generated walk (RD4); the answers a handshake
+  chain's readers take (RD5).
+- **R5. The chain's site a constant of the walk's instance.** `walk_chain` is out of line per
+  walk, rule and hook, and is handed the site (`ChainSite { codec, field }`) as a value, so a
+  hook that tells its chains apart (a Declare's envelope and its declaration's, a Push's and its
+  Put's or Del's, which the rule judges against different spaces) compares the codec's name for
+  every entry. Asked: the site as a constant of the chain rule (`C::SITE`, read in the instance)
+  or a number per chain, so a hook's dispatch on it folds in the instance. Uses: RD3, RD4.
+
 ## 4. Steps
 
 Each step names the bytes expected by area (est., from the bodies above), the client case, the
@@ -124,6 +144,41 @@ lines the four lent modules own; the reading lowers it because T1 and T2 have si
 reply's and the get's second and third layouts (-3,300 to -4,900 est.), and because a writer moved
 onto the generated codec still writes its message: what leaves is the hand statement beside the
 generated one and each second copy per output, not the message's bytes.
+
+### 4.1 The readers
+
+The readers of a frame's records are the generated views with a hand dispatch over them, and three
+of them are hand readers beside the generated one: a Push (`push_read`, `body_read`), a
+Response (`response_read`) and a Request (`request_read`) are read by hand so that each chain is
+judged by the admission rule and the entries the delivery reads are kept in the read's one walk,
+which the generated read could not do. The control records are read into the lent builder form
+(`wz_codecs::lent::X`, chains held at the node's capacity and filled for every record) and walked
+a second time to be judged (`*_view_admission`). The target, per message: one generated view read
+(`XView::decode_with`) whose chain hook is the rule (`ext_admit::Judging`) and, where the
+delivery keeps entries, the keeping; the dispatch reads the view.
+
+The hook can do that today for a message whose chain is judged against one space and whose
+entries are only judged (R4 and R5 are not needed): a ResponseFinal, an Interest, an Oam. It can
+for a Declare at the cost of a name compare per entry (R5). It cannot for a Push, a Response or a
+Request without a second decode of each kept entry and a name compare per entry, which would raise
+receive Ir: those wait for R4 and R5.
+
+| step | change | bytes, expected (twin) | client | receive Ir | held by |
+|---|---|---|---|---|---|
+| RD1 | `ext_admit::Judging`, the rule as a chain hook (an entry the screen passes read past by its header, one it cannot decoded from the shown bytes and judged by the rule's one body; the verdict `judge_entries` gives); a ResponseFinal read as `ResponseFinalView` with it, handed to the dispatch as the view | -100 to -400 (`ResponseFinalIn<Lent>`'s decode into a list at the node's capacity and `response_final_view_admission`'s walk, against `ResponseFinalView::read_with::<Judging>`) | the same where it reads finals | a final lower (no list filled, one walk); data path 0 | `ext_admit::tests::the_judging_hook_gives_the_verdict_the_rule_gives_the_chains_own_walk` (new); `network_message::record_walk_tests::control::` (a mandatory unknown extension refuses the final as the owned walk does) |
+| RD2 | the Interest and the Oam read as their views with `Judging` (one chain each); their consumers (`session_actions`, `observer`, `pubsub`, `declare::local_token`, `multicast_tx`, the stats class) read the view; `multicast_reply_sink::asked_lent` is the group's and moves with B2's owner's agreement | -300 to -800 (two lent decodes into node lists, two second walks) | the same where it reads Interests | an Interest lower; data path 0 | the lent walk's control tests, `declare::lent_tests` (Interest kept as the owned one) |
+| RD3 | the Declare read as `DeclareView` with `Judging` keyed by the chain's site (the envelope's, then the declaration's against its kind); the dispatch (`driver_loop`'s record, `liveliness_get`, `declaration_sync`, `declare_routing_context`, `declare_ext_qos`, `pubsub`) reads the view; `multicast_member_scope`'s rewrite of a member's Declare is B2's (below) | -700 to -1,400 of `read_declare` 2,856 (nine kinds' chains no longer filled into node lists, the second walk gone) | -400 to -900 | each declaration lower; a name compare per entry until R5 (a declaration rarely carries one) | `declare::lent_tests`, the control walk tests, `multicast_member_scope::tests` |
+| RD4 | with R4 and R5: a Push, a Response and a Request read by `PushView`, `ResponseView`, `RequestView` `::decode_with` whose hook judges and keeps (`PushExts` for a Push; nothing for the others); `body_read`, `push_read`'s envelope and body, `response_read`, `request_read` gone; the data stream's plain lane (`plain_push`) keeps its envelope read until the generated read can stop at the body's header | -2,000 to -4,200: the hand readers `read_push` 3,001, `read_chain::<PushExts>` 1,522, `read_response` 1,809, `read_request` 1,221, `read_put::<InPlace>` 1,166 (8,719) against the generated reads of a Push, a Response, a Request and their Put, Del, Reply, Err and Query bodies (est. 4,500 to 6,500) | -800 to -1,800 | 0 or lower, held by the bound: one decode per entry, the site folded | `push_read::tests`, `response_read::tests`, `request_read::tests` rewritten against the generated read (error for error, verdict for verdict), the lent walk tests |
+| RD5 | `inbound::read_control`: the handshake chains (Init, Open, Close, KeepAlive) judged and answered by a hook in their views' one read, where `read_handshake_chain` walks each again; the Join and the transport Oam refused in the same read | -400 to -900 of 2,837 | the same | the open lower; data path 0 | `inbound::tests` (the reading `parse_inbound_consuming_into` gives) |
+
+Where this meets the twin-sessions lane: `MemberRecords::record` (1,882, the group's second read
+of a member's Frame) leaves with B2 (one receive walk), which hands a member's Frame and Fragment
+to the links' walk (`walk_records_in_place`, `pull::hand_records`), so after B2 a member's
+records are read by these readers. This lane does not touch `multicast_dispatch`, the walk code
+of `driver_loop` or `GroupRun::step`: RD1 changes only the type of the record `driver_loop`
+lends (`LentRecord::ResponseFinal`, `InPlaceRecord::response_final`), and RD2 and RD3 change the
+group's record readers (`multicast_reply_sink::asked_lent`, `multicast_member_scope`) only with
+B2's owner, or after B2 has landed.
 
 ## 5. Landed steps
 
