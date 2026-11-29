@@ -272,6 +272,10 @@ count_emitted() {
 #             - `SCXML L<N>:` → `SCXML L<L>:` (test-vector messages,
 #                                              "at " and "@" forms)
 #             - `_l<N>(`     → `_l<L>(`     (test fn name suffix)
+#             - `sce_forge_test_vector_line(.., <N>u)` → `(.., <L>u)`
+#               (the C11 test-vector sidecar, which passes the line to
+#               its log seam as an argument instead of writing it into
+#               a message, so the `SCXML L<N>:` form never reaches it)
 #           These differ between wz and SCE inputs because wz adds a
 #           5-line SPDX header block, shifting every subsequent line.
 #
@@ -341,6 +345,7 @@ normalize_tree() {
             -e 's/SCXML L[0-9]\{1,\}:/SCXML L<L>:/g'
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'
+            -e 's/\(sce_forge_test_vector_line([^)]*, \)[0-9]\{1,\}u)/\1<L>u)/g'
         )
         sed -i "${sed_args[@]}" "$f"
 
