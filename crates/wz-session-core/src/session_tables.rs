@@ -1135,6 +1135,9 @@ impl<'a> InterestName<'a> {
 /// where in `key` its rest lies, read there rather than copied. A rest is the tail of the key it
 /// names, so it is found at the end of `key`, else anywhere in it; one found nowhere is named as
 /// `key` whole by no declaration, the same key. `None` for a key too long to be told by a range.
+// Inlined into its one caller, the write filter's admission: out of line it adds a call and a
+// frame of its own to the bytes it was inlined as there.
+#[inline(always)]
 fn kept_name(key: &str, name: InterestName<'_>) -> Option<KeptName> {
     let range = |at: usize, len: usize| Some((u16::try_from(at).ok()?, u16::try_from(len).ok()?));
     let kept = |mapping_id, suffix| KeptName {
