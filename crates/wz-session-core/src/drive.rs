@@ -3474,8 +3474,6 @@ impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyCons
 // ── reassembly-pool drive (reassembly-gated; `reassembly` implies `codec-frame`,
 //    so `parse_frame_payload` above is in scope here too) ──
 #[cfg(feature = "reassembly")]
-use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
-#[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispatcher};
 
 /// End the chain of the channel whose `Frame` or `Fragment` the SN gate dropped, at the gate
