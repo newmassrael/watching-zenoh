@@ -1324,6 +1324,134 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriber<R, T> {
     }
 }
 
+/// A liveliness subscriber's row in the application half its session reaches, apart from what
+/// any link was asked for it ([`LivelinessSubscriberAnnouncement`]): the faces of one node that
+/// share a half hold one row for a subscriber and ask each link on their own. Made by
+/// [`Session::register_liveliness_subscriber_row`], under the id the node issued it.
+///
+/// A token's news reaches the row by its key, from whichever link it came; each link's
+/// `Interest` is under an id of that link's own, so the row's `history_complete` is not
+/// kept (a link's `DeclFinal` names the link's interest, not the row).
+///
+/// Dropping the row kills its callback cell first, so a sample staged and not yet drained is
+/// suppressed, and then takes the row out of the table; it sends nothing. A holder drops the row
+/// before the announcements made of it, so that no sample is delivered after the subscriber was
+/// retracted from any link.
+#[must_use = "a liveliness subscriber row is taken out of the table when it is dropped"]
+#[non_exhaustive]
+pub struct LivelinessSubscriberRow<R: SessionRuntime = TokioRuntime> {
+    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+    id: wz_session_core::wire_id::EntityId,
+    keyexpr: String,
+    options: LivelinessSubscriberOptions,
+    #[cfg(feature = "liveliness-subscriber")]
+    cell: LivelinessSampleCell<R>,
+}
+
+impl<R: SessionRuntime> LivelinessSubscriberRow<R> {
+    #[cfg(feature = "liveliness-subscriber")]
+    pub(super) fn new(
+        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+        id: wz_session_core::wire_id::EntityId,
+        keyexpr: String,
+        options: LivelinessSubscriberOptions,
+        cell: LivelinessSampleCell<R>,
+    ) -> Self {
+        Self {
+            observer,
+            id,
+            keyexpr,
+            options,
+            cell,
+        }
+    }
+
+    /// The id the node issued the subscriber, which the table holds the row by.
+    pub fn id(&self) -> wz_session_core::wire_id::EntityId {
+        self.id
+    }
+
+    /// The pattern the row matches tokens with.
+    pub fn keyexpr(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// The options the row was registered with.
+    pub fn options(&self) -> &LivelinessSubscriberOptions {
+        &self.options
+    }
+}
+
+impl<R: SessionRuntime> Drop for LivelinessSubscriberRow<R> {
+    fn drop(&mut self) {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            self.cell.kill();
+            R::with_mutex_mut(&*self.observer, |observer| {
+                observer.with_app(|app| app.liveliness_subscribers.unregister(u64::from(self.id)));
+            });
+        }
+        // No row is made without the feature; the field is read here as the table is above.
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let _ = &self.observer;
+    }
+}
+
+/// What one link was asked for a [`LivelinessSubscriberRow`]: an `Interest` under an id of the
+/// link's own, whose drop sends the link its `Interest(Final)` and leaves the row registered. It
+/// holds its session weakly: once the session is gone its peer has seen it close, which ended
+/// the interest, and nothing is sent. Made by [`Session::announce_liveliness_subscriber_row`].
+#[must_use = "a liveliness subscriber announcement ends its interest when it is dropped"]
+#[non_exhaustive]
+pub struct LivelinessSubscriberAnnouncement<
+    R: SessionRuntime = TokioRuntime,
+    T: TimeSource = TokioTime,
+> {
+    session: WeakSession<R, T, Unicast>,
+    interest_id: u64,
+}
+
+impl<R: SessionRuntime, T: TimeSource> LivelinessSubscriberAnnouncement<R, T> {
+    #[cfg(feature = "liveliness-subscriber")]
+    pub(super) fn new(session: WeakSession<R, T, Unicast>, interest_id: u64) -> Self {
+        Self {
+            session,
+            interest_id,
+        }
+    }
+
+    /// The id of the `Interest` the link was sent, which the link's `DeclFinal` names.
+    pub fn interest_id(&self) -> u64 {
+        self.interest_id
+    }
+}
+
+impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriberAnnouncement<R, T> {
+    fn drop(&mut self) {
+        #[cfg(all(feature = "liveliness-subscriber", feature = "declare-interest"))]
+        {
+            let Some(session) = self.session.upgrade() else {
+                return;
+            };
+            let interest = wz_session_core::interest_build::build_interest_final(self.interest_id);
+            // As the subscriber's teardown: the replay-cache entry is removed and the final sent
+            // as one step, and an interest a paced replay had not yet reached is sent no final.
+            let _ = session
+                .actions()
+                .retract_interest_recorded(self.interest_id, || {
+                    session.send_network_message(
+                        wz_session_core::network_message::NetworkMessage::Interest(interest),
+                        /*reliable=*/ true,
+                        /*express=*/ false,
+                    )
+                });
+        }
+        // No announcement is made without the feature.
+        #[cfg(not(all(feature = "liveliness-subscriber", feature = "declare-interest")))]
+        let _ = (&self.session, self.interest_id);
+    }
+}
+
 /// A liveliness subscriber on a MULTICAST session: the registry slot that hears the tokens the
 /// group's members declare, and nothing on the wire.
 ///

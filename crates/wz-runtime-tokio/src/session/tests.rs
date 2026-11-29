@@ -10122,6 +10122,117 @@ fn a_token_row_is_refused_without_the_token_feature() {
     assert_eq!(driver.frame_count(), before, "and send nothing");
 }
 
+/// A liveliness subscriber's row is held under the id the caller issued, and what a link was
+/// asked for it under an interest id of that session's own: the announcement's drop ends the
+/// interest and leaves the row registered; the row's drop unregisters it and sends nothing. Red
+/// on an announcement asked under the row's id (`announce_liveliness_subscriber_row`'s
+/// `alloc_next_interest_id`), on an announcement whose drop unregisters, or on a row whose drop
+/// sends.
+#[cfg(feature = "liveliness-subscriber")]
+#[test]
+fn a_liveliness_subscriber_row_outlives_what_its_link_was_asked_of_it() {
+    let (session, driver) = build_session();
+    session
+        .actions()
+        .next_outbound_interest_id
+        .store(40, Ordering::Relaxed);
+    let pattern_of = |session: &TokioSession| {
+        session.observer().lock().unwrap().read_app(|app_half| {
+            app_half
+                .liveliness_subscribers
+                .keyexpr(5)
+                .map(str::to_owned)
+        })
+    };
+    let row = session
+        .register_liveliness_subscriber_row(
+            5,
+            "live/row/**",
+            LivelinessSubscriberOptions::default(),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    assert_eq!(driver.frame_count(), 0, "a row alone asks no link");
+    assert_eq!(pattern_of(&session).as_deref(), Some("live/row/**"));
+    let asked = session
+        .announce_liveliness_subscriber_row(&row, 0, None)
+        .expect("the test link takes the interest");
+    assert_eq!(driver.frame_count(), 1, "one Interest for the row");
+    assert_eq!(
+        asked.interest_id(),
+        40,
+        "the link is asked under the session's own interest id"
+    );
+    drop(asked);
+    assert_eq!(
+        driver.frame_count(),
+        2,
+        "the announcement's drop ends the interest"
+    );
+    assert_eq!(
+        pattern_of(&session).as_deref(),
+        Some("live/row/**"),
+        "the row outlives what its link was asked"
+    );
+    drop(row);
+    assert_eq!(pattern_of(&session), None, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
+}
+
+/// A link that refuses the `Interest` leaves the row registered and holds no announcement.
+/// Red on an announce that takes the row with its refusal.
+#[cfg(feature = "liveliness-subscriber")]
+#[test]
+fn a_liveliness_subscriber_row_survives_a_refused_interest() {
+    let (session, driver) = build_session();
+    let row = session
+        .register_liveliness_subscriber_row(
+            6,
+            "live/kept",
+            LivelinessSubscriberOptions::default(),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    session.actions().link.tx.transport_available.close();
+    assert!(
+        session
+            .announce_liveliness_subscriber_row(&row, 0, None)
+            .is_err(),
+        "a closed link refuses the interest"
+    );
+    assert_eq!(driver.frame_count(), 0, "nothing reached the link");
+    let slots = session
+        .observer()
+        .lock()
+        .unwrap()
+        .read_app(|app_half| app_half.liveliness_subscribers.slot_count());
+    assert_eq!(slots, 1, "the row stays registered");
+}
+
+/// A build without the liveliness subscriber feature holds no row. Red on a
+/// `register_liveliness_subscriber_row` whose feature-off arm answers anything but
+/// `FeatureDisabled`.
+#[cfg(not(feature = "liveliness-subscriber"))]
+#[test]
+fn a_liveliness_subscriber_row_is_refused_without_the_feature() {
+    let (session, driver) = build_session();
+    let before = driver.frame_count();
+    let refused = session.register_liveliness_subscriber_row(
+        5,
+        "live/row/**",
+        LivelinessSubscriberOptions::default(),
+        |_| {},
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        ),
+        "liveliness-subscriber off must refuse typed"
+    );
+    assert_eq!(driver.frame_count(), before, "and send nothing");
+}
+
 /// `aggregation/subscribers`: the subscribers under one aggregate put ONE
 /// `DeclSubscriber` on the wire, naming the aggregate, where they would put one
 /// each; the declaration is retracted with the last of them; a subscriber no

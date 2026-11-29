@@ -9650,6 +9650,131 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             Err(LivelinessSubscriberAliasError::FeatureDisabled)
         }
     }
+    /// The row of liveliness subscriber `id` on the pattern `keyexpr`, registered in the
+    /// application half this session reaches and asked of no link:
+    /// [`Self::announce_liveliness_subscriber_row`] asks a link for it, on this session or on any
+    /// other session over the same half. The id is the caller's, issued once by the node that owns
+    /// the half; a token's news reaches the row by its key. With `history`, the row is replayed
+    /// the tokens this session's peer holds, as [`Self::declare_liveliness_subscriber`] replays
+    /// them. `callback` runs outside the observer lock, from the session's deferred queue.
+    ///
+    /// The one refusal is the table's ([`LivelinessSubscriberAliasError::Refused`]); a build
+    /// without `liveliness-subscriber` refuses with
+    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
+    pub fn register_liveliness_subscriber_row(
+        &self,
+        id: wz_session_core::wire_id::EntityId,
+        keyexpr: impl Into<String>,
+        options: LivelinessSubscriberOptions,
+        callback: impl FnMut(LivelinessSample<'_>) + Send + 'static,
+    ) -> Result<LivelinessSubscriberRow<R>, LivelinessSubscriberAliasError> {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            let keyexpr = keyexpr.into();
+            let history = options.effective_history();
+            let (cell, sink) = self.deferred_liveliness_sample_sink(callback);
+            R::with_mutex_mut(&self.observer, |observer| {
+                observer.with_parts(|app, face| {
+                    app.liveliness_subscribers.register(
+                        &*face.tokens,
+                        u64::from(id),
+                        &keyexpr,
+                        history,
+                        sink,
+                    )
+                })
+            })
+            .map_err(LivelinessSubscriberAliasError::Refused)?;
+            Ok(LivelinessSubscriberRow::new(
+                self.observer.clone(),
+                id,
+                keyexpr,
+                options,
+                cell,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        {
+            let _ = (id, keyexpr, options, callback);
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Ask this session's link for the tokens `row` matches: an `Interest` under an interest id
+    /// of this session's own, naming the key as `(mapping_id, suffix)` (the row's pattern when
+    /// `mapping_id` is `0`), recorded for the reconnect replay and sent as one step, as
+    /// [`Self::declare_liveliness_subscriber`] asks. An aliased form is refused before anything
+    /// is sent when the mapping is unknown (`UnknownMapping`) or the session is not established
+    /// (`NotEstablished`), as [`Self::declare_liveliness_subscriber_aliased`] refuses; a refused
+    /// send leaves the row as it was. A build without `liveliness-subscriber` refuses with
+    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
+    pub fn announce_liveliness_subscriber_row(
+        &self,
+        row: &LivelinessSubscriberRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<LivelinessSubscriberAnnouncement<R, T>, LivelinessSubscriberAliasError> {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                if self
+                    .actions()
+                    .resolve_outbound_mapping(mapping_id)
+                    .is_none()
+                {
+                    return Err(LivelinessSubscriberAliasError::UnknownMapping(mapping_id));
+                }
+                if !self.actions().is_established() {
+                    return Err(LivelinessSubscriberAliasError::NotEstablished);
+                }
+                suffix
+            };
+            let interest_id = u64::from(
+                self.actions()
+                    .alloc_next_interest_id()
+                    .ok_or(LivelinessSubscriberAliasError::IdsExhausted)?,
+            );
+            let history = row.options().effective_history();
+            self.actions()
+                .declare_subscriber_interest_recorded(
+                    interest_id,
+                    history,
+                    mapping_id,
+                    suffix,
+                    || {
+                        wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                            interest_id,
+                            history,
+                            mapping_id,
+                            suffix,
+                        )
+                        .map_err(SendWireError::Codec)
+                        .and_then(|interest| {
+                            self.send_network_message(
+                                wz_session_core::network_message::NetworkMessage::Interest(
+                                    interest,
+                                ),
+                                /*reliable=*/ true,
+                                /*express=*/ false,
+                            )
+                        })
+                    },
+                )
+                .map_err(LivelinessSubscriberAliasError::from)?;
+            Ok(LivelinessSubscriberAnnouncement::new(
+                self.downgrade(),
+                interest_id,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        {
+            let _ = (row, mapping_id, suffix);
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        }
+    }
+
     /// R311y533 — the LIVELINESS-GET twin of [`Self::sweep_expired_queries`].
     ///
     /// `Session::liveliness_get` arms every snapshot with a deadline
