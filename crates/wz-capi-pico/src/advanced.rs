@@ -1850,6 +1850,30 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
+    detect_publishers_on(subscriber, Some(liveliness_subscriber), callback, options)
+}
+
+/// What both detection doors declare, the form as data: a liveliness subscriber on the
+/// publisher-detection key of `subscriber`'s key, made as the plain liveliness subscriber is. `out`
+/// is the handle the owned form writes; the background form has none, so it refuses a closed
+/// session (the count it keeps is read only while the session is open), its closure holds the
+/// session's count open until the row lets go of it, and its owner lets go of the place at once.
+/// Consumes the moved closure on every path.
+///
+/// R2959 — upstream builds this listener with the plain `z_liveliness_declare_subscriber`
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `z_liveliness_declare_subscriber(&sess_rc, liveliness_subscriber, z_keyexpr_loan(&keyexpr), callback, &opt);`),
+/// so it gets that call's whole-key declaration and interest on it.
+///
+/// # Safety
+/// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a
+/// valid moved closure, `options` null or valid, `out`'s handle null or writable.
+unsafe fn detect_publishers_on(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: Option<*mut z_owned_subscriber_t>,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
+) -> ZResult {
     guarded(|| {
         if callback.is_null() {
             return Z_ERR_NULL;
@@ -1859,24 +1883,18 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
         *owned = z_owned_closure_sample_t::null_value();
 
-        if liveliness_subscriber.is_null() {
+        if out.is_some_and(|handle| handle.is_null()) {
             return Z_ERR_NULL;
         }
         let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
             return Z_ERR_NULL;
         };
+        if out.is_none() && state.engine.is_closed() {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        }
         let ke = wz_ext_pubsub::advanced_ke::publisher_detection_ke(state.keyexpr());
-        let history = if options.is_null() {
-            false
-        } else {
-            (*options).history
-        };
-        // R2959 — upstream builds this listener with the plain
-        // `z_liveliness_declare_subscriber`
-        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `z_liveliness_declare_subscriber(&sess_rc, liveliness_subscriber, z_keyexpr_loan(&keyexpr), callback, &opt);`),
-        // so it gets that call's whole-key declaration and interest on it.
+        let history = !options.is_null() && (*options).history;
         // The subscriber's place is taken from its session before anything is declared, so a
         // session with no place left refuses the declaration and declares nothing.
         let engine = state.engine.clone();
@@ -1884,18 +1902,32 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             &engine,
             crate::object_slot::Kind::LivelinessSubscriber,
         ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        // SAFETY: the count kept in the state is its session's, read only for the background
+        // form, whose session was found open above.
+        let session = match out {
+            Some(_) => None,
+            None => state
+                .session
+                .map(|count| unsafe { crate::session::session_hold_let_go(count) }),
         };
         // Its closure lies in the place, as a session's own liveliness subscriber's does, and its
         // handle is let go of as that one's is.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &ke, None, closure, history, None,
+            &engine, slot, &ke, None, closure, history, session,
         ) {
             Ok(placed) => {
-                *liveliness_subscriber = z_owned_subscriber_t {
-                    handle: placed as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
+                match out {
+                    Some(handle) => {
+                        *handle = z_owned_subscriber_t {
+                            handle: placed as *mut c_void,
+                            _pad: [core::ptr::null_mut(); 3],
+                        };
+                    }
+                    // No handle will undeclare it: its owner lets go of it at once, with no wait.
+                    None => crate::object_slot::release_entity(placed),
+                }
                 Z_OK
             }
             Err(code) => code,
@@ -2217,51 +2249,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        // Consume the moved closure FIRST.
-        let owned = &mut (*callback)._this;
-        let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
-
-        let Some(state) =
-            crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_NULL;
-        };
-        // A closed session takes no declaration, and the count kept for it is read only while
-        // the session is open.
-        if state.engine.is_closed() {
-            return crate::result::Z_ERR_SESSION_CLOSED;
-        }
-        let keyexpr = state.keyexpr();
-        let detection = wz_ext_pubsub::advanced_ke::publisher_detection_ke(keyexpr);
-        let history = !options.is_null() && (*options).history;
-        let engine = state.engine.clone();
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            &engine,
-            crate::object_slot::Kind::LivelinessSubscriber,
-        ) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // SAFETY: the count kept in the state is its session's, read only while the session is
-        // open, as checked above.
-        let session = state
-            .session
-            .map(|count| unsafe { crate::session::session_hold_let_go(count) });
-        match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &detection, None, closure, history, session,
-        ) {
-            Ok(placed) => {
-                // No handle will undeclare it: its owner lets go of it at once, with no wait.
-                crate::object_slot::release_entity(placed);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    detect_publishers_on(subscriber, None, callback, options)
 }
 
 #[cfg(test)]
@@ -3741,6 +3729,98 @@ mod tests {
             ze_internal_closure_miss_null(&mut forgotten);
             assert!(forgotten.context.is_null() && forgotten.drop.is_none());
             assert_eq!(drops.load(Ordering::SeqCst), 1, "null runs nothing");
+        }
+    }
+
+    /// Both detection doors run the one body, which consumes the moved closure before any refusal:
+    /// a null callback is refused with `Z_ERR_NULL` and nothing run, and a null subscriber (both
+    /// forms) or a null handle to write (the owned form) is refused with `Z_ERR_NULL` after the
+    /// closure's `drop(context)` ran once and the moved closure was left null. Turned red by a
+    /// refusal in `detect_publishers_on` moved above the closure's consumption, which leaves the
+    /// closure undropped.
+    #[test]
+    fn a_refused_detection_consumes_its_closure_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            // SAFETY: the context is the counter below, which outlives every closure over it.
+            let count = unsafe { &*context.cast::<AtomicUsize>() };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let drops = AtomicUsize::new(0);
+        let moved = || z_moved_closure_sample_t {
+            _this: z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&drops).cast_mut().cast::<c_void>(),
+                call: None,
+                drop: Some(count_drop),
+            },
+        };
+        let mut handle = z_owned_subscriber_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: null loans and options, moved closures over a counter that outlives them, and a
+        // handle the doors may write.
+        unsafe {
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    &mut handle,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers_background(
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 0, "no closure, nothing run");
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    &mut handle,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(
+                callback._this.drop.is_none(),
+                "the moved closure is left null"
+            );
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 2);
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers_background(
+                    core::ptr::null(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 3);
+            assert!(handle.handle.is_null(), "no refusal writes the handle");
         }
     }
 }
