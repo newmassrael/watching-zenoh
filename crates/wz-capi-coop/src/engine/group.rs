@@ -565,24 +565,16 @@ type FaceLinkCell = GroupLinkCell<alloc::boxed::Box<dyn GroupTransport>>;
 /// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
 pub(super) struct GroupSide {
     link: FaceLink,
-    rx: ReceiveHalf,
+    rx: alloc::boxed::Box<dyn GroupReceive>,
 }
 
 /// The group's transport as its session holds it.
 type SessionLink = GroupSide;
 
-/// The receive half of a group's transport, which its session reads and, where the read steps the
-/// session itself, its read slot waits in (`GroupPump::await_input`): both are stepped by the
-/// one thread that holds the slot.
-type ReceiveHalf = Rc<RefCell<alloc::boxed::Box<dyn GroupReceive>>>;
-
 impl GroupSide {
     /// The session's side of `link`, receiving through `rx`, the half split out of the transport.
     fn new(link: FaceLink, rx: alloc::boxed::Box<dyn GroupReceive>) -> Self {
-        Self {
-            link,
-            rx: Rc::new(RefCell::new(rx)),
-        }
+        Self { link, rx }
     }
 }
 
@@ -683,7 +675,7 @@ impl GroupTransport for GroupSide {
 
     fn close(&mut self) {
         self.link.close();
-        self.rx.borrow_mut().close();
+        self.rx.close();
     }
 
     fn service(&self) {
@@ -691,7 +683,7 @@ impl GroupTransport for GroupSide {
     }
 
     fn carrier_up(&self) -> bool {
-        self.link.carrier_up() && !self.rx.borrow().failed()
+        self.link.carrier_up() && !self.rx.failed()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
@@ -711,24 +703,24 @@ impl GroupTransport for GroupSide {
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
-        self.rx.borrow().input_wait()
+        self.rx.input_wait()
     }
 
     #[inline]
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        self.rx.borrow_mut().recv_with(f)
+        self.rx.recv_with(f)
     }
 
     fn keeps_input(&self) -> bool {
-        self.rx.borrow().keeps_input()
+        self.rx.keeps_input()
     }
 
     fn keep(&mut self) {
-        self.rx.borrow_mut().keep();
+        self.rx.keep();
     }
 
     fn lends_until_next_receive(&self) -> bool {
-        self.rx.borrow().lends_until_next_receive()
+        self.rx.lends_until_next_receive()
     }
 
     fn frame_budget(&self) -> Option<u16> {
@@ -1030,9 +1022,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         hold: HoldGroup<K>,
     ) -> Option<Self> {
         let (mut face, parts) = Self::made(joining, hold)?;
-        // The receive half is the session's, which its read slot waits in, shared with the
-        // session's side of the transport.
-        let rx = Rc::clone(&parts.link.rx);
         // A read that hands each record out as it is read needs no room for it: no input gate.
         let seed = GroupSessionSeed {
             config: parts.config,
@@ -1062,7 +1051,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             seed,
             reads,
             records,
-            rx,
             slot: face.slot,
         });
         Some(face)
@@ -1919,7 +1907,6 @@ pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource> {
     seed: GroupSessionSeed<SessionLink>,
     reads: GroupReads<K, C>,
     records: GroupRecords<K, C>,
-    rx: ReceiveHalf,
     /// The group's row, which the seed's, the reads' and the records' handles reach into.
     slot: SlotRef<K, C>,
 }
@@ -2127,6 +2114,20 @@ impl<T> GroupPlace<T> {
     /// member table.
     fn leave(&mut self) {
         self.run = None;
+    }
+}
+
+#[cfg(not(wz_round))]
+impl GroupPlace<SessionLink> {
+    /// The receive half of the transport of the session the place holds, which the group's read
+    /// slot waits in before a step (`GroupPump::await_input`); `None` while it holds none.
+    fn receive(&self) -> Option<&(dyn GroupReceive + 'static)> {
+        self.run.as_ref().map(|run| &*run.transport.rx)
+    }
+
+    /// [`Self::receive`], to wait in.
+    fn receive_mut(&mut self) -> Option<&mut (dyn GroupReceive + 'static)> {
+        self.run.as_mut().map(|run| &mut *run.transport.rx)
     }
 }
 
@@ -2346,8 +2347,6 @@ pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static> {
     /// What each record is handed out with: the group's face, the sink of its replies, and the
     /// generation a member's query is answered under.
     records: GroupRecords<K, C>,
-    /// The receive half of the session's transport, which a read waits in before a step.
-    rx: Option<ReceiveHalf>,
     /// The group's row of the session's table of groups, which the session's, the reads' and the
     /// records' handles reach into, and which outlives the slot.
     slot: SlotRef<K, C>,
@@ -2368,7 +2367,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             mut seed,
             reads,
             records,
-            rx,
             slot,
         } = seat;
         seed.due = Some(Self::due_lend(row_due));
@@ -2381,7 +2379,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             place,
             reads,
             records,
-            rx: Some(rx),
             slot,
         };
         pump.lend_to_face();
@@ -2422,7 +2419,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             mut seed,
             reads,
             records,
-            rx,
             slot,
         } = seat;
         seed.due = Some(Self::due_lend(self.row_due));
@@ -2430,16 +2426,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
         self.withdraw_from_face();
         self.reads = reads;
         self.records = records;
-        self.rx = Some(rx);
         self.slot = slot;
         self.lend_to_face();
     }
 
     /// Whether the group's receive half waits in its receive (`Self::await_input`).
     pub(super) fn awaits_input(&self) -> bool {
-        self.rx
-            .as_ref()
-            .is_some_and(|rx| rx.borrow().awaits_input())
+        self.place.receive().is_some_and(|rx| rx.awaits_input())
     }
 
     /// Wait in the group's receive, for at most `timeout_us` of the session's clock past its
@@ -2447,12 +2440,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// what the group's own sender sent is dropped inside the wait (`GroupReceive::await_input`).
     /// Whether one was kept.
     pub(super) fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool {
-        let Some(rx) = &self.rx else {
+        let runtime = &self.runtime;
+        let Some(rx) = self.place.receive_mut() else {
             return false;
         };
-        let runtime = &self.runtime;
-        rx.borrow_mut()
-            .await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
+        rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
     }
 
     /// Whether the last step read as many datagrams as it was bound to.
@@ -2471,7 +2463,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// halves are one, the transport itself), which the next join claims again.
     pub(super) fn let_go(&mut self) {
         self.place.leave();
-        self.rx = None;
         self.take_due_back();
     }
 
@@ -3330,6 +3321,56 @@ mod place_tests {
             [at_talking],
             "the silent member's lease passed at 5,001"
         );
+    }
+
+    /// The read slot waits in the receive half of the session its place holds, which goes with the
+    /// session when the place lets it go, so no wait is made in a half the group no longer holds.
+    /// The CONTROL is the place before a build, which holds none. Turned red by a place that hands
+    /// no half, or keeps one its session let go of (`GroupPlace::receive`).
+    #[test]
+    fn a_places_receive_half_is_its_sessions_and_goes_with_it() {
+        struct Waits;
+
+        impl GroupReceive for Waits {
+            fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+                false
+            }
+
+            fn awaits_input(&self) -> bool {
+                true
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let transport: alloc::boxed::Box<dyn GroupTransport> =
+            alloc::boxed::Box::new(Socket(Rc::clone(&wire)));
+        let cell = alloc::boxed::Box::new(GroupLinkCell::new(transport));
+        // SAFETY: the cell is boxed, so it does not move, and it outlives the place, which is
+        // dropped first.
+        let link: FaceLink = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let shared = join_cells();
+        let mut place = GroupPlace::<SessionLink>::empty();
+        assert!(place.receive().is_none(), "CONTROL: no session, no half");
+        let plain = seed(&wire, &shared);
+        place.build(GroupSessionSeed {
+            config: plain.config,
+            transport: GroupSide::new(link, alloc::boxed::Box::new(Waits)),
+            params: plain.params,
+            shared: plain.shared,
+            stage: plain.stage,
+            #[cfg(feature = "connectivity")]
+            watch: None,
+            due: None,
+            table: plain.table,
+        });
+        assert!(
+            place.receive().is_some_and(|rx| rx.awaits_input()),
+            "the session's half"
+        );
+        place.leave();
+        assert!(place.receive().is_none(), "the half went with the session");
     }
 
     /// A group's read asks its sink before each datagram, as before each record of one: a sink
