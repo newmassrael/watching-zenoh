@@ -474,17 +474,21 @@ fn lend_hello(hello: &impl HelloFacts, on_hello: &mut impl FnMut(&mut HelloState
         on_hello(&mut HelloState::new(zid, whatami, copies));
         return;
     }
-    let views: [z_loaned_string_t; caps::MAX_ADMIN_LOCATORS] =
-        core::array::from_fn(|k| match hello.locator(k) {
-            Some(locator) => z_loaned_string_t {
+    const EMPTY: z_loaned_string_t = z_loaned_string_t {
+        _start: core::ptr::null(),
+        _len: 0,
+    };
+    // Filled over the Hello's own count: a fill over the table's bound is unrolled once per view,
+    // each with its own copy of the Hello's `locator`.
+    let mut views = [EMPTY; caps::MAX_ADMIN_LOCATORS];
+    for (k, view) in views.iter_mut().enumerate().take(count) {
+        if let Some(locator) = hello.locator(k) {
+            *view = z_loaned_string_t {
                 _start: locator.as_ptr(),
                 _len: locator.len(),
-            },
-            None => z_loaned_string_t {
-                _start: core::ptr::null(),
-                _len: 0,
-            },
-        });
+            };
+        }
+    }
     // SAFETY: `views` and the Hello's strings outlive the array, which this frame keeps.
     let array = unsafe { StringArrayState::lent(views.get(..count).unwrap_or(views.as_slice())) };
     on_hello(&mut HelloState::lent(zid, whatami, &array));
@@ -1528,6 +1532,34 @@ mod tests {
                 }
                 assert_eq!(z_hello_zid(&loaned).id[0], 7);
                 assert_eq!(z_hello_whatami(&loaned), 0);
+            }
+            seen += 1;
+        });
+        assert_eq!(seen, 1);
+    }
+
+    /// A Hello of as many locators as the table of views holds, the most it lends, is handed
+    /// with each of them lent from its own strings.
+    ///
+    /// # Control
+    ///
+    /// A fill that stops short of the Hello's count leaves the last view empty: its start is not
+    /// the locator's and reds.
+    #[test]
+    fn a_hello_as_long_as_the_views_lends_each_locator() {
+        let hello = scouted(caps::MAX_ADMIN_LOCATORS);
+        let mut seen = 0;
+        lend_hello(&hello, &mut |state: &mut HelloState| {
+            let loaned = lent_to_callback(state);
+            // SAFETY: a live hello, lent for this call.
+            unsafe {
+                let locators = zp_hello_locators(&loaned);
+                assert_eq!(z_string_array_len(locators), caps::MAX_ADMIN_LOCATORS);
+                for (k, locator) in hello.locators.iter().enumerate() {
+                    let view = &*z_string_array_get(locators, k);
+                    assert_eq!(view._start, locator.as_ptr(), "locator {k} is lent");
+                    assert_eq!(view._len, locator.len());
+                }
             }
             seen += 1;
         });
