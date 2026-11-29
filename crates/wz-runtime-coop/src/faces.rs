@@ -2365,10 +2365,10 @@ impl<F, D> PlaceStore for ReservedRows<F, D> {
         }
         // The free places up to `at` join the walk; the room for every place was reserved by
         // `with_dial`, so none allocates. A place left with no face is cut with the next face
-        // that goes.
-        if at >= self.faces.len() {
-            self.faces
-                .resize_with(at.saturating_add(1), TablePlace::free);
+        // that goes. One push a place, the table's own growth path: a resize would link its
+        // reserve and its extend for a few places an accept.
+        while self.faces.len() <= at {
+            self.faces.push(TablePlace::free());
         }
         self.faces.get_mut(at)
     }
