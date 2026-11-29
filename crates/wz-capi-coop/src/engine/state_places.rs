@@ -47,7 +47,7 @@ use super::FacePlane;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
 #[cfg(wz_round)]
-use super::Registry;
+use super::Registered;
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
 use super::{FinalHold, RefusedFinal};
 #[cfg(not(wz_on_use))]
@@ -100,7 +100,7 @@ impl PlacedTables {
 pub(crate) struct StatePlaces {
     /// Where the registry is lent to the dispatch of a link that runs as a task.
     #[cfg(wz_round)]
-    registry_lend: MaybeUninit<LendCell<Registry>>,
+    registry_lend: MaybeUninit<LendCell<Registered>>,
     /// Where the reassembly Router is lent to the links' receives.
     router_lend: MaybeUninit<LendCell<SessionReassembly>>,
     /// The session's round of deliveries, none in a build that puts nothing in it (`wz_round`).

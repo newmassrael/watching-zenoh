@@ -190,12 +190,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if face.id == DIAL_FACE || !face.untold.owes_departure() {
             return false;
         }
-        face.departed = true;
         let id = face.id;
         // The face is not dialled again: its life, closed with its link, moves no more. Let go of
         // through the faces, which keep what the link counted.
         self.transport.links.put_link(at, Link::Idle);
-        self.session.registry.depart(HeldFace::new(at, id));
+        // Its tables are given back while its record keeps the place: the record is no longer
+        // found as the face's own (`Face::holds`) from here.
+        self.session
+            .registry
+            .depart(&mut self.transport.links, HeldFace::new(at, id));
+        if let Some(face) = self.transport.links.record_mut(at) {
+            face.departed = true;
+        }
         true
     }
 
@@ -203,7 +209,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn let_go_if_spent(&mut self, at: usize) {
         if self.transport.links.face(at).is_some_and(place_is_spent) {
             self.transport.links.drop_face(at);
-            self.session.registry.free_kept(at);
         }
     }
 

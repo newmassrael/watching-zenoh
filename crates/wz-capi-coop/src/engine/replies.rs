@@ -31,7 +31,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face: HeldFace,
         reply: &dyn ReplyView,
     ) {
-        let call = held.0.session.registry.admit_reply(face, reply);
+        let core = &mut held.0;
+        let call = core
+            .session
+            .registry
+            .admit_reply(&mut core.transport.links, face, reply);
         self.hand_admitted(held, call, reply);
     }
 
@@ -68,11 +72,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         keyexpr: &str,
     ) {
         let reply = token_reply(interest_id, keyexpr);
-        let call = held
-            .0
-            .session
-            .registry
-            .admit_token(face, interest_id, &reply);
+        let core = &mut held.0;
+        let call =
+            core.session
+                .registry
+                .admit_token(&mut core.transport.links, face, interest_id, &reply);
         self.hand_admitted(held, call, &reply);
     }
 }

@@ -28,26 +28,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         let id = self.transport.links.next_face_id();
-        // The tables first: the link's task dispatches to them from its first step. A link past
-        // the sets the open lent is closed unread, as one past `max_faces` is.
-        let Ok(held) = self.session.registry.add_face(id) else {
+        // The face's record first, with its tables: the link's task dispatches to them from its
+        // first step. A link past the places the open counted is closed unread, as one past
+        // `max_faces` is.
+        let Some(held) = self.place_for(id) else {
             return;
         };
-        let Ok(wire) = self.open_wire(id, opened, SessionRole::Acceptor, endpoint.as_ref()) else {
-            self.session.registry.remove_face(held);
+        if !self.push_face(held, Link::Idle, 0) {
+            return;
+        }
+        let at = held.at();
+        let Ok(wire) = self.open_wire(held, opened, SessionRole::Acceptor, endpoint.as_ref())
+        else {
+            self.remove_face(at);
             return;
         };
         self.transport.links.advance_face_id();
+        self.transport.links.put_link(at, Link::Wire(wire));
         // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
-        let at = held.at();
-        if self.push_face(held, Link::Wire(wire), 0) {
-            let now_us = self.clock.now_us();
-            if let Some(face) = self.transport.links.face_mut(at) {
-                // A taken link's handshake asks for nothing of the session.
-                let _ = face.life.input(LinkInput::Taken, now_us);
-            }
+        let now_us = self.clock.now_us();
+        if let Some(face) = self.transport.links.face_mut(at) {
+            // A taken link's handshake asks for nothing of the session.
+            let _ = face.life.input(LinkInput::Taken, now_us);
         }
     }
 
@@ -67,11 +71,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return None;
         }
         let id = self.transport.links.next_face_id();
-        let held = self.session.registry.add_face(id).ok()?;
+        let held = self.place_for(id)?;
         // The read's row of the place is made before the place takes a face, whose record lies in
         // it (`direct::DirectFace::record`): one the allocator has no room for refuses the link.
         if !make_row(self, held.at()) {
-            self.session.registry.remove_face(held);
             return None;
         }
         self.transport.links.advance_face_id();
@@ -107,11 +110,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport.links.held() > self.config.max_faces
     }
 
-    /// Add a face whose link is `link` at the place its tables were lent at (`held`): a dial
-    /// under way or a handshake. It is told the session's declarations at the session's pace, as
+    /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
+    /// place of the face table no face holds. `None` where every place is held, or where the
+    /// tokens the faces that may go hold would leave a lost face's no row to be owed in, which the
+    /// session refuses as a face past `max_faces`.
+    fn place_for(&mut self, id: FaceId) -> Option<HeldFace> {
+        #[cfg(feature = "liveliness")]
+        if !self.session.registry.admits_face(&self.transport.links) {
+            return None;
+        }
+        let at = self.transport.links.free_place()?;
+        Some(HeldFace::new(at, id))
+    }
+
+    /// Add a face whose link is `link` at the free place `held` names: a dial under way or a
+    /// handshake, or none yet. It is told the session's declarations at the session's pace, as
     /// every face is. Its life is one taken beside the dial role's, over `endpoints` endpoints of
-    /// its own, not opened yet. A place the table has no room at, which the callers refuse before
-    /// they make the face, lets the face go with its tables: whether the face was placed.
+    /// its own, not opened yet, and its tables are built in its record. A place the table has no
+    /// room at, which the callers refuse before they make the face, lets the link go: whether the
+    /// face was placed.
     fn push_face(
         &mut self,
         held: HeldFace,
@@ -119,20 +136,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         endpoints: usize,
     ) -> bool {
         let times = self.link_times();
-        let Some(place) = self.transport.links.vacant_place(held.at()) else {
+        let Self {
+            transport, session, ..
+        } = self;
+        let Some(place) = transport.links.vacant_place(held.at()) else {
             if let Some(wire) = link.wire() {
                 wire.abort();
             }
-            self.session.registry.remove_face(held);
             return false;
         };
-        // The face is built in its place, its life where it lies (`Face::make_in`), which lends
-        // the place it was given, so the table holds it.
+        // The face is built in its place, its life and its tables where they lie
+        // (`Face::make_in`), which lends the place it was given, so the table holds it.
         let placed = place
-            .fill(|place| Face::make_in(place, held.id(), link, times, LinkRole::Taken, endpoints))
+            .fill(|place| {
+                // SAFETY: the registry's maker writes the set whole into the place it is handed.
+                unsafe {
+                    Face::make_in(
+                        place,
+                        held.id(),
+                        link,
+                        (times, LinkRole::Taken, endpoints),
+                        |set| session.registry.make_set(held.at(), set),
+                    )
+                }
+            })
             .is_some();
-        if !placed {
-            self.session.registry.remove_face(held);
+        if placed {
+            session.registry.face_came();
         }
         placed
     }
@@ -165,8 +195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Err(refused(Refusal::FacesFull));
         }
         let id = core.transport.links.next_face_id();
-        // The tables first: the link's task dispatches to them from its first step.
-        let Ok(held) = core.session.registry.add_face(id) else {
+        let Some(held) = core.place_for(id) else {
             return Err(refused(Refusal::FacesFull));
         };
         // The read's row of the place is made before the place takes the face, whose record lies
@@ -174,17 +203,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the allocator has no room for is refused as a face past `max_faces` is.
         #[cfg(not(wz_round))]
         if !self.make_row(core, held.at()) {
-            core.session.registry.remove_face(held);
             return Err(refused(Refusal::FacesFull));
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
         let begun = match core.transport.begin_dial(endpoint) {
             Ok(begun) => begun,
-            Err(why) => {
-                core.session.registry.remove_face(held);
-                return Err(refused(why));
-            }
+            Err(why) => return Err(refused(why)),
         };
         core.transport.links.advance_face_id();
         let at = held.at();

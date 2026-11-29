@@ -609,8 +609,8 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
 /// no link of the faces' with its life `Idle`, and a put on the group moves no row: the group is a
 /// face row whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by
 /// a join that holds the group apart from the face table (`Core::join_groups` without its
-/// `place_face` of `Face::of_group`), a row placed elsewhere than its tables' place, or a row
-/// built with a link or a life past `Idle` (`Face::of_group`).
+/// row built in the face table's free place by `Face::group_in`), a row placed elsewhere than its
+/// tables' place, or a row built with a link or a life past `Idle` (`Face::group_in`).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
