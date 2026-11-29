@@ -170,16 +170,56 @@ its columns; this lane writes its rows on the doors' and the port's existing ent
 | **S4** the late-publisher, heartbeat and periodic gets as one get row path with the selector as data | `on_late_publisher`'s and `on_heartbeat`'s inlined issue paths, `issue_get`/`issue_get_on` | none | -1,500 to -3,000 | 0 | 0 |
 | **S5** the per-source column under the session's lock, the subscriber's own lock gone | the host's lock and `Shared`'s count around `State` | the column in the block | -800 to -1,500 | 0 | must not rise |
 
-Target by case, at the end of the replacement:
+Target by case, at the end of the replacement (restated in 5.1; the figure that stood here,
++80,000 to +82,000, was the steps' sum, a diet of the host and not its replacement):
 
 | case | now | target | basis |
 |---|---:|---:|---|
-| `pico-api-coop-nostd`, the `advanced` step | +91,270 (excess +57,522) | +80,000 to +82,000 (excess +46,000 to +48,000), doors at or under +22,000 | the steps' sum, -10,200 to -17,500 est.; what is left is the get machinery the step turns on (zenoh-pico's `query` base) and the `_time` grammar, rows of their own (section 6) |
+| `pico-api-coop-nostd`, the `advanced` step | +91,270 (excess +57,522) | at or under +33,748 (excess 0), each part at or under zenoh-pico's (5.1) | the structure of section 4 priced from zenoh-pico's own bodies; the parts that cannot reach it are 5.2's rows, each with its cost |
 | `pico-client-coop-nostd` | unchanged by advanced | 0 to -200 | the client links no advanced body; only S1 can move it, through the job table it shares |
 
 The judgement of the task (both cases shrink) can hold for the client only through S1's shared
 table; every other step is a twin-only change, and main is asked to read the client at each SHA to
 confirm it does not grow.
+
+### 5.1 The target, priced from the structure
+
+When an advanced entity is the plain entity's row plus an option block, the heartbeat and the
+beacon one static periodic job kind, a recovery or history get an ordinary get row and miss
+detection a per-source column, then what an advanced step adds over the plain API is three things:
+the cache store, the option block's readers (the declaration that writes the block, the put that
+stamps from it, the sample walk that reads the per-source column, the retraction) and the periodic
+job bodies. zenoh-pico's advanced is exactly that shape (its advanced put is its plain put with a
+cache pointer, `vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`),
+so its bodies price each part:
+
+| part | what remains in the structure | zenoh-pico's bodies | target |
+|---|---|---:|---:|
+| cache store | the ring of a row's samples, its add, the queryable's answer (`_sn`, `_max`, `_time`) | `_ze_advanced_cache_new` 878, `_ze_advanced_cache_query_handler` 1,617, `_ze_advanced_cache_add` 166, `lru_cache.c` 1,527, the rest of `advanced_cache.c` | 5,380 |
+| publisher block | the declaration's sequence over the plain declares, the put's two stamps and its retention, the retraction | `ze_declare_advanced_publisher` 2,635, `ze_advanced_publisher_put` 470, `_ze_undeclare_advanced_publisher_clear` 460, `_ze_advanced_publisher_state_clear` 254, the rest | 5,809 |
+| publisher job | the heartbeat's run over a weak count of the block | `_ze_advanced_publisher_heartbeat_handler` 519, its dropper 45 | 564 |
+| subscriber block | the declaration's sequence, the sample walk over the per-source column and its flushes, the late-publisher and heartbeat callbacks, the get's selector | `ze_declare_advanced_subscriber` 3,241, `__unsafe_ze_advanced_subscriber_handle_sample` 2,732, the liveliness callback 1,099, the heartbeat callback 811, `populate_query_params` 1,201, `run_query` 737, `_ze_advanced_subscriber_undeclare` 447, the rest | 15,366 |
+| subscriber job | the periodic query's run | `_ze_advanced_subscriber_periodic_query_handler` 783, `__unsafe_ze_advanced_subscriber_spawn_periodic_query` 433 | 1,216 |
+| miss listeners | a listener row's declare and call | 742 | 742 |
+| the heartbeat's payload | zenoh-pico serializes the `u32` (3,424); the twin writes its four bytes in place (`heartbeat_payload`, P1) | 3,424 | 0 |
+| what the step links outside the named bodies | the step's own wiring | 1,247 | 1,247 |
+| **total** | | **33,748** | **30,324** |
+
+The sum of the parts' targets is under zenoh-pico's step because the payload's serializer is no
+part of the structure. The step's target is held at +33,748, the 3,424 left as room for what 5.2
+does not settle.
+
+### 5.2 What cannot reach it, and why
+
+| row | bytes now | why the structure does not remove it | what settles it |
+|---|---:|---|---|
+| the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`twin-budget.md` section 7), not a body this lane can delete |
+| the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`twin-budget.md` section 2.4), cost 4,874 |
+| a miss listener that may retract itself in its own call (`twin-advanced.md` section 1) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
+
+With both behaviour rows kept, the finished replacement is at or under +40,468 (33,748 + 4,874 +
+1,846); the step's own target, everything else, is +33,748.
 
 ## 6. What structure cannot close
 
