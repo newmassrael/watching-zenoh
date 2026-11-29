@@ -288,6 +288,19 @@ pub trait GroupReceive {
         false
     }
 
+    /// One receive of the half's socket, made by a reader that holds nothing of its session after
+    /// a wait found the half's input ready ([`Self::input_wait`]): `true` when the session's
+    /// step has something to read (a member's datagram, kept for the next [`Self::recv_with`] to
+    /// lend, or a receive that failed, which [`Self::failed`] then says), `false` when the
+    /// socket held nothing, or held only what the group's own sender sent, which is dropped with no
+    /// receive after it: the next wait tells whether more is queued. A datagram of the group's
+    /// own then costs that receive and no step of the session, whose lock its sender may hold
+    /// while the host loops the datagram back. The provided form receives nothing and answers
+    /// `true`, so a half that does not tell is stepped as it was.
+    fn read_ready(&mut self) -> bool {
+        true
+    }
+
     /// Receive nothing more: this half's part of [`GroupTransport::close`].
     fn close(&mut self);
 }

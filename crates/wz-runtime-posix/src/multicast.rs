@@ -1045,6 +1045,46 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         }
     }
 
+    /// One receive of the joined socket, made after a wait found it ready
+    /// (`GroupReceive::read_ready`): `true` when a member's datagram was kept for the next
+    /// receive to lend, one is kept already, or the receive failed, which the half then reports
+    /// as failed; `false` when nothing was queued, the half was released, or the datagram was one
+    /// the group's own send socket sent, dropped as zenoh-pico's receive drops it
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
+    /// `if (!((a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr))) {`),
+    /// with no receive after it: a host that loops what this member sends back to its joined
+    /// socket (one with no kernel filter, `MulticastSocket::drop_sent_by`) wakes the reader once
+    /// for each such datagram, and the wait the reader makes next answers whether more is queued.
+    pub fn read_once(&mut self) -> bool {
+        if self.kept.is_some() || self.failed {
+            return true;
+        }
+        let Some(socket) = &self.read else {
+            return false;
+        };
+        match socket.try_recv(self.rx.as_mut_slice()) {
+            Ok(Some((len, from))) => {
+                // The buffer no longer holds what the last receive lent.
+                self.lent = None;
+                if self.own.is_some_and(|own| sent_by_own(own, from)) {
+                    return false;
+                }
+                self.kept = Some((len, from));
+                true
+            }
+            // Nothing queued, or a signal cut the read short.
+            Ok(None) => false,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a receive: {e:?}",
+                    AddrText(self.group)
+                );
+                self.failed = true;
+                true
+            }
+        }
+    }
+
     /// Lend the next datagram a member sent to `f`, where it lies in the buffer: the one kept
     /// first, then one queued on the joined socket, past every datagram the group's own send
     /// socket sent. `false` when none is queued, the half was released, or the receive failed.
@@ -1257,9 +1297,210 @@ wz_runtime_coop::with_heap_link_seams! {
             self.await_member(timeout_us, since_us, now_us)
         }
 
+        fn read_ready(&mut self) -> bool {
+            self.read_once()
+        }
+
         fn close(&mut self) {
             self.stop();
         }
+    }
+}
+
+/// [`HostGroupReceive::read_once`] over a joined socket whose queue the test writes and whose
+/// receives it counts, so each case is told on any host and without a network.
+#[cfg(test)]
+mod read_once_tests {
+    use super::*;
+    use alloc::collections::VecDeque;
+    use alloc::rc::Rc;
+    use core::cell::{Cell, RefCell};
+    use wz_runtime_coop::udp_link::{DatagramSocket, Received};
+
+    /// The address the group's own send socket sends from.
+    fn own() -> SocketAddr {
+        SocketAddr::from(([192, 0, 2, 1], 40_001))
+    }
+
+    /// The address a member's datagrams come from.
+    fn member() -> SocketAddr {
+        SocketAddr::from(([192, 0, 2, 7], 7_447))
+    }
+
+    /// What the joined socket holds, in order, how many receives were asked of it, and whether
+    /// each fails.
+    #[derive(Default)]
+    struct Script {
+        queue: RefCell<VecDeque<(&'static [u8], SocketAddr)>>,
+        receives: Cell<usize>,
+        fails: Cell<bool>,
+    }
+
+    /// A joined socket over a [`Script`] the test keeps a handle on.
+    struct Queued(Rc<Script>);
+
+    impl DatagramSocket for Queued {
+        type Error = ();
+
+        wz_runtime_coop::with_heap_link_seams! {
+            type Waits = wz_runtime_coop::session_drive::NoWaits;
+        }
+
+        fn bind(_at: SocketAddr) -> Result<Self, ()> {
+            Err(())
+        }
+
+        fn local(&self) -> SocketAddr {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7_447))
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            self.try_recv(buf)
+        }
+
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            self.0.receives.set(self.0.receives.get() + 1);
+            if self.0.fails.get() {
+                return Err(());
+            }
+            let Some((bytes, from)) = self.0.queue.borrow_mut().pop_front() else {
+                return Ok(None);
+            };
+            let len = bytes.len().min(buf.len());
+            buf[..len].copy_from_slice(&bytes[..len]);
+            Ok(Some((len, from)))
+        }
+    }
+
+    impl MulticastSocket for Queued {
+        fn bind_shared(_at: SocketAddr) -> Result<Self, ()> {
+            Err(())
+        }
+
+        fn join_group(&self, _group: IpAddr, _interface: GroupInterface) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn set_multicast_interface(&self, _interface: GroupInterface) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn set_multicast_hops(&self, _hops: u8) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn source_toward(&self, to: SocketAddr) -> Result<SocketAddr, ()> {
+            Ok(to)
+        }
+
+        fn interface_family() {}
+
+        fn make_nonblocking(&self) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn set_multicast_loopback(&self, _on: bool) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn set_traffic_class(&self, _class: u32) -> Result<bool, ()> {
+            Ok(false)
+        }
+
+        fn found_no_room(_error: &()) -> bool {
+            false
+        }
+
+        fn wait_writable(&self, _timeout_us: u64) -> bool {
+            true
+        }
+
+        wz_runtime_coop::with_heap_link_seams! {
+            fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+                None
+            }
+        }
+    }
+
+    /// The receive half over `script`, dropping what `own()` sends, as a host with no kernel
+    /// filter leaves it to drop.
+    fn half(script: &Rc<Script>) -> HostGroupReceive<Queued> {
+        let group = SocketAddr::from(([239, 255, 77, 9], 7_447));
+        HostGroupReceive::of(
+            Some(Queued(Rc::clone(script))),
+            Some(own()),
+            group,
+            GroupRx::Own(alloc::vec![0; 64]),
+        )
+    }
+
+    /// A read of a ready socket receives once: a datagram of the group's own send socket is
+    /// dropped and answered as nothing, the member's datagram behind it left queued for the next
+    /// read, which keeps it, and the receive after lends it without asking the socket again; an
+    /// empty socket answers nothing. Turned red by a read that receives on past its own datagram
+    /// (the first read would answer `true` and ask the socket twice), or one that keeps it.
+    #[test]
+    fn a_ready_read_receives_once_and_drops_the_groups_own_datagram() {
+        let script = Rc::new(Script::default());
+        let mut ready = half(&script);
+        assert!(!ready.read_once(), "nothing queued");
+        assert_eq!(script.receives.get(), 1);
+
+        script.queue.borrow_mut().push_back((&b"own"[..], own()));
+        script
+            .queue
+            .borrow_mut()
+            .push_back((&b"member"[..], member()));
+        assert!(!ready.read_once(), "its own datagram, dropped");
+        assert_eq!(
+            script.receives.get(),
+            2,
+            "no receive after its own datagram"
+        );
+        assert_eq!(
+            script.queue.borrow().len(),
+            1,
+            "the member's datagram waits"
+        );
+
+        assert!(ready.read_once(), "the member's datagram, kept");
+        assert!(ready.read_once(), "a kept datagram answers with no receive");
+        assert_eq!(script.receives.get(), 3);
+        let mut seen = None;
+        assert!(ready.receive(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
+        assert_eq!(seen, Some((b"member".to_vec(), member())));
+        assert_eq!(script.receives.get(), 3, "lent from where it was kept");
+    }
+
+    /// A receive that fails is answered as something for the step to read, the half marked
+    /// failed so the step ends the group's link, and no later read asks the socket again; a half
+    /// released answers nothing and asks nothing. Turned red by a failure answered as nothing,
+    /// which no step would read, or a released half that reads.
+    #[test]
+    fn a_failed_ready_read_is_the_steps_to_read_and_a_released_half_reads_nothing() {
+        let script = Rc::new(Script::default());
+        let mut failing = half(&script);
+        script.fails.set(true);
+        assert!(failing.read_once(), "the failure is the step's to read");
+        assert!(failing.failed);
+        assert!(failing.read_once());
+        assert_eq!(script.receives.get(), 1, "a failed half is not asked again");
+
+        let released = Rc::new(Script::default());
+        let mut stopped = half(&released);
+        stopped.stop();
+        assert!(!stopped.read_once());
+        assert_eq!(released.receives.get(), 0);
     }
 }
 
