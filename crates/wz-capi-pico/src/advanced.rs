@@ -2635,8 +2635,9 @@ mod tests {
     #[test]
     fn each_entity_declares_its_key_as_its_plain_door_does() {
         const BASE: &str = "demo/kd/asub/**";
-        const PUBLISHERS: &str = "demo/kd/asub/**/@adv/pub/**";
         const DETECTION: &str = "demo/kd/asub/**/@adv/sub/zid/7/_";
+        // Derived where every advanced subscriber derives it, as the file spells it nowhere.
+        let publishers = wz_ext_pubsub::advanced_ke::publisher_detection_ke(BASE);
         let shared = Arc::new(
             wz_capi_core::faces::SharedSession::new(
                 wz_capi_core::runtime::runtime_impl::TokioTime::new(),
@@ -2668,17 +2669,17 @@ mod tests {
             .subscriber(&engine, BASE, Locality::Any, samples)
             .expect("the subscription declares");
         let late = entities
-            .late_publishers(&engine, PUBLISHERS, changes)
+            .late_publishers(&engine, &publishers, changes)
             .expect("the late-publisher subscription declares");
         let heartbeat = entities
-            .heartbeat(&engine, PUBLISHERS, Locality::Any, more_samples)
+            .heartbeat(&engine, &publishers, Locality::Any, more_samples)
             .expect("the heartbeat subscription declares");
         let token = entities
             .token(&engine, DETECTION)
             .expect("the token declares");
         assert_eq!(
             declared(),
-            vec!["demo/kd/asub", PUBLISHERS, DETECTION],
+            vec!["demo/kd/asub", publishers.as_str(), DETECTION],
             "the subscription and the heartbeat subscription share the prefix; the other two \
              declare their whole keys"
         );
@@ -3224,8 +3225,11 @@ mod tests {
     }
 
     /// A cached advanced publisher's cache is data of its place, which the cache's queryable keeps
-    /// while it stands and reads the session's ring through: the cache keeps no count of the
-    /// engine beside the place's lender, and the undeclare gives the place back.
+    /// while it stands and reads the session's ring through: the publisher's engine counts are the
+    /// place's lender's and the one of the publisher's key the cache keeps (its text holds the
+    /// engine, as every kept key's does), so the key is retracted after the cache's records, as
+    /// zenoh-pico's is; the ring is reached through no count of its own, and the undeclare gives
+    /// the place and both counts back.
     ///
     /// # Control
     ///
@@ -3263,8 +3267,8 @@ mod tests {
         let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/cached", &options);
         assert_eq!(
             EngineHold::holders(&engine) - before,
-            1,
-            "the place's lender holds the engine, the cache does not"
+            2,
+            "the place's lender and the key the cache keeps hold the engine, the ring reach none"
         );
         // SAFETY: the publisher is live and owned here, and given up by this call.
         let code =
