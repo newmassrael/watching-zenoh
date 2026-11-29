@@ -821,14 +821,15 @@ impl Link {
             .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
         #[cfg(feature = "transport-stats")]
         self.count(
+            self.tx.conduit_of(message.conduit.priority),
             &wz_session_core::multicast_tx::multicast_tx_count(item),
             outcome,
         );
         outcome
     }
 
-    /// Count a message the group was asked to send by what its send did, where its frames are
-    /// counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
+    /// Count a message the group was asked to send by what its send did, on the band of the
+    /// conduit `conduit` its frame rides, where its frames are counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
     /// group's wire counters and upstream's multicast schedule counts one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`),
     /// and a congestion drop otherwise in the registry: one that found no room, one dropped behind
@@ -837,6 +838,7 @@ impl Link {
     #[cfg(feature = "transport-stats")]
     fn count(
         &self,
+        conduit: wz_session_core::qos::Priority,
         count: &wz_session_core::transport_tx::TxCount,
         outcome: wz_session_core::tx_deadline::PushOutcome,
     ) {
@@ -844,7 +846,7 @@ impl Link {
         use wz_session_core::tx_deadline::PushOutcome;
         let pushed = matches!(outcome, PushOutcome::Pushed);
         if pushed {
-            self.tx.stats().network_message_sent(count);
+            self.tx.stats().network_message_sent(conduit, count);
         }
         self.tx.partition(|metrics, slot| {
             let Some(slot) = slot else {
@@ -852,9 +854,9 @@ impl Link {
             };
             let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);
             if pushed {
-                cells.sent_network_message(count.priority(), count.class());
+                cells.sent_network_message(conduit, count.class());
             } else {
-                cells.dropped_network_message(count.priority(), count.class());
+                cells.dropped_network_message(conduit, count.class());
             }
         });
     }

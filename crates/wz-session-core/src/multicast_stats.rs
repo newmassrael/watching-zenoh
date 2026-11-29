@@ -81,7 +81,12 @@ pub trait MulticastStatsRecorder {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_sent(&self, _count: &crate::transport_tx::TxCount) {}
+    fn network_message_sent(
+        &self,
+        _band: crate::qos::Priority,
+        _count: &crate::transport_tx::TxCount,
+    ) {
+    }
 
     /// R2929 — a network message found no room on the transport's queue within
     /// its deadline: a congestion drop.
@@ -94,7 +99,12 @@ pub trait MulticastStatsRecorder {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_dropped(&self, _count: &crate::transport_tx::TxCount) {}
+    fn network_message_dropped(
+        &self,
+        _band: crate::qos::Priority,
+        _count: &crate::transport_tx::TxCount,
+    ) {
+    }
 
     /// The admitted peer `zid` sent `msg`. The owned message is the heap profile's:
     /// a build with no allocator reads each record where its datagram lies and
@@ -156,9 +166,13 @@ impl<R: MulticastStatsRecorder> MulticastStatsRecorder for Option<R> {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_sent(&self, count: &crate::transport_tx::TxCount) {
+    fn network_message_sent(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
         if let Some(inner) = self {
-            inner.network_message_sent(count);
+            inner.network_message_sent(band, count);
         }
     }
 
@@ -171,9 +185,13 @@ impl<R: MulticastStatsRecorder> MulticastStatsRecorder for Option<R> {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_dropped(&self, count: &crate::transport_tx::TxCount) {
+    fn network_message_dropped(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
         if let Some(inner) = self {
-            inner.network_message_dropped(count);
+            inner.network_message_dropped(band, count);
         }
     }
 
@@ -233,8 +251,12 @@ impl<R: MulticastStatsRecorder + ?Sized> MulticastStatsRecorder for &R {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_sent(&self, count: &crate::transport_tx::TxCount) {
-        (**self).network_message_sent(count);
+    fn network_message_sent(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        (**self).network_message_sent(band, count);
     }
 
     #[cfg(all(
@@ -246,8 +268,12 @@ impl<R: MulticastStatsRecorder + ?Sized> MulticastStatsRecorder for &R {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_dropped(&self, count: &crate::transport_tx::TxCount) {
-        (**self).network_message_dropped(count);
+    fn network_message_dropped(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        (**self).network_message_dropped(band, count);
     }
 
     #[cfg(feature = "alloc")]
@@ -306,7 +332,11 @@ impl MulticastStatsRecorder for crate::stats::TransportStats {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_sent(&self, count: &crate::transport_tx::TxCount) {
+    fn network_message_sent(
+        &self,
+        _band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
         self.inc_tx_network(count.class());
     }
 
@@ -389,8 +419,12 @@ impl<R: MulticastStatsRecorder + ?Sized, C: Fn() -> u32> MulticastStatsRecorder
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_sent(&self, count: &crate::transport_tx::TxCount) {
-        self.inner.network_message_sent(count);
+    fn network_message_sent(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        self.inner.network_message_sent(band, count);
     }
 
     #[cfg(all(
@@ -402,8 +436,12 @@ impl<R: MulticastStatsRecorder + ?Sized, C: Fn() -> u32> MulticastStatsRecorder
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )
     ))]
-    fn network_message_dropped(&self, count: &crate::transport_tx::TxCount) {
-        self.inner.network_message_dropped(count);
+    fn network_message_dropped(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        self.inner.network_message_dropped(band, count);
     }
 
     #[cfg(feature = "alloc")]
@@ -580,8 +618,8 @@ mod session_counter_tests {
         let held = Some(&counters);
         let put = NetworkStatsClass::net(MessageLabel::Put, StatMessage::Put, StatSpace::User, 3);
         let declare = NetworkStatsClass::control(MessageLabel::Declare);
-        held.network_message_sent(&TxCount::new(Priority::DEFAULT, put));
-        held.network_message_sent(&TxCount::new(Priority::DEFAULT, declare));
+        held.network_message_sent(Priority::DEFAULT, &TxCount::new(put));
+        held.network_message_sent(Priority::DEFAULT, &TxCount::new(declare));
         let report = counters.report();
         assert_eq!(
             report.tx.n_msgs_on(StatMedium::Net),
@@ -602,7 +640,7 @@ mod session_counter_tests {
         );
 
         let none: Option<&TransportStats> = None;
-        none.network_message_sent(&TxCount::new(Priority::DEFAULT, put));
+        none.network_message_sent(Priority::DEFAULT, &TxCount::new(put));
         assert_eq!(
             counters.report(),
             report,

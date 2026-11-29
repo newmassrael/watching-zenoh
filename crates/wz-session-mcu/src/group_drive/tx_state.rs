@@ -256,18 +256,19 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         })
     }
 
-    /// One network message of `count`'s class sent.
+    /// One network message of `count`'s class sent, counted on the band of the conduit `conduit`
+    /// its frame rode.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
-    pub(super) fn count_sent(&self, count: &TxCount) {
+    pub(super) fn count_sent(&self, conduit: Priority, count: &TxCount) {
         #[cfg(feature = "transport-stats")]
-        self.tx.stats().network_message_sent(count);
+        self.tx.stats().network_message_sent(conduit, count);
         #[cfg(not(feature = "transport-stats"))]
-        let _ = count;
+        let _ = (conduit, count);
     }
 
     /// One message of the session dropped on `conduit`.
@@ -305,8 +306,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             self.dropped.set(self.dropped.get().saturating_add(1));
             return;
         }
+        let conduit = self.tx.conduit_of(message.conduit.priority);
         match self.tx.send_at_once(message, body) {
-            Ok(PushOutcome::Pushed) => self.count_sent(&count),
+            Ok(PushOutcome::Pushed) => self.count_sent(conduit, &count),
             Ok(PushOutcome::Congested | PushOutcome::Held) => {
                 self.dropped.set(self.dropped.get().saturating_add(1));
             }

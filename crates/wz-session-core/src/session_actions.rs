@@ -4670,14 +4670,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         reliability: crate::reliability::Reliability,
         route: Priority,
-        message_priority: Priority,
         class: &crate::stats::NetworkStatsClass,
     ) {
         self.tx
             .stats
             .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
+        // Labelled by the band of the conduit the message's frame was to ride.
         self.route().with_conduit_link(reliability, route, |link| {
-            self.drop_for_congestion(link, message_priority, class)
+            self.drop_for_congestion(link, route, class)
         });
     }
 
@@ -4755,7 +4755,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
         if !granted {
             #[cfg(feature = "transport-stats")]
-            self.count_congestion_drop(wire_reliability, route, priority, count.class());
+            self.count_congestion_drop(wire_reliability, route, count.class());
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -10059,20 +10059,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `n_dropped`, and a send the availability gate refuses (upstream's
         // `no-link` drop) under `n_msgs` although it never left.
         //
-        // R2825 — the registry's payload histogram, at the same entry point:
-        // upstream observes a payload before a link is chosen. The label is the
-        // message's OWN band, captured before the effective-priority override
-        // below, because upstream labels the message rather than the frame.
-        // R2952 — also the band a scheduled block-first push dispatches at.
+        // R2952 — the band a scheduled block-first push dispatches at: the caller's, before the
+        // non-QoS clamp below, so the push is clamped as this one is.
         let message_priority = priority;
-        // Read only by the stats counters and by the block-first schedule (which owns a
-        // copy of the message, so needs the heap and is not the lend-only profile's):
-        // neither exists in this build.
+        // Read only by the block-first schedule, which owns a copy of the message, so needs the
+        // heap and is not the lend-only profile's.
+        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
+        let _ = message_priority;
+        // Read only by the stats counters and by the block-first schedule: neither exists in this
+        // build.
         #[cfg(not(any(
             all(feature = "alloc", not(feature = "tx-lend-only")),
             feature = "transport-stats"
         )))]
-        let _ = (stage, message_priority);
+        let _ = stage;
         // A send under room its sender already holds: only a Push is sent that way, and only a
         // build with a heap has a permit to hold.
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -10094,16 +10094,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             size: worst_case_payload,
         }
         .droppable();
-        // R2952 — observed once, on the caller's pass: a scheduled push is the
-        // same message.
-        #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved {
-            self.observe_payload(
-                crate::stats_registry::StatsDirection::Tx,
-                message_priority,
-                _count.class(),
-            );
-        }
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
@@ -10114,6 +10104,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `transport-qos` does not compile, `priority` passes straight to the
         // single-conduit mint (ignored) — no cfg-skew.
         let priority = self.conduit_priority(priority);
+        // R2825 — the registry's payload histogram, at the same entry point: upstream observes a
+        // payload before a link is chosen. Every count of the message is labelled by the band of
+        // the conduit its frame rides, as a group labels its own: the statistics describe the
+        // transport. R2952 — observed once, on the caller's pass: a scheduled push is the same
+        // message.
+        #[cfg(feature = "transport-stats")]
+        if stage == DispatchStage::Fresh || reserved {
+            self.observe_payload(
+                crate::stats_registry::StatsDirection::Tx,
+                priority,
+                _count.class(),
+            );
+        }
         // R311y215 — the ext_qos this Frame/Fragment carries: `Some` ONLY for a
         // non-DEFAULT priority (zenoh writes `ext_qos` iff `!= DEFAULT`, so a
         // DEFAULT frame stays byte-identical to a pre-QoS frame). Computed once
@@ -10159,7 +10162,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some((mtu, sn_mask)) = limits else {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
-            self.drop_for_no_link(message_priority, _count.class());
+            self.drop_for_no_link(priority, _count.class());
             return Err(SendWireError::TransportUnavailable);
         };
         // R2825 — the network-message counter, on the link this message's
@@ -10186,7 +10189,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     self.count_network_message(
                         crate::stats_registry::StatsDirection::Tx,
                         link,
-                        message_priority,
+                        priority,
                         _count.class(),
                     )
                 });
@@ -10541,12 +10544,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(
-                    wire_reliability,
-                    priority,
-                    message_priority,
-                    _count.class(),
-                );
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
                 #[cfg(feature = "alloc")]
                 if held_dropped {
                     return Err(SendWireError::HeldConduit);
@@ -11400,7 +11398,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.deferred_sends.engaged() {
             return Ok(WireRoom::Send);
         }
-        let message_priority = priority;
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
@@ -11418,11 +11415,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.count_congestion_drop(
             reliability,
             priority,
-            message_priority,
             &crate::stats::NetworkStatsClass::unread(),
         );
-        #[cfg(not(feature = "transport-stats"))]
-        let _ = message_priority;
         if self.settle_blocking_expiry() == TxExpiry::Kept {
             return Err(SendWireError::TransportUnavailable);
         }

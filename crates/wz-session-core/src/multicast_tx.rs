@@ -391,10 +391,9 @@ pub fn multicast_tx_interest<R>(
             crate::transport_tx::size_hint(|| size),
         ),
         body: &body,
-        count: crate::transport_tx::TxCount::new(
-            Priority::DEFAULT,
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-        ),
+        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
+            crate::stats::MessageLabel::Interest,
+        )),
     }))
 }
 
@@ -744,10 +743,9 @@ pub fn multicast_tx_declaration<R>(
             crate::transport_tx::size_hint(|| size),
         ),
         body: &declaration,
-        count: crate::transport_tx::TxCount::new(
-            qos.priority(),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-        ),
+        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
+            crate::stats::MessageLabel::Declare,
+        )),
     }))
 }
 
@@ -789,10 +787,9 @@ pub fn multicast_tx_response_final<R>(
             crate::transport_tx::size_hint(|| size),
         ),
         body: &body,
-        count: crate::transport_tx::TxCount::new(
-            qos.priority(),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
-        ),
+        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
+            crate::stats::MessageLabel::ResponseFinal,
+        )),
     }))
 }
 
@@ -843,7 +840,7 @@ pub fn multicast_tx_request<R>(
             crate::transport_tx::size_hint(|| size),
         ),
         body: &body,
-        count: crate::transport_tx::TxCount::new(qos.priority(), class),
+        count: crate::transport_tx::TxCount::new(class),
     }))
 }
 
@@ -988,7 +985,7 @@ pub fn multicast_tx_publication<R>(
             crate::transport_tx::size_hint(|| size),
         ),
         body: &body,
-        count: crate::transport_tx::TxCount::new(priority, class),
+        count: crate::transport_tx::TxCount::new(class),
     }))
 }
 
@@ -1210,16 +1207,13 @@ pub fn multicast_tx_stats_class(
 pub fn multicast_tx_count(item: &MulticastTxItem) -> crate::transport_tx::TxCount {
     #[cfg(feature = "transport-stats")]
     {
-        let (priority, class) = multicast_tx_stats_class(item);
-        crate::transport_tx::TxCount::new(priority, class)
+        let (_, class) = multicast_tx_stats_class(item);
+        crate::transport_tx::TxCount::new(class)
     }
     #[cfg(not(feature = "transport-stats"))]
     {
         let _ = item;
-        crate::transport_tx::TxCount::new(
-            crate::qos::Priority::DEFAULT,
-            crate::stats::NetworkStatsClass::unread(),
-        )
+        crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::unread())
     }
 }
 
@@ -1233,8 +1227,11 @@ pub fn multicast_tx_reply_count(
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::reply_parts_stats_class(parts);
     #[cfg(not(feature = "transport-stats"))]
-    let class = crate::stats::NetworkStatsClass::unread();
-    crate::transport_tx::TxCount::new(parts.qos.priority(), class)
+    let class = {
+        let _ = parts;
+        crate::stats::NetworkStatsClass::unread()
+    };
+    crate::transport_tx::TxCount::new(class)
 }
 
 // ─────────── the pull seam of a build with no allocator ───────────
@@ -1361,10 +1358,7 @@ pub fn multicast_tx_offer_encoded<R>(
                 crate::transport_tx::size_hint(|| size),
             ),
             body: &body,
-            count: crate::transport_tx::TxCount::new(
-                offer.priority,
-                crate::stats::NetworkStatsClass::unread(),
-            ),
+            count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::unread()),
         }))
     }
     // The owned item has no variant without the heap: the seam yields nothing.
@@ -1767,10 +1761,7 @@ mod push_tests {
             let of_item = multicast_tx_count(item);
             let by_lent = multicast_tx_item_encoded(item, |lent| {
                 #[cfg(feature = "transport-stats")]
-                assert_eq!(
-                    (lent.count.priority(), *lent.count.class()),
-                    (of_item.priority(), *of_item.class())
-                );
+                assert_eq!(*lent.count.class(), *of_item.class());
                 handed(lent.outbound, &params, lent.body)
             });
             assert_eq!(by_lent, by_owned);
@@ -1814,10 +1805,7 @@ mod push_tests {
             let of_item = multicast_tx_count(&owned);
             let by_lent = multicast_tx_response_final(7, qos, |lent| {
                 #[cfg(feature = "transport-stats")]
-                assert_eq!(
-                    (lent.count.priority(), *lent.count.class()),
-                    (of_item.priority(), *of_item.class())
-                );
+                assert_eq!(*lent.count.class(), *of_item.class());
                 handed(lent.outbound, &params, lent.body)
             })
             .expect("a final written from its numbers");
@@ -2218,11 +2206,7 @@ mod group_declarations_written_from_parts {
                 let of_item = multicast_tx_count(&MulticastTxItem::DeclareReply {
                     declare: alloc::boxed::Box::new(owned.clone()),
                 });
-                assert_eq!(
-                    (tally.priority(), *tally.class()),
-                    (of_item.priority(), *of_item.class()),
-                    "{reply:?}"
-                );
+                assert_eq!(*tally.class(), *of_item.class(), "{reply:?}");
             }
             compared += 1;
         }
@@ -2256,14 +2240,7 @@ mod group_declarations_written_from_parts {
                     .expect("an owned announcement");
                 let tally = multicast_tx_group_announcement(what, 5, key, |m| m.count)
                     .expect("an announcement written from its parts");
-                assert_eq!(
-                    (tally.priority(), *tally.class()),
-                    (
-                        crate::declare_ext_qos::read_declare_qos(&owned).priority(),
-                        declare
-                    ),
-                    "{what:?} on {key:?}"
-                );
+                assert_eq!(*tally.class(), declare, "{what:?} on {key:?}");
                 compared += 1;
             }
         }
@@ -2272,21 +2249,15 @@ mod group_declarations_written_from_parts {
         let interest = crate::lent_control::interest_final(9);
         let tally = multicast_tx_interest(&interest, |m| m.count).expect("an interest");
         assert_eq!(
-            (tally.priority(), *tally.class()),
-            (
-                Priority::DEFAULT,
-                NetworkStatsClass::control(MessageLabel::Interest)
-            )
+            *tally.class(),
+            NetworkStatsClass::control(MessageLabel::Interest)
         );
 
         #[cfg(feature = "liveliness-token")]
         {
             let tally =
                 multicast_tx_token_reply(9, "demo/token", 42, |m| m.count).expect("a reply");
-            assert_eq!(
-                (tally.priority(), *tally.class()),
-                (Priority::DEFAULT, declare)
-            );
+            assert_eq!(*tally.class(), declare);
         }
     }
 }
@@ -2397,10 +2368,10 @@ mod group_publications_written_from_parts {
         assert_eq!(compared, metas.len() * 4);
     }
 
-    /// The band and the class a tally holds.
+    /// The class a count holds.
     #[cfg(feature = "transport-stats")]
-    fn read(tally: &crate::transport_tx::TxCount) -> (Priority, crate::stats::NetworkStatsClass) {
-        (tally.priority(), *tally.class())
+    fn read(tally: &crate::transport_tx::TxCount) -> crate::stats::NetworkStatsClass {
+        *tally.class()
     }
 
     /// What the publication written from `(mapping_id, suffix)` on the band `DataHigh` is counted
@@ -2411,7 +2382,7 @@ mod group_publications_written_from_parts {
         suffix: Option<&str>,
         kind: SampleKind,
         meta: &PushMetadata<'_>,
-    ) -> (Priority, crate::stats::NetworkStatsClass) {
+    ) -> crate::stats::NetworkStatsClass {
         multicast_tx_publication(
             crate::declare_form::GroupKey { mapping_id, suffix },
             kind,
@@ -2426,7 +2397,7 @@ mod group_publications_written_from_parts {
 
     /// What the owned `push` queued on the band `DataHigh` is counted as.
     #[cfg(feature = "transport-stats")]
-    fn owned_tally(push: crate::wire::PushOwned) -> (Priority, crate::stats::NetworkStatsClass) {
+    fn owned_tally(push: crate::wire::PushOwned) -> crate::stats::NetworkStatsClass {
         read(&multicast_tx_count(&MulticastTxItem::Push {
             push: Box::new(push),
             reliable: true,
@@ -2488,26 +2459,20 @@ mod group_publications_written_from_parts {
         };
         assert_eq!(
             lent_tally(0, Some("@/group"), SampleKind::Put, &attached),
-            (
-                Priority::DataHigh,
-                NetworkStatsClass::net(
-                    MessageLabel::Put,
-                    StatMessage::Put,
-                    StatSpace::Admin,
-                    "value".len() + attachment
-                )
+            NetworkStatsClass::net(
+                MessageLabel::Put,
+                StatMessage::Put,
+                StatSpace::Admin,
+                "value".len() + attachment
             )
         );
         assert_eq!(
             lent_tally(7, Some("/x"), SampleKind::Del, &attached),
-            (
-                Priority::DataHigh,
-                NetworkStatsClass::net(
-                    MessageLabel::Del,
-                    StatMessage::Del,
-                    StatSpace::User,
-                    attachment
-                )
+            NetworkStatsClass::net(
+                MessageLabel::Del,
+                StatMessage::Del,
+                StatSpace::User,
+                attachment
             )
         );
     }
@@ -2563,10 +2528,8 @@ mod lent_get_tallies {
         ];
         let tally_of = |parts: GetParts<'_>| {
             let writer = crate::lent_request::RequestWriter::new(parts);
-            multicast_tx_request(&writer, parts.query.qos, |m| {
-                (m.count.priority(), *m.count.class())
-            })
-            .expect("written from its parts")
+            multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
+                .expect("written from its parts")
         };
         let mut compared = 0usize;
         for key in keys {
@@ -2586,11 +2549,7 @@ mod lent_get_tallies {
                         let owned = multicast_tx_count(&MulticastTxItem::Request {
                             request: Box::new(parts.owned_request().expect("built")),
                         });
-                        assert_eq!(
-                            tally_of(parts),
-                            (owned.priority(), *owned.class()),
-                            "{parts:?}"
-                        );
+                        assert_eq!(tally_of(parts), *owned.class(), "{parts:?}");
                         compared += 1;
                     }
                 }
@@ -2620,14 +2579,11 @@ mod lent_get_tallies {
         };
         assert_eq!(
             tally_of(admin),
-            (
-                crate::sample::QosLevel::DEFAULT.priority(),
-                NetworkStatsClass::net(
-                    MessageLabel::Query,
-                    StatMessage::Query,
-                    StatSpace::Admin,
-                    value + attachment
-                )
+            NetworkStatsClass::net(
+                MessageLabel::Query,
+                StatMessage::Query,
+                StatSpace::Admin,
+                value + attachment
             )
         );
     }
@@ -2643,14 +2599,14 @@ mod reply_tallies {
     use crate::sample::QosLevel;
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
 
-    /// The band and the class a tally holds.
-    fn read(tally: &crate::transport_tx::TxCount) -> (Priority, NetworkStatsClass) {
-        (tally.priority(), *tally.class())
+    /// The class a count holds.
+    fn read(tally: &crate::transport_tx::TxCount) -> NetworkStatsClass {
+        *tally.class()
     }
 
     /// What the owned `Response` the parts build is counted as, queued as the item a backing
     /// that keeps owned replies queues.
-    fn owned(parts: &ReplyParts<'_>) -> (Priority, NetworkStatsClass) {
+    fn owned(parts: &ReplyParts<'_>) -> NetworkStatsClass {
         let response = crate::query::QueryReply::from_parts(parts)
             .into_response()
             .expect("the owned reply");
@@ -2715,14 +2671,11 @@ mod reply_tallies {
                 PartsBody::Put(b"answer"),
                 Some(&b"att"[..])
             ))),
-            (
-                Priority::DataHigh,
-                NetworkStatsClass::net(
-                    MessageLabel::Reply,
-                    StatMessage::Reply,
-                    StatSpace::Admin,
-                    "answer".len() + attachment
-                )
+            NetworkStatsClass::net(
+                MessageLabel::Reply,
+                StatMessage::Reply,
+                StatSpace::Admin,
+                "answer".len() + attachment
             )
         );
     }
@@ -2737,7 +2690,7 @@ mod reply_tallies {
             declare: Box::new(crate::declare_build::build_declare_final_reply(7)),
         };
         assert_eq!(
-            read(&multicast_tx_count(&item)).1,
+            read(&multicast_tx_count(&item)),
             NetworkStatsClass::control(MessageLabel::Declare)
         );
     }

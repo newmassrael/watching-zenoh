@@ -2987,11 +2987,11 @@ impl Outbound {
     }
 }
 
-/// What the network counters take of a message once it is pushed: the band it is counted on and
-/// its class, taken before the push, which consumes the body. The band is the message's own, before
-/// a transport maps it to its conduits, as upstream counts a sent message
-/// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`).
-/// Without `transport-stats` there is nothing to count and it holds nothing.
+/// What the network counters take of a message once it is pushed: its class, taken before the
+/// push, which consumes the body. The band it is counted on is not the message's: the statistics
+/// describe the transport, so every message, a link's or a group's, is counted on the band of the
+/// conduit its frame rides, which the transport reads where it counts. Without `transport-stats`
+/// there is nothing to count and it holds nothing.
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-request",
@@ -3006,8 +3006,6 @@ impl Outbound {
 ))]
 #[derive(Clone, Copy)]
 pub struct TxCount {
-    #[cfg(feature = "transport-stats")]
-    priority: Priority,
     #[cfg(feature = "transport-stats")]
     class: crate::stats::NetworkStatsClass,
 }
@@ -3025,24 +3023,18 @@ pub struct TxCount {
     feature = "liveliness-token",
 ))]
 impl TxCount {
-    /// A message of `class` on its own band `priority`. A sender of a build without
-    /// `transport-stats` hands `NetworkStatsClass::unread`, which is not kept.
-    pub fn new(priority: Priority, class: crate::stats::NetworkStatsClass) -> Self {
+    /// A message of `class`. A sender of a build without `transport-stats` hands
+    /// `NetworkStatsClass::unread`, which is not kept.
+    pub fn new(class: crate::stats::NetworkStatsClass) -> Self {
         #[cfg(feature = "transport-stats")]
         {
-            Self { priority, class }
+            Self { class }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = (priority, class);
+            let _ = class;
             Self {}
         }
-    }
-
-    /// The message's own band.
-    #[cfg(feature = "transport-stats")]
-    pub fn priority(&self) -> Priority {
-        self.priority
     }
 
     /// The message's class.
@@ -3091,8 +3083,8 @@ pub struct OutboundMessage<'a> {
     feature = "liveliness-token",
 ))]
 impl<'a> OutboundMessage<'a> {
-    /// `outbound`, of `class`, written by `body`, counted on its conduit's band: the band a link
-    /// counts a message it sends on, before the link maps it to its conduits.
+    /// `outbound`, of `class`, written by `body`: the one way a message a link or a group sends is
+    /// made.
     pub fn new(
         outbound: Outbound,
         class: crate::stats::NetworkStatsClass,
@@ -3100,7 +3092,7 @@ impl<'a> OutboundMessage<'a> {
     ) -> Self {
         Self {
             outbound,
-            count: TxCount::new(outbound.conduit.priority, class),
+            count: TxCount::new(class),
             body,
         }
     }
@@ -5336,33 +5328,27 @@ mod outbound_message_tests {
     use crate::sample::QosLevel;
     use crate::stats::{MessageLabel, NetworkStatsClass};
 
-    /// A message a link sends is counted on its conduit's band with its class kept: a control
-    /// message of the default QoS on the Control band, a publication on its publisher's band.
-    /// Turned red by a count read off the message's own QoS (`OutboundMessage::new`), or one that
-    /// drops the class.
+    /// The one constructor of a message keeps what the message is before its body and its class,
+    /// whichever kind it frames: its band is the transport's to read where it counts. Turned red by
+    /// a constructor that rewrites the framing or drops the class (`OutboundMessage::new`).
     #[test]
-    fn a_links_message_is_counted_on_its_conduits_band() {
+    fn a_message_keeps_its_framing_and_its_class() {
         let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
             Ok(())
         };
         let class = NetworkStatsClass::control(MessageLabel::Interest);
-        let control = OutboundMessage::new(
+        for outbound in [
             Outbound::control(QosLevel::DEFAULT, true, size_hint(|| 0)),
-            class,
-            &body,
-        );
-        assert_eq!(control.count.priority(), Priority::Control);
-        assert_eq!(*control.count.class(), class);
-        let put = OutboundMessage::new(
             Outbound::publication(
                 Priority::DataHigh,
                 false,
                 QosLevel::DEFAULT,
                 size_hint(|| 0),
             ),
-            class,
-            &body,
-        );
-        assert_eq!(put.count.priority(), Priority::DataHigh);
+        ] {
+            let message = OutboundMessage::new(outbound, class, &body);
+            assert_eq!(message.outbound, outbound);
+            assert_eq!(*message.count.class(), class);
+        }
     }
 }

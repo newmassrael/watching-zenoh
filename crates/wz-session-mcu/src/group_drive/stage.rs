@@ -120,7 +120,7 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
             .send(message.outbound, message.body)
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
-            PushOutcome::Pushed => inner.count_sent(&message.count),
+            PushOutcome::Pushed => inner.count_sent(conduit, &message.count),
             PushOutcome::Congested | PushOutcome::Held => inner.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
