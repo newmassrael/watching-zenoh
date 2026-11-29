@@ -2747,12 +2747,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// has the staging calls of a host do: settled under [`LocalDeliveryDrain::Caller`], which
     /// promises the callback has run when the registration returns, and as before under
     /// [`LocalDeliveryDrain::DriveTask`], whose host may be holding a lock the drive task's
-    /// callbacks want.
-    #[cfg(all(
-        feature = "session-matching",
-        any(feature = "declare-subscriber", feature = "declare-queryable")
-    ))]
-    fn drain_registration_fires(&self) -> usize {
+    /// callbacks want. A host that registers or retires a row of the half through one session
+    /// calls it once its own locks are let go of, so that the matching listeners the row moved
+    /// are told before the call returns.
+    pub fn drain_registration_fires(&self) -> usize {
         match self.local_delivery {
             LocalDeliveryDrain::Caller => self.drain_deferred_fires_settled(),
             LocalDeliveryDrain::DriveTask => self.drain_deferred_fires(),
