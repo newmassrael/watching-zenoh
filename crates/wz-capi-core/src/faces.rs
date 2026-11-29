@@ -107,8 +107,8 @@ use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
     InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListener, MatchingStatus,
     PublishAliasError, PublishError, PublishOptions, QueryAliasError, QueryOptions, Queryable,
-    QueryableOptions, RetractionKey, RetractionName, SubscribeOptions, Subscriber,
-    TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
+    QueryableOptions, RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement,
+    SubscriberRow, TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions, LivelinessToken,
@@ -1175,7 +1175,7 @@ fn declare_subscriber_on(
     options: SubscribeOptions,
     ends: FaceEnds,
     callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
-) -> Option<Subscriber<TokioRuntime>> {
+) -> Option<FaceSub> {
     let callback = move |sample: &dyn SampleView| {
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} receives from {}: key={} ts={}",
@@ -1186,14 +1186,26 @@ fn declare_subscriber_on(
         ));
         callback(sample);
     };
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_subscriber_shared(keyexpr.to_string(), options, callback)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_subscriber_aliased_shared(mapping_id, suffix, options, callback)
-            .ok(),
-    }
+    let row = session
+        .register_subscriber_row_shared(keyexpr, options, callback)
+        .ok()?;
+    let (mapping_id, suffix) = on_link(session, keyexpr, wire).names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_subscriber_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceSub {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C subscription: its row in the application half the face reaches, and
+/// what the face's link was told of it. The row is the first field so that it is dropped first
+/// (`SubscriberRow`): no drive loop announces the subscription after its retraction.
+struct FaceSub {
+    _row: SubscriberRow<TokioRuntime>,
+    _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
 /// `wire` as the link of `session` names the key `keyexpr`: the link's key-wire form decides,
@@ -1291,7 +1303,7 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 /// the session.
 struct FaceEntry {
     session: TokioSession,
-    subs: BTreeMap<SubId, Subscriber<TokioRuntime>>,
+    subs: BTreeMap<SubId, FaceSub>,
     qbls: BTreeMap<QblId, Queryable<TokioRuntime>>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
