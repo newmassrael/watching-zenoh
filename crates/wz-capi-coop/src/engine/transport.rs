@@ -58,7 +58,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
         wz_runtime_coop::faces::LentRows<super::direct::RowPlaces<L, C>>,
     >;
     #[cfg(feature = "group")]
-    type Group = GroupFace<SinkOf<L>, C>;
+    type Groups = group::GroupTable<SinkOf<L>, C>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
     #[cfg(wz_round)]

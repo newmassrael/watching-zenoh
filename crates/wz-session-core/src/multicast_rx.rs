@@ -2882,7 +2882,9 @@ mod held_table_tests {
     fn running_place() -> TablePlace<4> {
         let place = TablePlace::<4>::new();
         // SAFETY: nothing else reaches the place yet.
-        let table = unsafe { place.prepare(MulticastConfig::new(5_000)) };
+        let mut prepared = unsafe { place.prepare(MulticastConfig::new(5_000)) };
+        // SAFETY: nothing is handed out while the session is brought up.
+        let table = unsafe { prepared.exclusive() };
         assert!(table.create().open());
         assert!(!table.notify_link_ready().release());
         place

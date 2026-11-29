@@ -1095,31 +1095,30 @@ impl ExecutorPass {
 
 /// The transmit state a pump sends through: its own, or the one its holder's producers share.
 /// Either is the group's `GroupTx`; the pump frames nothing itself.
-enum PumpTx<'a, C: ClockSource> {
+enum PumpTx<C: ClockSource> {
     /// The pump's own, kept by value, the pump's transport lent to its driver for each call that
     /// sends.
     Own(GroupTransmit<C>),
     /// The stage the holder's producers send through too (`GroupTxStage::answers`), whose driver
-    /// reaches the transport the group's face shares.
+    /// reaches the transport the group's face shares. The holder places the stage where it keeps
+    /// the group's row, for as long as the program runs it, so the pump borrows nothing of it.
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    Shared(&'a dyn GroupTxAnswers),
+    Shared(&'static dyn GroupTxAnswers),
     /// None could be made: the heap refused the driver's buffers or its cell, or the place of
-    /// fixed size held another's. The session is lost at its open, before it sends anything. It
-    /// names the borrow the shared form holds, which a build with no shared form has no other
-    /// variant to name.
-    Unmade(core::marker::PhantomData<&'a ()>),
+    /// fixed size held another's. The session is lost at its open, before it sends anything.
+    Unmade,
 }
 
-impl<C: ClockSource> PumpTx<'_, C> {
+impl<C: ClockSource> PumpTx<C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
     fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
         GroupTransmit::new(params, transport.frame_budget(), &params.limits)
-            .map_or(Self::Unmade(core::marker::PhantomData), Self::Own)
+            .map_or(Self::Unmade, Self::Own)
     }
 
     /// [`Self::own`] with its driver in `place`.
@@ -1130,12 +1129,12 @@ impl<C: ClockSource> PumpTx<'_, C> {
         transport: &T,
     ) -> Self {
         GroupTransmit::placed(place, params, transport.frame_budget(), &params.limits)
-            .map_or(Self::Unmade(core::marker::PhantomData), Self::Own)
+            .map_or(Self::Unmade, Self::Own)
     }
 
     /// Whether a transmit state was made.
     fn made(&self) -> bool {
-        !matches!(self, Self::Unmade(_))
+        !matches!(self, Self::Unmade)
     }
 
     /// Offer the frame the driver holds to the socket again: whether it is still refused.
@@ -1148,7 +1147,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.offer_held(),
-            Self::Unmade(_) => false,
+            Self::Unmade => false,
         }
     }
 
@@ -1162,7 +1161,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.holds(),
-            Self::Unmade(_) => false,
+            Self::Unmade => false,
         }
     }
 
@@ -1177,7 +1176,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.lost().saturating_add(stage.dropped()),
-            Self::Unmade(_) => 0,
+            Self::Unmade => 0,
         }
     }
 
@@ -1192,7 +1191,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => Some(stage.stats()),
-            Self::Unmade(_) => None,
+            Self::Unmade => None,
         }
     }
 
@@ -1217,7 +1216,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                     true
                 });
             }
-            Self::Unmade(_) => {}
+            Self::Unmade => {}
         }
     }
 
@@ -1232,7 +1231,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.batch_flush(),
-            Self::Unmade(_) => {}
+            Self::Unmade => {}
         }
     }
 
@@ -1257,7 +1256,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => pull(&**stage, next_tx),
-            Self::Unmade(_) => {}
+            Self::Unmade => {}
         }
     }
 }
@@ -1335,18 +1334,22 @@ impl<T: GroupTransport> wz_session_core::group_step::GroupLink for PumpLink<'_, 
 /// The pump as the host of the one step body: its transmit state, which offers the frame the
 /// socket refused, writes the beacon and sends what the pull seam yields; the executor's pass,
 /// taken where the synchronous loop took it; and the test budget.
-struct PumpHost<'h, 'a, 'g, C: ClockSource> {
-    tx: &'h PumpTx<'a, C>,
-    next_tx: &'h mut dyn FnMut() -> Option<MulticastTxOffer<'g>>,
+struct PumpHost<'h, 'a, C: ClockSource, G: ?Sized> {
+    tx: &'h PumpTx<C>,
+    /// The pull seam, of the type the step was handed.
+    next_tx: &'h mut G,
     pass: ExecutorPass,
     runtime: &'a CoopRuntime<C>,
     iter: &'h mut usize,
     max_iters: Option<usize>,
-    // The borrow an offer of a build with no allocator holds; an owned offer holds none.
-    offers: core::marker::PhantomData<&'g ()>,
 }
 
-impl<C: ClockSource, T: GroupTransport> GroupHost<PumpLink<'_, T>> for PumpHost<'_, '_, '_, C> {
+impl<'g, C, T, G> GroupHost<PumpLink<'_, T>> for PumpHost<'_, '_, C, G>
+where
+    C: ClockSource,
+    T: GroupTransport,
+    G: FnMut() -> Option<MulticastTxOffer<'g>> + ?Sized,
+{
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut PumpLink<'_, T>,
@@ -1451,7 +1454,7 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     pass: ExecutorPass,
     // The group's transmit state: what the pull seam yields is sent through it, its driver holds
     // what the socket refused, and its numbers are what the JOIN advertises.
-    tx: PumpTx<'a, C>,
+    tx: PumpTx<C>,
     // What the session core's one step body keeps between steps (`GroupStep`): when the last JOIN
     // left, the group's one due on the clock's epoch, where the walk of a datagram the transport
     // keeps stopped, and whether the last reads ended on their bound. `None` where no transmit
@@ -1539,7 +1542,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         policy: &SessionPolicy,
         runtime: &'a CoopRuntime<C>,
         transport: &'a mut T,
-        stage: &'a dyn GroupTxAnswers,
+        stage: &'static dyn GroupTxAnswers,
     ) -> Self {
         Self::made(
             table,
@@ -1623,7 +1626,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         runtime: &'a CoopRuntime<C>,
         transport: &'a mut T,
         pass: ExecutorPass,
-        tx: PumpTx<'a, C>,
+        tx: PumpTx<C>,
     ) -> Self {
         // The shared parameter-object SSOT (R311ls/R311lt).
         let MulticastDriveConfig {
@@ -1798,7 +1801,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             runtime: self.runtime,
             iter: &mut self.iter,
             max_iters: self.max_iters,
-            offers: core::marker::PhantomData,
         };
         #[cfg(feature = "reassembly")]
         let chains = &mut self.reasm;

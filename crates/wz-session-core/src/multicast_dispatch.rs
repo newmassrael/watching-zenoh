@@ -1239,26 +1239,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEER
     }
 
     /// The table for a session over `config`: built in the place at the first, renewed for each
-    /// after it ([`MulticastDispatcher::renew`]), its rows kept.
+    /// after it ([`MulticastDispatcher::renew`]), its rows kept; and the handle the stepper of the
+    /// group's session holds it by, as [`Self::handle`] answers it.
     ///
     /// # Safety
     ///
-    /// No reference to the table and no handle of it ([`Self::handle`]) is live, nor made while
-    /// the reference answered is used.
-    pub unsafe fn prepare(
-        &self,
-        config: MulticastConfig,
-    ) -> &mut MulticastDispatcher<MAX_PEERS, Grow, W> {
+    /// No reference to the table and no other handle of it is live while it is built or renewed;
+    /// from then on, as [`Self::handle`].
+    pub unsafe fn prepare(&self, config: MulticastConfig) -> TableRef<'_, MAX_PEERS, Grow, W> {
+        let at = self.table.get();
         // SAFETY: nothing else reaches the place now (the caller's contract).
-        let slot = unsafe { &mut *self.table.get() };
+        let slot = unsafe { &mut *at };
         if self.built.replace(true) {
             // SAFETY: the table was built (`built`), and is whole.
-            let table = unsafe { slot.assume_init_mut() };
-            table.renew(config);
-            table
+            unsafe { slot.assume_init_mut() }.renew(config);
         } else {
-            MulticastDispatcher::new_in_place(slot, config)
+            MulticastDispatcher::new_in_place(slot, config);
         }
+        // SAFETY: the table is built in the place, which the handle borrows; the rest is the
+        // caller's contract.
+        unsafe { TableRef::at(core::ptr::NonNull::new_unchecked(at.cast())) }
     }
 
     /// The handle the stepper of the group's session holds the table by; `None` before the table
@@ -5056,7 +5056,7 @@ mod tests {
     /// Refreshing an unknown address returns `false`.
     #[test]
     fn refresh_unknown_src_returns_false() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert!(!d.refresh_by_src(SRC_A, 0));
     }
 
@@ -5089,7 +5089,7 @@ mod tests {
     /// "Dropping _Z_FRAME from unknown peer").
     #[test]
     fn frame_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::UnknownPeer
@@ -5100,7 +5100,7 @@ mod tests {
     /// of the JOIN guard).
     #[test]
     fn frame_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::SessionNotRunning
@@ -5262,7 +5262,7 @@ mod tests {
     /// "Dropping Z_FRAGMENT from unknown peer").
     #[test]
     fn fragment_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::UnknownPeer
@@ -5272,7 +5272,7 @@ mod tests {
     /// A fragment while the session is not Running is not admitted.
     #[test]
     fn fragment_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::SessionNotRunning
