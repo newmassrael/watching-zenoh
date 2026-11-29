@@ -47,7 +47,9 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
+#[cfg(any(test, not(all(feature = "session-slot", feature = "reassembly"))))]
+use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "alloc")]
