@@ -671,4 +671,117 @@ mod tests {
             "the silent member's lease passed at 5,001"
         );
     }
+
+    /// One step at `now_ms` of the session `step` keeps over `dispatcher` and `wire`, reading up to
+    /// `most` datagrams into `events`.
+    fn step_at(
+        dispatcher: &mut MulticastDispatcher<4>,
+        wire: &mut Wire,
+        step: &mut GroupStep<core::cell::Cell<u64>, core::convert::Infallible>,
+        now_ms: u64,
+        most: usize,
+        events: &mut dyn EventSink,
+    ) -> Option<MulticastOutcome> {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        step.step(
+            StepInput {
+                params: &mine,
+                now_ms,
+                most: NonZeroUsize::new(most).expect("a bound of one or more"),
+                stop: false,
+            },
+            StepParts {
+                table: &mut TableRef::of(dispatcher),
+                link: wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            },
+            events,
+            &(),
+        )
+    }
+
+    /// A step reads up to its bound of the datagrams the socket holds with its fixed part done once,
+    /// one beacon for the burst, ends its reads at the first receive that finds none, and says
+    /// whether they ended on the bound. The CONTROL is the step that reads one. Turned red by a step
+    /// that beacons per datagram, reads past its bound or stops after the first, or that marks a
+    /// burst that ended on an empty socket as read to its bound.
+    #[test]
+    fn a_step_reads_up_to_its_bound_with_one_beacon_and_says_where_its_reads_ended() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let member = join_of([0x11, 0x22, 0x33, 0x44]);
+        wire.inbound = core::iter::repeat_n((member, at(7447)), 6).collect();
+        let mut quiet = |_: IterationEvent<'_, '_>| {};
+        assert!(!step.read_to_bound(), "no step yet");
+
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut quiet).is_none());
+        assert_eq!(
+            (wire.inbound.len(), wire.sent.len()),
+            (5, 1),
+            "CONTROL: one read, with the first beacon"
+        );
+        assert!(step.read_to_bound(), "CONTROL: the step read its one");
+
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 1_000, 3, &mut quiet).is_none());
+        assert_eq!(
+            (wire.inbound.len(), wire.sent.len()),
+            (2, 2),
+            "three read in one step, with one beacon for the three"
+        );
+        assert!(step.read_to_bound(), "three of the five read");
+
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 1_000, 3, &mut quiet).is_none());
+        assert_eq!(
+            (wire.inbound.len(), wire.sent.len()),
+            (0, 2),
+            "the two left read, and no beacon before its due"
+        );
+        assert!(
+            !step.read_to_bound(),
+            "the burst ended on a receive that found none"
+        );
+        assert_eq!(
+            dispatcher.active_peers(),
+            1,
+            "every JOIN was the one member's"
+        );
+    }
+
+    /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
+    /// the burst at the third, which waits in the socket for a later step. The CONTROL is the same
+    /// burst once the sink has room again, which reads the rest. Turned red by a step that asks the
+    /// sink once a burst, or not at all.
+    #[test]
+    fn a_burst_ends_where_the_sessions_sink_has_no_room() {
+        /// A sink with the room it counts down, one a datagram or record asked.
+        struct Room(usize);
+
+        impl EventSink for Room {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn takes_another(&mut self) -> bool {
+                let has = self.0;
+                self.0 = has.saturating_sub(1);
+                has > 0
+            }
+        }
+
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let member = join_of([0x11, 0x22, 0x33, 0x44]);
+        wire.inbound = core::iter::repeat_n((member, at(7447)), 4).collect();
+        let mut sink = Room(2);
+
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 8, &mut sink).is_none());
+        assert_eq!(wire.inbound.len(), 2, "two read, the room the sink had");
+
+        sink.0 = 8;
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 8, &mut sink).is_none());
+        assert_eq!(wire.inbound.len(), 0, "CONTROL: room again, the rest read");
+    }
 }

@@ -831,11 +831,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             round: parts.lane,
             room: parts.record_room,
         };
+        // The member table's place, which the task's stop holds below.
+        let table = Rc::clone(&face.members);
+        let place = core::ptr::NonNull::from(&*table);
         // The task reads its stop through the group's row, which it so holds for as long as it
-        // holds the handles of the join, whatever ends it.
+        // holds the handles of the join, whatever ends it; and it holds the place of the member
+        // table it steps for as long, so the place outlives the task.
         let should_stop = {
             let group_row = Rc::clone(&face.group_row);
             move || {
+                let _place = &table;
                 group_row
                     .cells()
                     .is_none_or(|cells| cells.host().stop.get())
@@ -843,9 +848,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         };
         // Everything the group sends is pushed onto its stage, which the face and the task write
         // from: the task's pull seam yields nothing.
-        let table = Rc::clone(&face.members);
-        let task =
-            try_spawn_multicast_session_over(local, seed, table, on_event, || None, should_stop)?;
+        // SAFETY: the place lies in the allocation `table` holds, which the task's stop owns, so
+        // it neither moves nor goes while the task lives; the face and the registry reach it only
+        // through shared references, between the passes the holder runs its tasks in.
+        let task = unsafe {
+            try_spawn_multicast_session_over(local, seed, place, on_event, || None, should_stop)?
+        };
         face.task = Some(task);
         Ok(face)
     }
