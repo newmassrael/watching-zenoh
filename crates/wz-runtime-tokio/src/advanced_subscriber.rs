@@ -518,7 +518,7 @@ fn issue_late_publisher_query<R, T>(
     statesref: &Arc<StateLock>,
     pending: &Arc<PendingGets>,
     base_keyexpr: &str,
-    zid: Vec<u8>,
+    zid: &[u8],
     eid: u32,
     tag: wz_ext_pubsub::advanced_subscriber::SourceTag,
     sample_depth: Option<usize>,
@@ -531,7 +531,7 @@ fn issue_late_publisher_query<R, T>(
     <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    let zid_hex = zid_to_zenoh_hex(&zid);
+    let zid_hex = zid_to_zenoh_hex(zid);
     let recovery_ke = crate::advanced_ke::recovery_get_ke(base_keyexpr, &zid_hex, eid);
     // R311y442 — the late-publisher GET shares the history selector, so it picks
     // up the `;` separator and the mandatory `_anyke` with it. This is the site
@@ -772,7 +772,7 @@ fn on_late_publisher_detected<R, T>(
                     statesref,
                     pending,
                     base_keyexpr,
-                    zid,
+                    &zid,
                     eid,
                     tag,
                     sample_depth,
@@ -1957,7 +1957,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                     return;
                                 };
                                 let request = lock_state(&hb_state).handle_heartbeat(
-                                    zid,
+                                    &zid,
                                     eid,
                                     hb_sn,
                                     hb_clock.now_monotonic_ms(),

@@ -13,26 +13,24 @@
 use core::time::Duration;
 
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::link::RxBytes;
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::reliability::Reliability;
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::sample::{Sample, SourceInfo, TimestampHint};
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::sample_kind::SampleKind;
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::sink::SampleView;
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::zid_hex::zenoh_hex_to_zid;
-
 #[cfg(feature = "advanced-recovery")]
 use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
 use crate::sync::{lock_past_poison, CalledGuard, Mutex};
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::link::RxBytes;
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::reliability::Reliability;
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::sample::{Sample, SourceInfo, TimestampHint, TimestampZid};
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::sample_kind::SampleKind;
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::sink::SampleView;
 
 /// R311y89 (review C3) — convert a `RecoveryConfig::query_timeout` `Duration`
 /// into the `QueryOptions::with_timeout_ms` `u32` ms value, clamped to
@@ -503,16 +501,16 @@ pub enum AdvPublisherSource {
     /// `<eid>` — sequence-number sequencing, the only shape carrying the
     /// per-source sequence numbers the recovery and heartbeat paths key on.
     Sequenced {
-        /// The publisher's zid, decoded from the hex chunk.
-        zid: Vec<u8>,
+        /// The publisher's zid, decoded from the hex chunk and held in place.
+        zid: TimestampZid,
         /// The publisher's entity id.
         eid: u32,
     },
     /// `uhlc` — timestamp / none sequencing, ordered by the timestamp's own id
     /// rather than by a sequence number.
     Timestamped {
-        /// The publisher's zid, decoded from the hex chunk.
-        zid: Vec<u8>,
+        /// The publisher's zid, decoded from the hex chunk and held in place.
+        zid: TimestampZid,
     },
     /// R2555 — an `@adv/pub` token whose ZID CHUNK does not decode, so no
     /// per-source state can be keyed for it. Upstream's third arm, and it is
@@ -538,6 +536,15 @@ pub fn heartbeat_number(payload: &[u8]) -> Option<u32> {
     <[u8; 4]>::try_from(payload).ok().map(u32::from_le_bytes)
 }
 
+/// The zid a token's hex chunk spells, as [`zenoh_hex_to_zid`](wz_session_core::zid_hex::zenoh_hex_to_zid)
+/// reads it (trailing zero bytes trimmed), held in place rather than copied to the heap: a callback
+/// that reads a token or a beacon's key takes no memory for it.
+#[cfg(feature = "advanced-recovery")]
+fn token_zid(hex: &str) -> Option<TimestampZid> {
+    let id = wz_session_core::credential_identity::zid_from_key_text(hex)?;
+    TimestampZid::new(wz_session_core::zid_hex::canonical_zid(&id))
+}
+
 /// R311y84 — parse an `@adv` publisher token keyexpr
 /// `<base>/@adv/pub/<zid_hex>/<eid|uhlc>/_` back into its source shape, the wz
 /// analogue of zenoh's `ke_liveliness::parse`. Returns `None` only on a
@@ -560,7 +567,7 @@ pub fn parse_heartbeat_source(keyexpr: &str) -> Option<AdvPublisherSource> {
     // R2555 — a zid chunk that does not decode is the UNIDENTIFIED shape, not a
     // refusal. Upstream reaches its third arm by exactly this test failing
     // (`ZenohId::from_str`), and still queries the publisher's cache.
-    let Some(zid) = zenoh_hex_to_zid(chunks.next()?) else {
+    let Some(zid) = token_zid(chunks.next()?) else {
         return Some(AdvPublisherSource::Unidentified);
     };
     let discriminator = chunks.next()?;

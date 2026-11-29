@@ -403,22 +403,18 @@ fn handle_heartbeat_requests_bounded_get_when_ahead() {
 
     // Beacon last sn = 4 > last_delivered 1 -> bounded _sn=2..4.
     let req = state
-        .handle_heartbeat(key.0.clone(), key.1, 4, NOW)
+        .handle_heartbeat(&key.0, key.1, 4, NOW)
         .expect("a beacon ahead of last_delivered requests recovery");
     assert_eq!((req.from_sn, req.to_sn), (2, Some(4)));
     // A GET is now in flight -> a second beacon is a no-op.
-    assert!(state
-        .handle_heartbeat(key.0.clone(), key.1, 5, NOW)
-        .is_none());
+    assert!(state.handle_heartbeat(&key.0, key.1, 5, NOW).is_none());
     // A caught-up beacon (<= last_delivered) on a fresh source is a no-op.
     seq_mut(&mut state, &src(&key.0, key.1)).pending_queries = 0;
-    assert!(state
-        .handle_heartbeat(key.0.clone(), key.1, 1, NOW)
-        .is_none());
+    assert!(state.handle_heartbeat(&key.0, key.1, 1, NOW).is_none());
 
     let mut plain = silent(false);
     assert!(
-        plain.handle_heartbeat(vec![0x01], 1, 9, NOW).is_none(),
+        plain.handle_heartbeat(&[0x01], 1, 9, NOW).is_none(),
         "no retransmission -> heartbeat is inert"
     );
 }
@@ -565,7 +561,7 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     // THE SUBJECT: never-seen source, global pull running -> skipped.
     let mut pulling = new_state(1);
     assert!(
-        pulling.handle_heartbeat(vec![0x0Au8], 7, 5, NOW).is_none(),
+        pulling.handle_heartbeat(&[0x0A], 7, 5, NOW).is_none(),
         "a beacon from a publisher the global query is already pulling must \
          not raise a second, redundant per-source GET"
     );
@@ -581,14 +577,14 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let mut known = new_state(1);
     put(&mut known, src(&[0x0B], 7), source_at(Some(1)));
     let req = known
-        .handle_heartbeat(vec![0x0Bu8], 7, 5, NOW)
+        .handle_heartbeat(&[0x0B], 7, 5, NOW)
         .expect("the guard is about NEW sources only; a known one still recovers");
     assert_eq!((req.from_sn, req.to_sn), (2, Some(5)));
 
     // CONTROL B: never-seen source, NO global pull -> recovers.
     let mut idle = new_state(0);
     let req = idle
-        .handle_heartbeat(vec![0x0Cu8], 7, 5, NOW)
+        .handle_heartbeat(&[0x0C], 7, 5, NOW)
         .expect("with no global pull in flight a new source must recover normally");
     assert_eq!((req.from_sn, req.to_sn), (0, Some(5)));
 }

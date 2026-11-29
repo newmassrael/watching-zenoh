@@ -1778,7 +1778,7 @@ impl State {
     /// advanced_subscriber.rs:1095-1118). No-op when retransmission is off.
     pub fn handle_heartbeat(
         &mut self,
-        zid: Vec<u8>,
+        zid: &[u8],
         eid: u32,
         hb_sn: u32,
         now_ms: u64,
@@ -1787,7 +1787,7 @@ impl State {
             return None;
         }
         // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
-        let source = EntityGlobalId::new(&zid, eid)?;
+        let source = EntityGlobalId::new(zid, eid)?;
         // R2617 — SKIP THE HEARTBEAT FOR A SOURCE THIS SUBSCRIBER HAS JUST MET
         // WHILE A GLOBAL PULL IS STILL RUNNING. Upstream's guard, on the arm it
         // takes only for a newly-inserted source:

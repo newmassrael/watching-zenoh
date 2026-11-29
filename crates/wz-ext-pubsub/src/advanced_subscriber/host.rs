@@ -622,7 +622,7 @@ unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'
         return;
     };
     let now = shared.now_ms();
-    let request = shared.lock().handle_heartbeat(zid, eid, last_sn, now);
+    let request = shared.lock().handle_heartbeat(&zid, eid, last_sn, now);
     if let Some(request) = request {
         issue_recovery_query(&shared, request);
     }
