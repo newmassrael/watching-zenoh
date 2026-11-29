@@ -579,10 +579,11 @@ rx-in-place = ["codec-frame"]
 # that selects every feature at once still compiles: the three are counted refusals there.
 rx-lent-only = []
 # The engine this build links lends the bytes of each parameter bound at the open
-# (`binding_fixed = "open"` in deploy/wz-config.toml) from a session's arena under the build's
-# value, whatever the policy of this crate's own tables: the domain of such a parameter stops at the
-# build's value (`limit_binding::LIMITS_LENT_AT_OPEN`), so a document stating more is refused by
-# name before any open instead of by the open's arena. A SELECTOR, named by the final build of a C
+# (`binding_fixed = "open"` in deploy/wz-config.toml), and the rows of each bound an open counts
+# (`open_count`), from a session's arena under the build's value, whatever the policy of this
+# crate's own tables: the domain of such a limit stops at the build's value
+# (`limit_binding::LIMITS_LENT_AT_OPEN`), so a document stating more is refused by name before any
+# open instead of by the open's arena, and a preset keeps the build's value where it states more. A SELECTOR, named by the final build of a C
 # library on the cooperative engine (`wz-capi-pico`'s `os-host`, `os-zephyr`) as `rx-lent-only` is, so a heap engine's sessions keep the whole range the
 # declaration states.
 limits-lent-at-open = []

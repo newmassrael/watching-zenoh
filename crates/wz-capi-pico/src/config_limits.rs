@@ -276,9 +276,11 @@ mod tests {
     /// nothing ahead leaves open past the bound.
     #[test]
     fn a_count_past_the_builds_value_is_refused() {
-        // Only a build whose tables are fixed bounds the count; one whose tables grow bounds none,
-        // which Layer C1pc's leg over the fixed backing is not.
-        if !wz_session_core::bounded::ENFORCES_CAPACITY {
+        // Only a build whose tables are fixed, or whose engine lends them from an arena at the
+        // open, bounds the count; one whose tables grow bounds none.
+        if !(wz_session_core::bounded::ENFORCES_CAPACITY
+            || wz_session_core::limit_binding::LIMITS_LENT_AT_OPEN)
+        {
             assert_eq!(subscriptions_bound(), None);
             return;
         }

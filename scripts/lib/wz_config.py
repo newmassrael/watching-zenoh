@@ -3177,17 +3177,20 @@ def is_runtime_limit(lim: dict) -> bool:
 def limit_capacity_rust(lim: dict) -> str:
     """`CAPACITY` of a limit's `LimitSpec`: the storage the build sized by it. A limit that is
     `both` sizes the fixed profile's storage, and the heap's too where `on_heap` is `capacity`; a
-    limit that sizes nothing (`quota`) has none in any build. A parameter that is `both` and bound
-    at the open (`binding_fixed = "open"`) sizes the bytes a session's arena lends it under the
-    build's value, which an engine that lends from an arena does whatever the policy of the session
-    core's own tables, so its capacity is `lent_capacity`: no table of that engine refuses past a
-    parameter by its storage, and only the domain keeps a document from stating more."""
+    limit that sizes nothing (`quota`) has none in any build. A limit that is `both` and bound at
+    the open (`binding_fixed = "open"`) whose open reserves memory by it, a parameter or a bound
+    that counts what an open reserves (`open_count`), sizes the rows or bytes a session's arena
+    lends it under the build's value, which an engine that lends from an arena does whatever the
+    policy of the session core's own tables, so its capacity is `lent_capacity`: no table of that
+    engine refuses past it by its storage, and only the domain keeps a document, or a preset laid
+    out when the build is compiled, from stating more than the arena lends."""
     value = f"caps::{lim['id']}"
     if lim["storage"] == "quota":
         return "None"
     if lim["on_heap"] == "capacity":
         return f"Some({value})"
-    if lim["kind"] == "parameter" and lim["binding_fixed"] == "open":
+    lent_at_open = lim["kind"] == "parameter" or lim.get("open_count") is True
+    if lent_at_open and lim["binding_fixed"] == "open":
         return f"lent_capacity({value})"
     return f"fixed_capacity({value})"
 
@@ -3499,10 +3502,10 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
     if any(limit_capacity_rust(lim).startswith("lent_capacity(") for lim in lims):
         out += [
             "",
-            "/// The capacity of a parameter whose bytes a session's arena lends when it opens, under the",
+            "/// The capacity of a limit whose rows or bytes a session's arena lends when it opens, under the",
             "/// build's value: `value` where the build's tables are fixed in size or its engine lends from",
             "/// an arena (`limits-lent-at-open`), so a stage after the build only lowers it; none where the",
-            "/// heap sizes the bytes from the session's own value.",
+            "/// heap sizes the storage from the session's own value.",
             "const fn lent_capacity(value: usize) -> Option<usize> {",
             "    if crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN {",
             "        Some(value)",
@@ -7453,6 +7456,14 @@ def cmd_selftest() -> int:
            "const CAPACITY: Option<usize> = lent_capacity(caps::MAX_A);" in lsnap
            and "const fn lent_capacity(value: usize) -> Option<usize> {" in lsnap
            and "lent_capacity" not in psnap and "lent_capacity" not in bsnap)
+    counted_open = decl_of(read_decl_toml(
+        limit_text(binding_fixed='"open"')
+        .replace('kind = "bound"\n', 'kind = "bound"\nopen_count = true\n', 1)))
+    expect("a bound an open counts is sized where the build lends from an arena, as a lent parameter",
+           "const CAPACITY: Option<usize> = lent_capacity(caps::MAX_A);"
+           in emit_rust_limit_snapshots(counted_open)
+           and "const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_A);"
+           in emit_rust_limit_snapshots(decl_of(read_decl_toml(limit_text(binding_fixed='"open"')))))
     shipped = load_decl()
     ranges = {lim["kconfig"]: lim["range"] for lim in shipped["limits"] if lim["kind"] == "parameter"}
     outside = [(v["case"], k, x) for v in statement_vectors(shipped) for k, x in v["env"].items()

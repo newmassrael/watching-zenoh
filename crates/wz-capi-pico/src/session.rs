@@ -3108,6 +3108,56 @@ mod preset_region_tests {
         }
     }
 
+    /// The limits every session of the build opens under hold no count past the build's value of
+    /// its limit: each table the arena lends at the open has the build's value as its capacity, on
+    /// every system the cooperative engine runs on (`limits-lent-at-open`), and the preset's bound
+    /// is laid out inside it, so an image whose limits are fewer than the preset's (an MCU's) lays
+    /// its regions out at its own. Turned red by an entity count sized only where the build's tables
+    /// are fixed, which leaves the preset's two tokens or queriers over an image's one and refuses
+    /// the image's region when it is compiled.
+    #[test]
+    fn the_opening_limits_hold_no_count_past_the_builds_values() {
+        use wz_session_core::caps;
+        use wz_session_core::limit_binding::{LimitSpec, LimitValue};
+        use wz_session_core::limits::{
+            MaxDeclaredKeyexprs, MaxFaces, MaxLivelinessSubscriptions, MaxLocalTokens,
+            MaxMatchingListeners, MaxPendingQueries, MaxQueriers, SESSION_LIMITS,
+        };
+
+        assert_eq!(MaxLocalTokens::CAPACITY, Some(caps::MAX_LOCAL_TOKENS));
+        assert_eq!(
+            MaxLivelinessSubscriptions::CAPACITY,
+            Some(caps::MAX_LIVELINESS_SUBSCRIPTIONS)
+        );
+        assert_eq!(MaxQueriers::CAPACITY, Some(caps::MAX_QUERIERS));
+        assert_eq!(
+            MaxMatchingListeners::CAPACITY,
+            Some(caps::MAX_MATCHING_LISTENERS)
+        );
+        assert_eq!(MaxPendingQueries::CAPACITY, Some(caps::MAX_PENDING_QUERIES));
+        assert_eq!(
+            MaxDeclaredKeyexprs::CAPACITY,
+            Some(caps::MAX_DECLARED_KEYEXPRS)
+        );
+        assert_eq!(MaxFaces::CAPACITY, Some(caps::MAX_FACES));
+        let opening = opening_limits();
+        for entry in SESSION_LIMITS.iter() {
+            let Some(capacity) = entry.capacity() else {
+                continue;
+            };
+            match entry.value_in(&opening) {
+                LimitValue::Integer(value) => assert!(
+                    value <= capacity,
+                    "{}: the build opens at {value}, past the build's {capacity}",
+                    entry.id()
+                ),
+                LimitValue::Unbounded => {
+                    panic!("{}: unbounded past the build's {capacity}", entry.id())
+                }
+            }
+        }
+    }
+
     /// No two shapes of the build are one, and the first is the dial role's, a client's and a
     /// peer's that listens on nothing: an open asks the regions in order and takes the first that
     /// admits its config, so a shape listed twice would leave a region no open takes. Turned red by
