@@ -414,17 +414,30 @@ where
     fn admit(&mut self) {
         self.accepted.retain(|session| !session.is_finished());
         for _ in 0..=A {
-            // Nothing waits, or the acceptor could not take what did (it counted that itself):
-            // the next tick asks again.
-            let Ok(Some(driver)) = self.acceptor.accept() else {
+            if !self.admit_one() {
                 return;
-            };
-            if self.accepted.free_slots() == 0 {
-                self.over_capacity = self.over_capacity.saturating_add(1);
-                continue;
             }
-            self.open_accepted(driver);
         }
+    }
+
+    /// Take the connection that waits on the port and open its session, or close it when the
+    /// table of accepted sessions is full: `false` when nothing waits, or the acceptor could not
+    /// take what did (it counted that itself) and the next tick asks again.
+    // Not inlined into the pass above: the driver the acceptor yields, and what the acceptor and
+    // the listener under it hold while they make it, are values until the driver is in its slot.
+    // Inlined, they would be in the frame of the node's loop, beneath every session's turn for the
+    // node's whole life; here they exist for the length of one accept.
+    #[inline(never)]
+    fn admit_one(&mut self) -> bool {
+        let Ok(Some(driver)) = self.acceptor.accept() else {
+            return false;
+        };
+        if self.accepted.free_slots() == 0 {
+            self.over_capacity = self.over_capacity.saturating_add(1);
+            return true;
+        }
+        self.open_accepted(driver);
+        true
     }
 
     // Not inlined into the pass above: the driver and the session's parameters are held by value
