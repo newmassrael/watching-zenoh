@@ -4209,9 +4209,10 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     assert!(complete(&tables));
 }
 
-/// A filter that asks the peers nothing holds no Interest and spends no id, and is judged on its
-/// own key; a listener on it reads that key, and goes with it. Turned red by a filter that still
-/// holds an Interest, or a listener that finds no key without one.
+/// A filter that asks the peers nothing holds no Interest, spends an id as every filter does, and
+/// is judged on its own key; a listener on it reads that key, and goes with it. Turned red by a
+/// filter that still holds an Interest, one that spends no id, or a listener that finds no key
+/// without one.
 #[test]
 fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
     let mut tables = Tables::new();
@@ -4221,7 +4222,7 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
         .unwrap();
     assert_eq!(quiet.interest, None);
     assert_eq!(held_interests(&tables), 0, "no Interest held");
-    assert_eq!(tables.next_entity_id(), before, "no id spent");
+    assert_ne!(tables.next_entity_id(), before, "an id spent");
     let row = tables.write_filters().get(quiet.handle).unwrap();
     assert_eq!((row.interest(), row.key()), (None, "q"));
     let peers = Peers::default();
@@ -6458,6 +6459,60 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
         .unwrap();
     assert_eq!(token.id, 1, "given back");
+}
+
+/// A write filter is admitted as every entity is: it holds the declaration its key is named by only
+/// where its key starts with that declaration's, and a count with no room refuses it, handing back
+/// a filter's nothing and keeping no id.
+///
+/// # Control
+///
+/// A filter that held a declaration its key does not start with reds `held`; one whose id was
+/// taken before its key's declaration was found to have room, and kept, reds `no id kept`.
+#[test]
+fn a_write_filter_is_admitted_as_every_entity_is() {
+    let mut tables = Tables::new();
+    let other = tables.declare_keyexpr("other").unwrap();
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/w",
+            false,
+            None,
+            Some(other.handle),
+        )
+        .unwrap();
+    assert_eq!(
+        tables.write_filters().get(filter.handle).unwrap().own(),
+        None,
+        "held"
+    );
+    assert_eq!(
+        tables.keyexprs().get(other.handle).map(|row| row.holds()),
+        Some(1),
+        "the declarer's alone"
+    );
+
+    let full = tables.declare_keyexpr("demo/full").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let next = tables.next_entity_id();
+    let refused = tables
+        .declare_entity(
+            "demo/full",
+            KeyForm {
+                prefix: Some(full.handle),
+                ..KeyForm::default()
+            },
+            EntityAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                ask: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
 /// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
