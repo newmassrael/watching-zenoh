@@ -793,6 +793,94 @@ impl CacheStore {
     }
 }
 
+/// A cache's records in its session's ring, as data: the id the ring knows them by, how many it
+/// keeps at most, how many bytes of records the ring holds, and the QoS its answers carry. It holds
+/// no reach of the ring and no count of anything: each call is handed the ring's bytes, so the cache
+/// is data of its publisher's row, which the publisher's put and its queryable's answer read alike,
+/// each under the one take of the ring's lock the caller makes, as zenoh-pico's cache is read under
+/// its one mutex.
+#[derive(Clone, Copy, Debug)]
+pub struct CacheRows {
+    owner: u32,
+    max_samples: usize,
+    ring_bytes: usize,
+    replies_config: RepliesConfig,
+}
+
+impl CacheRows {
+    /// A cache of `config`'s depth (one sample at least) registered in the ring `span` holds;
+    /// `None` when the bytes hold no ring: too few for one record, or not laid on a record's
+    /// alignment.
+    pub fn register(config: CacheConfig, span: &mut [u8]) -> Option<Self> {
+        let mut ring = RecordRing::over(span)?;
+        Some(Self {
+            owner: ring.register(),
+            max_samples: config.max_samples.max(1),
+            ring_bytes: ring.capacity(),
+            replies_config: config.replies_config,
+        })
+    }
+
+    /// Whether the cache can keep `body`: when its record is no longer than the whole ring, which
+    /// room the oldest records make for it, as [`CacheStore::check_room`] answers for a store in
+    /// the ring.
+    pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+        if ring::record_bytes(body).is_some_and(|bytes| bytes <= self.ring_bytes) {
+            Ok(())
+        } else {
+            Err(PublishError::ExceedsCacheRoom)
+        }
+    }
+
+    /// Keep a sample a put published, with the stamps it went out with, in the ring `span` holds,
+    /// letting the cache's oldest go past its depth.
+    pub fn keep(
+        &self,
+        span: &mut [u8],
+        body: SampleBody<'_>,
+        source_info: Option<SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        if let Some(mut ring) = RecordRing::over(span) {
+            ring.keep(self.owner, self.max_samples, body, source_info, timestamp);
+        }
+    }
+
+    /// Answer one query out of the cache's records in the ring `span` holds, as a store's
+    /// handler does ([`CacheStore::query_handler_reading`]): `now_ntp64` is the wall clock's
+    /// reading the `_time` filter resolves against, and `read` reads the numbers of a `_time`
+    /// selector.
+    pub fn answer(
+        &self,
+        span: &mut [u8],
+        view: &dyn QueryView,
+        out: &mut dyn ReplyOut,
+        now_ntp64: u64,
+        read: wz_session_core::time_range::FloatRead,
+    ) {
+        if let Some(ring) = RecordRing::over(span) {
+            let held = OwnedRecords {
+                ring: &ring,
+                owner: self.owner,
+            };
+            answer_from_ring(&held, view, out, now_ntp64, self.replies_config, read);
+        }
+    }
+
+    /// How many samples the cache holds in the ring `span` holds.
+    pub fn live(&self, span: &mut [u8]) -> usize {
+        RecordRing::over(span).map_or(0, |ring| ring.live(self.owner))
+    }
+
+    /// Let the cache's records go from the ring `span` holds, so their bytes come back to the
+    /// session's other caches: what the cache's publisher does as it is retracted.
+    pub fn forget(&self, span: &mut [u8]) {
+        if let Some(mut ring) = RecordRing::over(span) {
+            ring.forget(self.owner);
+        }
+    }
+}
+
 /// Answer one inbound query from the ring: filter by the `_sn` range +
 /// `_max` cap, reply matching samples oldest-first (each under its own
 /// concrete keyexpr + timestamp).

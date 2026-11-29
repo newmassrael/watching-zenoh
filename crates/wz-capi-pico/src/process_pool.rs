@@ -872,7 +872,7 @@ impl Plan {
         }
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         {
-            plan = plan.with::<crate::advanced::AdvPubState>(
+            plan = plan.with::<crate::advanced::AdvPubPlace>(
                 Kind::AdvancedPublisher,
                 objects.advanced_publishers,
             );
@@ -2837,7 +2837,7 @@ mod tests {
         row(
             "advanced_publisher",
             Kind::AdvancedPublisher,
-            core::mem::size_of::<crate::advanced::AdvPubState>(),
+            core::mem::size_of::<crate::advanced::AdvPubPlace>(),
         );
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         row(

@@ -62,7 +62,7 @@ use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
-use crate::advanced_block::{Block, BlockOptions};
+use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{
@@ -432,7 +432,8 @@ impl ze_owned_advanced_publisher_t {
 
 /// Behind a `ze_owned_advanced_publisher_t` handle: a plain publisher and the option block beside
 /// it ([`Block`]), as pico's advanced publisher is its plain publisher plus options. It lies in a
-/// place of its session's, whose lender holds the session's engine
+/// place of its session's ([`AdvPubPlace`]), which keeps past it what its cache's queryable reads,
+/// and whose lender holds the session's engine
 /// (`crate::object_slot::entity_engine`), which every door hands the block; its undeclare
 /// retracts the block's parts in pico's order ([`free_advanced_publisher`]), so an implicit
 /// `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the identical path.
@@ -454,11 +455,16 @@ pub(crate) struct AdvPubState {
     record: crate::keyexpr::RecordKey,
 }
 
+/// An advanced publisher's place: its state, which its owner lets go of, and what its cache's
+/// queryable reads past it ([`AdvPubKept`]); the last of the owner and the queryable's keep gives
+/// the place back.
+pub(crate) type AdvPubPlace = crate::object_slot::Answering<AdvPubState, AdvPubKept>;
+
 /// An advanced publisher reaches its session's engine through its place, whose lender keeps the one
 /// count.
 impl crate::object_slot::SessionEntity for AdvPubState {
     #[cfg(not(feature = "engine-tokio"))]
-    type Placed = Self;
+    type Placed = AdvPubPlace;
 
     #[cfg(feature = "engine-tokio")]
     fn kept_engine(&self) -> &EngineHold {
@@ -486,7 +492,8 @@ unsafe fn bind_advanced_publisher(state: *mut AdvPubState) {
     }
 }
 
-/// Retract the advanced publisher at `state` in pico's order and give its place back.
+/// Retract the advanced publisher at `state` in pico's order and let go of its place, which goes
+/// back now, or with its cache's queryable when a query of it is under way.
 ///
 /// # Safety
 /// `state` is a live state handle, let go of once.
@@ -498,7 +505,7 @@ unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     unsafe {
         (*core::ptr::addr_of_mut!((*state).block))
             .retract(&*core::ptr::addr_of!((*state).publisher), engine);
-        crate::object_slot::release_entity(state);
+        crate::object_slot::retire_entity::<AdvPubState, AdvPubKept>(state);
     }
 }
 
@@ -622,41 +629,73 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
         // publisher its heap cannot hold.
-        let Some(slot) = crate::object_slot::Slot::<AdvPubState>::take_entity(
+        let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
             session.engine,
             crate::object_slot::Kind::AdvancedPublisher,
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
         let block_options = advanced_publisher_options(options);
-        // The publisher and its block are declared before the state is written, so a refused
-        // declaration leaves the place unwritten and the slot gives it back. Refused: an `@adv`
-        // key no peer could take is the caller's key (`Z_ERR_INVALID`), a ring of cached samples
-        // with no room for a record the full room's code (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and a
-        // declaration refused part way `Z_ERR_GENERIC`.
-        let filled = slot.try_fill_in_place(|at| -> Result<(), ZResult> {
-            let (publisher, block) = Block::declare(
-                session,
-                ke,
-                declared,
-                &block_options,
-                handle.ext.hlc.clone(),
-                handle.ext.time.clone(),
-            )?;
-            #[cfg(feature = "engine-tokio")]
-            core::ptr::addr_of_mut!((*at).shared).write(EngineHold::clone(session.engine));
-            core::ptr::addr_of_mut!((*at).publisher).write(publisher);
-            core::ptr::addr_of_mut!((*at).block).write(block);
-            core::ptr::addr_of_mut!((*at).loaned_keyexpr).write(
-                crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-            );
-            core::ptr::addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
-            Ok(())
-        });
-        let state = match filled {
-            Ok(state) => state,
+        // The publisher is declared before the place is written, so a refused declaration leaves
+        // the place unwritten and the slot gives it back. Refused: an `@adv` key no peer could take
+        // is the caller's key (`Z_ERR_INVALID`), a ring of cached samples with no room for a record
+        // the full room's code (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and a declaration refused
+        // `Z_ERR_GENERIC`.
+        let (publisher, block, cache, adv_keyexpr) = match Block::begin(
+            session,
+            ke,
+            declared,
+            &block_options,
+            handle.ext.hlc.clone(),
+            handle.ext.time.clone(),
+        ) {
+            Ok(begun) => begun,
             Err(code) => return code,
         };
+        let write_state = |at: NonNull<AdvPubState>| {
+            // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
+            unsafe {
+                at.as_ptr().write(AdvPubState {
+                    #[cfg(feature = "engine-tokio")]
+                    shared: EngineHold::clone(session.engine),
+                    publisher,
+                    block,
+                    loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
+                    record: crate::keyexpr::RecordKey::UNLENT,
+                })
+            }
+        };
+        let write_kept = |at: NonNull<AdvPubKept>| {
+            // SAFETY: as above, for what the place keeps past the state.
+            unsafe { at.as_ptr().write(AdvPubKept::default()) }
+        };
+        // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none; the two
+        // writers write its state and what it keeps whole.
+        let state = unsafe {
+            slot.fill_in_place(|at| {
+                crate::object_slot::Answering::write_at(at, write_state, write_kept)
+            })
+        }
+        .cast::<AdvPubState>();
+        // The rest of the block is declared where it lies, in pico's order after the publisher:
+        // its cache's queryable answers over the place. Refused part way, what stood is retracted
+        // and the place let go of.
+        // SAFETY: `state` was filled just above and its owner holds it; the block and the publisher
+        // are fields of their own.
+        let rest = unsafe {
+            (*core::ptr::addr_of_mut!((*state).block)).declare_rest(
+                session,
+                &*core::ptr::addr_of!((*state).publisher),
+                &adv_keyexpr,
+                cache,
+                &block_options,
+                state,
+            )
+        };
+        if let Err(code) = rest {
+            free_advanced_publisher(state);
+            return code;
+        }
         // Bound where it lies: the place does not move until the undeclare gives it back.
         bind_advanced_publisher(state);
         (*pub_).handle = state.cast::<c_void>();
@@ -3134,6 +3173,64 @@ mod tests {
         );
         drop(held);
 
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A cached advanced publisher's cache is data of its place, which the cache's queryable keeps
+    /// while it stands and reads the session's ring through: the cache keeps no count of the
+    /// engine beside the place's lender, and the undeclare gives the place back.
+    ///
+    /// # Control
+    ///
+    /// A cache that keeps a reach of the ring with a count of its own reds the first assertion; a
+    /// queryable whose keep of the place is never let go of reds the second.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_cached_publishers_cache_is_data_of_its_place() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, EngineHold,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let free = |engine: &EngineHold| {
+            let claimed: alloc::vec::Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedPublisher))
+                    .collect();
+            claimed.len()
+        };
+        let places = free(&engine);
+        let before = EngineHold::holders(&engine);
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/cached", &options);
+        assert_eq!(
+            EngineHold::holders(&engine) - before,
+            1,
+            "the place's lender holds the engine, the cache does not"
+        );
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            free(&engine),
+            places,
+            "the queryable let go of its keep, and the place went back"
+        );
+        assert_eq!(EngineHold::holders(&engine), before);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };

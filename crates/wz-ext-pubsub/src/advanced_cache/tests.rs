@@ -1164,3 +1164,87 @@ fn a_ring_cache_takes_the_ring_once_for_an_answer_and_once_for_a_put() {
         "an answer counts and replies under one take"
     );
 }
+
+/// A cache that is data of its publisher's row keeps its newest samples of its depth in the ring
+/// it is handed, answers them oldest first, refuses a record longer than the ring, and lets every
+/// record go when its publisher is retracted, with no reach of the ring of its own.
+///
+/// # Control
+///
+/// A keep that ignores the depth reds the count; an answer that walks another owner's records reds
+/// the replies; a `forget` that leaves the records reds the last count.
+#[test]
+fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
+    let ring = test_ring::HeapRing::new(1024);
+    let mut rows = None;
+    ring.with_bytes(&mut |span| {
+        rows = CacheRows::register(
+            CacheConfig {
+                max_samples: 2,
+                ..CacheConfig::default()
+            },
+            span,
+        );
+    });
+    let rows = rows.expect("the ring holds a record");
+    let body = |payload: &'static [u8]| SampleBody {
+        keyexpr: "demo/k",
+        payload,
+        kind: SampleKind::Put,
+        encoding: None,
+        attachment: None,
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    };
+    for (sn, payload) in [(0u32, b"a"), (1, b"b"), (2, b"c")] {
+        let stamp = TimestampHint::new(100 + u64::from(sn), &[1]).unwrap();
+        assert_eq!(rows.check_room(&body(&payload[..])), Ok(()));
+        ring.with_bytes(&mut |span| {
+            rows.keep(
+                span,
+                body(&payload[..]),
+                Some(SourceInfo::new(&[0x07], 9, sn)),
+                &stamp,
+            );
+        });
+    }
+    let mut live = 0;
+    ring.with_bytes(&mut |span| live = rows.live(span));
+    assert_eq!(live, 2, "the oldest went for the third");
+
+    let mut replies = Rec::default();
+    ring.with_bytes(&mut |span| {
+        rows.answer(
+            span,
+            &query(None),
+            &mut replies,
+            0,
+            wz_session_core::time_range::core_float,
+        );
+    });
+    assert_eq!(
+        replies.keyed,
+        vec![
+            ("demo/k".to_string(), b"b".to_vec()),
+            ("demo/k".to_string(), b"c".to_vec())
+        ]
+    );
+
+    let long = [0u8; 2048];
+    assert_eq!(
+        rows.check_room(&SampleBody {
+            keyexpr: "demo/k",
+            payload: &long,
+            kind: SampleKind::Put,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "transport-shm")]
+            shared: None,
+        }),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+
+    ring.with_bytes(&mut |span| rows.forget(span));
+    ring.with_bytes(&mut |span| live = rows.live(span));
+    assert_eq!(live, 0, "the publisher's retraction let its records go");
+}

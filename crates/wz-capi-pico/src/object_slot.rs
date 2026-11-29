@@ -80,7 +80,7 @@ pub(crate) enum Kind {
     /// (`crate::connectivity::ListenerPlace`).
     #[cfg(feature = "connectivity")]
     TransportEventsListener = 19,
-    /// An advanced publisher (`crate::advanced::AdvPubState`). Its number follows those the
+    /// An advanced publisher (`crate::advanced::AdvPubPlace`). Its number follows those the
     /// listeners and the watches take.
     #[cfg(feature = "advanced")]
     AdvancedPublisher = 20,
@@ -451,7 +451,7 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
         #[cfg(feature = "advanced")]
         Kind::AdvancedPublisher => Some((
             EntityKind::AdvancedPublisher,
-            InSession::<crate::advanced::AdvPubState>::LAYOUT,
+            InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
         )),
         #[cfg(feature = "advanced")]
         Kind::AdvancedSubscriber => Some((

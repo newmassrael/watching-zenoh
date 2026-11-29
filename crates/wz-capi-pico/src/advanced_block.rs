@@ -20,10 +20,16 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
 // the tokio engine is a trait object, whose methods need no import.
+#[cfg(feature = "engine-tokio")]
+use wz_capi_port::QueryHolder;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::Tickers as _;
-use wz_capi_port::{EntityRow, QueryHolder, QueryableSink, Tick, TickerId};
-use wz_ext_pubsub::advanced_cache::{CacheBytes, CacheConfig, CacheStore, Retained, SampleBody};
+use wz_capi_port::{EntityRow, QueryableSink, Tick, TickerId};
+#[cfg(not(feature = "engine-tokio"))]
+use wz_ext_pubsub::advanced_cache::CacheRows;
+#[cfg(feature = "engine-tokio")]
+use wz_ext_pubsub::advanced_cache::CacheStore;
+use wz_ext_pubsub::advanced_cache::{CacheConfig, Retained, SampleBody};
 use wz_ext_pubsub::advanced_publisher::{heartbeat_due, proposed_stamp, Sequencing};
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -31,6 +37,7 @@ use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
+use crate::advanced::AdvPubState;
 use crate::last_timestamp::SessionTime;
 use crate::prelude::*;
 use crate::pubsub::{PlainPublisher, PublisherQos};
@@ -75,10 +82,10 @@ pub(crate) struct Block {
     token: Option<EntityRow>,
 }
 
-/// The cache: its queryable's row and the samples it answers from, in the session's ring.
+/// The cache: its queryable's row and where its samples lie.
 struct Cache {
     queryable: PlainQueryable,
-    store: CacheStore,
+    store: CacheOf,
     /// The publisher's key as a cached sample holds it, asked once at the declaration so a put
     /// makes nothing to hold the key with.
     key: Option<Retained>,
@@ -184,48 +191,141 @@ fn beacon_options() -> PublishOptions<'static> {
     options
 }
 
-/// The ring a session's caches keep their samples in, holding the session's engine so the ring
-/// stands for as long as a cache in it does.
-struct SessionCacheBytes(EngineHold);
+/// Where a cache's samples lie: as records of its session's ring on the cooperative engine, which
+/// reserved the ring at its open, so the cache is data of its publisher's row ([`CacheRows`]) and a
+/// put takes no memory.
+#[cfg(not(feature = "engine-tokio"))]
+type CacheOf = CacheRows;
+/// On the heap on the tokio engine, whose sessions keep no ring of cached samples, and whose build
+/// keeps a cache's heap form (`cache-heap`).
+#[cfg(feature = "engine-tokio")]
+type CacheOf = CacheStore;
 
-impl CacheBytes for SessionCacheBytes {
-    fn with_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
-        match wz_capi_port::SessionEngine::cache_bytes(&*self.0) {
-            Some(ring) => ring.with_cache_bytes(with),
-            // An engine that keeps no ring is never asked for one: its caches keep their samples
-            // on the heap (`cache_store`).
-            None => with(&mut []),
-        }
-    }
-}
-
-/// The store a cache of `config` keeps its samples in, made before anything is declared: in the
-/// session's ring of cached samples when the session keeps one (the cooperative engine, which
-/// reserved it at its open), so a put takes no memory; on the heap on an engine that keeps none.
-/// `None` when the ring holds no record.
-fn cache_store(engine: &EngineHold, config: CacheConfig) -> Option<CacheStore> {
-    // The tokio engine's sessions keep no ring, and its build keeps a cache's heap form
-    // (`cache-heap`); the cooperative engine's always keep one.
-    #[cfg(feature = "engine-tokio")]
-    if wz_capi_port::SessionEngine::cache_bytes(&**engine).is_none() {
-        return Some(CacheStore::new(config));
-    }
+/// What an advanced publisher's place keeps past its object for the queryable of its cache, which
+/// answers out of the cache while a keep of the place is held: the cache's rows in the session's
+/// ring, plain data its publisher writes once, before the queryable stands.
+#[derive(Default)]
+pub(crate) struct AdvPubKept {
     #[cfg(not(feature = "engine-tokio"))]
-    wz_capi_port::SessionEngine::cache_bytes(&**engine)?;
-    CacheStore::in_ring(
-        config,
-        Box::new(SessionCacheBytes(EngineHold::clone(engine))),
-    )
+    cache: Option<CacheRows>,
 }
 
-/// Declare the cache's queryable on the `@adv` key, answering out of `store`: one handler, kept in
-/// its row, which needs no face's session, as a reply goes out on the query's own.
-fn declare_cache_queryable(
+// The rows are plain data, which the place lets go of with nothing to end.
+impl crate::object_slot::KeptPast for AdvPubKept {}
+
+/// The rows of a cache of `config` in `engine`'s session's ring, registered before anything is
+/// declared; `None` when the session keeps no ring or it holds no record.
+#[cfg(not(feature = "engine-tokio"))]
+fn cache_of(engine: &EngineHold, config: CacheConfig) -> Option<CacheOf> {
+    let ring = wz_capi_port::SessionEngine::cache_bytes(&**engine)?;
+    let mut rows = None;
+    ring.with_cache_bytes(&mut |span| rows = CacheRows::register(config, span));
+    rows
+}
+
+/// A cache of `config` on the heap.
+#[cfg(feature = "engine-tokio")]
+fn cache_of(engine: &EngineHold, config: CacheConfig) -> Option<CacheOf> {
+    let _ = engine;
+    Some(CacheStore::new(config))
+}
+
+/// Keep a sample a put published in `cache`, with the stamps it went out with: copied into a
+/// record of the session's ring under the ring's lock.
+#[cfg(not(feature = "engine-tokio"))]
+fn keep_in(
+    cache: &CacheOf,
+    engine: &EngineHold,
+    body: SampleBody<'_>,
+    source_info: Option<SourceInfo>,
+    timestamp: TimestampHint,
+) {
+    let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
+        return;
+    };
+    let mut sample = Some((body, source_info));
+    ring.with_cache_bytes(&mut |span| {
+        if let Some((body, source_info)) = sample.take() {
+            cache.keep(span, body, source_info, &timestamp);
+        }
+    });
+}
+
+/// Keep a sample a put published in `cache`, on the heap.
+#[cfg(feature = "engine-tokio")]
+fn keep_in(
+    cache: &CacheOf,
+    engine: &EngineHold,
+    body: SampleBody<'_>,
+    source_info: Option<SourceInfo>,
+    timestamp: TimestampHint,
+) {
+    let _ = engine;
+    cache.retain(body, source_info, timestamp);
+}
+
+/// Let the records of `cache` go from its session's ring, so their bytes come back to the
+/// session's other caches; a query in flight then finds none.
+#[cfg(not(feature = "engine-tokio"))]
+fn let_go_of(cache: CacheOf, engine: &EngineHold) {
+    if let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) {
+        ring.with_cache_bytes(&mut |span| cache.forget(span));
+    }
+}
+
+/// Let go of `cache`'s samples on the heap.
+#[cfg(feature = "engine-tokio")]
+fn let_go_of(cache: CacheOf, engine: &EngineHold) {
+    let _ = engine;
+    drop(cache);
+}
+
+/// Declare the cache's queryable on the `@adv` key, answering out of the cache's rows in the
+/// session's ring: a plain function over the publisher's place, which the queryable keeps while it
+/// stands ([`answer_cache`]), so the answer takes no memory and holds no count of the session.
+/// The rows are written in the place's kept part first, so the first query finds them.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place (`crate::advanced::AdvPubPlace`),
+/// whose owner holds it.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn declare_cache_queryable(
     session: PicoSession<'_>,
     keyexpr: &str,
-    store: &CacheStore,
+    cache: &CacheOf,
+    place: *mut AdvPubState,
 ) -> Result<PlainQueryable, ZResult> {
-    let answer = store.query_handler_reading(
+    // SAFETY: the caller's: the kept part lies in the place, written once here before anything
+    // reads it; the keep taken for the queryable holds the place until `let_go_cache_answer`
+    // takes it back, once, and `answer_cache` reads the place only while it is held.
+    let sink = unsafe {
+        (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache = Some(*cache);
+        let _parted =
+            crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
+        QueryableSink::raw(
+            answer_cache,
+            place.cast::<c_void>(),
+            Some(let_go_cache_answer),
+        )
+    };
+    // INCOMPLETE, the only honest answer a bounded ring can give.
+    PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
+}
+
+/// Declare the cache's queryable on the `@adv` key, answering out of the heap's samples: one
+/// handler, kept in its row, sharing them with the publisher.
+///
+/// # Safety
+/// None beyond the cooperative form's, whose signature this keeps.
+#[cfg(feature = "engine-tokio")]
+unsafe fn declare_cache_queryable(
+    session: PicoSession<'_>,
+    keyexpr: &str,
+    cache: &CacheOf,
+    place: *mut AdvPubState,
+) -> Result<PlainQueryable, ZResult> {
+    let _ = place;
+    let answer = cache.query_handler_reading(
         wz_node_time::timestamp_source::wall_clock_ntp64,
         time_number,
     );
@@ -234,25 +334,70 @@ fn declare_cache_queryable(
             answer(query, out)
         },
     );
-    // INCOMPLETE, the only honest answer a bounded ring can give.
     PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
 }
 
+/// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
+/// ring, the wall clock read before the ring's lock is taken. A publisher retracted while the query
+/// was on its way let its records go, and the answer finds none.
+///
+/// # Safety
+/// `context` is the object of an advanced publisher's place a keep of which the queryable holds
+/// (`declare_cache_queryable`): the place, its kept part and its lender stand.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn answer_cache(
+    context: *mut c_void,
+    view: &dyn QueryView,
+    out: &mut dyn ReplyOut,
+    _holder: &dyn wz_capi_port::QueryHolder,
+) {
+    let place = context.cast::<AdvPubState>();
+    // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
+    // one the place's lender holds, which stands with the place.
+    let (cache, engine) = unsafe {
+        (
+            (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache,
+            crate::object_slot::entity_engine(place.cast_const()),
+        )
+    };
+    let Some(cache) = cache else {
+        return;
+    };
+    let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
+        return;
+    };
+    let now = wz_node_time::timestamp_source::wall_clock_ntp64();
+    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, time_number));
+}
+
+/// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it
+/// held goes, which gives the place back if its owner went first.
+///
+/// # Safety
+/// As [`answer_cache`]'s, called once, after the last call.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn let_go_cache_answer(context: *mut c_void) {
+    // SAFETY: the caller's: the keep parted by `declare_cache_queryable` is taken back once, here.
+    drop(unsafe {
+        crate::object_slot::adopt_keep::<AdvPubState, AdvPubKept>(context.cast::<AdvPubState>())
+    });
+}
+
 impl Block {
-    /// Declare an advanced publisher on `keyexpr`: its plain publisher, declared with `declared`,
-    /// and the block `options` ask for, in zenoh-pico's order (the publisher, the cache's
-    /// queryable, the token, the heartbeat's publisher and its job). What can be refused without a
-    /// declaration is refused first: an `@adv` key no peer could take (`Z_ERR_INVALID`) and a
-    /// ring with no room for a cache (`Z_ERR_SYSTEM_OUT_OF_MEMORY`). A declaration refused part way
-    /// is `Z_ERR_GENERIC`, after what stood was retracted ([`Self::retract`]).
-    pub(crate) fn declare(
+    /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
+    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
+    /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`), then its plain publisher is declared with `declared`
+    /// (`Z_ERR_GENERIC` refused). Answers the publisher, the block with nothing declared beside it,
+    /// the cache [`Self::declare_rest`] declares the queryable of, and the `@adv` key the rest is
+    /// declared on: the rest needs the publisher's place, which its queryable answers over.
+    pub(crate) fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
         declared: PublisherQos,
         options: &BlockOptions<'_>,
         hlc: NodeHlc,
         time: SessionTime,
-    ) -> Result<(PlainPublisher, Self), ZResult> {
+    ) -> Result<(PlainPublisher, Self, Option<CacheOf>, String), ZResult> {
         let zid = session.engine.session_zid();
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`: the entity id is the publisher's, which does not
         // exist before it is declared, and is digits that cannot change whether the key parses, so
@@ -268,16 +413,23 @@ impl Block {
         };
         wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&adv_keyexpr_for(0))
             .map_err(|_| Z_ERR_INVALID)?;
-        let store = match options.cache {
+        let cache = match options.cache {
             Some(config) => {
-                Some(cache_store(session.engine, config).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
+                Some(cache_of(session.engine, config).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
             }
             None => None,
         };
-        let publisher =
-            PlainPublisher::declare(session, keyexpr, declared).map_err(|_| Z_ERR_GENERIC)?;
+        let publisher = match PlainPublisher::declare(session, keyexpr, declared) {
+            Ok(publisher) => publisher,
+            Err(_) => {
+                if let Some(cache) = cache {
+                    let_go_of(cache, session.engine);
+                }
+                return Err(Z_ERR_GENERIC);
+            }
+        };
         let adv_keyexpr = adv_keyexpr_for(publisher.entity_id());
-        let mut block = Self {
+        let block = Self {
             hlc,
             time,
             sequenced: None,
@@ -285,27 +437,36 @@ impl Block {
             cache: None,
             token: None,
         };
-        match block.declare_rest(session, &publisher, &adv_keyexpr, store, options) {
-            Ok(()) => Ok((publisher, block)),
-            Err(code) => {
-                block.retract(&publisher, session.engine);
-                Err(code)
-            }
-        }
+        Ok((publisher, block, cache, adv_keyexpr))
     }
 
-    /// What the block declares after the publisher, each part written into the block as it
-    /// stands, so a refusal leaves the block holding exactly what it must retract.
-    fn declare_rest(
+    /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
+    /// the token, the heartbeat's publisher and its job), each part written into the block as it
+    /// stands, so a refusal (`Z_ERR_GENERIC`) leaves the block holding exactly what its owner
+    /// retracts ([`Self::retract`]). `place` is the publisher's place, which the block lies in.
+    ///
+    /// # Safety
+    /// `place` is the object of the live advanced publisher's place this block lies in, whose
+    /// owner holds it.
+    pub(crate) unsafe fn declare_rest(
         &mut self,
         session: PicoSession<'_>,
         publisher: &PlainPublisher,
         adv_keyexpr: &str,
-        store: Option<CacheStore>,
+        cache: Option<CacheOf>,
         options: &BlockOptions<'_>,
+        place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
-        if let Some(store) = store {
-            let queryable = declare_cache_queryable(session, adv_keyexpr, &store)?;
+        if let Some(store) = cache {
+            // SAFETY: the caller's.
+            let queryable =
+                match unsafe { declare_cache_queryable(session, adv_keyexpr, &store, place) } {
+                    Ok(queryable) => queryable,
+                    Err(code) => {
+                        let_go_of(store, session.engine);
+                        return Err(code);
+                    }
+                };
             self.cache = Some(Cache {
                 queryable,
                 store,
@@ -411,7 +572,7 @@ impl Block {
             _ => return Err(PublishError::ExceedsCapacity),
         }
         if let Some((cache, body)) = kept {
-            cache.store.retain(body, source_info, timestamp);
+            keep_in(&cache.store, engine, body, source_info, timestamp);
             cache.key_cached.store(true, Ordering::Relaxed);
         }
         Ok(())
@@ -450,7 +611,7 @@ impl Block {
         }) = self.cache.take()
         {
             queryable.retract(engine);
-            drop(store);
+            let_go_of(store, engine);
         }
         drop(cached_key);
     }
@@ -703,6 +864,44 @@ mod engine_tests {
         .with_trusted_only_stamping(trusted_only)
     }
 
+    /// The publisher and the block `options` ask for on `session`, declared as the door declares
+    /// them ([`Block::begin`], then [`Block::declare_rest`]), with what stood retracted on a
+    /// refusal.
+    fn declared(
+        session: PicoSession<'_>,
+        keyexpr: &str,
+        options: &BlockOptions<'_>,
+        hlc: NodeHlc,
+        time: SessionTime,
+    ) -> Result<(PlainPublisher, Block), ZResult> {
+        let (publisher, mut block, cache, adv_keyexpr) = Block::begin(
+            session,
+            keyexpr,
+            PublisherQos::pico_default(),
+            options,
+            hlc,
+            time,
+        )?;
+        // SAFETY: the tokio engine's cache answers out of the heap and reads no place.
+        let rest = unsafe {
+            block.declare_rest(
+                session,
+                &publisher,
+                &adv_keyexpr,
+                cache,
+                options,
+                core::ptr::null_mut(),
+            )
+        };
+        match rest {
+            Ok(()) => Ok((publisher, block)),
+            Err(code) => {
+                block.retract(&publisher, session.engine);
+                Err(code)
+            }
+        }
+    }
+
     /// Options for a publisher with no cache, no token and no numbers.
     fn plain_options() -> BlockOptions<'static> {
         BlockOptions {
@@ -734,10 +933,9 @@ mod engine_tests {
                 detection: true,
                 ..plain_options()
             };
-            let (publisher, mut block) = Block::declare(
+            let (publisher, mut block) = declared(
                 session,
                 "demo/pico/retract",
-                PublisherQos::pico_default(),
                 &options,
                 NodeHlc::default(),
                 SessionTime::new(),
@@ -777,13 +975,12 @@ mod engine_tests {
     ) -> (Arc<SharedSession>, EngineHold, PlainPublisher, Block) {
         let shared = shared_session();
         let engine = shared.as_engine();
-        let (publisher, block) = Block::declare(
+        let (publisher, block) = declared(
             PicoSession {
                 engine: &engine,
                 mode: WhatAmI::Peer,
             },
             "demo/pico/ts",
-            PublisherQos::pico_default(),
             &plain_options(),
             hlc.clone(),
             time.clone(),
