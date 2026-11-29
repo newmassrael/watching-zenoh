@@ -201,6 +201,10 @@ After Q4 to Q7: about 10,750 to 10,850 against zenoh-pico's 11,832, before the t
 
 | `b0e5264406` | Q4's failed send | `tests/sim.rs`: `Sim::lose_writes_to(peer)` (query builds), a world under which every write of a datagram end to `peer` is dropped as `LinkDropCause::WriterGone` and reaches nothing: the session learns of it from the drop of its first write after, which closes its link's gate to the sends that follow | `tests::get::a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once` (each seed, two rows of gets: the first get's write is dropped, CONTROL `Ok(1)` and open; the second's one leg is held and its request refused at the closed gate, `Err(Unavailable)`, its one callback let go of before the get returns, no reply; a third get is refused `Unavailable`, not `TableFull`; nothing reaches the stand-in. Red if `forget_unsent_leg` ends no count or `note_ended_gets` after it goes, in a build without `group`: the get open at the return; or if the leg stays in its face's table: the third `TableFull`) |
 | `fe0dee5540` | Q8, first step | `runtime_impl.rs`: `CoopRuntime::time_to_next_timer_us` asks the timer table first and reads the clock only where a timer is registered, so a pump's due after each step (`LinkSession::due_ms`) reads no clock in a session whose runtime registers none, as the C ABI's engine's does not | `runtime_impl::tests::the_time_to_the_next_timer_reads_the_clock_only_where_one_is_registered` (red if the clock is read before the table is asked) |
+| `cddd1c5d8d` | Q4's own leg | `engine.rs`: the session's own last leg, which holds its asker's count, notes the ended gets once its Final is owed, so the delivery after the issue hands the get out | `tests::local_query::a_get_for_peers_alone_asks_no_queryable_of_the_session` (red if the note goes: the get stays open after the issue) |
+| `563a5d5386` | Q5's kind | `session_tables.rs`: `SessionTables::admit_reply` takes the kind of the answer (`GetKind`), and drops a row of another kind (`PendingGetRow::is_of`); `registry.rs`: a peer's and the session's own Response are admitted as `Query`, a snapshot's token as `Snapshot`. Q5 refused every row but a query's, so in a build with `liveliness-get` every token a snapshot was answered by was dropped | `session_tables::tests::a_reply_is_admitted_by_one_look_at_the_row_its_id_names` (a token passes to the snapshot's row, a query takes no token, a snapshot no Response: red if `is_of` reads no kind or `admit_reply` refuses every row but a query's); `tests::snapshot::a_snapshot_lists_the_tokens_alive_and_ends_with_its_final` in a `liveliness-get` build, red at `0a63b05419` |
+| `a9797df211` | revert of `fe0dee5540` | `runtime_impl.rs` as before `fe0dee5540`: main read the table-first form at client +97, twin -31, and a case may not grow; its test went with it | none (the order its test held is the one undone) |
+| `b667b418b7` | Q4's look | `session_tables.rs`: `add_legs(handle, n)` is `add_leg` with a count, and `get_stands` goes: a last leg of a row begun in an earlier hold is `add_legs(get, 0)`, so `hold_leg` inlines one body over the row, not two | `session_tables::tests::a_get_stands_until_it_ends_or_is_retired` on `add_legs(.., 0)` (red if it reads an ended or retired row as standing, or counts a leg when asked for none: the answered get's one Final then leaves it `Owed(1)`); `a_get_counts_the_legs_added_to_it_and_ends_at_the_last`, the snapshot test, `tests::get` as at `37a503b28f` |
 
 ### 8.2 The API twin after Q1 to Q3
 
@@ -223,6 +227,23 @@ querier's door, and a copy in each caller would read about +1,000 to +1,300 less
 To attribute it: the twin's explain document of `c7d074ecbd` (or of each of the three commits),
 diffed by symbol against the base's. No size change is made before that reading.
 
+### 8.4 Where the twin's growth lies
+
+Main's readings against one base (main `7dad16d25f`, `cd4e64b41a`'s sizes): Q1 to Q3 alone
+(`c7d074ecbd`) +855 B, Q1 to Q7 (`ba0c450585`) +628 B. Q4 to Q7 together therefore took about
+227 B off the twin, and the growth at the tip by area (sessions +721, driver +316, codec +42,
+doors -49, language -437) is Q1 to Q3's in the main: the language fall is Q3's (the rows' generic
+removal and `retain` gone), and nothing Q4 to Q7 changed is driver code. Read in the code, Q1 to
+Q3's own changes account for at most about +300 (8.2); the rest is a body the inliner placed
+differently, which only an explain document names. Needed to attribute it: the twin's explain
+document of `56fe6017cd` (or of `17878d7d70`, `2b369a852d`, `56fe6017cd` each) diffed by symbol
+against the base's (`size_ledger_gate.py --explain`, vb-14's of `cd4e64b41a`).
+
+Expected, each step against the one before it, `pico-client-coop-nostd` / `pico-api-coop-nostd`:
+`563a5d5386` 0 / 0 to +16 (one argument and a compare against it in `admit_to`); `a9797df211`
+-97 / +31 (`fe0dee5540`'s reading undone); `b667b418b7` 0 / -20 to -60 (one look at the row
+inlined in `hold_leg`, not two).
+
 ### 8.3 Q8, the rest of the get's turn
 
 T3 is taken here (main, 2026-11-28); `open-next-1128` owns the open's turns and changes none of
@@ -239,3 +260,14 @@ application layer's wake and the runtime's timers (its clock reading went with `
   armed the keep-alive reads it (red if the held due outlives an arming).
 - The facts (`DirectSlot::tell_facts`): the word is stored whether or not it moved; the slot keeps
   the last word told and stores only a changed one. The reads off the link and the session stay.
+
+Status after `a9797df211`: neither piece is taken yet, and the clock-first form is back. Both
+pieces put code on the client's path, which links the same pump: the held due is a field and a
+compare at every step, and the facts word a load and a compare where the store is one
+instruction, for an Ir gain the store does not have (`tell_facts`' 85 is the facts' reads off the
+link, not the store). The duty flags are public atomics written from `session_actions.rs`, the
+tokio runtime and its tests (`lease_armed`, `keepalive_armed`), so counting every store of them
+as a move needs them private behind `LinkState` setters first, a change across
+`wz-session-core` and `wz-runtime-tokio`; `ReadUnder` then becomes the count and the handshake's
+standing, which shrinks every case (two loads and two compares fewer at each of its three
+inlined reads).
