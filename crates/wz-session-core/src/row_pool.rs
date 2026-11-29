@@ -257,14 +257,14 @@ impl RawRows {
         }
         let pool = space.0?;
         let at = pool.take(shape.slot_bytes)?;
-        self.append(pool, shape, at);
+        self.append(pool, at);
         // Below the bound, at most `MAX_POOL_ROWS`.
         self.len = self.len.saturating_add(1);
         Some(pool.row(at, shape.slot_bytes))
     }
 
     /// Link the row at `at`, just taken from `pool`, after the table's last.
-    fn append(&mut self, pool: Pool, shape: &RowShape, at: u16) {
+    fn append(&mut self, pool: Pool, at: u16) {
         let mut last = self.first_row();
         if last == NIL {
             self.set_first_row(at);
@@ -1649,6 +1649,7 @@ pub enum PeerSlot {
     Interests,
 }
 
+#[cfg(feature = "peer-row-pools")]
 impl PeerSlot {
     /// How many slots there are: the length of a session's directory of its peers' rows.
     pub(crate) const COUNT: usize = 7;
