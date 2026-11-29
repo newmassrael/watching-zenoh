@@ -596,6 +596,22 @@ the wrapper would add nothing its walk reads; seam 3 folds the two walks, and th
   at least the client's range. Receive Ir: a kept datagram's record one indirect call less and
   one load more; a datagram not kept is asked nothing, as before.
 
+**Seam 3 against the size fix (not written).** One record walk needs one sink type at the walk.
+After step 2 the links' walk is `walk_records_in_place::<_, _, ReadSink<DirectSink<L, C>>>`, the
+session's sink a type parameter whose `takes_another` and `record` are direct calls; the group's
+walk, since `8985169f4d`, is over `&mut dyn EventSink` from `GroupStep::run` down
+(`crates/wz-capi-coop/src/engine/group.rs` @ `events: &mut dyn EventSink,`), the concrete
+`DirectSink` made only at `CoopEngine::step_group` (`DirectSink::group`). Folding the group's
+Frame and Fragment arms into the links' walk then asks one of: (a) the group's chain generic over
+the session's sink again, which is the shape that grew the twin 9,796 B at seam 1, unless the
+part of that growth that was the chain's own (rather than `lent_in_place` inlined twice a walk,
+which the fix also took out) is small, or only the Frame and Fragment arm is generic and the
+JOIN, admission, Close and lease stay behind the table; (b) the links' walk over
+`dyn EventSink`, an indirect call at each record of the client, which the rule that receive Ir
+does not rise refuses. Which part of the 9,796 the chain was is a measure (an explain of
+`8985169f4d` against `9f45da1161`, the bodies of the group's chain), not a reading, so seam 3
+waits for it and for the ruling between (a) whole and (a) split.
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
