@@ -1077,9 +1077,10 @@ pub(super) const DECIDING: usize = usize::MAX - 4;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 const QUIET_RUN: usize = 8;
 
-/// The word a link's session keeps its due in, as the session's lock kind makes it.
+/// The word a link's session keeps its due in, as the session's lock kind makes it; a group's
+/// session keeps its own due in its row's word of the same kind.
 #[cfg(any(feature = "listen", feature = "group"))]
-type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Word;
+pub(super) type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Word;
 
 /// A face row's due word (`DirectFace::due_word`): the session lock kind's word, owned by the row
 /// and lent to each link the row holds (`wz_session_core::due_word`), so the face table holds the
@@ -1712,11 +1713,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     fn seat_group(
         &mut self,
         runtime: &CoopRuntime<C>,
+        clock: &wz_runtime_coop::CoopTime<C>,
         seat: super::group::GroupSeat<SinkOf<L>, C>,
     ) {
         match &mut self.group {
             Some(pump) => pump.rejoin(seat),
-            None => self.group = Some(super::group::GroupPump::new(runtime.clone(), seat)),
+            None => {
+                self.group = Some(super::group::GroupPump::new(
+                    runtime.clone(),
+                    clock.clone(),
+                    seat,
+                    self.row_due,
+                ))
+            }
         }
     }
 
@@ -3557,7 +3566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if slot.group.is_none() {
                     state.group_places_made += 1;
                 }
-                slot.seat_group(state.local.runtime(), seat);
+                slot.seat_group(state.local.runtime(), &state.session_time, seat);
             }
             // The deploy's domain of the bound starts at one.
             core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())
