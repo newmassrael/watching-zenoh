@@ -330,6 +330,60 @@ link from its plan into the row's field; TL4 makes the kernel and the link state
 which TL1's actions already lie beside. All three wait for the face records to hold each face's
 tables (lane K1b), whose record they edit.
 
+**TL1, read on K1b (`6538d56277`) for its steps.** The twin is the direct form with each face's
+send place apart (`threads` and `listen` without `wz_round`, so `wz_face_places`: the twin's
+features require `THREADED` and `COOP_LISTEN`, `scripts/lib/capability_cost_gate.py` @
+`Case("pico-api-coop-nostd"`). In that form a link is reached under three different holds, and
+the table above names only one of them:
+
+| who | reaches the link by | holds |
+|---|---|---|
+| the read (`DirectSlot`): the pump steps it | the pump's `ClosedLink` | the face's slot |
+| a publish's leg (`direct::on_face_legs`) | the wire's actions' sink, in the parts | the face's send place alone: "with nothing of the session held" |
+| every other operation (`live_on_link`, `hold_faces`) | the same | the send place, then the session's lock |
+| `drop_link` | drops the pump, then empties the place | the slot and the session's lock; the place only by a try (`empty_site`), owed to `pay_site` when held |
+
+So "resolve under the face's read slot" does not exclude a publish leg, which holds the send place
+and not the slot. The rule TL1 is written to instead: a holder resolves its handle under the hold it
+reaches the link by (the slot for the read, the send place for a send); the generation moves in
+`drop_link`, under the slot and the session's lock, so a send that holds the place and resolves
+after it finds no link (`LinkSendOutcome::Dropped(WriterGone)`) though the link's bytes still lie in
+the row; and the link is dropped only by a holder of both the slot and the place: in `empty_site`
+when its try takes the place, else in `pay_site`, which waits for the place with the slot held and
+the session's lock let go. The parts (`DirectParts`) are moved (`FaceHeld` is a value, gathered in
+a frame and moved into the place or into `site_owed`), so the link cannot lie in them by value: it
+lies in the face's row (`DirectFace`, which stays where it lies for the engine's life), and the parts
+keep a handle.
+
+**The place owed a drop.** `place_link_session` drops the last link and places the next in one look
+(`slot.drop_link`, then `place_wire`). Where `empty_site` found the place held, the row's link is
+still occupied when the next is to be placed. Two answers, and the one taken:
+
+- two link places in the row, chosen by the generation's low bit, the owed one paid before a third
+  placement: every face pays a second link's bytes for a case that arises only while a send is in
+  flight on another thread at the instant its link is lost;
+- one place, and a placement that finds it owed waits for `pay_site`, which the same read step runs
+  as soon as the session's lock is let go: the opened link waits in the slot's `opened`, as a dial's
+  link already waits there until its handshake is begun. Taken: the frequent path pays nothing, and
+  the wait is one lock's length. Until TL3 the made link waits as a value and is moved into the row
+  at the pay; with TL3 what waits is the plan (the socket), and the link is written from it into the
+  row once the place is free.
+
+**TL1's steps.** Each compiles on its own, keeps the existing tests, and adds its own:
+
+| step | crate | what | its tests |
+|---|---|---|---|
+| TL1a | wz-runtime-coop | `row_link`: the row's link place (`RowLink<E>`: the link's bytes, the generation as a word of the face's lock kind, empty, live or owed) and its handle (`LinkRef<E>`: the row and the generation); `place`, `retire` (the generation moves, the bytes stay), `drop_retired`, `resolve` | a stale handle resolves to nothing; a retired link is dropped once, by `drop_retired`; a place owed a drop refuses the next |
+| TL1b | wz-runtime-coop | the closed set opens a link into a row the caller lends (the session's cells today are the seam: `heap_link`'s claim becomes the row's place), its pump and sink as `LinkRef`s; the open set unchanged | the closed-link tests of `ip_stack` over a lent row: the pump and the sink resolve the same link; a dropped row answers the sink `WriterGone` |
+| TL1c | wz-capi-coop | `DirectFace` holds the `RowLink`; `drop_link` retires it, `empty_site`/`pay_site` drop it with the place; `place_link_session` waits for an owed pay; `Wire.link` and the actions' sink are `LinkRef`s | a send that holds the place across a `drop_link` (the `threads` tests of `direct`) is answered `WriterGone` and the link drops at `pay_site`; the next link waits for the pay |
+| TL1d | wz-capi-coop | the actions are a field of the row beside the link (their cell of the session's table goes); the records' and the wire's session's handles and `KernelCount` keep a handle on the row, and a lend resolves it for the lend's length | a record of a dropped link is dropped unread; the snapshot counts nothing for a face whose link went |
+
+TL3 then writes the link from its plan into the row's place (no move at the pay, no made link
+waiting), and TL4 makes the kernel and the link's state fields of the row beside TL1d's actions.
+What TL1 removes from the twin: the closed set's `heap_link` claim and its refusals, `ClosedLink`,
+the actions' cell, and every count of `OneFace` on the closed link's and the actions' cells. Not
+estimated in bytes: read off the twin's explain before TL1b and written here with it.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
