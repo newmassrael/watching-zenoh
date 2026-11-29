@@ -898,7 +898,7 @@ impl<'a> ChainAdmission<'a> {
         if ext_eid(header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
             self.region_at = Some(self.shown);
         }
-        self.shown += 1;
+        self.shown = self.shown.saturating_add(1);
         Ok(())
     }
 
