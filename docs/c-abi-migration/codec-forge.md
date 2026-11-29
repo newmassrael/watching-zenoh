@@ -377,6 +377,23 @@ B2's owner, or after B2 has landed.
   `carrier_at` names no body site, or a body's verdict replaces the Push's own), and the delivery's
   kept entries against the walks of the view on every shape, a refused Del included.
 
+- **RD4, the Response and the Request (on `codec-forge-rd4-pin`; needs the SCE pin).** The hook
+  gains the Reply's, the Err's and the Query's sites (`body_chain`), a second impl for the Query's
+  entries (`ChainHook<'a, QueryExtEntryView<'a>>`, judging through the entry type's
+  `ext_view::ExtEntryView`, kept out of line in `show_query`), and a chain no rule judges
+  (`current: None`): a Request's Put or Del in a build without `request-put-del`, which
+  `read_request_view` answers `Unjudged` past the Request's own chain, as the owned rule does.
+  `read_response_view` and `read_request_view` are `decode_with` with the hook; gone: their hand
+  reads of the envelope, the Reply and the body, the Request's second walk in a build without
+  `request-put-del`, and `body_read`'s Put and Del readers, chain sink and `InPlace`.
+  `body_read` is the plain lane's envelope and payload reads alone (`alloc`, `codec-push`).
+  Expected (est.): twin -1,500 to -2,800 (`read_response` 1,809, `read_request` 1,221, the Put and
+  Del readers' instances 1,153 and 658, against the generated Response, Reply, Err, Request and
+  Query reads with the hook); client 0 to -300 (it reads no Response or Request). Tests: the two
+  modules' tests, as before over every shape, cut and damaged byte, now through the generated read
+  (red if a body's site is missing from `ChainAdmission::carrier_at`); the Request's refusal count
+  reads 1 without `request-put-del` (the Put's and the Del's chains are not judged there).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

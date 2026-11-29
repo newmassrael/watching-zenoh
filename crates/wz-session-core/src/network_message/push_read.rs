@@ -17,97 +17,13 @@ use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
 #[cfg(feature = "alloc")]
-use super::body_read::{self, EntrySink, Judge, FLAG_Z};
+use super::body_read::{self, Judge, FLAG_Z};
 use super::PushExts;
 use crate::ext_admit::{ChainAdmission, ExtAdmission};
 #[cfg(feature = "alloc")]
 use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
 #[cfg(feature = "alloc")]
 use wz_codecs::push::PushIn;
-#[cfg(feature = "alloc")]
-#[cfg(any(
-    all(
-        feature = "codec-frame",
-        feature = "codec-request",
-        feature = "request-put-del",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ),
-    all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        ),
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
-))]
-use wz_codecs::zbuf_slice::ZbufSliceView;
-
-/// The sink of a reading that keeps nothing, the view holding each list as the bytes it lies in:
-/// the plain lane's.
-#[cfg(feature = "alloc")]
-pub(crate) struct Lending;
-
-#[cfg(feature = "alloc")]
-impl<'f> EntrySink<'f> for Lending {
-    #[inline(always)]
-    fn push_entry(&mut self, _entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn put_entry(&mut self, _entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn put_marker(&mut self) {}
-
-    #[cfg(any(
-        all(
-            feature = "codec-frame",
-            feature = "codec-request",
-            feature = "request-put-del",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            ),
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
-        )
-    ))]
-    #[inline(always)]
-    fn slice(&mut self, _slice: &ZbufSliceView<'f>) -> Result<(), CodecError> {
-        Ok(())
-    }
-}
 
 /// What the chain hook keeps of a Push's chains for its delivery: of the entries it is shown,
 /// each the last of its identity, as a later entry of an identity replaces an earlier one
@@ -168,16 +84,15 @@ pub(crate) fn read_push<'f>(
 /// body of a plain Put is the header and the payload `body_read::read_payload` reads.
 #[cfg(feature = "alloc")]
 #[inline(always)]
-pub(crate) fn read_envelope<'f, S: EntrySink<'f>>(
+pub(crate) fn read_envelope<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,
-    sink: &mut S,
 ) -> Result<ExtAdmission, CodecError> {
     let header = body_read::byte(cursor)?;
     body_read::read_key(cursor, header, &mut out.keyexpr.body)?;
     let mut own = Judge::new(ExtCarrier::Network(NetworkEnvelope::Push));
     out.extensions = if header & FLAG_Z != 0 {
-        Some(body_read::read_chain(cursor, &mut own, sink, None)?)
+        Some(body_read::read_chain(cursor, &mut own)?)
     } else {
         None
     };

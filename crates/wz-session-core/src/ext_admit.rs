@@ -722,13 +722,39 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
                 any(test, feature = "session-unicast", feature = "session-multicast")
             )
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
     )
 ))]
 pub(crate) struct ChainAdmission<'a> {
     /// The carrier of the message's own chain, and of every chain whose site names no other.
     carrier: ExtCarrier,
-    /// The carrier of the chain the read shows now.
-    current: ExtCarrier,
+    /// The carrier of the chain the read shows now; `None` for a chain of a body this build does
+    /// not name, which is judged by no rule.
+    current: Option<ExtCarrier>,
     /// The verdict of the first entry of the current chain the rule answers for; `None` while
     /// each was read past.
     answer: Option<ExtAdmission>,
@@ -741,15 +767,63 @@ pub(crate) struct ChainAdmission<'a> {
     chain_at: usize,
     /// Whether the current chain, a Put's, showed its first shared-memory marker, which the rule
     /// judges by the marker's own header, at the place it stands, and keeps nothing of.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        feature = "storage-profile",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            feature = "rx-lent-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            feature = "rx-lent-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-response"
+            ),
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
             )
         )
     ))]
@@ -809,73 +883,101 @@ pub(crate) struct ChainAdmission<'a> {
     _frame: core::marker::PhantomData<&'a ()>,
 }
 
-/// The chains a Push's read shows, each by the site its generated read names it (the chain
-/// rule's constant, so a dispatch on it folds in each instance of the read).
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-push",
-    feature = "storage-profile",
-    any(
-        feature = "alloc",
-        all(
-            feature = "rx-push",
-            any(test, feature = "session-unicast", feature = "session-multicast")
+/// The chains of a body, each by the site its generated read names it (the chain rule's constant,
+/// so a dispatch on it folds in each instance of the read). A message's own chain is named by no
+/// site here: it is judged against the carrier the hook was made with.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         )
     )
 ))]
-const PUSH_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
-    codec: "push",
-    field: "extensions",
-};
-/// The chain of a Put, and of a body of a tag no arm names, which the codec reads as a Put's.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-push",
-    feature = "storage-profile",
-    any(
-        feature = "alloc",
-        all(
-            feature = "rx-push",
-            any(test, feature = "session-unicast", feature = "session-multicast")
-        )
-    )
-))]
-const PUT_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
-    codec: "msg_put",
-    field: "extensions",
-};
-/// The chain of a Del.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-push",
-    feature = "storage-profile",
-    any(
-        feature = "alloc",
-        all(
-            feature = "rx-push",
-            any(test, feature = "session-unicast", feature = "session-multicast")
-        )
-    )
-))]
-const DEL_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
-    codec: "msg_del",
-    field: "extensions",
-};
-/// The low seven bits of the shared-memory marker's header, of a Put whose payload is laid out as
-/// slices.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-push",
-    feature = "storage-profile",
-    any(
-        feature = "alloc",
-        all(
-            feature = "rx-push",
-            any(test, feature = "session-unicast", feature = "session-multicast")
-        )
-    )
-))]
-const SHM_MARKER: u8 = 0x12;
+mod body_chain {
+    use sce_forge_runtime::codec::ChainSite;
+
+    /// The chain of a Put, and of a body of a tag no arm names that the codec reads as a Put's.
+    pub(super) const PUT_SITE: ChainSite = ChainSite {
+        codec: "msg_put",
+        field: "extensions",
+    };
+    /// The chain of a Del.
+    pub(super) const DEL_SITE: ChainSite = ChainSite {
+        codec: "msg_del",
+        field: "extensions",
+    };
+    /// The chain of a Reply, its own beside its Put's or Del's.
+    pub(super) const REPLY_SITE: ChainSite = ChainSite {
+        codec: "reply",
+        field: "extensions",
+    };
+    /// The chain of an Err.
+    pub(super) const ERR_SITE: ChainSite = ChainSite {
+        codec: "err",
+        field: "extensions",
+    };
+    /// The chain of a Query, and of a body of a tag no arm names that the codec reads as a Query.
+    pub(super) const QUERY_SITE: ChainSite = ChainSite {
+        codec: "query",
+        field: "extensions",
+    };
+    /// The low seven bits of the shared-memory marker's header, of a Put whose payload is laid
+    /// out as slices.
+    pub(super) const SHM_MARKER: u8 = 0x12;
+}
 
 #[cfg(any(
     all(
@@ -921,6 +1023,31 @@ const SHM_MARKER: u8 = 0x12;
                 any(test, feature = "session-unicast", feature = "session-multicast")
             )
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
     )
 ))]
 impl<'a> ChainAdmission<'a> {
@@ -928,20 +1055,72 @@ impl<'a> ChainAdmission<'a> {
     pub(crate) fn new(carrier: ExtCarrier) -> Self {
         Self {
             carrier,
-            current: carrier,
+            current: Some(carrier),
             answer: None,
             settled: None,
             shown: 0,
             chain_at: 0,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "codec-push",
-                feature = "storage-profile",
-                any(
-                    feature = "alloc",
-                    all(
-                        feature = "rx-push",
-                        any(test, feature = "session-unicast", feature = "session-multicast")
+            #[cfg(any(
+                all(
+                    feature = "codec-frame",
+                    feature = "codec-response-final",
+                    feature = "rx-response",
+                    feature = "rx-lent-control",
+                    any(
+                        all(test, feature = "alloc"),
+                        feature = "session-unicast",
+                        all(feature = "session-multicast", not(feature = "alloc"))
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "rx-control",
+                    feature = "rx-lent-control",
+                    any(
+                        all(test, feature = "alloc"),
+                        feature = "session-unicast",
+                        all(feature = "session-multicast", not(feature = "alloc"))
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "codec-push",
+                    feature = "storage-profile",
+                    any(
+                        feature = "alloc",
+                        all(
+                            feature = "rx-push",
+                            any(test, feature = "session-unicast", feature = "session-multicast")
+                        )
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "codec-response",
+                    any(
+                        all(
+                            feature = "alloc",
+                            any(
+                                test,
+                                not(feature = "rx-lent-control"),
+                                feature = "routing-namespace"
+                            )
+                        ),
+                        feature = "rx-response"
+                    ),
+                    any(
+                        all(test, feature = "alloc"),
+                        feature = "session-unicast",
+                        all(feature = "session-multicast", not(feature = "alloc"))
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "codec-request",
+                    any(
+                        all(test, feature = "alloc"),
+                        feature = "session-unicast",
+                        all(feature = "session-multicast", not(feature = "alloc"))
                     )
                 )
             ))]
@@ -1043,63 +1222,44 @@ impl<'a> ChainAdmission<'a> {
 
     /// The verdict on the chain the read shows now.
     fn chain_verdict(&self) -> ExtAdmission {
+        let Some(current) = self.current else {
+            return ExtAdmission::Admissible;
+        };
         match self.answer {
             Some(answer) => answer,
-            None if self.shown > self.chain_at => judge_end(self.current),
+            None if self.shown > self.chain_at => judge_end(current),
             None => ExtAdmission::Admissible,
         }
     }
 
-    /// The carrier the chain `site` is judged against: a Push's body's own space for its Put's
-    /// and Del's chains, and the message's for every other. Inlined where the site is the read's
-    /// constant, so it folds.
+    /// The carrier the chain `site` is judged against: a body's own space for a body's chain, none
+    /// for the Put's or the Del's of a Request in a build that names neither body there, and the
+    /// message's for its own. Inlined where the site is the read's constant, so it folds.
     #[inline(always)]
-    fn carrier_at(&self, site: sce_forge_runtime::codec::ChainSite) -> ExtCarrier {
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-push",
-            feature = "storage-profile",
-            any(
-                feature = "alloc",
-                all(
-                    feature = "rx-push",
-                    any(test, feature = "session-unicast", feature = "session-multicast")
+    fn carrier_at(&self, site: sce_forge_runtime::codec::ChainSite) -> Option<ExtCarrier> {
+        #[cfg(any(
+            all(
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
                 )
-            )
-        ))]
-        {
-            if site == PUT_SITE {
-                return ExtCarrier::Zenoh(ZenohBody::Put);
-            }
-            if site == DEL_SITE {
-                return ExtCarrier::Zenoh(ZenohBody::Del);
-            }
-            if site == PUSH_SITE {
-                return ExtCarrier::Network(NetworkEnvelope::Push);
-            }
-        }
-        let _ = site;
-        self.carrier
-    }
-
-    /// One entry the read showed, decoded, of a chain judged against `carrier`. Out of line: one
-    /// body for every read that shows its chains to this hook.
-    #[inline(never)]
-    fn show(&mut self, carrier: ExtCarrier, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
-        let header = entry.header;
-        if carrier != self.current {
-            // The chain before is whole: a refusal in it is the message's, and no later chain is
-            // judged.
-            if self.settled.is_none() {
-                let verdict = self.chain_verdict();
-                if verdict != ExtAdmission::Admissible {
-                    self.settled = Some(verdict);
-                }
-            }
-            self.current = carrier;
-            self.answer = None;
-            self.chain_at = self.shown;
-            #[cfg(all(
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
                 feature = "codec-frame",
                 feature = "codec-push",
                 feature = "storage-profile",
@@ -1110,21 +1270,177 @@ impl<'a> ChainAdmission<'a> {
                         any(test, feature = "session-unicast", feature = "session-multicast")
                     )
                 )
-            ))]
-            {
-                self.marker_seen = false;
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                ),
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-request",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            )
+        ))]
+        {
+            if site == body_chain::PUT_SITE || site == body_chain::DEL_SITE {
+                #[cfg(not(feature = "request-put-del"))]
+                if self.carrier == ExtCarrier::Network(NetworkEnvelope::Request) {
+                    return None;
+                }
+                return Some(ExtCarrier::Zenoh(if site == body_chain::PUT_SITE {
+                    ZenohBody::Put
+                } else {
+                    ZenohBody::Del
+                }));
+            }
+            if site == body_chain::REPLY_SITE {
+                return Some(ExtCarrier::Zenoh(ZenohBody::Reply));
+            }
+            if site == body_chain::ERR_SITE {
+                return Some(ExtCarrier::Zenoh(ZenohBody::Err));
+            }
+            if site == body_chain::QUERY_SITE {
+                return Some(ExtCarrier::Zenoh(ZenohBody::Query));
             }
         }
-        let marker = self.put_marker(carrier, header);
-        if self.settled.is_none() && self.answer.is_none() {
-            self.answer = if let Some(named) = marker {
-                judge_one_header(carrier, named)
-            } else if may_refuse(header) {
-                self.judge(carrier, header, entry)
-            } else {
-                None
-            };
+        let _ = site;
+        Some(self.carrier)
+    }
+
+    /// The read has begun a chain judged against `carrier`, or goes on with the one before: a
+    /// chain left is whole, so a refusal in it is the message's and no later chain is judged.
+    #[inline(always)]
+    fn enter(&mut self, carrier: Option<ExtCarrier>) {
+        if carrier == self.current {
+            return;
         }
+        if self.settled.is_none() {
+            let verdict = self.chain_verdict();
+            if verdict != ExtAdmission::Admissible {
+                self.settled = Some(verdict);
+            }
+        }
+        self.current = carrier;
+        self.answer = None;
+        self.chain_at = self.shown;
+        #[cfg(any(
+            all(
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                ),
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-request",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            )
+        ))]
+        {
+            self.marker_seen = false;
+        }
+    }
+
+    /// Judge the entry headed `header` of the current chain, as the read decoded it: by the
+    /// marker's own header (`marker`) where it is a Put's first shared-memory marker, else through
+    /// the rule's screen. Inlined into each read's body, so the entry's type is the read's.
+    #[inline(always)]
+    fn judge_shown<E: crate::ext_view::ExtEntryView>(
+        &mut self,
+        header: u8,
+        marker: Option<u8>,
+        entry: &E,
+    ) {
+        let Some(carrier) = self.current else {
+            return;
+        };
+        if self.settled.is_some() || self.answer.is_some() {
+            return;
+        }
+        self.answer = if let Some(named) = marker {
+            judge_one_header(carrier, named)
+        } else if may_refuse(header) {
+            self.judge(carrier, header, JudgedEntry::of(entry))
+        } else {
+            None
+        };
+    }
+
+    /// One entry the read showed, decoded, of a chain judged against `carrier`. Out of line: one
+    /// body for every read that shows its chains to this hook.
+    #[inline(never)]
+    fn show(
+        &mut self,
+        carrier: Option<ExtCarrier>,
+        entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
+    ) {
+        let header = entry.header;
+        self.enter(carrier);
+        let marker = self.put_marker(header);
+        self.judge_shown(header, marker, entry);
         #[cfg(all(
             feature = "alloc",
             feature = "codec-frame",
@@ -1177,12 +1493,12 @@ impl<'a> ChainAdmission<'a> {
             )
         ))]
         if let Some(kept) = self.push.as_mut() {
-            match carrier {
-                ExtCarrier::Network(NetworkEnvelope::Push) => kept.keep_push_entry(entry),
-                ExtCarrier::Zenoh(ZenohBody::Put) if marker.is_none() => {
+            match self.current {
+                Some(ExtCarrier::Network(NetworkEnvelope::Push)) => kept.keep_push_entry(entry),
+                Some(ExtCarrier::Zenoh(ZenohBody::Put)) if marker.is_none() => {
                     kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
                 }
-                ExtCarrier::Zenoh(ZenohBody::Del) => {
+                Some(ExtCarrier::Zenoh(ZenohBody::Del)) => {
                     kept.keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT)
                 }
                 _ => {}
@@ -1191,42 +1507,113 @@ impl<'a> ChainAdmission<'a> {
         self.shown += 1;
     }
 
+    /// One entry of a Query's chain the read showed, decoded: judged and nothing kept. Out of line,
+    /// as [`Self::show`] is.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    #[inline(never)]
+    fn show_query(
+        &mut self,
+        carrier: Option<ExtCarrier>,
+        entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
+    ) {
+        self.enter(carrier);
+        self.judge_shown(crate::ext_view::ExtEntryView::header(entry), None, entry);
+        self.shown += 1;
+    }
+
     /// The marker's own header when the entry `header` heads is the first shared-memory marker of
-    /// a Put's chain: a Put holds that marker as a place among its entries, a unit the rule judges
-    /// by the marker's header and a delivery keeps nothing of. `None` for every other entry.
+    /// the current chain, a Put's: a Put holds that marker as a place among its entries, a unit the
+    /// rule judges by the marker's header and a delivery keeps nothing of. `None` for every other
+    /// entry.
     #[inline(always)]
-    fn put_marker(&mut self, carrier: ExtCarrier, header: u8) -> Option<u8> {
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-push",
-            feature = "storage-profile",
-            any(
-                feature = "alloc",
-                all(
-                    feature = "rx-push",
-                    any(test, feature = "session-unicast", feature = "session-multicast")
+    fn put_marker(&mut self, header: u8) -> Option<u8> {
+        #[cfg(any(
+            all(
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                ),
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-request",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
                 )
             )
         ))]
-        if matches!(carrier, ExtCarrier::Zenoh(ZenohBody::Put))
+        if self.current == Some(ExtCarrier::Zenoh(ZenohBody::Put))
             && !self.marker_seen
-            && header & 0x7f == SHM_MARKER
+            && header & 0x7f == body_chain::SHM_MARKER
         {
             self.marker_seen = true;
             return Some(wz_codecs::msg_put::MsgPutExtensionsHas0x12Key::named().header);
         }
-        let _ = (carrier, header);
+        let _ = header;
         None
     }
 
     /// The verdict on one entry the screen cannot pass: a transport chain's by its header, any
-    /// other's by the rule's one body over the entry the read decoded.
+    /// other's by the rule's one body over what the read decoded of the entry (`judged`).
     #[inline(always)]
     fn judge(
         &self,
         carrier: ExtCarrier,
         header: u8,
-        entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
+        judged: JudgedEntry<'_>,
     ) -> Option<ExtAdmission> {
         // A build with no reader of a network or body chain through the hook judges headers alone.
         #[cfg(any(
@@ -1262,12 +1649,37 @@ impl<'a> ChainAdmission<'a> {
                         any(test, feature = "session-unicast", feature = "session-multicast")
                     )
                 )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                ),
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-request",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
             )
         ))]
         if !matches!(carrier, ExtCarrier::Transport(_)) {
-            return judge_entry(carrier, JudgedEntry::of(entry));
+            return judge_entry(carrier, judged);
         }
-        let _ = entry;
+        let _ = judged;
         judge_entry(carrier, JudgedEntry::header(header))
     }
 
@@ -1335,10 +1747,10 @@ impl<'a> ChainAdmission<'a> {
 }
 
 /// The hook as the generated read shows it a chain's entries: each decoded, with the bytes it lies
-/// in for as long as the frame, at the chain's site. This impl is the one place the hook names the
-/// codec runtime's trait; the form it is written against is the one the SCE codec decision accepts
-/// (an entry shown as the walk decoded it, `&W::Entry<'f>` with `&'f [u8]`, and the site as the
-/// chain rule's constant), which the pinned runtime does not yet have.
+/// in for as long as the frame, at the chain's site. These impls are the one place the hook names
+/// the codec runtime's trait; the form they are written against is the one the SCE codec decision
+/// accepts (an entry shown as the walk decoded it, `&W::Entry<'f>` with `&'f [u8]`, and the site as
+/// the chain rule's constant), which the pinned runtime does not yet have.
 #[cfg(any(
     all(
         feature = "alloc",
@@ -1383,6 +1795,31 @@ impl<'a> ChainAdmission<'a> {
                 any(test, feature = "session-unicast", feature = "session-multicast")
             )
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
     )
 ))]
 impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryView<'a>>
@@ -1397,6 +1834,32 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
     ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
         let carrier = self.carrier_at(site);
         self.show(carrier, entry);
+        Ok(())
+    }
+}
+
+/// The hook shown a Query's chain, whose entries are the Query's own form of an extension.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-request",
+    any(
+        all(test, feature = "alloc"),
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
+    )
+))]
+impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>>
+    for ChainAdmission<'a>
+{
+    #[inline(always)]
+    fn entry(
+        &mut self,
+        site: sce_forge_runtime::codec::ChainSite,
+        entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
+        _bytes: &'a [u8],
+    ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        let carrier = self.carrier_at(site);
+        self.show_query(carrier, entry);
         Ok(())
     }
 }

@@ -574,8 +574,8 @@ fn judge_put_chain<S: wz_codecs::msg_put::MsgPutStorage>(
 
 /// The verdict on the chain of a Put read as its view, its shared-memory marker included at the
 /// place it stands: the rule of `judge_put_chain` over the chain walked where the frame lies. The
-/// readers of a Push, a Request and a Response judge the chain of the Put they carry as they read
-/// it (`body_read::read_put`); this is the verdict their tests hold that one to.
+/// readers of a Push, a Request and a Response judge the chain of the Put they carry as the read
+/// shows it (`ext_admit::ChainAdmission`); this is the verdict their tests hold that one to.
 #[cfg(all(
     test,
     feature = "codec-frame",
@@ -689,24 +689,17 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
     )
 }
 
-/// [`NetworkMessage::ext_admission`] for a Request read where its frame lies: the verdict of a
-/// build that reads no Put or Del a Request carries, and the reference the tests hold the reader
-/// of one that does to (`request_read`), which judges each chain as it reads it.
+/// [`NetworkMessage::ext_admission`] for a Request read where its frame lies: the reference the
+/// tests hold the reader of a Request to (`request_read`), which judges each chain as the read
+/// shows it.
 #[cfg(all(
+    test,
     feature = "codec-frame",
     feature = "codec-request",
-    // Read by the walk of a build that reads no Put or Del a Request carries, and by the tests of
-    // the reader of one that does.
     any(
-        all(test, feature = "request-put-del"),
-        all(
-            not(feature = "request-put-del"),
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
-        )
+        feature = "alloc",
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 fn request_view_admission(
@@ -2423,37 +2416,9 @@ fn admit_lent(
     }
 }
 
-/// The readers of the parts of a body that a Push, a Request and a Response carry alike: a Put's
-/// or a Del's body, a key and an extension chain. The union of the gates of their readers.
-#[cfg(any(
-    all(
-        feature = "codec-frame",
-        feature = "codec-request",
-        feature = "request-put-del",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ),
-    all(feature = "codec-frame", feature = "codec-push", feature = "alloc"),
-    all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        ),
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
-))]
+/// What the plain lane of a data stream reads of a Push by hand: its envelope and a plain Put's
+/// payload.
+#[cfg(all(feature = "codec-frame", feature = "codec-push", feature = "alloc"))]
 pub(crate) mod body_read;
 
 /// The reader of a Push: on the walks that lend one (`lend_push`), and on the owned parse
@@ -2471,22 +2436,19 @@ pub(crate) mod body_read;
 ))]
 pub(crate) mod push_read;
 
-/// The reader of a Request read where its frame lies (`read_request`) in a build that reads the
-/// Put and the Del a Request carries, which it reads by the readers of a Push's body.
+/// The reader of a Request read where its frame lies (`read_request`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-request",
-    feature = "request-put-del",
     any(
-        test,
+        all(test, feature = "alloc"),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 mod request_read;
 
-/// The reader of a Response read where its frame lies (`read_response`), whose Reply's Put or Del
-/// is read by the readers of a Push's body.
+/// The reader of a Response read where its frame lies (`read_response`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",
@@ -2557,18 +2519,9 @@ fn read_request<'f>(
     request: &mut wz_codecs::request::RequestView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, where the eager record is over a kilobyte (its extension vectors are
-    // inline, sized for their declared maximum). A build that reads the Put and the Del a Request
-    // carries reads them by the reader of a Push's body, judging each chain as it reads it; one
-    // that does not has no Put body reader of the codec's to share, and walks the chains after.
-    #[cfg(feature = "request-put-del")]
+    // inline, sized for their declared maximum), each chain judged as the read shows it.
     let admission = request_read::read_request_view(cursor, request)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    #[cfg(not(feature = "request-put-del"))]
-    let admission = {
-        wz_codecs::request::RequestView::decode_into(cursor, request)
-            .map_err(crate::parse_error::InboundParseError::Codec)?;
-        request_view_admission(request)
-    };
     admit_lent(admission)
 }
 
@@ -2593,8 +2546,7 @@ fn read_response<'f>(
     cursor: &mut SceCursor<'f>,
     response: &mut wz_codecs::response::ResponseView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view by a reader that judges each chain as it reads it, and reads the Reply's
-    // Put or Del by the reader of a Push's body: one reader of a Put body for both records.
+    // Read as its view, each chain judged as the read shows it.
     let admission = response_read::read_response_view(cursor, response)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
