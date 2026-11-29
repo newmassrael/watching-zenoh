@@ -1852,7 +1852,8 @@ pub(crate) struct Takes {
     /// The bound, in milliseconds, of the last wait for an outbound slot.
     #[cfg(feature = "listen")]
     pub(crate) slot_wait_bound_ms: core::sync::atomic::AtomicUsize,
-    /// The waits the read task's quiet read began, each counted once its bound is noted in
+    /// The waits of the read task's quiet passes it began (every face it turns that does not rest
+    /// found quiet by its last look), each counted once its bound is noted in
     /// [`Self::quiet_wait_bound_ms`] (`direct`): the read task waits in one now while these
     /// are more than [`Self::quiet_waits_ended`].
     #[cfg(all(
@@ -1861,41 +1862,48 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_waits_begun: core::sync::atomic::AtomicUsize,
-    /// The waits of a quiet read that came back, whatever ended them.
+    /// The waits of a quiet pass that came back, whatever ended them.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_waits_ended: core::sync::atomic::AtomicUsize,
-    /// The bound, in milliseconds, of the last wait a quiet read began.
+    /// The bound, in milliseconds, of the last wait a quiet pass began.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
-    /// The quiet reads that ended at a wait that found a port ready.
+    /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_ready: core::sync::atomic::AtomicUsize,
-    /// The quiet reads that ended at their deadline.
+    /// The waits of a quiet pass that ended at their bound, finding nothing ready.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// Why the last quiet read's run ended ([`QuietEnd`] as its number; none ran while 0).
+    /// Whether the read's wait now begun is a quiet pass's, set by the read before it waits.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    pub(crate) quiet_end: core::sync::atomic::AtomicU8,
+    pub(crate) quiet_pass: AtomicBool,
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::quiet_step`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -1905,52 +1913,6 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
-}
-
-/// Why a quiet read's run ended (`CoopEngine::read_quiet`), as the last run left it in
-/// [`Takes::quiet_ended`]: what a test of the run reads to tell an end at its deadline from one at
-/// an event of the session or of a face.
-#[cfg(all(
-    test,
-    not(wz_round),
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum QuietEnd {
-    /// The run began and has not ended.
-    Running = 1,
-    /// The read task's run moved on.
-    RunMoved,
-    /// A face owes its stack a write, or its link is over.
-    FaceOwes,
-    /// A face waits for a buffer for its input, or its session is not established.
-    FaceInput,
-    /// A wait found a port ready, or answered more entries than it was asked.
-    Port,
-    /// The session closed.
-    Closed,
-    /// The run's deadline passed.
-    Deadline,
-    /// The session's bookkeeping is owed.
-    Owed,
-    /// A periodic job is due.
-    Jobs,
-    /// A port is to be asked.
-    Ports,
-    /// The tokens of a face whose link was lost are owed their retraction.
-    #[cfg(feature = "liveliness")]
-    Retracting,
-    /// A group owes a whole read.
-    #[cfg(feature = "group")]
-    Group,
-    /// Another read holds a face's slot.
-    SlotHeld,
-    /// A face's pump is due.
-    PumpDue,
-    /// A step ended a face's link or staged a chain in its Router.
-    Stepped,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2004,61 +1966,44 @@ impl Takes {
         self.slot_waits_made.fetch_add(1, Ordering::Release);
     }
 
-    /// Note the wait a quiet read is about to make, for at most `ms` milliseconds.
+    /// Note the wait a read is about to make as `wait`, when the read marked it a quiet pass's
+    /// (`quiet_pass`, taken here): its bound noted and the wait counted as begun. Whether it was.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    fn quiet_wait(&self, ms: u32) {
+    fn quiet_wait_begins(&self, wait: &IdleWait) -> bool {
+        if !self.quiet_pass.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+        let ms = match wait {
+            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) | IdleWait::Behind(ms) => *ms,
+            IdleWait::None => 0,
+        };
         self.quiet_wait_bound_ms
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
+        true
     }
 
-    /// Note why the quiet read's run under way ended, or that one began.
+    /// Note how a quiet pass's wait, begun by [`Self::quiet_wait_begins`], came back: at an entry
+    /// it found ready, or at its bound.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    fn end_quiet(&self, end: QuietEnd) {
-        self.quiet_end.store(end as u8, Ordering::Relaxed);
-    }
-
-    /// Why the last quiet read's run ended; `None` while none ran.
-    #[cfg(all(
-        not(wz_round),
-        feature = "std",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
-    pub(crate) fn quiet_ended(&self) -> Option<QuietEnd> {
-        let noted = self.quiet_end.load(Ordering::Relaxed);
-        [
-            QuietEnd::Running,
-            QuietEnd::RunMoved,
-            QuietEnd::FaceOwes,
-            QuietEnd::FaceInput,
-            QuietEnd::Port,
-            QuietEnd::Closed,
-            QuietEnd::Deadline,
-            QuietEnd::Owed,
-            QuietEnd::Jobs,
-            QuietEnd::Ports,
-            #[cfg(feature = "liveliness")]
-            QuietEnd::Retracting,
-            #[cfg(feature = "group")]
-            QuietEnd::Group,
-            QuietEnd::SlotHeld,
-            QuietEnd::PumpDue,
-            QuietEnd::Stepped,
-        ]
-        .into_iter()
-        .find(|end| *end as u8 == noted)
+    fn quiet_waited(&self, wait: &IdleWait) {
+        let found = matches!(wait, IdleWait::Input { on, .. } if !on.is_empty());
+        let ended = if found {
+            &self.quiet_ends_ready
+        } else {
+            &self.quiet_ends_at_deadline
+        };
+        ended.fetch_add(1, Ordering::Relaxed);
+        self.quiet_waits_ended.fetch_add(1, Ordering::Release);
     }
 
     /// Count the wait a read is about to make.
@@ -7526,6 +7471,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 *clock_now.get_or_insert_with(|| self.now_us()),
             ),
             None => bound,
+        };
+        // A count a step with no look moved (`direct`'s quiet step: a peer's declaration it read)
+        // is the next look's to settle, which the read after it makes with no wait.
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let most = if self.ledger.counts_moved(self.seen()) {
+            0
+        } else {
+            most
         };
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).

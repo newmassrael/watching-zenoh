@@ -22,7 +22,9 @@ use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
 
-use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Static, Storage};
+#[cfg(feature = "session-unicast-accept")]
+use wz_session_core::bounded::Static;
+use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
@@ -1891,15 +1893,6 @@ impl IdleWait {
 #[cfg(feature = "session-unicast-accept")]
 pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
 
-/// What a quiet read of its faces waits on ([`LinkSupervisor::run_waits`]), in the reading
-/// thread's own frame for the whole run of such reads: each face's link, each port and a wake of
-/// the stack's. A session with more faces and ports than its room leaves has its faces read whole,
-/// as zenoh-pico's read waits on a set its platform bounds.
-pub type LoneWaits = BoundedVec<LinkWait, LONE_WAITS, Static>;
-
-/// The room of [`LoneWaits`].
-const LONE_WAITS: usize = 8;
-
 /// The room of [`OwingWaits`]: the fewer of the build's outbound slots and its faces.
 #[cfg(feature = "session-unicast-accept")]
 const OWING_WAITS: usize = {
@@ -3167,58 +3160,6 @@ impl<
             }
         }
         waits
-    }
-
-    /// What a quiet read of the faces at the places `rows` waits on: each face's link's input
-    /// first, in the order of `rows`, then each of `inputs` (what the session's groups receive
-    /// by, which no face's row holds), then a connection on each port, then `beside` (a wake of
-    /// the stack's). Made once for a run of such reads and kept for its whole length, none of it
-    /// written anew a wait. `None` where a wait on these alone would miss what a wait over the
-    /// whole session finds ([`Self::idle_wait`]): no row is named, a face's link is not
-    /// [`WireLook::Quiet`] or waits in its own loop, two entries give one wait (a datagram port
-    /// its faces share), a port gives no wait, or the entries are more than [`LoneWaits`] holds.
-    pub fn run_waits(
-        &self,
-        rows: impl IntoIterator<Item = usize>,
-        inputs: impl IntoIterator<Item = WaitOn>,
-        beside: Option<LinkWait>,
-    ) -> Option<LoneWaits> {
-        let mut waits = LoneWaits::new_static();
-        for at in rows {
-            let wire = self.faces.get(at)?.link().wire()?;
-            if wire.look() != WireLook::Quiet {
-                return None;
-            }
-            let own = wire.input_wait()?;
-            if waits.iter().any(|wait| wait.on == own) {
-                return None;
-            }
-            waits.push(LinkWait::input(own)).ok()?;
-        }
-        if waits.is_empty() {
-            return None;
-        }
-        for on in inputs {
-            if waits.iter().any(|wait| wait.on == on) {
-                return None;
-            }
-            waits.push(LinkWait::input(on)).ok()?;
-        }
-        #[cfg(feature = "listen")]
-        for listening in &self.listeners {
-            let on = listening
-                .listener
-                .input_wait()
-                .filter(|_| listening.listener.asked_when_ready())?;
-            if waits.iter().any(|wait| wait.on == on) {
-                return None;
-            }
-            waits.push(LinkWait::input(on)).ok()?;
-        }
-        if let Some(wake) = beside {
-            waits.push(wake).ok()?;
-        }
-        Some(waits)
     }
 
     /// What a read waits for, for at most `most` milliseconds: the input of every link that

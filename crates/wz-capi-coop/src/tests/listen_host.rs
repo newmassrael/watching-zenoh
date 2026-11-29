@@ -151,9 +151,9 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// A listener's read task reads its two quiet client faces in one run to the looks' deadline: puts
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
-/// one a put at least. Turned red by a run entered for one face alone (`CoopEngine::read_quiet`
-/// returning where a second face does not rest), or a kept set that leaves a face's link out
-/// (`LinkSupervisor::run_waits`), whose puts would then wait for the deadline.
+/// one a put at least. Turned red by a pass that steps no face with no look where a second face
+/// does not rest (`CoopEngine::quiet_pass`), or a wait that leaves a face's link out
+/// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -199,8 +199,8 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
 
 /// A listener's read task reads its one quiet client face alone to the look's deadline: a run of
 /// puts, each its own batch, each read in a take of its own, costs the face a few turns, not one
-/// a batch. The CONTROL is the takes, one a put at least. Turned red by a read that never enters
-/// the quiet read (`CoopEngine::read_quiet`), or a look that never marks its face quiet.
+/// a batch. The CONTROL is the takes, one a put at least. Turned red by a read that never steps a
+/// quiet face with no look (`CoopEngine::quiet_step`), or a look that never marks its face quiet.
 #[test]
 fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -247,8 +247,8 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
 /// due past that deadline too. CONTROL: the first face was found quiet and its quiet read was
-/// waiting. Turned red by a quiet read that waits on its face's link alone
-/// (`LinkSupervisor::run_waits` leaving the port out), which takes the connection only at its
+/// waiting. Turned red by a quiet pass's wait on its face's link alone
+/// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.
 #[test]
 fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {

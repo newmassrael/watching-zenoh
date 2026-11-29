@@ -384,3 +384,30 @@ Expected: the twin `run_body` 6,008 to about 2,500 (the quiet run's 3,500 gone, 
 the walk), `link_wait` and `waited` with `run_waits` about -600; the client unchanged (no quiet run,
 one face). Receive Ir: the read task's steady pass is the quiet run's (one wait, one lock take, a
 step), so it must not rise; the whole read of a program's step unchanged.
+
+## 16. T1 as built: the read's one turn
+
+`read_quiet` is gone, with `LinkSupervisor::run_waits` and `LoneWaits` (`wz-runtime-coop`),
+`GroupFace::in_run`, `RunFacts` and `run_entry` (`engine/group.rs`), and `QuietEnd` with its
+notes (`engine.rs`). The read task's read is the walk alone, looped by `ReaderBody::run`. In it,
+after the read's one wait, one take of the session's lock serves every face a look found quiet
+(`CoopEngine::quiet_pass`: the wait handed back, what it found ready kept, the clock read, the
+session asked whether it owes a look of its own), and each such face has its pump stepped with no
+look (`CoopEngine::quiet_step`) while its facts, its Router and its pump say it may; every other face
+is turned whole as before. A step with no look that moved a count the bookkeeping follows is looked
+at by the next read with a wait of no time (`Core::idle_wait`). The face's wait entry is kept in its
+read slot as the link is placed (`DirectSlot::input_on`), so a pass steps only the faces its wait
+found ready.
+
+The tests of the quiet run are restated on the turn: the test hooks keep their names
+(`quiet_waits_begun`, `quiet_waits_ended`, `quiet_wait_bound_ms`, `quiet_ends_ready`,
+`quiet_ends_at_deadline`) for the read task's waits whose faces were all found quiet;
+`a_declaration_a_step_with_no_look_reads_is_looked_at_by_the_next_read_with_no_wait` replaces the
+test of a run entered owing its bookkeeping, and the two get tests read the get to its deadline by
+the read task's reads (`the_reads_end_the_get_by_its_deadline`). `docs/c-abi-architecture.md`
+section 8.14 still describes the run.
+
+Expected: the twin `run_body` falls by most of the run (est. -2,500 to -3,500 B), `group.rs` -300 or
+so; the client unchanged (the turn's quiet parts are built with `threads` and `listen` or `group`
+only). The read task's steady receive: one wait, one take of the lock, a step, as the run's pass was,
+plus the gathering of the wait under the lock that the run kept across passes.
