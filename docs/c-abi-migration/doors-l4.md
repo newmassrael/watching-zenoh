@@ -295,3 +295,7 @@ locators: copied into owned strings (`to_hello`), checked, then written into the
 | OP-1 | the open's `pico_*` numbers read once into the region plan the build fixes, where no config of the build states a limit | the derivations at each open | -800 to -1,500 twin, -300 to -600 client | open-next with B1 |
 
 SC-2 and OP-1 need the compiled machines and the region plan's owner; this lane takes SC-1.
+
+| step | commit | tests |
+|---|---|---|
+| SC-1 | `a26fcd47fd` `refactor(capi-pico): Read the scouted node where the window keeps it` | `session::unicast_endpoint_tests::a_config_that_states_nothing_dials_the_scouted_ones` (the scouted ones are the dial's views, no strings: copying them into strings reds it); `wz-capi-coop` `scout::tests` read the first row's locators where the table keeps them |
