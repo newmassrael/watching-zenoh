@@ -164,6 +164,8 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
 use wz_session_core::link::LostCause;
+#[cfg(not(feature = "reassembly"))]
+use wz_session_core::multicast_dispatch::LapseWalk;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::multicast_dispatch::TablePlace;
 use wz_session_core::multicast_dispatch::{
@@ -1926,10 +1928,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             });
             #[cfg(not(feature = "reassembly"))]
             {
-                let mut idx = 0;
+                let mut walk = LapseWalk::new();
                 // SAFETY: each expired member is let go of before its departure is handed out.
                 while let Some(departed) =
-                    unsafe { dispatcher.exclusive() }.sweep_one(now, &mut idx, &mut |_| {})
+                    unsafe { dispatcher.exclusive() }.sweep_one(now, &mut walk, &mut |_| {})
                 {
                     if let Some(lost) = departed {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));

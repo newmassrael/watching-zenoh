@@ -1309,6 +1309,37 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Drop
     }
 }
 
+/// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
+/// reads next, and the first lapse of the members it passed that stand.
+#[derive(Debug, Clone, Copy)]
+pub struct LapseWalk {
+    at: usize,
+    next_due_ms: u64,
+}
+
+impl LapseWalk {
+    /// A walk from the first row, with no lapse read yet.
+    pub const fn new() -> Self {
+        Self {
+            at: 0,
+            next_due_ms: u64::MAX,
+        }
+    }
+
+    /// The first millisecond a member the walk passed, and left standing, lapses as it was last
+    /// heard; `u64::MAX` for none: what the group holds as its lease due once the walk has read every
+    /// row.
+    pub const fn next_due_ms(&self) -> u64 {
+        self.next_due_ms
+    }
+}
+
+impl Default for LapseWalk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A new member's admission to a group's table ([`MulticastDispatcher::admission`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Admission {
@@ -2416,22 +2447,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         JoinOutcome::Admitted
     }
 
-    /// The first millisecond at which a member's lease, capped by the group's own, will have
-    /// lapsed as the members were last heard (`PeerRx::lapse_due_ms`); `u64::MAX` while no
-    /// member stands. What a host holds as the group's lease due and reads anew when that due
-    /// comes, or when [`Self::take_lapse_rearm`] says it may have come earlier: a member heard
-    /// since only lapses later, and is found so then.
-    pub fn lapse_due_ms(&self) -> u64 {
-        let cap = self.config.lease_ms;
-        self.peers
-            .iter()
-            .filter_map(|peer| peer.rx.lapse_due_ms(cap))
-            .min()
-            .unwrap_or(u64::MAX)
-    }
-
     /// Whether the lapse due a host holds may have come earlier since it last asked: a member was
-    /// admitted or restated its lease. Asking clears it.
+    /// admitted or restated its lease. Asking clears it. The due itself is read by the walk that
+    /// judges the leases at it ([`LapseWalk::next_due_ms`]).
     pub fn take_lapse_rearm(&mut self) -> bool {
         core::mem::take(&mut self.lapse_rearmed)
     }
@@ -3004,8 +3022,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         mut on_lost: impl FnMut(MulticastPeerLost),
     ) -> usize {
         let mut expired = 0usize;
-        let mut idx = 0usize;
-        while let Some(departed) = self.sweep_one(now_ms, &mut idx, &mut on_evict) {
+        let mut walk = LapseWalk::new();
+        while let Some(departed) = self.sweep_one(now_ms, &mut walk, &mut on_evict) {
             if let Some(lost) = departed {
                 on_lost(lost);
             }
@@ -3014,28 +3032,35 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         expired
     }
 
-    /// The next member at or past row `*idx` whose lease lapsed at `now_ms`, let go of as
-    /// [`Self::sweep_with`] lets each go, its row handed to `on_evict` first, with `*idx` moved past
-    /// it: `Some` of the departure it answers (`None` inside for a machine that owes none), and
-    /// `None` once no row past `*idx` lapsed, or the session is not running. One member a call, so
-    /// a host that tells each departure while the table is not held lets each go apart.
+    /// The next member past the rows `walk` read whose lease lapsed at `now_ms`, let go of as
+    /// [`Self::sweep_with`] lets each go, its row handed to `on_evict` first: `Some` of the departure
+    /// it answers (`None` inside for a machine that owes none), and `None` once no row past them
+    /// lapsed, or the session is not running. Each member the walk passes that stands has its own
+    /// lapse kept in `walk` ([`LapseWalk::next_due_ms`]), so the one walk that judges the leases at
+    /// their due also reads the next: a member's lease is a peer's, judged at the instant it was
+    /// last heard plus the lease it is held to (`PeerRx::lapse_due_ms`), as a link's is. One member
+    /// a call, so a host that tells each departure while the table is not held lets each go apart.
     pub fn sweep_one(
         &mut self,
         now_ms: u64,
-        idx: &mut usize,
+        walk: &mut LapseWalk,
         on_evict: &mut impl FnMut(usize),
     ) -> Option<Option<MulticastPeerLost>> {
         if !self.running {
             return None;
         }
         let cap = self.config.lease_ms;
-        while let Some(slot) = self.peers.get(*idx) {
-            let at = *idx;
-            *idx = at.saturating_add(1);
-            if slot.stands() && slot.rx.lapsed(now_ms, cap) {
+        while let Some(slot) = self.peers.get(walk.at) {
+            let at = walk.at;
+            walk.at = at.saturating_add(1);
+            let Some(due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
+                continue;
+            };
+            if now_ms >= due_ms {
                 on_evict(at);
                 return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
             }
+            walk.next_due_ms = walk.next_due_ms.min(due_ms);
         }
         None
     }
@@ -4587,6 +4612,40 @@ mod tests {
         let b = d.members_in_arrival().next().expect("B stands");
         assert_eq!(d.take_untold(), Some((FaceEventKind::Up, b)));
         assert_eq!(d.members_in_arrival().count(), 1);
+    }
+
+    /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the
+    /// first lapse of those left, as a link's lease is judged at the instant its peer was last heard
+    /// plus the lease: a member heard since lapses later, and the walk's due is its. The CONTROL is
+    /// the walk before any lapse, which lets no member go and reads the first lapse of all. Turned
+    /// red by a walk that keeps no due of the members it passes, or judges a member before its own
+    /// lapse (`MulticastDispatcher::sweep_one`).
+    #[test]
+    fn one_walk_at_the_lease_due_lets_the_lapsed_go_and_reads_the_next_lapse() {
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
+        let mut walk = LapseWalk::new();
+        assert!(
+            d.sweep_one(4_000, &mut walk, &mut |_| {}).is_none(),
+            "CONTROL: nothing lapsed"
+        );
+        assert_eq!(
+            walk.next_due_ms(),
+            5_001,
+            "A lapses first, a whole lease after it was heard"
+        );
+        let mut walk = LapseWalk::new();
+        let mut evicted = std::vec::Vec::new();
+        let lost = d.sweep_one(5_001, &mut walk, &mut |at| evicted.push(at));
+        assert!(matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()));
+        assert!(d
+            .sweep_one(5_001, &mut walk, &mut |at| evicted.push(at))
+            .is_none());
+        assert_eq!(evicted.len(), 1, "A's row alone handed over");
+        assert_eq!(walk.next_due_ms(), 8_001, "B, heard at 3,000, lapses next");
+        assert_eq!(d.active_peers(), 1);
     }
 
     /// A cap of none is a cap upstream takes: no member is admitted, and each Join is counted.

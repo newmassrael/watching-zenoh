@@ -2015,17 +2015,14 @@ impl<T: GroupTransport> GroupRun<T> {
         }
         // The members whose lease lapsed as they were last heard, and the chains past their
         // deadline, go; what is left is held as the next due.
-        sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
-            '_,
-            '_,
-        >| {
-            events.event(event)
-        });
-        due.hold(
-            beacon_due(*beaconed_ms)
-                .min(dispatcher.get().lapse_due_ms())
-                .min(reasm.due_ms()),
-        );
+        let lapse_ms =
+            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
+                '_,
+                '_,
+            >| {
+                events.event(event)
+            });
+        due.hold(beacon_due(*beaconed_ms).min(lapse_ms).min(reasm.due_ms()));
         None
     }
 }

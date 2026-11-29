@@ -141,7 +141,7 @@ use crate::multicast_dispatch::ingest_multicast_fragment_counted;
 ))]
 use crate::multicast_dispatch::ingest_multicast_fragment_in_place;
 #[cfg(feature = "reassembly")]
-use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key};
+use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key, LapseWalk};
 use crate::multicast_stats::MulticastStatsRecorder;
 #[cfg(all(
     feature = "alloc",
@@ -1821,7 +1821,8 @@ pub fn sweep_multicast_reassembling<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: FnMut(IterationEvent<'_, '_>),
 {
@@ -1830,7 +1831,7 @@ pub fn sweep_multicast_reassembling<
         reasm,
         now_ms,
         on_event,
-    );
+    )
 }
 
 /// [`sweep_multicast_reassembling`] for a group whose datagrams its transport may keep, read by
@@ -1850,13 +1851,14 @@ pub fn sweep_multicast_kept<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: FnMut(IterationEvent<'_, '_>),
 {
     sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true, W>(
         dispatcher, reasm, now_ms, on_event,
-    );
+    )
 }
 
 /// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`, retracting what
@@ -1876,7 +1878,8 @@ fn sweep_reassembling<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: FnMut(IterationEvent<'_, '_>),
 {
@@ -1885,12 +1888,13 @@ fn sweep_reassembling<
     // the slot INDEX aborts this node's own chains (private bookkeeping), the
     // DEPARTURE tells the application which peer went quiet. They are separate
     // so the chain abort is the Router's own, whatever the peer machine hands up.
-    // Each expired member is let go of, and only then its departure handed out.
-    let mut idx = 0;
+    // Each expired member is let go of, and only then its departure handed out; the one walk
+    // reads the next lapse of those left.
+    let mut walk = LapseWalk::new();
     // SAFETY (`exclusive`): no hand-out is made while the table is changed.
     while let Some(departed) =
         unsafe { dispatcher.exclusive() }
-            .sweep_one(now_ms, &mut idx, &mut |at| abort_peer_chains(reasm, at))
+            .sweep_one(now_ms, &mut walk, &mut |at| abort_peer_chains(reasm, at))
     {
         if let Some(lost) = departed {
             on_event(IterationEvent::MulticastPeerLost(lost));
@@ -1899,6 +1903,7 @@ fn sweep_reassembling<
     // Open-debt item 913 — and what each expired member declared goes with it.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
+    walk.next_due_ms()
 }
 
 // What these read is the owned batch a heap build that does not lend decodes.
