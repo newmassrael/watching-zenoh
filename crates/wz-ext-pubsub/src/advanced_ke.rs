@@ -218,6 +218,16 @@ pub fn publisher_detection_ke(base: &str) -> String {
     adv_ke(base, &[KE_ADV_PUB, "**"])
 }
 
+/// [`publisher_detection_ke`] written into `out`, with no memory of its own.
+pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
+    out.push_str(base);
+    out.push('/');
+    out.push_str(KE_ADV_PREFIX);
+    out.push('/');
+    out.push_str(KE_ADV_PUB);
+    out.push_str("/**");
+}
+
 /// `true` when a DERIVED `@adv` keyexpr may go on the wire.
 ///
 /// R311y543 added this predicate because a base wz accepts could derive an
@@ -254,7 +264,7 @@ mod tests {
     use super::{
         adv_ke_is_outbound_safe, entity_adv_ke, history_get_ke, publisher_adv_ke,
         publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_history_get_ke,
-        write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
+        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
     };
 
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
@@ -328,6 +338,12 @@ mod tests {
         let mut written: FixedText<128> = FixedText::new();
         write_history_get_ke(&mut written, "demo/**");
         assert_eq!(written.finish(), Ok(history_get_ke("demo/**").as_str()));
+        let mut written: FixedText<128> = FixedText::new();
+        write_publisher_detection_ke(&mut written, "demo/**");
+        assert_eq!(
+            written.finish(),
+            Ok(publisher_detection_ke("demo/**").as_str())
+        );
 
         let mut short: FixedText<12> = FixedText::new();
         write_history_get_ke(&mut short, "demo/data");

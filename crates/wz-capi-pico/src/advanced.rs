@@ -2031,7 +2031,13 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         else {
             return Z_ERR_NULL;
         };
-        let ke = wz_ext_pubsub::advanced_ke::publisher_detection_ke(state.keyexpr());
+        // Written where this call keeps it: a key longer than a session stores is one no session
+        // would declare.
+        let mut key = crate::advanced_block::AdvKey::new();
+        wz_ext_pubsub::advanced_ke::write_publisher_detection_ke(&mut key, state.keyexpr());
+        let Ok(ke) = key.finish() else {
+            return Z_ERR_GENERIC;
+        };
         let history = if options.is_null() {
             false
         } else {
@@ -2054,7 +2060,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // Its closure lies in the place, as a session's own liveliness subscriber's does, and its
         // handle is let go of as that one's is.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &ke, None, closure, history, None,
+            &engine, slot, ke, None, closure, history, None,
         ) {
             Ok(placed) => {
                 *liveliness_subscriber = z_owned_subscriber_t {

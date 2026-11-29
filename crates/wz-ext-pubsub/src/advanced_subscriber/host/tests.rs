@@ -2040,6 +2040,25 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     );
 }
 
+/// A subscriber whose key fits a session but whose publishers' detection key does not is refused
+/// as the engine refuses a key no row of a session holds, the key written where the declaration
+/// keeps it. Turned red by a detection key made on the heap, which a scripted engine takes.
+#[test]
+fn a_detection_key_that_does_not_fit_refuses_the_subscriber() {
+    let script = Script::new(1);
+    let base = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES - 4);
+    let refused = EngineSubscriber::declare(
+        &engine(&script),
+        base.as_str(),
+        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new().with_heartbeat()),
+        |_| {},
+    );
+    assert!(matches!(
+        refused,
+        Err(HostError::Declined(Refusal::KeyTooLong))
+    ));
+}
+
 /// What the lent callbacks of a machine saw.
 #[derive(Default)]
 struct Seen {

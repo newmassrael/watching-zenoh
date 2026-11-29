@@ -1101,7 +1101,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
-            let keyexpr = crate::advanced_ke::publisher_detection_ke(base);
+            let key = detection_key(base);
+            let keyexpr = key
+                .finish()
+                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
             // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after
             // the last call; a call reads the subscriber through a shared borrow, which it admits
             // from any thread.
@@ -1112,17 +1115,20 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     Some(let_go::<E>),
                 )
             };
-            rows.late_publishers = Some(declarer.late_publishers(engine, &keyexpr, sink)?);
+            rows.late_publishers = Some(declarer.late_publishers(engine, keyexpr, sink)?);
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
         // failing when its derived key is one the outbound gate refuses.
         if recovery.is_some_and(|c| c.heartbeat()) {
-            let keyexpr = crate::advanced_ke::publisher_detection_ke(base);
-            if crate::advanced_ke::adv_ke_is_outbound_safe(&keyexpr) {
+            let key = detection_key(base);
+            let keyexpr = key
+                .finish()
+                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+            if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
                 rows.heartbeat = Some(declarer.heartbeat(
                     engine,
-                    &keyexpr,
+                    keyexpr,
                     options.allowed_origin,
                     own_sink(&shared, on_heartbeat::<E>),
                 )?);
@@ -1301,15 +1307,21 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     let Some(detection) = options.subscriber_detection.as_ref() else {
         return Ok(None);
     };
-    // Named with the subscriber's OWN identity, the pair its `id()` reports.
-    let ke = crate::advanced_ke::entity_adv_ke(
+    // Named with the subscriber's OWN identity, the pair its `id()` reports, written where this
+    // call keeps it.
+    let mut key = FixedKey::new();
+    crate::advanced_ke::write_entity_adv_ke(
+        &mut key,
         keyexpr,
         crate::advanced_ke::KE_ADV_SUB,
         id.zid(),
         Some(id.eid()),
         detection.metadata.as_deref(),
     );
-    declarer.token(engine, &ke).map(Some)
+    let ke = key
+        .finish()
+        .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+    declarer.token(engine, ke).map(Some)
 }
 
 /// The options every get of this subscriber carries: it reads each reply's timestamp (it is the
@@ -1427,6 +1439,15 @@ fn fixed_key(text: &str) -> Option<FixedKey> {
 fn history_key(base: &str) -> FixedKey {
     let mut key = FixedKey::new();
     crate::advanced_ke::write_history_get_ke(&mut key, base);
+    key
+}
+
+/// The key every publisher of `base` is detected on, `<base>/@adv/pub/**`, written where its
+/// caller keeps it: one longer than a session stores reads as refused, as the engine refuses a key
+/// no row of a session holds.
+fn detection_key(base: &str) -> FixedKey {
+    let mut key = FixedKey::new();
+    crate::advanced_ke::write_publisher_detection_ke(&mut key, base);
     key
 }
 
