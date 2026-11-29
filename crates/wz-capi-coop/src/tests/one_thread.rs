@@ -681,7 +681,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Core::ask_groups_for_keyexprs`). Twin of
+    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_turn`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {

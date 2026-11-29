@@ -2867,12 +2867,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             }
         }
-        // What the groups' steps left (a session's end, a join again owed) is read once the walk
-        // is over.
-        #[cfg(feature = "group")]
-        if read.is_ok() && self.joins_groups {
-            self.poll_groups();
-        }
         // What the faces' and the groups' records left to hand out, handed out once for the read
         // rather than once a face and once a run of Pushes, with no slot held but the one kept
         // across the wait; a callback's read reads nothing inside the delivery
@@ -3274,9 +3268,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The turn of a group's row, `slot` the row's read slot, taken by a try before the
     /// session's lock as every read slot is: the row a walk of the rows reaches where it turns a
-    /// face's row through `Self::face_turn`. The holder first pays what
-    /// the group's last join owed the row, under the session's lock: the join's session built in
-    /// the row (`DirectSlot::seat_group`). Each record a step reads is dispatched under the
+    /// face's row through `Self::face_turn`. The holder first moves the group on under the
+    /// session's lock (`Core::upkeep_group`: the end of its last session read, a join again whose
+    /// time came made), then pays what the group's last join owed the row: the join's session
+    /// built in the row (`DirectSlot::seat_group`). Each record a step reads is dispatched under the
     /// session's lock, which is let go of before it is handed out (`DirectSink`), as a face's are,
     /// with the row's slot held, so a callback's read finds it held and reads nothing.
     /// A step reads the datagrams of the group's socket up to `GROUP_READS_PER_MOVE` of them,
@@ -3286,9 +3281,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// made at `now_us`, the read's reading of the session's clock, or at a reading of its own
     /// where the read took none. What a burst holds past a callback that closed the session is
     /// read and taken by nothing, a closed session's state being reached by no record. A session
-    /// that ended at its step is let go of, its place kept in the row for the group's next join
-    /// and its end left for the session to read (`Self::poll_groups`); a row whose session ended
-    /// is not stepped. A row whose holder finds the session closed leaves the group, as the close
+    /// that ended at its step is let go of, its place kept in the row for the group's next join,
+    /// and its end read by the same turn; a row whose session ended is not stepped. After a step
+    /// the turn asks for the members' keyexprs once the join's first JOIN has left. A row whose holder finds the session closed leaves the group, as the close
     /// leaves each row no read holds (`DirectFaces::leave_groups`), and `false` is answered: the
     /// walk that reached the row ends.
     /// The first group whose receive waits is handed `awaited_us`, the time the read made no wait
@@ -3313,6 +3308,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return false;
             }
             let state = &mut held.0;
+            // The row's upkeep comes first: the end of its last session read, and a join again
+            // whose time came made, whose session this turn builds in the row below.
+            let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
+            let redial_ms = state.config.redial_ms;
+            state.upkeep_group(place, read_us, redial_ms);
             // A group keeps its place across its joins.
             if let Some(seat) = state
                 .transport
@@ -3369,9 +3369,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         // What the row shares with the group's face is let go of under the session's lock,
         // closed or not: a close let go of the face's handles under it.
-        let held = self.core.lock();
-        // The ended session's transport goes before the session's poll joins the group again
-        // (`Self::poll_groups`), a join that takes what the transport held of the stack's.
+        let mut held = self.core.lock();
+        // The ended session's transport goes before the group is joined again
+        // (`Core::upkeep_group`), a join that takes what the transport held of the stack's.
         if ended {
             pump.let_go();
         }
@@ -3379,6 +3379,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             slot.leave_group();
             return false;
         }
+        // What the step left is read in the same turn: the end of the session, which takes what
+        // its members declared with it, and the ask for the members' keyexprs once the join's
+        // first JOIN has left.
+        let state = &mut held.0;
+        if ended {
+            let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
+            let redial_ms = state.config.redial_ms;
+            state.upkeep_group(place, read_us, redial_ms);
+        }
+        state.ask_group_for_keyexprs(place);
         drop(held);
         true
     }
@@ -3426,20 +3436,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return true;
         };
         held.0.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
-    }
-
-    /// Read the end of each group's session a step left, join again each group whose time came
-    /// (`Core::poll_groups`), and ask each join that came up for its members' keyexprs
-    /// (`Core::ask_groups_for_keyexprs`), under the session's lock: the ask leaves through the
-    /// group's stage once the join's first JOIN has, the step that builds the join's session
-    /// sending that JOIN.
-    #[cfg(feature = "group")]
-    fn poll_groups(&self) {
-        if let Some(mut held) = self.live() {
-            let redial_ms = held.0.config.redial_ms;
-            held.0.poll_groups(redial_ms);
-            held.0.ask_groups_for_keyexprs();
-        }
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's

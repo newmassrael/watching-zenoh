@@ -2433,6 +2433,39 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
+    /// A member whose group link is lost has its group moved on by the turns of the group's row:
+    /// the turn that steps the lost session reads its end, and the row's next turn joins the group
+    /// again, builds the new join's session in the row and steps it, whose first step sends its
+    /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
+    /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
+    /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_turn`):
+    /// the new join's session is then built and stepped a read later, and the second read sends no
+    /// JOIN.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.redial_ms = Some(0);
+        let member = open_member(&network, 1, config).expect("the member joins");
+        network.cut(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(
+            network.joins_of(1),
+            1,
+            "CONTROL: the read that finds the link lost reads the end and joins nothing yet"
+        );
+        let beacons = network.beacons_of(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(network.joins_of(1), 2, "the row's next turn joins again");
+        assert_eq!(
+            network.beacons_of(1) - beacons,
+            1,
+            "and steps the new join's session, which sends its first JOIN"
+        );
+        SessionDrive::close(&*member);
+    }
+
     /// A read a callback of a group's record makes reads nothing, though the read under way holds
     /// no face's slot while it steps the group: it holds the slot of the group's row across the
     /// row's records, and a read tries every row it reaches before it waits, the groups' among

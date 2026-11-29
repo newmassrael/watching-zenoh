@@ -7234,94 +7234,116 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         });
     }
 
-    /// Move each group on. A group whose session ended on its own (its link was lost) takes with
-    /// it what its members declared and the gets asked of them, as a lost link does, and is
-    /// joined again `redial_ms` later, and again after each attempt that fails, as zenoh-pico's
-    /// reopen task rejoins a lost multicast transport on the period it redials a lost link. Which
-    /// ends are worth a new join is the session core's rule
-    /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
-    #[cfg(feature = "group")]
+    /// Move each group on (`Self::upkeep_group`), where each group's session is a task of the
+    /// session's local set: the round's bookkeeping walks the face table for them.
+    #[cfg(all(feature = "group", wz_round))]
     fn poll_groups(&mut self, redial_ms: Option<u64>) {
         let now_us = self.clock.now_us();
-        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
         for at in 0..self.transport.links.places() {
-            let Some(group) = self.transport.group_at_mut(at) else {
-                continue;
-            };
-            let id = group.id();
-            let row = group.row();
-            let face = HeldFace::new(group.at(), id);
-            #[cfg(wz_round)]
-            let outcome = group.take_outcome(&self.local);
-            #[cfg(not(wz_round))]
-            let outcome = group.take_outcome();
-            if let Some(outcome) = outcome {
-                self.lose_link(id);
-                if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
-                    self.rejoin_group_at(at, again_at(ms));
-                }
-                continue;
+            self.upkeep_group(at, now_us, redial_ms);
+        }
+    }
+
+    /// Move the group whose row lies at place `at` on, at `now_us`, a reading of the session's
+    /// clock; a place no group stands at is passed over. A group whose session ended on its own
+    /// (its link was lost) takes with it what its members declared and the gets asked of them, as
+    /// a lost link does, and is joined again `redial_ms` later, and again after each attempt that
+    /// fails, as zenoh-pico's reopen task rejoins a lost multicast transport on the period it
+    /// redials a lost link. Which ends are worth a new join is the session core's rule
+    /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
+    /// Where the read steps each group's session itself, the row's own turn moves it
+    /// (`CoopEngine::group_turn`), so no read walks the face table again for the groups.
+    #[cfg(feature = "group")]
+    fn upkeep_group(&mut self, at: usize, now_us: u64, redial_ms: Option<u64>) {
+        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
+        let Some(group) = self.transport.group_at_mut(at) else {
+            return;
+        };
+        let id = group.id();
+        let row = group.row();
+        let face = HeldFace::new(group.at(), id);
+        #[cfg(wz_round)]
+        let outcome = group.take_outcome(&self.local);
+        #[cfg(not(wz_round))]
+        let outcome = group.take_outcome();
+        if let Some(outcome) = outcome {
+            self.lose_link(id);
+            if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
+                self.rejoin_group_at(at, again_at(ms));
             }
-            let due = self
-                .transport
-                .group_at(at)
-                .filter(|group| group.rejoin_due(now_us))
-                .map(|group| group.group_join().clone());
-            if let Some(join) = due {
-                match self.join_group(face, row, join) {
-                    Ok(joined) => {
-                        // Where the read steps the group's session itself, the new join's
-                        // session is built in the row of the group's place by the row's next
-                        // read, in the place of the one that ended (`CoopEngine::group_turn`).
-                        // The liveliness subscribers ask the group again, as they would have
-                        // had it been there when they were declared, as the tokio engine's
-                        // group asks again when it comes up. What the session announced is
-                        // not told again: neither upstream tells a group that comes up of
-                        // the entities a session already holds.
-                        #[cfg(feature = "liveliness")]
-                        {
-                            let tables = tables(&self.session.registry);
-                            for (_, row) in tables.liveliness_subscribers().iter() {
-                                joined.ask_liveliness(
-                                    row.id(),
-                                    row.key().as_str(),
-                                    &group::wire_key_of(tables.wire_of(row.key())),
-                                    row.history(),
-                                );
-                            }
-                        }
-                        if let Some(ended) = self.transport.group_at_mut(at) {
-                            // A change of a member untold outlives the join that ended.
-                            #[cfg(feature = "connectivity")]
-                            joined.keep_untold_of(ended);
-                            #[cfg(feature = "resource-snapshot")]
-                            self.retired_groups.retire(&ended.message_reading());
-                            *ended = joined;
+            return;
+        }
+        let due = self
+            .transport
+            .group_at(at)
+            .filter(|group| group.rejoin_due(now_us))
+            .map(|group| group.group_join().clone());
+        if let Some(join) = due {
+            match self.join_group(face, row, join) {
+                Ok(joined) => {
+                    // Where the read steps the group's session itself, the new join's
+                    // session is built in the row of the group's place by the turn of the row
+                    // that made the join, in the place of the one that ended
+                    // (`CoopEngine::group_turn`).
+                    // The liveliness subscribers ask the group again, as they would have
+                    // had it been there when they were declared, as the tokio engine's
+                    // group asks again when it comes up. What the session announced is
+                    // not told again: neither upstream tells a group that comes up of
+                    // the entities a session already holds.
+                    #[cfg(feature = "liveliness")]
+                    {
+                        let tables = tables(&self.session.registry);
+                        for (_, row) in tables.liveliness_subscribers().iter() {
+                            joined.ask_liveliness(
+                                row.id(),
+                                row.key().as_str(),
+                                &group::wire_key_of(tables.wire_of(row.key())),
+                                row.history(),
+                            );
                         }
                     }
-                    Err(_) => {
-                        if let Some(ms) = redial_ms {
-                            self.rejoin_group_at(at, again_at(ms));
-                        }
+                    if let Some(ended) = self.transport.group_at_mut(at) {
+                        // A change of a member untold outlives the join that ended.
+                        #[cfg(feature = "connectivity")]
+                        joined.keep_untold_of(ended);
+                        #[cfg(feature = "resource-snapshot")]
+                        self.retired_groups.retire(&ended.message_reading());
+                        *ended = joined;
+                    }
+                }
+                Err(_) => {
+                    if let Some(ms) = redial_ms {
+                        self.rejoin_group_at(at, again_at(ms));
                     }
                 }
             }
         }
     }
 
-    /// Each group told the session's keyexprs that came up, at the open or joined again, asks for
-    /// its members' with the session's next entity id, as the tokio engine's group asks when it
-    /// comes up: once the join's first JOIN has left (`GroupFace::owes_keyexpr_ask`), as
-    /// zenoh-pico pulls its peers' resources once its multicast transport is open. Best effort: a member's own declarations reach the group later all the same, so
-    /// a session with no entity id left does not ask. Both forms run it with the groups' poll: the
-    /// round's bookkeeping, and the read that steps each group's session itself.
-    #[cfg(feature = "group")]
+    /// Each group's ask for its members' keyexprs (`Self::ask_group_for_keyexprs`), where each
+    /// group's session is a task: the round's bookkeeping makes it.
+    #[cfg(all(feature = "group", wz_round))]
     fn ask_groups_for_keyexprs(&mut self) {
-        for group in self.transport.groups() {
-            if group.owes_keyexpr_ask() {
-                if let Some(interest_id) = self.session.take_entity_id() {
-                    group.ask_keyexprs(u64::from(interest_id));
-                }
+        for at in 0..self.transport.links.places() {
+            self.ask_group_for_keyexprs(at);
+        }
+    }
+
+    /// The group at place `at`, told the session's keyexprs that came up, at the open or joined
+    /// again, asks for its members' with the session's next entity id, as the tokio engine's group
+    /// asks when it comes up: once the join's first JOIN has left
+    /// (`GroupFace::owes_keyexpr_ask`), as zenoh-pico pulls its peers' resources once its
+    /// multicast transport is open. Best effort: a member's own declarations reach the group later
+    /// all the same, so a session with no entity id left does not ask. Where the read steps each
+    /// group's session itself, the row's own turn asks, after the step that sent the JOIN.
+    #[cfg(feature = "group")]
+    fn ask_group_for_keyexprs(&mut self, at: usize) {
+        let Some(group) = self.transport.group_at(at) else {
+            return;
+        };
+        if group.owes_keyexpr_ask() {
+            if let Some(interest_id) = self.session.take_entity_id() {
+                group.ask_keyexprs(u64::from(interest_id));
             }
         }
     }
