@@ -73,8 +73,9 @@ fn take_recovery_row(
     // SAFETY: the row was filled just above with a recovery get's record, which nothing else
     // reaches yet; a place is never null.
     unsafe {
+        let recovery: &mut ManuallyDrop<RecoveryGet> = &mut (*row).recovery;
         Some(TakenRow {
-            record: NonNull::from(&mut *(*row).recovery),
+            record: NonNull::from(&mut **recovery),
             row: NonNull::new_unchecked(row).cast::<c_void>(),
         })
     }

@@ -19,13 +19,11 @@ std::thread_local! {
 }
 
 /// Every allocation of the calling thread while `run` runs, counted: read by the tests of a
-/// session's doors, through the connectivity tests on the tokio engine, by the advanced
-/// subscriber's anchor rooms on the tokio engine, by the kept query's tests
+/// session's doors, through the connectivity tests on the tokio engine, by the kept query's tests
 /// on the cooperative one with threads, and by the time base's tests of the sleep the opens of a
 /// cooperative session over the program's transport wait on, each built with the module it reads.
 #[cfg(any(
     all(feature = "engine-tokio", feature = "connectivity"),
-    all(feature = "engine-tokio", feature = "advanced"),
     all(
         feature = "os-host",
         feature = "queryable",

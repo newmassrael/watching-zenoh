@@ -1673,7 +1673,7 @@ pub(crate) fn fan_get(
     // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
     // here; the fan read here does not move until the place is given back, which drops it, and
     // the engine reads it only while it holds the get's callback.
-    let fan = unsafe { (*place).program.fan.as_ref() };
+    let fan = unsafe { &(*place).program }.fan.as_ref();
     if let (Some(token), Some(fan)) = (token, fan) {
         // SAFETY: the fan lies in the place, where it stays until the place is given back, and no
         // engine has it yet.
