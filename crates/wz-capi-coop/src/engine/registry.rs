@@ -2196,10 +2196,12 @@ impl Registry {
     /// What face `id`'s peer is owed outside the dispatch of a record that drains it, under one
     /// lookup of the face: the subscribers' tables reconciled with what the application registered
     /// since, what anything staged drained through `actions` ([`Self::flush_pending_replies`]).
-    /// Settled once after a run of lent Pushes (`Self::dispatch_push`, or `Self::lend_push`), and
-    /// after the application declares or undeclares a subscriber, which no record of the peer's
-    /// need follow. A face the session no longer holds owes nothing.
-    #[cfg(feature = "queryable")]
+    /// Settled once after a run of lent Pushes where links run as tasks (`Self::dispatch_push`),
+    /// and after one a read hands out (`Self::lend_push`) where the application changed what the
+    /// face's kept Interests reconcile with since, and after the application declares or
+    /// undeclares a subscriber, which no record of the peer's need follow. A face the session no
+    /// longer holds owes nothing.
+    #[cfg(all(feature = "queryable", any(wz_round, wz_interest_answer)))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
@@ -2252,9 +2254,10 @@ impl Registry {
 
     /// What face `id`'s peer is owed outside the dispatch of a record, drained under one lookup of
     /// the face, as `dispatch_to` drains after every other record: after a run of lent Pushes
-    /// (`Self::dispatch_push`, or `Self::lend_push`), and after the application declares or
-    /// undeclares a subscriber.
-    #[cfg(not(feature = "queryable"))]
+    /// (`Self::dispatch_push`, or `Self::lend_push` where the application changed what the
+    /// face's kept Interests reconcile with), and after the application declares or undeclares a
+    /// subscriber.
+    #[cfg(all(not(feature = "queryable"), any(wz_round, wz_interest_answer)))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,

@@ -2257,14 +2257,15 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// A member's frames end their runs of Pushes as a link's frames do: what a run put off is
-    /// drained at the end of the frame it came in (`Registry::settle`), once a frame, and not
-    /// once for every datagram a step of the group read. CONTROL: every frame's sample is heard.
-    /// Turned red by a group's walk whose sink is told no frame's end, which drains a step's
-    /// Pushes once after the step.
+    /// A member's frames end their runs of Pushes as a link's frames do, and a run whose callbacks
+    /// changed nothing the group's kept Interests reconcile with owes the group's face no settle
+    /// (`Registry::settle`): the step reads every frame with no take of the session's lock after a
+    /// run. The first frame's run settles what the subscriber's declaration owed where the face
+    /// keeps its members' Interests. CONTROL: every frame's sample is heard. Turned red by a run's
+    /// end that settles the face whatever the run owed (`DirectSink::drain_pushes`).
     #[cfg(all(feature = "query", not(wz_round)))]
     #[test]
-    fn a_members_frame_drains_its_pushes_at_its_end() {
+    fn a_members_frames_of_pushes_settle_nothing() {
         const FRAMES: u64 = 4;
         let network = Arc::new(Network::default());
         let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
@@ -2298,9 +2299,10 @@ mod in_place {
             1 + FRAMES as usize,
             "CONTROL: every frame's sample, by the one read"
         );
-        assert!(
-            session.settles() - settled >= FRAMES as usize,
-            "each frame's Pushes drained at its end"
+        assert_eq!(
+            session.settles() - settled,
+            0,
+            "a frame's Pushes that owed nothing settled the group's face"
         );
         SessionDrive::close(&*session);
     }
