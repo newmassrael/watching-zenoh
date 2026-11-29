@@ -341,3 +341,55 @@ Listed per step with the commit, in section 5.
   (8 tests: the reader's family), and `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`
   (6 tests: the view's family, no `session-unicast`); clippy of `wz-session-core` with each of
   those feature sets `--all-targets`, and the API twin image (`wz-capi-coop`, its group).
+
+## 7. The codec area re-priced by body (twin, main's bodies file of 2026-11-29)
+
+Read from main's per-body file of `pico-api-coop-nostd` (tab-separated bytes, area, owner, body;
+the rows of area `codec`): 68,484 B in 555 rows over 185 bodies, against zenoh-pico's 36,707
+(section 1); the client's file reads 30,109. The image is main's, so it holds none of H1, RD1,
+RD2 or RD6 (this branch) nor the receive-walk lane's RD3 (`capi-c-engine-1128`, `8ba8c91b1c`).
+A row's owner is the module its lines come from; a body is summed over its owners.
+
+| kind | twin B | bodies (B) | a second statement of | step, owner, waits on |
+|---|---:|---|---|---|
+| hand data readers | 12,222 | `read_push` 3,001, `read_chain::<PushExts>` 1,522, `read_response` 1,809, `read_request` 1,221, `read_put::<InPlace>` 1,153, `read_chain::<InPlace>` 658, `pull::lend_body` (seven) 1,219, `walk_records` 363, the query's in-place reads 743 | the generated `PushView`, `ResponseView`, `RequestView` reads | RD4, this lane; SCE R4, R5 |
+| generated body views read with no hook | 2,464 | `QueryExtEntryView::read_with::<()>` 855, `QueryView::read_with::<()>` 675, `ErrView::decode_into` 555, `MsgDelView` 266, `walk_chain::<Query..>` 113 | the same bodies read through the one hook once RD4 reads the envelope so | leave with RD4 |
+| lent control readers | 9,090 | `read_declare` 2,856, `walk_lent_payload::<DirectSink>` 1,934 (the lent Declare's receivers), `read_interest` 874, `read_oam` 765, `read_response_final` 599, `resolve_ext_keyexpr_in` 342, `read_chain_into` 265, the lent bodies' `read_into` | the generated views with the one hook | RD1, RD2 (this branch), RD3 (receive-walk lane) |
+| transport control reads | 10,798 | `inbound::read_control` 2,803, `ext_chain::read_walk` 371, `TransportOamView::decode` 459, `TransportCloseView::decode` 281, `TransportKeepAliveView::decode` 252, `check_walk` 70, the engine's control drive | Close and KeepAlive: `read_control`'s hooked reads; `read_walk`: the hook | H1 (`read_walk`), RD6 (the group's unhooked Close and KeepAlive reads and their chain walks); the OAM's read is `refuse_oam`'s alone and stays |
+| owned group reply writers | 5,415 | `multicast_tx::ReplyBody::write_wire` 3,013, `MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` 1,182, `ReplyWire` over `Heap` 744, `ResponseWire::write_envelope` over `Heap` 204, `ExtEntryWire` over `Heap` 165, `WireexprWire` over `Heap` 107 | the unicast writers of the same messages, `ResponseWriter` and `LentDeclaration` | below; B2 and TR2's files; no SCE wait |
+| declaration writer | 4,697 | `LentDeclaration::write_wire` 3,939, its lent bodies out of line (`DeclTokenWire` 260, `DeclKexprWire` 252, `DeclareWire::write_envelope` 246) | none | one writer; smaller only with per-arm writers (R6) |
+| reply writer | 4,341 | `ResponseWriter::write_layout` 2,483, `::new` 683, `BodyExtras::write_chain` 421, `direct_bounds` 418, `multicast_tx_reply_parts` 336 | the generated `ResponseWire` | F2; SCE R1, R6 |
+| get writer | 3,594 | `RequestWriter::write_layout` 1,850, `checked_body` 648, `encode_tx` 480, `measured` 448, `encoded_len` 168 | the generated `RequestWire` | F6; SCE R1, R2, R6 |
+| push writer | 2,024 | `write_push::<TxSink>` 1,156, the group's and the link's publish 586, `write_publication` 232 | the generated `PushWire` | F5; SCE R1, R6 |
+| handshake and fragment writers | 2,206 | `encode_init_into` 651, `project_parts` 262, `encode_open_head_into` 213, the fragment header and window 797 | none | L2's |
+| Interest, final, retraction | 1,733 | `InterestWire::write_source::<InterestIn<Lent>, TxSink>` 731, `Retract::tell` 684 and `told` 167 (the retraction senders inlined), `ResponseFinalOf` 151 | none | none |
+| extension entry writers | 952 | `write_parts_in::<SliceSink>` 484, `write_parts_in::<TxSink>` 182, `write_source_in::<&ExtEntryParts, TxSink>` 146, `write_source_in::<&ExtEntryIn<Lent>, TxSink>` 140 | one entry writer per sink and per source form (the last two also in the client, 149 and 141) | the slice sink is the named key's ZBuf body made apart (R1); the two sources become one when the envelope and the Interest are written from parts (R6) |
+| group reads | 2,394 | `GroupRun::step` 1,494, `JoinIn<Lent>::read_into` 531, `TransportJoinView::decode` 369 | the Join read lent and as its view | B2 |
+| rule, runtime, keyexpr matching, other | 6,554 | `judge_entry` 953, SCE primitives 953, the generated keyexpr matchers 941, scouting's `HelloTable::stage` 709, `InitBodyIn<Lent>::read_into` 770 and `OpenBodyIn` 172 (the transport views' own body reads, not a second read) | none | none |
+
+**Corrected: F4 has no target in the twin.** The lent `DeclKexprWire`, `DeclTokenWire` and
+envelope writers are `LentDeclaration`'s own bodies (its `DeclarationOf<'a, DeclKexpr<'a>>`
+composes the lent kinds), not a second form of a declaration: no sender in the twin writes a
+lent `Declare` value.
+
+**The owned group reply writers, the largest wz-side duplicate.** The group's stage writes every
+reply through `MulticastReply::encoded` (`crates/wz-session-mcu/src/group_drive/stage.rs` @
+`reply.encoded(`), whose `Response` arm (a reply a handler built owned,
+`crates/wz-session-core/src/multicast_reply_sink.rs` @ `fn send_response(&self, response:`)
+goes to `MulticastTxReply::encoded` and `ReplyBody`
+(`crates/wz-session-core/src/multicast_tx.rs` @ `struct ReplyBody<'a>(MulticastTxReply<'a>);`),
+which matches the owned `Response` and the owned `Declare` in one body: so every generated
+writer over `Heap` is linked in a lend-only image, beside `ResponseWriter` and
+`LentDeclaration`, which write the same messages for a link and, through
+`MulticastReply::Parts` and `DeclarationReply`, for the group. The structure: the group's sink
+takes a reply as its parts and a declaration as its writer's arguments only, an owned reply is
+handed as parts where a heap handler built it (or its arm gated to builds whose handlers build
+owned replies), and `ReplyBody` leaves the lend path, the owned item (`to_item`) staying for a
+backing that queues owned items. Expected: twin -3,000 to -5,400; client 0. The files are B2's
+(`multicast_reply_sink`) and TR2's (`multicast_tx`, its owned emit TR2c): main to assign.
+
+**What the wz-side steps reach.** From 68,484: the owned group writers (-3,000 to -5,400), RD1 to
+RD3 (-1,000 to -2,500), RD6 (-400 to -900) leave about 60 to 64 KB with no SCE answer; RD4 with
+R4 and R5 (-2,000 to -4,200) and the writer steps on R1, R2 and R6 (-2,750 to -6,900) about
+49 to 59 KB. What stays above zenoh-pico's 36,707 after those is the generated views' own reads
+and the hand dispatch over them, which this table does not yet split.
