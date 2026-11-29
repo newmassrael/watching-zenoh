@@ -1,0 +1,237 @@
+# Doors as data: one body per door family over a table of its types (lane U2)
+
+Status: design, 2026-11-30, on `aaba9523d4` (int-1129b with the receive walk, rx-share, the MCU stack,
+U1 T1 and tokio); its code steps sit on int-1130a once that branch is merged in (entity-machine E4/E5, U1
+K1b, driver F3/F4, U3, codec ADR 0171). Step U2 of the byte plan for `pico-api-coop-nostd` (the twin) under
+zenoh-pico's 280,287 B, estimated there at -35,000 B of the doors area, after U1. It applies
+`docs/c-abi-architecture.md` P7 (the C ABI a façade), P10 (one table of result codes per preset), P5 (shared
+logic a non-generic core with thin typed wrappers) and P9 (the area's ratchet), and `twin-budget.md` 3.7
+("a door validates its arguments once, maps the handle to a row, calls one body of the session core and maps
+the result through its preset's one table of codes"). Nothing here was built or measured by this lane; every
+figure is the size ledger's explain of the twin at `0fe9d340b8` (the receive-walk tip on int-1129b, which
+this lane's base contains) or an estimate named as one.
+
+## 1. Readings
+
+The twin's doors area at `0fe9d340b8`: wz 123,923 B, zenoh-pico 61,195 B. Each doors-area body is placed in a
+family by its name and owner (the classifier is by name, so a family's figure is within a few hundred bytes);
+zenoh-pico's bodies by the same rule. "Exports" counts the `#[no_mangle]` doors among wz's bodies.
+
+| family | exports | wz B | zenoh-pico B | excess | where the excess is |
+|---|---:|---:|---:|---:|---|
+| advanced (`ze_*`, `wz_ext_pubsub`) | 68 | 43,984 | 29,510 | +14,474 | advanced-as-kind's (D, U4), not this lane's |
+| session doors (`z_open`, `z_scout`, `z_info_*`, `zp_*`, connectivity) | 24 | 15,289 | 2,993 | +12,296 | the open's request and assembly (`z_open` 4,196 whole, `open_request` 2,647), the scout window, a link's text |
+| declare (entity doors and their kinds) | 19 | 14,360 | 4,607 | +9,753 | one kind function per entity (`declare_subscriber_row` 1,388 whole, `declare_querier_row` 1,208, `declare_liveliness_subscriber_in` 844, `declare_queryable_row` 809 and `_on` 986, `declare_publisher_row` 695) |
+| get (`z_get`, `z_querier_get`, `z_liveliness_get`) | 10 | 10,296 | 1,459 | +8,837 | `get_door` 7,778 whole: the options moved, the closure counted, the issue |
+| ownership (null, check, loan, move, take, drop, clone, the kept copies) | 102 | 8,586 | 9,184 | -598 | none: already one body per op over `TypeFacts` |
+| payload values (bytes, slice, string, serializer, encoding) | 96 | 8,498 | about 4,100 | +4,400 | value types written per type |
+| write and reply (put, delete, a publisher's, the three replies) | 10 | 7,066 | 3,252 | +3,814 | `session_write` 753, `publisher_write` 487, `PutCarried::fold`, `send_reply` 644, `QueryMarshal::reply` |
+| key expressions (composition, canon, kept keys) | 14 | 4,665 | 1,774 | +2,891 | the doors compose and keep keys the key arena holds |
+| the port's bodies placed in doors (`wz_capi_port`, `::lodge`, `::ext_listeners`, `::cancellation`) | 27 | 3,861 | 2,078 | +1,783 | the port trait's forwarding (U1 P1 deletes it) |
+| accessors (a sample's, a query's, a reply's, a hello's fields) | 70 | 2,579 | 1,199 | +1,380 | one body per field per type |
+| callback table, refusal | 15 | 2,044 | 0 | +2,044 | `ffi::callback_table::enter` 681: what P11's row callback removes |
+| undeclare (entity retire) | 8 | 1,661 | 463 | +1,198 | a hand-written undeclare per entity beside its drop |
+| options defaults | 14 | 468 | 566 | -98 | none |
+| handlers, config | 20 | 566 | small | | |
+| **total** | **477** | **123,923** | **61,195** | **+62,728** | |
+
+Without advanced: wz 79,939 against zenoh-pico's 31,685 (the plan's "80,100 B against `api.c`, `encoding.c`
+and `liveliness.c`"). The two families already written as data (ownership, options defaults) are under
+zenoh-pico's; every family over it holds work that is not one of the four steps of a door.
+
+## 2. What a door is
+
+A door does four things and nothing else:
+
+1. **validate** its arguments: null pointers, a moved block's state, a closure that must be there;
+2. **map the handle to a row**: the session's place from the loaned session, the entity's row from its owned
+   block's first word (the handle every owned block leads with, `abi::TypeFacts`);
+3. **one call of the core**: `declare_entity`, `undeclare_entity`, `put`, `get`, `reply`, a key's hold,
+   with a request built from the door's arguments where they lie (no options struct copied, no form built);
+4. **one table of result codes**: the core's `Refusal` mapped by `refusal::refusal_code(refusal, door)`
+   (P10), the preset's only place that knows zenoh-pico's codes.
+
+What a door does today beyond those four, and where it goes:
+
+| today in a door | goes to | step |
+|---|---|---|
+| an options struct read field by field into a typed copy (`PublisherQos::declared_by`, `GetShape::of_get`, `PutCarried`) | read where it lies by the family's field table, into the core's request | W1, G1 |
+| the moved parts of options taken one by one per door (`GetMoved::of_get`, `moved_of`, `take_moved_bytes`) | one take over the family's table of moved fields | W1, G1 |
+| a kind's place filled with per-kind state (`fill_subscriber_place`, `TokenState`, `PublisherState`) | the row's handle and its key loan, nothing else, once the core owns the row (U1 K1, E3) | D1, D2 |
+| a closure adopted per closure type (`adopt_sample_closure`, the queryable's and the reply's copies) | one adoption of the three words every closure is (`abi::ClosureBlock`) | D1 |
+| the open's request, the region's assembly, the scout window | the open a region plan built where it lies (U1 R1), the window a table of the core (B12) | S1, S2 |
+| the port's per-door forwarding (`impl SessionEngine for CoopEngine`, the lodge) | the core's inherent method behind the session's one lock (U1 P1) | U1 |
+| a callback table entered around each call (`ffi::callback_table`) | the row's callback (P11) | X1 |
+
+## 3. The family table format
+
+A **family** is three things, the shape the ownership families already have (`abi.rs`: `TypeFacts`,
+`obj_null`/`obj_move`/`obj_drop`, `impl_handle_ownership7!`):
+
+- **one body**: an `#[inline(never)]`, non-generic function taking the door's raw arguments as they came and
+  the row's facts LAST, so the export's arguments stay in the registers they arrived in and the export is the
+  facts' address and a jump (measured on the ownership family: 12 to 17 B an export);
+- **one facts type**: plain data a `static` holds, built by a `const fn` that refuses at compile time what
+  the body cannot serve (a block too small for its handle, a size past `u16`): byte sizes, offsets
+  (`core::mem::offset_of!`), kinds as enums, and a function pointer only where a typed move has no data form
+  (a type's own release, a kind's request builder);
+- **one generator**: a `macro_rules!` macro that takes the family's rows and emits, for each row, the
+  `#[no_mangle] pub unsafe extern "C" fn` with the row's name and pico's signature, whose body is casts and
+  one call of the family's body with the row's facts.
+
+A row is one line of the table, beside the type it names, as `impl_handle_ownership7!` rows are:
+
+```rust
+crate::abi::retire_doors! {
+    /// Undeclare a subscriber (pico `z_undeclare_subscriber`): the family's one drop.
+    z_undeclare_subscriber(z_moved_subscriber_t => z_owned_subscriber_t) -> ZResult;
+    /// Undeclare a publisher (pico `z_undeclare_publisher`).
+    z_undeclare_publisher(z_moved_publisher_t => z_owned_publisher_t) -> ZResult;
+}
+```
+
+Attributes on a row (its `///` doc, a `#[cfg(feature = "...")]`) pass through to the export, so a row of a
+feature is gated where it stands and a build without the feature has neither the export nor its facts. A row
+in a feature-gated module needs no gate of its own. Rows beside their types keep every in-crate path
+(`crate::pubsub::z_undeclare_subscriber`, a test's `use super::*`) and the crate root's re-exports as they are.
+
+Why `macro_rules!` and not a build script over a data file: a row's gate is a Rust `cfg` the expansion
+keeps, which a generated file would have to re-derive from features; rustfmt, clippy and the totality lints
+read the expansion as the crate's own code; the ownership families are the precedent the twin already
+measures; and the header, which is the contract the gates read, stays the one hand-written statement of the
+ABI (section 6). A build script would add a second statement of each door's signature.
+
+What a family's facts never hold: a copy of a value the core holds (P1), a pointer into a session (the
+row is reached by the handle the door was handed), or anything mutable (the facts are `static`, shared
+by every thread with no lock).
+
+## 4. The families and their order
+
+| step | family | doors | body over | waits on | est. B (twin, doors unless named) |
+|---|---|---|---|---|---:|
+| **R1** | retire: undeclare and drop of every entity handle | `z_undeclare_subscriber`, `_publisher`, `_querier`, `_queryable`, `_matching_listener`, `_transport_events_listener`, `_link_events_listener`, `z_liveliness_undeclare_token`, `ze_undeclare_advanced_publisher`, `_subscriber`, and the drops of the token, the matching listener and the two event listeners | `TypeFacts` (the type's own release in `drop`) | nothing: the proof on the current tree | -300 to -600 |
+| **D1** | declare: the entity kinds as data | `z_declare_subscriber`, `z_declare_background_subscriber`, `z_declare_queryable`, `z_declare_background_queryable`, `z_liveliness_declare_subscriber`, its background door, `z_liveliness_declare_token` | `EntityFacts`: the closure's kind, the place's `object_slot::Kind`, `OwnPrefix`, whether it is announced on the caller's key, the retraction rule, the order builder (options to `EntityOrder`) | E5's `DeclareRequest` (in int-1130a) | -2,500 to -4,000 |
+| **D2** | declare: filtered entities | `z_declare_publisher`, `z_declare_querier`, the matching listener doors | `FilteredFacts` (the filter's plane, the interest rule, the place) | D1; U1 K1 for the place to be the row's handle | -1,500 to -2,500 |
+| **W1** | write and reply | `z_put`, `z_delete`, `z_publisher_put`, `z_publisher_delete`, `z_query_reply`, `_del`, `_err` | `SendFacts`: the options struct's field table (encoding, attachment, timestamp, source info, QoS, each `offset_of!` or absent) and its moved fields | U1 P1 (the core's inherent put and reply); the option-field reader gate taught the table form (section 6) | -2,500 to -3,500 |
+| **G1** | get | `z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`, `z_querier_get`, `_with_parameters_substr`, `z_liveliness_get` | `GetFacts` (the options' field table and moved fields, from-session or from-querier) | U1 P1, U6 (the get a row with its legs) | -6,000 to -8,000 |
+| **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | `FieldFacts` (the marshal's or the row's offset, the field's view kind) | none for the marshal fields; U1 K3 for a row's | -1,000 to -1,500 |
+| **K1** | key expressions | the composition and kept-key doors (`z_keyexpr_concat`, `_join`, `z_declare_keyexpr`, `z_keyexpr_clone`) | the key arena's operations (core) | U1 (the key arena the bytes column of the rows) | -2,000 to -2,500 |
+| **O1** | options defaults | the `*_options_default` doors | the same field table W1 and G1 read, so a default and a read cannot disagree | W1 | about 0 (already under zenoh-pico) |
+| **S1, S2** | the open, the scout | `z_open`, `z_scout` | not families: one door each, as in zenoh-pico; their session work goes to U1 R1 (the open a region plan) and B12 (the window in the core) | U1 R1, B12 | -8,000 to -10,000 |
+| **X1** | the callback table | every door that enters it | the row's callback (P11) | U1 S1 | -1,500 to -2,000 |
+| | the port's bodies in doors | | deleted with the port trait | U1 P1 | -3,000 to -3,800 |
+
+Sum of the ranges: -28,300 to -38,400 of the doors area, about the plan's -35,000; the advanced doors are not
+in it (advanced-as-kind D and U4 price them). The order is R1 now (the generator and its proof); D1 once
+int-1130a is merged, because E5's request is the core call and only its receiver changes when U1 P1 lands
+(`u1-one-session-core.md` 3.5: "named as the port's are now so the doors' diff is the receiver alone"); A1
+for the marshal fields beside D1; then W1, G1, D2, K1 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
+deletions read in this area.
+
+### 4.1 R1, the retire family, read to the line
+
+Every entity's undeclare is the type's drop with a code: the subscriber's, publisher's, querier's and
+queryable's undeclare call the same release their `impl_handle_ownership7!` row gives `TypeFacts`
+(`free_subscriber`, `free_publisher`, `free_querier`, `free_queryable`), and the advanced ones already are
+`obj_drop` and `Z_OK`. The token, the matching listener and the two event listeners have their release
+in a door of its own and `None` in their facts; R1 gives each its release in the facts, so the drop and the
+undeclare of each are two rows of one body.
+
+- `abi::obj_drop` answers `Z_OK` and nulls the block BEFORE it calls the type's release, the order the
+  closure family's drop already has: a release that waits for a running callback (P11) can be reached again
+  from that callback through the same block, which then finds it null and lets nothing go twice. The
+  subscriber's, queryable's, querier's and matching listener's undeclare already null first; the publisher's,
+  the token's and the advanced ones released first.
+- `abi::retire_doors!` is the generator: a row `name(Moved => Owned) -> ZResult;` emits the undeclare that
+  answers the body's code, a row without `-> ...` the drop that answers nothing.
+- What stays hand-written: `ze_undeclare_sample_miss_listener` (its row is in the block's second word, which
+  no facts describe), `z_undeclare_keyexpr` (it takes the session the key was declared on).
+
+### 4.2 D1, the declare family, read to the line
+
+After E5 the kinds of the subscriber, the queryable and the liveliness subscriber are one sequence with
+different data: adopt the closure (three words, the same for every closure), the declaration's prologue
+(`OnClosed::Refuse`), take a place of `SubscriberState` by the kind's `object_slot::Kind`, hold the session for
+a background door, build the sink, fill the place, `DeclareRequest { own, held, announced_on,
+retracts_naming_key, order }`, `declare_entity`, `settle_subscriber`. D1 makes `door::DeclareRow`'s
+`declare: DeclareKind` a reference to `EntityFacts` and the kind's function one body:
+
+| fact | subscriber | queryable | liveliness subscriber | token |
+|---|---|---|---|---|
+| closure | sample | query | sample | none |
+| place | `Kind::Subscriber` | `Kind::Queryable` | `Kind::LivelinessSubscriber` | `Kind::LivelinessToken` |
+| own | `NonWild` | `NonWild` | `Whole` | its kind's |
+| announced on the caller's key | yes | no | no | no |
+| retraction names the key | by the session's mode | by the session's mode | no | by the session's mode |
+| order from the options | `allowed_origin` | `complete`, `allowed_origin` | `history` | none |
+
+The order builder is the one function pointer of the facts: it reads the options where they lie and makes
+the `EntityOrder` with the sink, the only typed move. The token's place holds a row and no closure; its row
+joins the table once `TokenState` is a `SubscriberState` place (E3's one store), or stays a second body until
+then. `declare_queryable_on`'s second caller, the advanced publisher's cache, keeps its entry and passes its
+own sink.
+
+## 5. What stays hand-written, and why
+
+- **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
+  `const _` size assertions in `lib.rs`): the ABI's contract, read by the gates; generation never writes them.
+- **The types**: each `repr(C)` struct is pico's layout of its header, field by field; a family names the
+  types, it does not define them.
+- **The doors no family has**: `z_open`, `z_close`, `z_scout`, `zp_config_insert`, `z_info_links`,
+  `z_info_transports`, the `zp_*` drive doors; zenoh-pico has one body each too.
+- **Values with semantics of their own type**: the payload (`z_owned_bytes_t`'s borrow tag in its last
+  word, `HandleOwnership`), the owned and view key expressions (their slot layout, `abi.rs`), the sample-miss
+  listener (its row in the block), `z_undeclare_keyexpr` (it takes the session).
+- **The closure family** (`impl_closure_doors!`) and the connectivity values (`ValueFacts`,
+  twin-doors-data DD1): already families of this form.
+
+## 6. The C ABI, the header, and how the gates see it
+
+Generation changes bodies, never the ABI: each row's export keeps its name (the row's identifier is the
+symbol), its parameters' C types and its return type; no struct changes layout; the header is unchanged.
+
+| gate | what it reads | what U2 changes for it |
+|---|---|---|
+| `drop_in_header_gate.py` | the header against zenoh-pico's preprocessed header | nothing: the header is hand-written and unchanged |
+| `abi_stamp_gate.py` | the artifact's `wz-abi-stamp` note | nothing: the revision moves only with a symbol or a layout, and neither moves |
+| `nm`-based export reads (the size ledger, Layer E's drop-in leg) | the release library's defined symbols | the same set; an export's body becomes a jump |
+| `pico_option_field_reader_gate.py` | text: `(*options).field` read in a function taking the options type | R1 and D1 read no options differently; W1, G1 and O1 read fields through a field table, which the gate must count as a read (a field named in a facts `static`'s `offset_of!(T, field)`) before they land: a gate change in its own commit, with its selftest fixture, ahead of W1 |
+| `size_ledger_gate.py`, `inline_copies_gate.py` | function bytes by owner and area; inlined copies | the bodies stay in the doors area (owner `wz_capi_pico::abi`, `::door`), each `#[inline(never)]`: one copy. A row's facts are a few bytes of `.rodata`, which the ledger does not count; the main session reads the image's `.rodata` beside the area so a move from text to data is not read as a removal |
+| totality lints (P6) | the crate's `deny` list | the bodies index nothing and do no unchecked arithmetic |
+| cbindgen | not used for this library: the pico header is wz's own clean-room statement, checked against upstream's by the gate above; cbindgen appears only as zenoh-c's own header in `wz-capi-c`'s oracle | nothing |
+
+## 7. Steps
+
+Each step deletes the bodies it replaces in its own commit and adds the tests named here.
+
+| step | commit | test, and the line whose change turns it red |
+|---|---|---|
+| U2-0 | this note | |
+| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_drop_nulls_the_block_before_the_types_release_runs` (moving the block's zeroing after `free(handle)` in `obj_drop` reds it: the release sees the live handle); `abi::tests::a_retire_row_answers_ok_and_its_drop_row_nothing` (a generated undeclare row that does not answer the body's code, or frees twice, reds it); the existing `obj_drop_frees_once_and_leaves_the_block_null` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
+| D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
+| A1 | `refactor(capi-pico)`: a marshal's fields read by one body per view kind | `pubsub::tests` over a marshal filled with `0xAA`: each row reads its own offset |
+| W1, G1, D2, K1 | after U1 P1 and K | written with U1's steps |
+
+What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
+and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
+
+## 8. Interlocks
+
+| lane, step | seam | how U2 takes it |
+|---|---|---|
+| U1 P1 (the core's inherent methods) | the core call of every family body | the family bodies call the request methods by the port's names now; P1 changes the receiver alone |
+| U1 K1, K3, R1 | the place a declaration fills, a row's fields, the open | D2 and A1's row fields wait on them; S1 is R1's deletion read in this area |
+| entity-machine E3, E5 | `DeclareRequest`, `EntityOrder`, one store | D1 builds on E5; the token joins D1's table with E3's one store |
+| doors-l4 (`door::DeclareRow`) | the declare rows | D1 keeps the row and replaces its kind function by facts |
+| twin-doors-data (`ValueFacts`) | the connectivity values | already a family of this form |
+| advanced-as-kind (D, U4) | the advanced doors | not U2's; the two advanced undeclares are R1 rows because their bodies already are the family's |
+| U3, codec ADR 0171, driver F3/F4 | none in the doors | |
+
+## 9. What this note does not claim
+
+- No figure here was built or measured by this lane: section 1's are the explain of `0fe9d340b8`, the
+  steps' are estimates from the bodies named, each to be read on the main session's explain at its SHA.
+- That R1 moves the doors area much: its value is the generator and the order of the drop, a few hundred
+  bytes; the family's bytes are D1 onward, and most of them wait on U1.
+- That the sum reaches the plan's -35,000 without U1: W1, G1, D2, K1, S1, S2 and X1 are written on U1's
+  structure.
