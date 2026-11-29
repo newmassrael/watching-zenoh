@@ -964,13 +964,14 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Words of the runtime's, as the peer's lease is, and not a fact of the row: every inbound
     /// frame is judged here, and a hold of the row for each was a lock taken per message. Read
     /// whole through [`Self::rx_sn()`].
-    rx_sn: crate::sn::RxConduitWords<R::Word>,
-    /// Whether the peer marks its fragment chains' boundaries, the rule its fragments are staged
-    /// under: written from the negotiated patch level with the RX SN gates' seed when an Open is
-    /// admitted, and cleared with them by a reopen. A flag of the runtime's, as the gates are, so a
-    /// fragment reads it, and the ring the gates hold, under no lock.
-    #[cfg(feature = "reassembly")]
-    rx_fragment_markers: R::Flag,
+    ///
+    /// They are the gates of the session's one peer row (`crate::peer_rx::PeerRx`), the row a group
+    /// keeps for each member, beside the patch level its fragment chains are read under: written
+    /// from the negotiated level with the gates' seed when an Open is admitted, cleared with them by
+    /// a reopen, and read by a fragment under no lock. The peer's identity is in the facts, and its
+    /// receipts are each link's ([`LinkStamps`]): a link that aggregates keeps its own lease, so the
+    /// row's own instant and lease are left unread here.
+    peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
     /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
     facts: R::Mutex<SessionFacts>,
@@ -2191,7 +2192,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 
     /// The inbound SN gates as a row ([`crate::sn::RxConduits`]), each channel read once: a copy.
     pub fn rx_sn(&self) -> crate::sn::RxConduits {
-        self.rx_sn.row()
+        self.peer.gates().row()
     }
 
     /// The ring the inbound SN gates judge on, the one the peer's capabilities give: the ring a
@@ -2199,17 +2200,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     #[cfg(feature = "reassembly")]
     #[inline]
     pub(crate) fn rx_ring(&self) -> crate::sn::Sn {
-        self.rx_sn.ring()
+        self.peer.gates().ring()
     }
 
     /// Whether the peer marks its fragment chains' boundaries, as the admitted Open settled it.
     #[cfg(feature = "reassembly")]
     #[inline]
     pub(crate) fn rx_fragment_markers(&self) -> bool {
-        crate::runtime_cell::FlagCell::load(
-            &self.rx_fragment_markers,
-            core::sync::atomic::Ordering::Acquire,
-        )
+        self.peer.honours_fragment_markers()
     }
 }
 
@@ -3818,10 +3816,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 iteration_work: R::IterationWork::default(),
                 params: params,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
-                rx_sn: crate::sn::RxConduitWords::new(own_sn_mask),
                 // No Open admitted, no rule: the gates' seed writes it.
-                #[cfg(feature = "reassembly")]
-                rx_fragment_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                peer: crate::peer_rx::PeerRx::new(own_sn_mask),
                 // Every fact under the session's one lock (`SessionFacts`).
                 facts: R::new_mutex(SessionFacts {
                     handshake: HandshakeFacts {
@@ -5784,7 +5780,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// frame judged reads no row of the facts for it.
     fn write_peer_init_caps(&self, slot: &mut Option<PeerInitCaps>, caps: Option<PeerInitCaps>) {
         *slot = caps;
-        self.rx_sn.set_ring(self.sn_mask_for(caps));
+        self.peer.gates().set_ring(self.sn_mask_for(caps));
     }
 
     /// R311qh — the remote peer's zid as learned at handshake (from the inbound
@@ -8832,15 +8828,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
     #[cfg(feature = "codec-open-body")]
     fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
-        self.rx_sn.seed(crate::sn::from_wire(initial_sn));
-        #[cfg(feature = "reassembly")]
-        crate::runtime_cell::FlagCell::store(
-            &self.rx_fragment_markers,
-            facts.handshake.fragmentation_markers(),
-            core::sync::atomic::Ordering::Release,
+        self.peer.gates().seed(crate::sn::from_wire(initial_sn));
+        self.peer.read_chains_at(
+            facts
+                .handshake
+                .negotiated_patch
+                .unwrap_or(crate::extpatch::NO_PATCH),
         );
-        #[cfg(not(feature = "reassembly"))]
-        let _ = facts;
     }
 
     /// R2782 — everything an ADMITTED OpenSyn does to the acceptor, in one
@@ -9809,8 +9803,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.rx_sn
-            .admit_judged(priority, reliable, crate::sn::from_wire(sn))
+        self.peer
+            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
     }
 
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,
@@ -15875,14 +15869,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // R311ke — the RX SN gate is handshake-scoped: the reopen
                 // handshake's OpenSyn/OpenAck re-seeds both channels. Its words are cleared here,
                 // beside the capabilities whose ring they judge on.
-                self.rx_sn.clear();
+                self.peer.gates().clear();
                 // And the fragment rule the seed wrote: none until the reopen's Open is admitted.
-                #[cfg(feature = "reassembly")]
-                crate::runtime_cell::FlagCell::store(
-                    &self.rx_fragment_markers,
-                    false,
-                    core::sync::atomic::Ordering::Release,
-                );
+                self.peer.read_chains_at(crate::extpatch::NO_PATCH);
                 // §5.21 routing-namespace — the per-session INGRESS correlation is
                 // handshake-scoped too: on reopen the remote re-handshakes with EMPTY
                 // declaration tables + a RESTARTED id space, so a stale blocked-id

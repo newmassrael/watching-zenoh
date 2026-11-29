@@ -3284,6 +3284,33 @@ mod facts_lock {
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
     /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
     /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// The session keeps its peer as the one peer row a group keeps for each member: the ring its
+    /// frames are judged on and the patch level its chains are read under are that row's, so a
+    /// write to the row is what the session's receive reads. Turned red by a session that keeps
+    /// its gates or its chains' rule apart from the row.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn the_sessions_peer_is_held_as_one_peer_row() {
+        let (actions, _link) = bundle();
+        let ring = crate::sn::mask_from_res(0x00);
+        assert_ne!(
+            actions.rx_ring(),
+            ring,
+            "CONTROL: the session's own ring is another"
+        );
+        actions.core.peer.gates().set_ring(ring);
+        assert_eq!(actions.rx_ring(), ring, "the row's ring is the session's");
+        assert!(!actions.rx_fragment_markers(), "CONTROL: no level read yet");
+        actions
+            .core
+            .peer
+            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        assert!(
+            actions.rx_fragment_markers(),
+            "the row's level is the rule the session's fragments are staged under"
+        );
+    }
+
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
