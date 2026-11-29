@@ -50,10 +50,7 @@ use core::time::Duration;
 
 use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
-use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherError, AdvancedPublisherOn, AdvancedPublisherOptions, AdvancedPutOptions,
-    MissDetectionConfig, Sequencing,
-};
+use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::FormsHandle;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Delivery, EngineSubscriber, HistoryConfig, HostError,
@@ -62,8 +59,8 @@ use wz_ext_pubsub::advanced_subscriber::{
 use wz_session_core::publish_options::PublishError;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
+use crate::advanced_block::{Block, BlockOptions};
 use crate::advanced_forms::{AnchorRooms, PicoSubscriberForms};
-use crate::advanced_plane::PicoPlane;
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
@@ -426,12 +423,18 @@ impl ze_owned_advanced_publisher_t {
     }
 }
 
-/// Behind a `ze_owned_advanced_publisher_t` handle: the composite, on this
-/// session's plane. Dropping it retracts its entities in pico's order, so an
-/// implicit `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the
-/// identical path. Its session's engine is the plane's one count ([`Self::engine`]).
+/// Behind a `ze_owned_advanced_publisher_t` handle: a plain publisher and the option block beside
+/// it ([`Block`]), as pico's advanced publisher is its plain publisher plus options. It lies in a
+/// place of its session's, whose lender holds the session's engine
+/// (`crate::object_slot::entity_engine`), which every door hands the block; its undeclare
+/// retracts the block's parts in pico's order ([`free_advanced_publisher`]), so an implicit
+/// `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the identical path.
 pub(crate) struct AdvPubState {
-    publisher: AdvancedPublisherOn<PicoPlane>,
+    /// The session's engine on the tokio engine, whose places are its pools' and hold none.
+    #[cfg(feature = "engine-tokio")]
+    shared: EngineHold,
+    publisher: crate::pubsub::PlainPublisher,
+    block: Block,
     /// R311y559 — the cached `{ start, len }` view of the publisher's key, so
     /// `ze_advanced_publisher_keyexpr` has stable storage to borrow. Bound
     /// after boxing, as everywhere else in this crate.
@@ -444,36 +447,72 @@ pub(crate) struct AdvPubState {
     record: crate::keyexpr::RecordKey,
 }
 
-impl AdvPubState {
-    /// The engine of the publisher's session, as its plane keeps it.
-    fn engine(&self) -> &EngineHold {
-        self.publisher.plane().engine()
-    }
+/// An advanced publisher reaches its session's engine through its place, whose lender keeps the one
+/// count.
+impl crate::object_slot::SessionEntity for AdvPubState {
+    #[cfg(not(feature = "engine-tokio"))]
+    type Placed = Self;
 
-    /// Point the cached view at the wrapped publisher's own key, after boxing. The loan names the
-    /// plane's engine, which lies in this state and stays at its address with it.
-    fn bind(&mut self) {
-        let publisher = &self.publisher;
-        self.loaned_keyexpr = publisher
-            .publisher()
-            .lend(publisher.plane().engine(), &mut self.record);
+    #[cfg(feature = "engine-tokio")]
+    fn kept_engine(&self) -> &EngineHold {
+        &self.shared
     }
 }
 
-/// The wz options one C `ze_advanced_publisher_options_t` maps to.
+/// Point the cached loan of the advanced publisher at `state` at its publisher's own key, naming
+/// the engine where the state reaches it. Runs once the state sits at its final address.
+///
+/// # Safety
+/// `state` is a live state filled in a place
+/// [`Slot::take_entity`](crate::object_slot::Slot::take_entity) took, read through the pointer it
+/// was filled at, and its owner holds it.
+unsafe fn bind_advanced_publisher(state: *mut AdvPubState) {
+    // SAFETY: the caller's.
+    let engine = unsafe { crate::object_slot::entity_engine(state) };
+    // SAFETY: the caller's: the publisher, the record and the loan are fields of their own, apart
+    // from the engine's count.
+    unsafe {
+        let loan = (*state)
+            .publisher
+            .lend(engine, &mut *core::ptr::addr_of_mut!((*state).record));
+        core::ptr::addr_of_mut!((*state).loaned_keyexpr).write(loan);
+    }
+}
+
+/// Retract the advanced publisher at `state` in pico's order and give its place back.
+///
+/// # Safety
+/// `state` is a live state handle, let go of once.
+unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
+    // SAFETY: the caller's.
+    let engine = unsafe { crate::object_slot::entity_engine(state) };
+    // SAFETY: the caller's: the block and the publisher are fields of their own, apart from the
+    // engine's count.
+    unsafe {
+        (*core::ptr::addr_of_mut!((*state).block))
+            .retract(&*core::ptr::addr_of!((*state).publisher), engine);
+        crate::object_slot::release_entity(state);
+    }
+}
+
+/// The block one C `ze_advanced_publisher_options_t` asks for.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: pico adds sequence numbers only when miss
 /// detection is on, and without them a subscriber has no way to notice a gap —
 /// so enabling detection and leaving the sequencing at timestamp would build a
 /// publisher whose subscribers can never miss anything.
-unsafe fn advanced_publisher_options(
+unsafe fn advanced_publisher_options<'a>(
     options: *const ze_advanced_publisher_options_t,
-) -> AdvancedPublisherOptions {
-    let mut out = AdvancedPublisherOptions::default();
-    // pico's own default has cache + miss detection + detection all OFF, so a
-    // NULL options pointer must not inherit wz's richer `Default`.
-    out.cache = None;
+) -> BlockOptions<'a> {
+    // pico's own default has cache + miss detection + detection all OFF.
+    let mut out = BlockOptions {
+        sequencing: Sequencing::None,
+        cache: None,
+        detection: false,
+        heartbeat: None,
+        metadata: None,
+    };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
     // `pub->_val._sequencing = _ZE_ADVANCED_PUBLISHER_SEQUENCING_NONE;` is the
@@ -481,9 +520,6 @@ unsafe fn advanced_publisher_options(
     // which nothing could observe until R2485 gave `Timestamp` a declare-time
     // precondition -- both values render the `uhlc` discriminator and mint no
     // seqnum, so the divergence was real and inert at the same time.
-    out.sequencing = Sequencing::None;
-    out.publisher_detection = false;
-    out.sample_miss_detection = MissDetectionConfig::default();
     if options.is_null() {
         return out;
     }
@@ -509,15 +545,10 @@ unsafe fn advanced_publisher_options(
         out.sequencing = Sequencing::SequenceNumber;
         let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
         if period_ms > 0 {
-            let period = Duration::from_millis(period_ms);
-            out.sample_miss_detection = match (*options).sample_miss_detection.heartbeat_mode {
-                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => {
-                    MissDetectionConfig::default().heartbeat(period)
-                }
-                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => {
-                    MissDetectionConfig::default().sporadic_heartbeat(period)
-                }
-                _ => MissDetectionConfig::default(),
+            out.heartbeat = match (*options).sample_miss_detection.heartbeat_mode {
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => Some((period_ms, false)),
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => Some((period_ms, true)),
+                _ => None,
             };
         }
     } else if (*options).cache.is_enabled {
@@ -526,13 +557,12 @@ unsafe fn advanced_publisher_options(
         // chain lets miss detection win.
         out.sequencing = Sequencing::Timestamp;
     }
-    out.publisher_detection = (*options).publisher_detection;
+    out.detection = (*options).publisher_detection;
     // The metadata pico appends to the detection token's key in place of the `_`
     // chunk (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     // `// suffix = KE_ADV_PREFIX / KE_PUB / ZID / [ EID | KE_UHLC ] / [ meta | KE_EMPTY]`).
     // A NULL key is none, which `keyexpr_str` reports as `None`.
-    out.publisher_detection_metadata =
-        keyexpr_str((*options).publisher_detection_metadata).map(str::to_owned);
+    out.metadata = keyexpr_str((*options).publisher_detection_metadata);
     out
 }
 
@@ -552,9 +582,8 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
-        let ke = match keyexpr_str(keyexpr) {
-            Some(k) => k.to_owned(),
-            None => return Z_ERR_INVALID,
+        let Some(ke) = keyexpr_str(keyexpr) else {
+            return Z_ERR_INVALID;
         };
         // pico validates this before declaring anything, and so must wz: a
         // heartbeat mode with a zero period is a publisher that would beacon in
@@ -579,7 +608,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // The same outbound gate every declare in this crate hoists, so a key
         // no peer could take is refused with the code a plain publisher gives
         // it before anything is declared.
-        if let Err(code) = crate::keyexpr::outbound_key(&ke) {
+        if let Err(code) = crate::keyexpr::outbound_key(ke) {
             return code;
         }
         let session = PicoSession::of(handle);
@@ -592,22 +621,25 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let plane = PicoPlane::new(
-            session,
-            handle.ext.hlc.clone(),
-            handle.ext.time.clone(),
-            declared,
-        );
-        let wz_options = advanced_publisher_options(options);
-        // The publisher's source identity is the session's own zid, the one its
-        // peers see in the handshake.
-        let zid = session.engine.session_zid();
-        // The publisher is declared in the state's place and the rest of the state written after
-        // it, so a refused declaration leaves the place unwritten and the slot gives it back.
-        let filled = slot.try_fill_in_place(|at| -> Result<(), AdvancedPublisherError> {
-            let place = core::ptr::addr_of_mut!((*at).publisher)
-                .cast::<core::mem::MaybeUninit<AdvancedPublisherOn<PicoPlane>>>();
-            AdvancedPublisherOn::declare_in(&mut *place, plane, ke, wz_options, zid)?;
+        let block_options = advanced_publisher_options(options);
+        // The publisher and its block are declared before the state is written, so a refused
+        // declaration leaves the place unwritten and the slot gives it back. Refused: an `@adv`
+        // key no peer could take is the caller's key (`Z_ERR_INVALID`), a ring of cached samples
+        // with no room for a record the full room's code (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and a
+        // declaration refused part way `Z_ERR_GENERIC`.
+        let filled = slot.try_fill_in_place(|at| -> Result<(), ZResult> {
+            let (publisher, block) = Block::declare(
+                session,
+                ke,
+                declared,
+                &block_options,
+                handle.ext.hlc.clone(),
+                handle.ext.time.clone(),
+            )?;
+            #[cfg(feature = "engine-tokio")]
+            core::ptr::addr_of_mut!((*at).shared).write(EngineHold::clone(session.engine));
+            core::ptr::addr_of_mut!((*at).publisher).write(publisher);
+            core::ptr::addr_of_mut!((*at).block).write(block);
             core::ptr::addr_of_mut!((*at).loaned_keyexpr).write(
                 crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             );
@@ -616,16 +648,10 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         });
         let state = match filled {
             Ok(state) => state,
-            // A derived `@adv` key no peer could take is the caller's key and
-            // not a failure of the session.
-            Err(AdvancedPublisherError::InvalidAdvKeyexpr(_)) => return Z_ERR_INVALID,
-            // A session whose ring of cached samples holds no record has no room for a cache, as
-            // every fixed room of this ABI answers it.
-            Err(AdvancedPublisherError::CacheRingUnavailable) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            Err(_) => return Z_ERR_GENERIC,
+            Err(code) => return code,
         };
         // Bound where it lies: the place does not move until the undeclare gives it back.
-        (*state).bind();
+        bind_advanced_publisher(state);
         (*pub_).handle = state.cast::<c_void>();
         Z_OK
     })
@@ -699,7 +725,7 @@ pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
         let handle = (*pub_)._this.handle;
         if !handle.is_null() {
             // Retracts the publisher's entities in pico's order, then gives its place back.
-            crate::object_slot::release_entity(handle.cast::<AdvPubState>());
+            free_advanced_publisher(handle.cast::<AdvPubState>());
             (*pub_)._this = ze_owned_advanced_publisher_t::null_value();
         }
         Z_OK
@@ -744,17 +770,22 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
             Ok(None) => return Z_ERR_NULL,
             Err(no_room) => return no_room.code(),
         };
-        let Some(state) = handle_ref::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_) else {
+        let Some(state) =
+            crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
+        else {
             return Z_ERR_NULL;
         };
-        let mut put_options = AdvancedPutOptions::default();
-        if let Some(attachment) = &attachment {
-            put_options = put_options.with_attachment_lent(attachment.as_slice());
-        }
-        if let Some(encoding) = &encoding {
-            put_options = put_options.with_encoding_ref(encoding.view());
-        }
-        advanced_publish_code(state.publisher.put_with(&buf, put_options))
+        // A live loaned publisher names a live state in its place, whose lender holds the engine.
+        let engine = crate::object_slot::entity_engine(state);
+        let state = &*state;
+        advanced_publish_code(state.block.publish(
+            &state.publisher,
+            engine,
+            &buf,
+            encoding.as_ref().map(|encoding| encoding.view()),
+            attachment.as_ref().map(|attachment| attachment.as_slice()),
+            wz_session_core::sample::SampleKind::Put,
+        ))
     })
 }
 
@@ -771,9 +802,9 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// record is longer than the session's ring of cached samples answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
 /// as every fixed room of this ABI does when it is full: pico's cache would have copied it to the
 /// heap, and the ring has no room for it.
-fn advanced_publish_code(sent: Result<usize, PublishError>) -> ZResult {
+fn advanced_publish_code(sent: Result<(), PublishError>) -> ZResult {
     match sent {
-        Ok(_) => Z_OK,
+        Ok(()) => Z_OK,
         Err(PublishError::TimestampExhausted | PublishError::ClockUntrusted) => {
             Z_ERR_TIMESTAMP_GENERATION_FAILED
         }
@@ -1930,16 +1961,25 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
     let _ = options;
     crate::ffi::guarded(|| {
         let Some(state) =
-            crate::abi::handle_ref::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
+            crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
         else {
             return Z_ERR_NULL;
         };
+        let engine = crate::object_slot::entity_engine(state);
+        let state = &*state;
         // The underlying send's result, as upstream returns it from BOTH entry
         // points (`src/api/advanced_publisher.c:407,423` — one
         // `_z_publisher_*_impl` call each). A delete with no peer to hear it is
         // `Z_OK`, as a put with none is: the write filter holds it back and the
         // send that follows is not an error.
-        advanced_publish_code(state.publisher.delete())
+        advanced_publish_code(state.block.publish(
+            &state.publisher,
+            engine,
+            &[],
+            None,
+            None,
+            wz_session_core::sample::SampleKind::Del,
+        ))
     })
 }
 
@@ -2021,8 +2061,11 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_background_matching_liste
 unsafe fn advanced_publisher_filter<'a>(
     pub_: *const ze_loaned_advanced_publisher_t,
 ) -> Option<crate::write_filter::FilterOn<'a>> {
-    crate::abi::handle_ref::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
-        .map(|state| state.publisher.publisher().filter_on(state.engine()))
+    let state = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)?;
+    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
+    let engine = unsafe { crate::object_slot::entity_engine(state) };
+    // SAFETY: as above.
+    Some(unsafe { &(*state).publisher }.filter_on(engine))
 }
 
 /// Declare a miss listener that lives as long as its subscriber (pico
@@ -2079,8 +2122,11 @@ pub(crate) unsafe fn advanced_publisher_identity(
 ) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
     // The wrapped publisher's entity id, as pico's `ze_advanced_publisher_id` is
     // `z_publisher_id` of the publisher it wraps.
-    crate::abi::handle_ref::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
-        .map(|state| (state.engine().zid(), state.publisher.eid()))
+    let state = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)?;
+    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
+    let engine = unsafe { crate::object_slot::entity_engine(state) };
+    // SAFETY: as above.
+    Some((engine.zid(), unsafe { &(*state).publisher }.entity_id()))
 }
 
 /// The cached keyexpr borrow behind a loaned advanced publisher.
@@ -2258,8 +2304,7 @@ mod tests {
     /// held back, is `Z_OK`; any other refusal stays generic.
     #[test]
     fn a_sample_refused_for_want_of_a_time_answers_picos_timestamp_code() {
-        assert_eq!(advanced_publish_code(Ok(5)), Z_OK);
-        assert_eq!(advanced_publish_code(Ok(0)), Z_OK);
+        assert_eq!(advanced_publish_code(Ok(())), Z_OK);
         assert_eq!(
             advanced_publish_code(Err(PublishError::TimestampExhausted)),
             Z_ERR_TIMESTAMP_GENERATION_FAILED
@@ -2942,14 +2987,13 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced publisher holds its session's engine through its place and its plane alone:
-    /// its publisher and its liveliness token are used and retracted on the plane's count and keep
-    /// none of their own, and its undeclare gives both counts back. Turned red by a state, a
-    /// publisher or a token that keeps a count of the engine again, or an undeclare that leaves
-    /// one held.
+    /// An advanced publisher holds its session's engine through its place alone: its publisher,
+    /// its block and its liveliness token are used and retracted on the count the place's lender
+    /// keeps, and its undeclare gives it back. Turned red by a state, a block or a token that keeps
+    /// a count of the engine of its own, or an undeclare that leaves one held.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn an_advanced_publisher_holds_its_engine_through_its_place_and_its_plane() {
+    fn an_advanced_publisher_holds_its_engine_through_its_place_alone() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move, EngineHold,
@@ -2982,8 +3026,8 @@ mod tests {
         assert_eq!(code, Z_OK);
         assert_eq!(
             EngineHold::holders(&engine) - before,
-            2,
-            "the place's lender and the plane hold the engine, the publisher and the token do not"
+            1,
+            "the place's lender holds the engine, the state and the token do not"
         );
         // SAFETY: the publisher is live and owned here, and given up by this call.
         let code =
@@ -2995,6 +3039,164 @@ mod tests {
             "the undeclare gave both counts back"
         );
         drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Declare an advanced publisher on `key` of the session `loaned` with `options`, answering its
+    /// owned handle.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn declared_advanced_publisher(
+        loaned: *const z_loaned_session_t,
+        key: &core::ffi::CStr,
+        options: &ze_advanced_publisher_options_t,
+    ) -> ze_owned_advanced_publisher_t {
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut view, key.as_ptr()) };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the declaration, which copies the key.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live.
+        let code = unsafe { ze_declare_advanced_publisher(loaned, &mut publisher, ke, options) };
+        assert_eq!(code, Z_OK);
+        publisher
+    }
+
+    /// Options with miss detection on, and a heartbeat of `mode` an hour apart, so no run of its
+    /// job falls inside a test.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn sequenced_options(
+        mode: ze_advanced_publisher_heartbeat_mode_t,
+    ) -> ze_advanced_publisher_options_t {
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        options.sample_miss_detection.is_enabled = true;
+        options.sample_miss_detection.heartbeat_mode = mode;
+        options.sample_miss_detection.heartbeat_period_ms = 3_600_000;
+        options
+    }
+
+    /// A put and a delete take their numbers from one counter in order: two puts and a delete
+    /// leave the next number at 3. Turned red by a delete that takes no number (2), or a put that
+    /// takes one twice.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_sequenced_block_numbers_puts_and_deletes_from_one_counter() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let mut publisher = declared_advanced_publisher(
+            loaned,
+            c"demo/adv/numbered",
+            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
+        );
+        let state = publisher.handle.cast::<AdvPubState>();
+        // SAFETY: the publisher is live and its place stands until its undeclare below.
+        let engine = unsafe { crate::object_slot::entity_engine(state) };
+        // SAFETY: as above.
+        let held = unsafe { &*state };
+        assert_eq!(held.block.next_number(), Some(0));
+        assert!(!held.block.has_job(), "no heartbeat asked, no job");
+        for _ in 0..2 {
+            assert_eq!(
+                held.block.publish(
+                    &held.publisher,
+                    engine,
+                    b"x",
+                    None,
+                    None,
+                    wz_session_core::sample::SampleKind::Put
+                ),
+                Ok(())
+            );
+        }
+        // SAFETY: the loan names the live publisher; null options are pico's defaults.
+        let code = unsafe {
+            ze_advanced_publisher_delete(ze_advanced_publisher_loan(&publisher), core::ptr::null())
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            held.block.next_number(),
+            Some(3),
+            "the delete took the third"
+        );
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The heartbeat's job sends nothing before the first sample; periodic, it sends every run
+    /// after; sporadic, only when a sample was published since its last beacon. Turned red by the
+    /// mode's test in the job's run, or a beacon before the first sample.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        for (mode, sporadic) in [
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC, false),
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC, true),
+        ] {
+            let mut publisher =
+                declared_advanced_publisher(loaned, c"demo/adv/beacon", &sequenced_options(mode));
+            let state = publisher.handle.cast::<AdvPubState>();
+            // SAFETY: the publisher is live and its place stands until its undeclare below.
+            let engine = unsafe { crate::object_slot::entity_engine(state) };
+            // SAFETY: as above.
+            let held = unsafe { &*state };
+            assert!(held.block.has_job(), "the heartbeat's job stands");
+            let put = || {
+                held.block.publish(
+                    &held.publisher,
+                    engine,
+                    b"x",
+                    None,
+                    None,
+                    wz_session_core::sample::SampleKind::Put,
+                )
+            };
+            assert!(
+                !held.block.beat(),
+                "nothing published (sporadic: {sporadic})"
+            );
+            assert_eq!(put(), Ok(()));
+            assert!(
+                held.block.beat(),
+                "a sample was published (sporadic: {sporadic})"
+            );
+            assert_eq!(
+                held.block.beat(),
+                !sporadic,
+                "nothing published since the last beacon"
+            );
+            assert_eq!(put(), Ok(()));
+            assert!(
+                held.block.beat(),
+                "the counter moved (sporadic: {sporadic})"
+            );
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+        }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

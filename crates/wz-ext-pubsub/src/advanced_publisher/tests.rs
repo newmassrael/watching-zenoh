@@ -1099,6 +1099,49 @@ fn should_emit_heartbeat_gates_sporadic_on_advance() {
     );
 }
 
+/// A beacon's payload is the last number taken, in the bytes the serializer writes for a `u32`,
+/// and none before the first sample. Turned red by a payload that says the next number instead of
+/// the last, or that differs from `z_serialize::<u32>`.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
+    assert_eq!(heartbeat_payload(0), None, "nothing published");
+    for next in [1u32, 2, 0x4001, u32::MAX] {
+        assert_eq!(
+            heartbeat_payload(next).map(|payload| payload.to_vec()),
+            Some(wz_session_core::serde_codec::z_serialize::<u32>(
+                &(next - 1)
+            )),
+            "the counter at {next}"
+        );
+    }
+}
+
+/// One run's beacon: periodic every run once a sample was published, sporadic only when the
+/// counter moved past the last beacon. Turned red by the sporadic test read the other way, or a
+/// beacon before the first sample.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
+    assert_eq!(heartbeat_due(false, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(true, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(false, 3, 3), Some(2u32.to_le_bytes()));
+    assert_eq!(heartbeat_due(true, 3, 0), Some(2u32.to_le_bytes()));
+    assert_eq!(heartbeat_due(true, 3, 3), None, "the counter did not move");
+}
+
+/// A node with no clock proposes the wall clock's time for a sample. Turned red by a proposal
+/// that refuses the sample, or carries no time, where the node holds no clock.
+#[test]
+fn a_node_without_a_clock_proposes_the_wall_clocks_time() {
+    let proposed = proposed_stamp(&NodeHlc::disabled()).expect("no clock is no refusal");
+    assert!(
+        proposed >> 32 > 1_700_000_000,
+        "the wall clock's seconds: {}",
+        proposed >> 32
+    );
+}
+
 /// The five publisher knobs reach the publish options, and a
 /// DEFAULT config still publishes exactly what it did before they existed.
 ///

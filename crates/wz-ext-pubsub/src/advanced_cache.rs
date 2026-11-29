@@ -332,6 +332,28 @@ pub struct SampleBody<'a> {
     pub shared: Option<wz_session_core::extshm::ShmSendHandle>,
 }
 
+impl<'a> SampleBody<'a> {
+    /// A sample whose payload is bytes, as a host that writes its own put hands it: no buffer of
+    /// shared memory, whichever build.
+    pub fn of_bytes(
+        keyexpr: &'a str,
+        payload: &'a [u8],
+        kind: SampleKind,
+        encoding: Option<EncodingRef<'a>>,
+        attachment: Option<&'a [u8]>,
+    ) -> Self {
+        Self {
+            keyexpr,
+            payload,
+            kind,
+            encoding,
+            attachment,
+            #[cfg(feature = "transport-shm")]
+            shared: None,
+        }
+    }
+}
+
 #[cfg(any(test, feature = "cache-heap"))]
 impl SampleBody<'_> {
     /// A sample of its own on the heap, these parts copied.

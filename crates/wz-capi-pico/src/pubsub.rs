@@ -1715,6 +1715,12 @@ impl PlainPublisher {
         self.entity.eid
     }
 
+    /// The publisher's key, where the session's record of it keeps it.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.entity.keyexpr()
+    }
+
     /// A key of its own made of the publisher's, holding the declaration the session's record of
     /// the publisher holds on `engine`, the publisher's session, as a copy of the publisher's loan
     /// is ([`DeclaredKeyexpr::of_record`]).

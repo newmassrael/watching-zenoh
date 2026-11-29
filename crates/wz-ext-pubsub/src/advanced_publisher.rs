@@ -40,9 +40,6 @@ use wz_session_core::sample::{
 };
 use wz_session_core::session_zid::SessionZid;
 
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-use wz_session_core::serde_codec::z_serialize;
-
 use crate::advanced_cache::{CacheConfig, CacheStore, Retained, SampleBody};
 use crate::prelude::*;
 
@@ -1249,11 +1246,7 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
     /// that holds no clock stamps with the wall clock, upstream's `None` arm of
     /// `Session::new_timestamp`.
     fn next_timestamp(&self) -> Result<TimestampHint, PublishError> {
-        let proposed = match self.plane.node_hlc().data_stamp() {
-            DataStamp::Stamped(stamp) => stamp.time,
-            DataStamp::NoClock => wall_clock_ntp64(),
-            DataStamp::Withheld => return Err(PublishError::ClockUntrusted),
-        };
+        let proposed = proposed_stamp(self.plane.node_hlc())?;
         Ok(
             TimestampHint::new(self.plane.order_stamp(proposed)?, &self.zid)
                 .expect("a session's zid is at most sixteen bytes"),
@@ -1514,6 +1507,19 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
     }
 }
 
+/// The time word `hlc` proposes for the next sample of an advanced publisher, before its session
+/// orders it: the node clock's stamp, or the wall clock where the node holds no clock (upstream's
+/// `None` arm of `Session::new_timestamp`). A node whose `trusted-only` policy withholds its
+/// clock's stamp refuses the sample ([`PublishError::ClockUntrusted`]): the wall clock in its place
+/// would be a time the policy says the node does not stamp data with.
+pub fn proposed_stamp(hlc: &NodeHlc) -> Result<u64, PublishError> {
+    match hlc.data_stamp() {
+        DataStamp::Stamped(stamp) => Ok(stamp.time),
+        DataStamp::NoClock => Ok(wall_clock_ntp64()),
+        DataStamp::Withheld => Err(PublishError::ClockUntrusted),
+    }
+}
+
 /// R311y96 (review-arbiter LOW) — the heartbeat-beacon SPAWN decision SSOT:
 /// `Some((period, sporadic))` iff a `state_publisher` is configured AND sequencing
 /// is `SequenceNumber` (so a seqnum counter for the beacon exists). Both the
@@ -1551,12 +1557,34 @@ fn should_emit_heartbeat(sporadic: bool, sn: u32, last_emitted: u32) -> bool {
 /// link) is non-fatal — the next tick re-emits (zenoh advanced_publisher.rs:392-394).
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 fn emit_heartbeat(seqnum_now: u32, send: impl FnOnce(&[u8])) -> bool {
-    if seqnum_now == 0 {
-        return false;
+    match heartbeat_payload(seqnum_now) {
+        Some(payload) => {
+            send(&payload);
+            true
+        }
+        None => false,
     }
-    let payload = z_serialize::<u32>(&(seqnum_now - 1));
-    send(payload.as_slice());
-    true
+}
+
+/// A heartbeat's payload for a counter whose next number is `next`: the last number a sample took,
+/// in the four bytes `z_serialize::<u32>` writes (least significant first), so a beacon needs no
+/// serializer. `None` when no sample took one.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+pub fn heartbeat_payload(next: u32) -> Option<[u8; 4]> {
+    next.checked_sub(1).map(u32::to_le_bytes)
+}
+
+/// What one run of a heartbeat's job sends for a counter whose next number is `next`, when the
+/// last beacon it sent was for `last_sent` (0 before any): the payload, or `None` when nothing was
+/// published or, `sporadic`, nothing was published since. The rule `should_emit_heartbeat` and
+/// [`heartbeat_payload`] write, for a host that runs the job itself.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+pub fn heartbeat_due(sporadic: bool, next: u32, last_sent: u32) -> Option<[u8; 4]> {
+    if should_emit_heartbeat(sporadic, next, last_sent) {
+        heartbeat_payload(next)
+    } else {
+        None
+    }
 }
 
 /// R2558 — the beacon's publish options, and the two arms differ.

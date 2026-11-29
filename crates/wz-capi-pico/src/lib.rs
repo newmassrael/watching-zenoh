@@ -448,9 +448,9 @@ pub mod admin_space;
 #[cfg(feature = "advanced")]
 pub mod advanced;
 #[cfg(feature = "advanced")]
-mod advanced_forms;
+mod advanced_block;
 #[cfg(feature = "advanced")]
-mod advanced_plane;
+mod advanced_forms;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]

@@ -233,16 +233,6 @@ With both behaviour rows kept, the finished replacement is at or under +40,468 (
 
 ## 7. P1 in detail: the pico door's advanced publisher
 
-**The state** (`AdvPubState`, in its `Kind::AdvancedPublisher` place, written in place):
-the plain publisher (`PlainPublisher`, its key declared and its write filter, as a plain
-publisher's place holds it), the session's engine once (`EngineHold`), the key's loan view, and
-the block: whether a sample carries a time only or a sequence number (`Sequencing`), the cache
-(an ordinary queryable row and the store in the session's ring), the token's row, and, with miss
-detection, one counted `Sequenced` of the counter and, when a heartbeat is asked, the beacon (its
-own plain publisher, the mode, the last number sent and the job's id). No key is kept as a
-`String`: the `@adv` key is built once at the declaration and lent to the three declarations that
-take it, as zenoh-pico drops its suffix before it returns.
-
 **The put** (`ze_advanced_publisher_put`, `ze_advanced_publisher_delete`): the plain
 publisher's `publish` with the block's stamps (a time from the session's clock ordered by the
 session's times, as now; the source info from the counter when sequenced) and its retention into
@@ -250,9 +240,11 @@ the store, in the composite's order (room checked first, then the time, then the
 for a put and a delete, as now.
 
 **The beacon**: one static job body over a weak count of `Sequenced`, started on the engine's job
-table (`Ticker`/`Tickers::start_ticker` with `Tick::raw`); a run upgrades the count, decides as
-`should_emit_heartbeat` decides (periodic: always; sporadic: when the counter moved), puts the last
-number on the beacon's publisher, and keeps the number it sent. The counted part is the one
+table (`Tickers::start_ticker` with `Tick::raw`, the id kept and stopped by `stop_ticker`, so no
+handle holds an engine count); a run upgrades the count, decides by `heartbeat_due` (periodic:
+always; sporadic: when the counter moved; nothing before the first sample), puts the last number's
+four bytes on the beacon's publisher (`heartbeat_payload`, the bytes `z_serialize::<u32>` writes,
+so the beacon links no serializer), and keeps the counter it sent for. The counted part is the one
 zenoh-pico also counts (its state's `_ze_advanced_publisher_state_weak_t`), for the same reason: a
 run may be under way while the publisher is retracted, and the last holder retracts the beacon's
 publisher.
@@ -292,5 +284,5 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 | `a6bbb3e00d` | this document | (docs) |
 | `2fff97539a` | AS7's three commits taken back (the twin grew 2,523 B over them, main's reading of `17fea3c620`) | yes: the host as AS8 left it |
 | `90fbd1f2ea` | AS8's compile and clippy reds: a recovery get's row taken with no record handed back by value, `no_get_stands` on the token | yes: the first SHA of this lane expected to build |
-
-P1 is not written yet (section 7 is its plan).
+| `b1b926b954` | the target priced from zenoh-pico's own bodies (5.1, 5.2) | (docs) |
+| (P1) | the pico door's advanced publisher as a plain publisher and its block (`advanced_block.rs`); `PicoPlane` and the composite's pico instance deleted; `proposed_stamp`, `heartbeat_payload`, `heartbeat_due` and `SampleBody::of_bytes` written once in `wz-ext-pubsub` for both | yes: expected `pico-api-coop-nostd` -3,500 to -6,500 B, `pico-client-coop-nostd` 0, receive Ir 0 |

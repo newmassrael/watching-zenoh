@@ -2407,8 +2407,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 .and_then(wz_capi_core::drive::ConfiguredZid::from_wire),
             start_read_task,
             // pico has no `timestamping` config key, and its advanced publisher
-            // never consults this session's clock (its own plane stamps from the
-            // device's, `crate::advanced_plane`). The shipped map is what every
+            // never consults this session's clock (its block stamps from the
+            // device's, `crate::advanced_block`). The shipped map is what every
             // session of this registry was given before the field existed.
             timestamping: wz_capi_core::runtime::node_clock::TimestampingEnabled::default(),
             // pico has no client storage: its sessions read shared memory through the
