@@ -296,3 +296,48 @@ its alignment (`moved`). A site whose layout is known keeps what it had; a site 
 not (a growing vector) carries one call in place of the aligned branch. Expected: no case grows;
 the twin's figure lies between the base and D1's -792. The tests are the module's own
 (`os::no_std_host::tests`), the over-aligned and resized layouts among them.
+
+## 14. The supervisor and the face table, read body by body
+
+The twin's `wz_runtime_coop::faces` lines (13,180 B over 69 bodies) and `transport::state` lines
+(4,013 over 14), 1128m, by the job of the body they lie in (whole-body figures are the twin's;
+section 3 has them):
+
+| job | faces / state lines (twin) | client | zenoh-pico's same job |
+|---|---|---|---|
+| the wait: gather the links', ports' and wakes' waits, wait, tell each link what it found | `link_wait` 1,249 / 607, `run_body` (the quiet run's `run_waits`) 596, `waited` 253, `wait_for_slots` (`owing_waits`) 300, `IdleWait::wait` 363 | `wait_on_faces` 454 / 68, `IdleWait::wait` 62, `waited` 55 | `_z_socket_wait_readable` 396 over an iterator of the peer list, no buffer |
+| the accept: ask each port, place the connection | `accept_links` 1,298 / 77 | none | the accept task 204, `_z_tcp_accept` 329 |
+| the life's effects carried (dial, put a link, end it) | `drive_link` 1,134 / 24, `end_dial` 207, `drop_face` 185, `end_links` 391 / 187 | `drive_link` 104, `end_dial` 54, `end_links` 196, `put_dial` 84 | `_z_open_link`, the reopen task 123 |
+| the face's turn and its link's placing | `face_turn` 698, `place_link_session` 474 / 444, `DirectSlot` 743, `open_links` 241 / 534 | 159, 246 / 422, 196, 0 / 43 | the read task's own lines |
+| link admission (the node held by another face) | `read_node` 436, `node_is_held` 425 | none | none: wz-only (section 2.4 of `twin-budget.md`) |
+| the send's hold of a face's place | `send_leg_alone` 289, `tell_in_one_lap` 341, `announce_on` 252, `SiteSend` | `SiteSend` 132, `pay_held` 78 | the transmit mutex |
+| the group's | `join_group` (state) 1,129 | none | the group lane's |
+| the rest, bodies under 185 B | about 4,000 / 300 | about 700 | |
+
+Read against each other, the supervisor's methods each do one job; what is held twice is not a
+method but two things the structure keeps:
+
+1. **Two tables of the faces.** The supervisor's rows (`LinkSupervisor::faces`, the engine's
+   `Face` record: id, link, life, replay, facts) under the session's lock, and the engine's read
+   rows (`DirectFaces`: the read slot, the send place, the end flags, the due, the rest and quiet
+   marks) beside it, both by the same place. Every turn walks both: the read walks `DirectFaces`
+   and each look takes the session's lock to reach the same place in the supervisor's rows
+   (`life_turn`, `drive_link`, `place_link_session`). Section 3.0's form is one table, each row
+   holding the face's columns under the lock each is written under (the slot's, the session's);
+   the session's state then holds the session's data and not a second index of the faces.
+2. **Three gatherings of one wait set.** `idle_wait` (a read), `run_waits` (the quiet run) and
+   `owing_waits` (a publish waiting for room) each walk the faces and build a set of their own,
+   the first into a buffer reserved at the open and lent to one read at a time
+   (`IdleWait::Behind` while another read holds it). zenoh-pico waits over an iterator of its peer
+   list. The form is one set, a column of the face table kept as the faces' links change, which
+   each of the three reads (the quiet run's `LoneWaits` is that set where it is kept now).
+
+Both are written in `wz-capi-coop/src/engine/direct.rs` and `engine.rs` as much as in
+`wz-runtime-coop`: every face is reached through the read rows of `direct.rs` and every wait is
+made and handed back there (`link_wait`, `wait_on_faces`, `read_quiet`, `waited` at five sites).
+The group lane's R2 and R3 are rewriting those bodies now (`twin-sessions-1128` `63468284d5` to
+`9255f9d818`), so the table and the wait set are written once R3 lands there, with D3, as one
+step: the read's turn over one table and one wait set. Estimates, est.: the two tables one, about
+2,000 to 3,500 B in the twin (one walk and one place lookup a turn, the second index and its
+bookkeeping gone) and 300 to 600 in the client; the one wait set about 800 to 1,500 in the twin and
+100 to 250 in the client.
