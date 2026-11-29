@@ -1346,8 +1346,8 @@ pub fn multicast_tx_request<R>(
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
 ) -> Option<R> {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode(sink);
-    // Counted off the layout the writer writes, as a link's get is: no pass of the writer.
+    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
+    // Counted by the writer's one layout laid out into nothing, as a link's get is.
     let size = writer.encoded_len().ok().filter(|&size| size > 0)?;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::get_stats_class(writer, |_| None);

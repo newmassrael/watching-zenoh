@@ -23,7 +23,7 @@
 use alloc::sync::Arc;
 use core::time::Duration;
 
-use wz_capi_port::{QueryHolder, QueryableSink, SessionEngine, Ticker, WireKey};
+use wz_capi_port::{QueryHolder, QueryableSink, SessionEngine, Tick, Ticker, WireKey};
 use wz_ext_pubsub::advanced_cache::{CacheBytes, CacheConfig, CacheStore, Retained};
 use wz_ext_pubsub::advanced_publisher::{
     AdvancedPublisherError, AdvancedPublisherPlane, DeclaredPublisher,
@@ -198,7 +198,7 @@ impl AdvancedPublisherPlane for PicoPlane {
     ) -> Option<Ticker<crate::session::EngineHold>> {
         // A period under a millisecond is raised to one by the engine, as the composite does.
         let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-        Ticker::start_on(self.engine.clone(), period_ms, tick).ok()
+        Ticker::start_on(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
     }
 
     /// Always: a pico session stamps from its own clock and zid with no

@@ -1875,14 +1875,16 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         tables.admit_reply(second.handle, &reply("b", b"other")),
         ReplyAdmitted::Held
     ));
-    let taken = tables
-        .take_held(first.handle)
-        .expect("the first get holds a reply");
+    let mut taken = crate::reply_hold::HeldReply::room();
+    assert!(
+        tables.take_held_into(first.handle, &mut taken),
+        "the first get holds a reply"
+    );
     assert_eq!((taken.keyexpr(), taken.payload()), ("a", b"two".as_slice()));
-    assert!(tables.take_held(first.handle).is_none());
+    assert!(!tables.take_held_into(first.handle, &mut taken));
     assert!(tables.retire_get(second.handle).is_some());
     assert!(
-        tables.take_held(second.handle).is_none(),
+        !tables.take_held_into(second.handle, &mut taken),
         "what a retired get held went with it"
     );
 }
@@ -1959,7 +1961,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         "an ended get takes no reply"
     );
     assert!(
-        tables.take_held(latest.handle).is_some(),
+        tables.take_held_into(latest.handle, &mut crate::reply_hold::HeldReply::room()),
         "what it held stays for its end"
     );
     let call = tables
