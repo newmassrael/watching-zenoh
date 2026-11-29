@@ -5090,7 +5090,7 @@ mod group_tx_tests {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
-    use crate::transport_tx::{GroupTx, GroupTxLimits, GroupTxMessage};
+    use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
     use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
@@ -5196,12 +5196,19 @@ mod group_tx_tests {
     }
 
     /// A reliable message that waits for room, of two bytes.
-    const PUT: GroupTxMessage = GroupTxMessage {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        droppable: false,
-        express: false,
-        worst_case_payload: 2,
+    const PUT: Outbound = Outbound {
+        conduit: Conduit {
+            priority: Priority::DEFAULT,
+            reliable: true,
+            #[cfg(feature = "transport-batching")]
+            held: false,
+        },
+        qos: crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        ),
+        size: 2,
     };
 
     fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
@@ -5394,8 +5401,11 @@ mod group_tx_tests {
             0,
             "data is no barrier"
         );
-        let control = GroupTxMessage {
-            priority: Priority::Control,
+        let control = Outbound {
+            conduit: Conduit {
+                priority: Priority::Control,
+                ..PUT.conduit
+            },
             ..PUT
         };
         assert!(matches!(
@@ -5477,8 +5487,8 @@ mod group_tx_tests {
         group: &GroupTx<PlainRuntime>,
         link: &Fillable,
     ) -> (Option<PushOutcome>, Option<PushOutcome>) {
-        let droppable = GroupTxMessage {
-            droppable: true,
+        let droppable = Outbound {
+            qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
             ..PUT
         };
         let waited = core::cell::Cell::new(None);

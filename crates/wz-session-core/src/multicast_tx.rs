@@ -632,16 +632,20 @@ impl MulticastTxMeta {
     }
 
     /// The message a group's transmit state sends for one framed so, whose body encodes to at
-    /// most `size` bytes (`GroupTx::send`): its conduit,
-    /// channel, congestion control and express flag as this framing reads them, so a group that
-    /// sends through the walk frames a message as its stage did.
-    pub fn group_message(self, size: usize) -> crate::transport_tx::GroupTxMessage {
-        crate::transport_tx::GroupTxMessage {
-            priority: self.0.priority,
-            reliable: self.0.reliable,
-            droppable: self.0.droppable,
-            express: self.0.express,
-            worst_case_payload: size,
+    /// most `size` bytes (`GroupTx::send`): its conduit and channel as
+    /// this framing reads them, and a QoS whose congestion control and express flag give the
+    /// framing's droppable and express (`Outbound::droppable`), so a group that sends through the
+    /// walk frames a message as its stage did.
+    pub fn outbound(self, size: usize) -> crate::transport_tx::Outbound {
+        let congestion = if self.0.droppable {
+            crate::qos::CongestionControl::Drop
+        } else {
+            crate::qos::CongestionControl::Block
+        };
+        crate::transport_tx::Outbound {
+            conduit: crate::transport_tx::Conduit::new(self.0.priority, self.0.reliable),
+            qos: crate::sample::QosLevel::from_parts(self.0.priority, congestion, self.0.express),
+            size: crate::transport_tx::size_hint(|| size),
         }
     }
 }
@@ -2278,7 +2282,7 @@ mod push_tests {
     /// from another, or a size that is not the one given.
     #[cfg(feature = "codec-response-final")]
     #[test]
-    fn a_framing_is_the_group_message_it_reads_as() {
+    fn a_framing_is_the_outbound_message_it_reads_as() {
         use crate::qos::CongestionControl;
         use crate::sample::QosLevel;
         let mut params = params(512);
@@ -2291,12 +2295,13 @@ mod push_tests {
                 &MulticastTxItem::ResponseFinal { request_id: 7, qos },
                 &params,
             );
-            let message = meta.group_message(9);
-            assert_eq!(message.priority, meta.0.priority);
-            assert_eq!(message.reliable, meta.0.reliable);
-            assert_eq!(message.droppable, meta.0.droppable);
-            assert_eq!(message.express, meta.0.express);
-            assert_eq!(message.worst_case_payload, 9);
+            let message = meta.outbound(9);
+            assert_eq!(message.conduit.priority, meta.0.priority);
+            assert_eq!(message.conduit.reliable, meta.0.reliable);
+            assert_eq!(message.droppable(), meta.0.droppable);
+            assert_eq!(message.express(), meta.0.express);
+            #[cfg(not(feature = "tx-lend-only"))]
+            assert_eq!(message.size, 9);
         }
         let express = MulticastTxMeta::of_item(
             &MulticastTxItem::ResponseFinal {
@@ -2305,9 +2310,12 @@ mod push_tests {
             },
             &params,
         )
-        .group_message(9);
-        assert!(express.express, "an express reply leaves at once");
-        assert!(express.reliable, "a reply rides the reliable channel");
+        .outbound(9);
+        assert!(express.express(), "an express reply leaves at once");
+        assert!(
+            express.conduit.reliable,
+            "a reply rides the reliable channel"
+        );
     }
 
     /// Each kind of item is framed by what its kind reads its band off: a publication by its
@@ -2496,17 +2504,22 @@ mod push_tests {
         size: usize,
         body: &crate::frame_encode::BodyEncoder<'_>,
     ) -> ((Priority, bool, bool, bool, usize), Vec<u8>) {
-        let message = meta.group_message(size);
+        let message = meta.outbound(size);
         let mut bytes: Vec<u8> = Vec::new();
         body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
             .expect("the message encodes");
+        // A lend-only build measures nothing, so the bound is the size the framing was given.
+        #[cfg(not(feature = "tx-lend-only"))]
+        let bound = message.size;
+        #[cfg(feature = "tx-lend-only")]
+        let bound = size;
         (
             (
-                message.priority,
-                message.reliable,
-                message.droppable,
-                message.express,
-                message.worst_case_payload,
+                message.conduit.priority,
+                message.conduit.reliable,
+                message.droppable(),
+                message.express(),
+                bound,
             ),
             bytes,
         )

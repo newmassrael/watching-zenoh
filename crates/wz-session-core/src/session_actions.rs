@@ -161,6 +161,19 @@ mod take_u32_id_tests {
 // (the `FrameTxConduits` non-qos variant ignores it — no cfg-skew on the
 // mint/dispatch signatures).
 use crate::qos::Priority;
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+use crate::transport_tx::{size_hint, Conduit, SizeHint};
 
 // R2763 — the §2.5 entropy port, held by the bundle so the acceptor can draw a
 // fresh cookie nonce per handshake. Unconditional, like the `cookie_nonce`
@@ -2473,55 +2486,6 @@ pub struct BlockFirstJob {
     body: alloc::vec::Vec<u8>,
 }
 
-/// The conduit a network message is sent on
-/// ([`SessionLinkActions::dispatch_network_message_at`]): its priority and whether its reliable
-/// channel. Two bytes, passed in a register.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Conduit {
-    priority: Priority,
-    reliable: bool,
-    /// A reply that may wait in its conduit's open frame while the face's read holds its replies
-    /// ([`SessionLinkActions::hold_replies`]), so that it leaves with the `Final` after it.
-    #[cfg(feature = "transport-batching")]
-    held: bool,
-}
-
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
-impl Conduit {
-    /// The conduit of a message that is not held.
-    fn new(priority: Priority, reliable: bool) -> Self {
-        Self {
-            priority,
-            reliable,
-            #[cfg(feature = "transport-batching")]
-            held: false,
-        }
-    }
-}
-
 /// R2952 — which pass through [`SessionLinkActions::dispatch_network_message_at`]
 /// a message is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2883,72 +2847,6 @@ where
 ))]
 pub type ReplyEgressGate =
     alloc::boxed::Box<dyn Fn(crate::network_message::MessageRef<'_>) -> bool + Send + Sync>;
-
-/// What a send tells its dispatch of the bytes its message encodes to: a heap frame is reserved
-/// by it, and a link that sizes its slot by the ask is asked for it. A lend-only build has neither:
-/// each of its frames asks for the whole batch budget, as zenoh-pico's batch is the budget whatever
-/// it carries, so its sends measure nothing and the hint is nothing.
-#[cfg(all(
-    not(feature = "tx-lend-only"),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-type SizeHint = usize;
-
-/// [`SizeHint`] of a lend-only build: nothing.
-#[cfg(all(
-    feature = "tx-lend-only",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-#[derive(Clone, Copy)]
-struct SizeHint;
-
-/// The hint of a message `measure` sizes, measured only where a frame is sized by it.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
-#[inline(always)]
-fn size_hint(measure: impl FnOnce() -> usize) -> SizeHint {
-    #[cfg(not(feature = "tx-lend-only"))]
-    {
-        measure()
-    }
-    #[cfg(feature = "tx-lend-only")]
-    {
-        let _ = measure;
-        SizeHint
-    }
-}
 
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
@@ -10104,7 +10002,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } = conduit;
         // A send of its caller's own: every other stage's question is answered here.
         let stage = if STAGED { stage } else { DispatchStage::Fresh };
-        let congestion = qos.congestion();
         // R2371 (`transport-stats`) — the NETWORK-message counters. Charged in
         // this function and not at `emit_on_link` because one wire write
         // carries a whole batch of these: the wire seam counts transport
@@ -10147,10 +10044,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`: a best-effort message, or one whose
-        // congestion control is `Drop`
-        // (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
-        let droppable = !reliable || congestion == crate::qos::CongestionControl::Drop;
+        // R2923 — zenoh's `is_droppable`, read as a group's send reads it.
+        let droppable = crate::transport_tx::Outbound {
+            conduit,
+            qos,
+            size: worst_case_payload,
+        }
+        .droppable();
         // R2952 — observed once, on the caller's pass: a scheduled push is the
         // same message.
         #[cfg(feature = "transport-stats")]
@@ -10316,7 +10216,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // upstream's `schedule` reports it. A lend-only session sends it as a blocking one.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         if stage == DispatchStage::Fresh
-            && congestion == crate::qos::CongestionControl::BlockFirst
+            && qos.congestion() == crate::qos::CongestionControl::BlockFirst
             && self.schedule_block_first(
                 message_priority,
                 Conduit::new(priority, reliable),

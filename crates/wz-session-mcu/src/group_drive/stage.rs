@@ -211,7 +211,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
         }
         let outcome = inner
             .tx
-            .send(meta.group_message(message.size), message.body)
+            .send(meta.outbound(message.size), message.body)
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => inner.count_sent(&message.tally),
@@ -407,7 +407,7 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
             self.dropped.set(self.dropped.get().saturating_add(1));
             return;
         }
-        match self.tx.send_at_once(meta.group_message(size), body) {
+        match self.tx.send_at_once(meta.outbound(size), body) {
             Ok(PushOutcome::Pushed) => self.count_sent(&tally),
             Ok(PushOutcome::Congested | PushOutcome::Held) => {
                 self.dropped.set(self.dropped.get().saturating_add(1));
