@@ -15,6 +15,8 @@
 use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::vle::zint_len as vle_len;
 
+use crate::tx_buf::{TxBuf, TxSink};
+
 #[cfg(feature = "codec-response")]
 use crate::ext_header::EXT_FLAG_Z;
 
@@ -157,6 +159,52 @@ impl<'w> Layout<'w> {
         if self.refused.is_none() {
             self.refused = sink.write_bytes(value).err();
         }
+    }
+}
+
+/// The message `lay` lays out, stored into the transmit sink `sink`: into the whole room of a buffer
+/// with an end (a slot) in one pass, with no count first; into a window of the counted length of a
+/// buffer without one; and, for a buffer that hands out no window, in turn when `windowless` says
+/// the build writes such a buffer (the fragment window), refused with `BufferOverflow` otherwise.
+///
+/// The one store of every laid-out message, so no writer states the three places itself. `lay`'s
+/// refusal is the store's; a message refused, or one that does not fit, keeps nothing in the sink.
+pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
+    sink: &mut TxSink<'_, B>,
+    windowless: bool,
+    lay: &dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>,
+) -> Result<(), CodecError> {
+    let at = sink.position();
+    if let Some(room) = sink.reserve_rest() {
+        let total = room.len();
+        let mut out = Layout::window(room);
+        let laid = lay(&mut out);
+        let written = out
+            .left()
+            .map(|left| total.wrapping_sub(left))
+            .filter(|_| laid.is_ok());
+        sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
+        laid?;
+        return written.map(|_| ()).ok_or(CodecError::BufferOverflow);
+    }
+    let mut count = Layout::count();
+    lay(&mut count)?;
+    match sink.reserve(count.counted())? {
+        Some(window) => {
+            let mut out = Layout::window(window);
+            lay(&mut out)?;
+            if out.left() == Some(0) {
+                Ok(())
+            } else {
+                Err(CodecError::BufferOverflow)
+            }
+        }
+        None if windowless => {
+            let mut out = Layout::in_turn(sink);
+            lay(&mut out)?;
+            out.finish()
+        }
+        None => Err(CodecError::BufferOverflow),
     }
 }
 
@@ -327,6 +375,142 @@ mod tests {
             "the stored byte and the store past the window"
         );
         assert_eq!(out.left(), None);
+    }
+
+    /// A buffer of fixed storage that hands out no window: every store is an append.
+    struct NoWindow {
+        storage: [u8; 16],
+        len: usize,
+    }
+
+    impl TxBuf for NoWindow {
+        type Error = CodecError;
+
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn as_slice(&self) -> &[u8] {
+            self.storage.get(..self.len).unwrap_or_default()
+        }
+
+        fn truncate(&mut self, len: usize) {
+            self.len = self.len.min(len);
+        }
+
+        fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+            let end = self.len.wrapping_add(bytes.len());
+            let into = self
+                .storage
+                .get_mut(self.len..end)
+                .ok_or(CodecError::BufferOverflow)?;
+            into.copy_from_slice(bytes);
+            self.len = end;
+            Ok(())
+        }
+    }
+
+    /// A buffer that hands out a window of the length asked and no more: a slot of a buffer with
+    /// no end of its own.
+    struct Held(NoWindow);
+
+    impl TxBuf for Held {
+        type Error = CodecError;
+
+        fn len(&self) -> usize {
+            self.0.len
+        }
+
+        fn as_slice(&self) -> &[u8] {
+            self.0.as_slice()
+        }
+
+        fn truncate(&mut self, len: usize) {
+            self.0.truncate(len);
+        }
+
+        fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+            self.0.append(bytes)
+        }
+
+        fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
+            let end = self.0.len.wrapping_add(n);
+            let window = self
+                .0
+                .storage
+                .get_mut(self.0.len..end)
+                .ok_or(CodecError::BufferOverflow)?;
+            self.0.len = end;
+            Ok(Some(window))
+        }
+    }
+
+    const LAID: [u8; 6] = [0xAA, 1, 2, 3, 0xAC, 0x02];
+
+    fn lay(out: &mut Layout<'_>) -> Result<(), CodecError> {
+        out.byte(0xAA);
+        out.bytes(&[1, 2, 3]);
+        out.vle(300);
+        Ok(())
+    }
+
+    fn refuse(out: &mut Layout<'_>) -> Result<(), CodecError> {
+        out.byte(0xAA);
+        Err(CodecError::LengthOutOfRange)
+    }
+
+    /// A laid-out message lands whole in the place each buffer offers: the whole room of a slot
+    /// (given back past the message), a window of the counted length, or appends where a build
+    /// writes a buffer with no window, and is refused, nothing kept, where it does not fit, where
+    /// the build writes no such buffer, or where its layout refuses it. Turned red by a store that
+    /// keeps the room a slot handed out (`rewind_to`), keeps the bytes of a refused message, writes a
+    /// windowless buffer the build says it does not write, or counts a window it then overruns.
+    #[test]
+    fn a_laid_out_message_is_stored_in_each_place_a_buffer_offers() {
+        let mut storage = [0u8; 16];
+        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage);
+        store_tx(&mut TxSink::over(&mut slot), false, &lay).expect("the room holds it");
+        assert_eq!(slot.as_slice(), LAID, "the slot keeps the message alone");
+
+        let mut short = [0u8; 3];
+        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut short);
+        assert_eq!(
+            store_tx(&mut TxSink::over(&mut slot), false, &lay),
+            Err(CodecError::BufferOverflow)
+        );
+        assert_eq!(slot.len(), 0, "nothing of a message that does not fit");
+
+        let mut storage = [0u8; 16];
+        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage);
+        assert_eq!(
+            store_tx(&mut TxSink::over(&mut slot), false, &refuse),
+            Err(CodecError::LengthOutOfRange)
+        );
+        assert_eq!(slot.len(), 0, "nothing of a refused message");
+
+        let mut held = Held(NoWindow {
+            storage: [0; 16],
+            len: 0,
+        });
+        store_tx(&mut TxSink::over(&mut held), false, &lay).expect("the window holds it");
+        assert_eq!(held.as_slice(), LAID, "a window of the counted length");
+
+        let mut windowless = NoWindow {
+            storage: [0; 16],
+            len: 0,
+        };
+        store_tx(&mut TxSink::over(&mut windowless), true, &lay).expect("appended");
+        assert_eq!(windowless.as_slice(), LAID, "appended in turn");
+
+        let mut refused = NoWindow {
+            storage: [0; 16],
+            len: 0,
+        };
+        assert_eq!(
+            store_tx(&mut TxSink::over(&mut refused), false, &lay),
+            Err(CodecError::BufferOverflow)
+        );
+        assert_eq!(refused.len(), 0, "a build that writes no windowless buffer");
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.

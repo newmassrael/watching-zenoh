@@ -129,6 +129,24 @@ generated one and each second copy per output, not the message's bytes.
 
 (Each commit adds its row: the change, the tests, and the line whose change turns each red.)
 
+- **F1.** `lent_layout::store_tx(sink, windowless, lay)`, generic over the buffer as the writers'
+  `encode_tx` were, holds the three places: the whole room of a slot (given back past the message
+  by `rewind_to`), a window of the counted length, appends in turn where `windowless` (the reply's
+  `WINDOWLESS_REACHABLE`, the get's `true`), `BufferOverflow` elsewhere; `lay` returns the
+  layout's refusal, which keeps nothing in the sink. `ResponseWriter::encode_tx` and
+  `RequestWriter::encode_tx` are `store_tx` over their `write_layout`; `write_direct` is gone.
+  Test: `lent_layout::tests::a_laid_out_message_is_stored_in_each_place_a_buffer_offers` (red if
+  `rewind_to`'s position keeps the room, if a refused layout's bytes are kept (`filter(|_|
+  laid.is_ok())`), if the `None if windowless` arm loses its guard, or if the counted window is
+  not filled to `Some(0)`); `lent_response::tests` and `lent_request::tests` as before hold the two
+  writers' places.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
+
+- F1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
+  (7 tests), `... --features codec-request lent_layout::` (6), `... --features codec-response,transport-fragmentation lent_response::`
+  and `... --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
+  (as twin-query section 5 counts them); clippy of `wz-session-core` with `--features codec-response --all-targets`
+  and `--no-default-features --features alloc,codec-request --all-targets`.
