@@ -121,12 +121,6 @@ pub trait FaceRecord<N: CountKind = OneTask> {
     /// A dial under way of the face's link ([`SessionLinks::Dial`]).
     type Dial: PendingDial<Self::Pump, N>;
 
-    /// The record of the multicast group a face is, where the session joined one at the face's
-    /// place (`group`): such a row holds no link of the faces' (its link stays [`Link::Idle`] and
-    /// its life `Idle`), and the group's members, beacon and sweep are this column's.
-    #[cfg(feature = "group")]
-    type Group: crate::transport::GroupRecord;
-
     /// The face's number.
     fn id(&self) -> FaceId;
 
@@ -165,19 +159,6 @@ pub trait FaceRecord<N: CountKind = OneTask> {
         } else {
             None
         }
-    }
-
-    /// The group the face is, when it is one (`group`); a record that joins no group holds none,
-    /// the provided answer.
-    #[cfg(feature = "group")]
-    fn group(&self) -> Option<&Self::Group> {
-        None
-    }
-
-    /// [`Self::group`], to change it.
-    #[cfg(feature = "group")]
-    fn group_mut(&mut self) -> Option<&mut Self::Group> {
-        None
     }
 }
 
@@ -2749,14 +2730,6 @@ impl<
         self.faces.vacant(at)
     }
 
-    /// The group the face at `at` is, to change it (`group`): a group's column holds nothing the
-    /// supervisor's counts follow (a link put in, brought up or ended, a port asked), so its change
-    /// counts no move ([`Self::moves`]) and no generation.
-    #[cfg(feature = "group")]
-    pub fn group_mut(&mut self, at: usize) -> Option<&mut F::Group> {
-        self.faces.get_mut(at)?.group_mut()
-    }
-
     /// Drop the face at `at` where it lies, its place free from then: the number it was known by.
     /// The dial role's, at the first, is never dropped. No other face moves.
     pub fn drop_face(&mut self, at: usize) -> Option<FaceId> {
@@ -3349,14 +3322,6 @@ impl<
                 None => look_again = true,
             }
         }
-        // Each group's socket after the links' and the ports', read off the group's row: a wait
-        // over several is made by the first, and a link's names a group's socket beside its own.
-        #[cfg(feature = "group")]
-        for face in self.faces.iter() {
-            if let Some(on) = face.group().and_then(crate::transport::GroupRecord::input) {
-                look_again |= !put_wait(&mut waits, on);
-            }
-        }
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
@@ -3619,47 +3584,10 @@ mod tests {
         faces.face_mut(0).expect("the dial role's face").life = life;
     }
 
-    /// The group record of a test face, which is a link's alone: no value of it is made.
-    #[cfg(feature = "group")]
-    enum NoGroup {}
-
-    #[cfg(feature = "group")]
-    impl crate::transport::GroupRecord for NoGroup {
-        fn id(&self) -> FaceId {
-            match *self {}
-        }
-
-        fn took_input(&self) -> bool {
-            match *self {}
-        }
-
-        fn holds_input(&self) -> bool {
-            match *self {}
-        }
-
-        fn input(&self) -> Option<LinkWait> {
-            match *self {}
-        }
-
-        fn unwaited(&self) -> bool {
-            match *self {}
-        }
-
-        fn due_us(&self) -> Option<u64> {
-            match *self {}
-        }
-
-        fn stop(&self) {
-            match *self {}
-        }
-    }
-
     impl FaceRecord for TestFace {
         type Wire = Wire<Session>;
         type Pump = Rc<Quiet>;
         type Dial = Answer;
-        #[cfg(feature = "group")]
-        type Group = NoGroup;
 
         fn id(&self) -> FaceId {
             self.id
@@ -4316,8 +4244,6 @@ mod tests {
         type Wire = ApartWire;
         type Pump = Rc<Quiet>;
         type Dial = Answer;
-        #[cfg(feature = "group")]
-        type Group = NoGroup;
 
         fn id(&self) -> FaceId {
             self.id
@@ -5320,8 +5246,6 @@ mod tests {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
         type Pump = Rc<Quiet>;
         type Dial = Answer;
-        #[cfg(feature = "group")]
-        type Group = NoGroup;
 
         fn id(&self) -> FaceId {
             self.id

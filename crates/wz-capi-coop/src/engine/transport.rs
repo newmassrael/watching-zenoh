@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The transport's part of a session is the runtime's (`wz_runtime_coop::transport`), over this
-//! engine's record of a face, a group's row among them: what it names of them is here. What a link coming
+//! engine's records of a face and of a group: what each names of them is here. What a link coming
 //! up or going does to the session's tables, its replay and its watchers is the session's to carry
 //! out ([`Core`]).
 
@@ -19,8 +19,8 @@ type FacePlaceRows<F, D> = wz_runtime_coop::faces::ReservedRows<F, D>;
 #[cfg(not(any(feature = "listen", feature = "group")))]
 type FacePlaceRows<F, D> = wz_runtime_coop::faces::OneRow<F, D>;
 
-/// A face of this engine names the transport's types: its clock, its network and its link's
-/// session; the group a session joins is a column of the face (`group`).
+/// A face of this engine names the transport's types: its clock, its network, its link's session
+/// and the group a session joins (`group`).
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C, L> {
     type Clock = C;
     type Lock = SessionLock;
@@ -32,6 +32,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     // inline where the build takes no face beside its dial role's, so its walks over the faces
     // are one face and every place a constant (`crate::arena::TAKES_FACES`).
     type Places = wz_runtime_coop::faces::FaceRows<FacePlaceRows<Self, L::Dial>>;
+    #[cfg(feature = "group")]
+    type Group = GroupFace<SinkOf<L>, C>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
     #[cfg(wz_round)]

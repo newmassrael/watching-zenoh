@@ -68,12 +68,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         #[cfg(feature = "group")]
-        for (at, group) in self
-            .transport
-            .links
-            .placed()
-            .filter_map(|(at, face)| Some((at, face.group.as_ref()?)))
-        {
+        for (at, group) in self.transport.placed_groups() {
             if let Some(stamp) = group.first_untold() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Group(at)));
