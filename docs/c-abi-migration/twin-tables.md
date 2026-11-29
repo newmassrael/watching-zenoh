@@ -239,6 +239,30 @@ Tests (T6a): `declare::remote::tests::one_table_reads_only_its_kinds_declaration
 publisher arm reading the completeness, or its querier arm dropping it); the standing subscriber
 and queryable tests, which every declaration now runs through.
 
+### 4.5 T6c read off the explain run
+
+Read off the twin's explain run of int-1128m (report schema 6, `pico-api-coop-nostd`):
+`Registry::new` is 5,028 B, one body, by the owner of each byte's source:
+
+| owner | bytes | what it is |
+|---|---:|---|
+| `wz_capi_coop::engine::registry` | 1,971 | the body itself: the counts, the registry made rowless, `lend_region`, the sets' loop |
+| `wz_session_core::row_pool` | 978 | `PeerPools::lent` and `direct` inlined: six `RowLender::next`, seven `RowSource::space` |
+| `wz_session_core::bounded` (language) | 665 | the bounded tables' runtime code inlined |
+| `wz_session_core::session_tables` | 334 | `TableRows::counts`, `limit_to` |
+| `wz_session_core::peer_tables` | 232 | `decl_end`, the pools' fields |
+| `registry::new`, `held`, `slot_observer`, `arena`, `described`, `decl_sink`, others | 848 | |
+
+What is per kind is the peers' pools: a named field and a typed call for each kind of row the
+peers write (`PeerPools`, `PeerSpaces`), about 1,210 B with `decl_end`. One row set there is
+`PeerPools` and `PeerSpaces` as arrays over `PeerSlot`, lent by one loop over a description of
+each slot's shape and group, a typed space read through the slot with the shape check
+`RowSpace::as_kind` makes today. Expected: twin -400 to -700, client 0 (the client builds no
+`peer-row-pools`). Those types are `peer_tables.rs`'s, the peer's own rows (section 5, B11), so
+the step is B11's or is made with it. The body's own 1,971 B need its line table read before a
+step is written; the frame it builds the registry in (2,488 B of stack at sessions-shape-1128,
+the registry made in the frame and moved out) is the first thing to read there.
+
 ## 5. What this lane does not change
 
 The tokio engine's half (`c-abi-l3-tables.md` section 7, E6b of the plan), the peer's own rows
