@@ -31,7 +31,9 @@ use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 use wz_codecs::ext_unit::{ExtUnitParts, ExtUnitSource};
 use wz_codecs::ext_zint::{ExtZintParts, ExtZintSource};
 use wz_codecs::query::{QueryExtensionsLaw, QuerySource};
-use wz_codecs::query_ext_entry::{QueryExtEntrySource, QueryExtEntryVariantSource};
+use wz_codecs::query_ext_entry::{
+    QueryExtEntryEnvelopeSource, QueryExtEntrySource, QueryExtEntryVariantSource,
+};
 use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufSource};
 use wz_codecs::request::{RequestEnvelopeParts, RequestWire};
 use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
@@ -328,11 +330,13 @@ impl<'p> GetEntry<'p> {
     }
 }
 
-impl QueryExtEntrySource for GetEntry<'_> {
+impl QueryExtEntryEnvelopeSource for GetEntry<'_> {
     fn header(&self) -> u8 {
         self.header
     }
+}
 
+impl QueryExtEntrySource for GetEntry<'_> {
     fn body(
         &self,
     ) -> QueryExtEntryVariantSource<
