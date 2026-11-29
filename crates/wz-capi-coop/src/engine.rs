@@ -9591,13 +9591,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How often the session's own due was read since the open (`Core::quiet_due_ms`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
+    // Read only by the read task's tests (`tests::listen_host`), so compiled where they are.
     #[cfg(all(
         test,
-        all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        )
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(crate) fn due_readings(&self) -> usize {
         self.core.lock().0.due_readings.get()
@@ -14434,7 +14435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                         .alone_wire()
                         .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
                     {
-                        links += 1;
+                        links = links.saturating_add(1);
                     }
                     Ok(0)
                 },
