@@ -728,135 +728,70 @@ use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::UnicastRx;
 
-/// R76 — production driver loop unit. Poll a single `LinkEvent` from
-/// `driver` and forward it through the inbound chain so the session
-/// FSM advances without the caller hand-wiring
-/// `handle_inbound` + `inbound_to_fsm_event` + `Engine::process_event`.
+/// One turn of a session's receive: poll one `LinkEvent` from `driver` and read it by the
+/// session's one receive ([`UnicastRx`]) into `sink`, so the session FSM advances without the
+/// caller wiring the receive itself.
 ///
 /// Mapping:
 ///   - `LinkEvent::Ready` → `SessionFsmUnicastEvent::LinkOpened`
-///   - `LinkEvent::Rx(frame)` → parse + project + dispatch chain
+///   - `LinkEvent::Rx(frame)` → every transport message of the unit, in its order, each `Frame`'s
+///     records lent to `sink` where the link holds them
 ///   - `LinkEvent::Lost { cause }` → `SessionFsmUnicastEvent::LinkLost`
 ///
-/// `parse_inbound` errors are mapped to `FramingError` so the FSM's
-/// `framing.error → Closing` transition fires; the caller receives
-/// the typed `ParseError` outcome for logging.
-///
-/// This is the consumer wiring for the R68/R68a/R68c/R69b/R72/R73
-/// inbound work — without an entry point that drives the chain, the
-/// 8 commits would land as production-unreachable helpers (the
-/// invariant the test-support split was supposed to enable). A
-/// production-shaped session driver composes this in a loop until
-/// the FSM reaches `Closed`.
+/// A message that does not decode takes the FSM's `framing.error → Closing` transition and is
+/// reported to `sink` as the typed `ParseError` outcome. A unit is read to its end where the link
+/// returned it, so a batch's later messages are read in this turn and not in a later poll. The
+/// turn's time is read once, when the link has answered.
+pub async fn poll_and_dispatch<D: LinkDriver, F: EventSink + ?Sized>(
+    driver: &mut D,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    sink: &mut F,
+) {
+    poll_and_dispatch_at(
+        driver,
+        actions,
+        engine,
+        || actions.clock.now_monotonic_ms(),
+        sink,
+    )
+    .await;
+}
+
+/// [`poll_and_dispatch`] for a caller that acts on the first outcome of the unit alone (a
+/// handshake's step, a link's loss): that outcome, or `SideEffectOnly` for a unit that reported
+/// none. A record is no outcome: one a `Frame` carries is lent to a sink that reads none of it.
 pub async fn poll_and_dispatch_one<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
 ) -> DriverLoopOutcome {
-    let (mut outcomes, _) =
-        poll_and_dispatch_timed(driver, actions, engine, || actions.clock.now_monotonic_ms()).await;
-    if outcomes.is_empty() {
-        // A unit that handed no outcome: its records were lent to a session that reads them
-        // where they lie, in a build that decodes none owned. The session read it, and nothing
-        // it advanced is to be reported.
-        DriverLoopOutcome::SideEffectOnly
-    } else {
-        outcomes.swap_remove(0)
-    }
+    let mut first = None;
+    poll_and_dispatch(driver, actions, engine, &mut |event: IterationEvent<
+        '_,
+        '_,
+    >| {
+        if let IterationEvent::Poll(outcome) = event {
+            first.get_or_insert_with(|| outcome.clone());
+        }
+    })
+    .await;
+    first.unwrap_or(DriverLoopOutcome::SideEffectOnly)
 }
 
-/// [`poll_and_dispatch_one`] for a caller that reads every transport message of the unit: one
-/// outcome for each, in the unit's order, a `Frame`'s records decoded into their owned messages
-/// and gathered into one `FramePayload`. A unit is read to its end where the link returned it,
-/// so a batch's later messages are here and not in a later poll.
-pub async fn poll_and_dispatch_all<D: LinkDriver>(
-    driver: &mut D,
-    actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
-) -> Vec<DriverLoopOutcome> {
-    poll_and_dispatch_timed(driver, actions, engine, || actions.clock.now_monotonic_ms())
-        .await
-        .0
-}
-
-/// One turn of a loop that keeps the time of its turns: [`poll_and_dispatch_all`], with `now`
-/// read once, when the turn has its input (the parked rest of a compressed batch, or what the
-/// link returned). The reading is the receipt the session stamps for what the turn reads, and is
-/// handed back with the outcomes: a turn reads the clock once.
-///
-/// The unit is read by the session's one receive, in place, with a receive of its own: one
-/// outcome is asked of each call, so no fragment chain outlives it (a `Fragment` is reported as
-/// its outcome and rejoined by nobody).
-async fn poll_and_dispatch_timed<D: LinkDriver>(
+/// [`poll_and_dispatch`] with the turn's time read by `now`, once, when the link has answered:
+/// the receipt the session stamps for what the turn reads. Hands the reading back.
+async fn poll_and_dispatch_at<D: LinkDriver, F: EventSink + ?Sized>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
     now: impl Fn() -> u64,
-) -> (Vec<DriverLoopOutcome>, u64) {
-    let mut rx = UnicastRx::new(());
-    let mut taken = Outcomes::default();
+    sink: &mut F,
+) -> u64 {
     let event = driver.poll_event().await;
     let now_ms = now();
-    rx.dispatch_event(event, actions, engine, now_ms, &mut taken);
-    (taken.list, now_ms)
-}
-
-/// The sink of [`poll_and_dispatch_timed`]: each outcome the receive hands, kept as its own
-/// value, a `Frame`'s records asked owned and gathered into the outcome of their frame.
-#[derive(Default)]
-struct Outcomes {
-    list: Vec<DriverLoopOutcome>,
-    /// Whether the last outcome kept is the batch of the frame whose records are being walked,
-    /// which the next record of that frame joins.
-    walking: bool,
-}
-
-impl EventSink for Outcomes {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        let IterationEvent::Poll(outcome) = event else {
-            return;
-        };
-        if let (
-            DriverLoopOutcome::FramePayload {
-                reliable,
-                sn,
-                priority,
-                messages,
-                ..
-            },
-            Some(DriverLoopOutcome::FramePayload {
-                reliable: last_reliable,
-                sn: last_sn,
-                priority: last_priority,
-                messages: gathered,
-                ..
-            }),
-        ) = (outcome, self.list.last_mut())
-        {
-            if self.walking
-                && (*reliable, *sn, *priority) == (*last_reliable, *last_sn, *last_priority)
-            {
-                let mut joined = gathered.to_vec();
-                joined.extend_from_slice(messages);
-                *gathered = wz_session_core::driver_loop::frame_records(joined);
-                return;
-            }
-        }
-        self.walking = matches!(outcome, DriverLoopOutcome::FramePayload { .. });
-        self.list.push(outcome.clone());
-    }
-
-    /// A record lent where its frame lies is kept as the owned batch of its one message, which
-    /// joins the batch of its frame.
-    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
-        if let Some(outcome) = record.to_owned_outcome() {
-            self.event(IterationEvent::Poll(&outcome));
-        }
-    }
-
-    fn end_records(&mut self) {
-        self.walking = false;
-    }
+    UnicastRx::new(()).dispatch_event(event, actions, engine, now_ms, sink);
+    now_ms
 }
 
 // R311di-7 — LeaseCheckOutcome moved to wz-session-core::lease.
@@ -2484,10 +2419,16 @@ mod tests {
         engine.initialize().unwrap_or_else(|never| match never {});
         let mut link = OneFrame(Some(vec![wz_codecs::wire_const::T_MID_KEEP_ALIVE]));
         let reads = core::cell::Cell::new(0u32);
-        let (_, at) = poll_and_dispatch_timed(&mut link, &actions, &mut engine, || {
-            reads.set(reads.get() + 1);
-            TURN_MS
-        })
+        let at = poll_and_dispatch_at(
+            &mut link,
+            &actions,
+            &mut engine,
+            || {
+                reads.set(reads.get() + 1);
+                TURN_MS
+            },
+            &mut |_: IterationEvent<'_, '_>| {},
+        )
         .await;
         assert_eq!(
             (reads.get(), at),

@@ -13006,9 +13006,10 @@ mod face_match_tests {
         ] {
             let (pair, mut engine) = establish_pair_with_responder_engine(init, resp).await;
             assert!(shared.face_up(face, &pair.resp_actions, false));
-            for outcome in peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down").await {
-                shared.dispatch(face, IterationEvent::Poll(&outcome));
-            }
+            peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down", &mut |event| {
+                shared.dispatch(face, event)
+            })
+            .await;
             links.push((face, pair, engine));
         }
         assert_eq!(
