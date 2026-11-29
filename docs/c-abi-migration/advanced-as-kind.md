@@ -570,18 +570,16 @@ spans are the no-heap form of that heap.
 
 | step | change | deletes | twin (est.) |
 |---|---|---|---:|
-| B8a | one writer: `RecordRing::keep(owner, &dyn SampleView, room)`, `room` a bound of the owner's records (a cache: its own oldest past `max_samples`, then the ring's oldest of any owner) or the spare room alone (the hold-back: dead records at the tail); `record_bytes` of a view; the put hands its cache a view of what it sent (`SentSample`: the put's parts and the stamps it went out with) through `SampleKeep` | the body-and-stamps path of `keep`, `place`, the second `Stamps` | -300 to -700 |
-| B8b | one reader, one reply: the answer walks the owner's records as `RecordView`s and replies each through one body from the view (`reply_kept`) | `Held` as the answer's type, `HeldSamples`, `OwnedRecords`, `each_of`, the field-by-field reply | -400 to -900 |
+| B8a | one writer: `RecordRing::keep(owner, room, body, stamps)`, out of line, `room` a bound of the owner's records (a cache: its own oldest past `max_samples`, then the ring's oldest of any owner) or the spare room alone (the hold-back: dead records at the tail); a put hands its parts and the stamps it sent with (`Stamps::sent`), a subscriber's view is read into the same parts (`place`) | the second loop for room and the second `Stamps` built inline in each caller | -300 to -700 |
+| B8b | one reader, read again at B8a: already one (`held`, which `RecordView` wraps); the answer's walk through `HeldSamples` exists for the heap form and goes with it (B8c) | (with B8c) | 0 to -200 |
 | B8c | no second form: the heap cache keeps each sample as a record in a box of its own, written by B8a's writer and read by `RecordView`, its `Retained` beside the box; the machine takes recovered samples as views only | `CachedSample`, `Held::of`, `HeapSamples`, `SampleBody::to_cached`, `State::ingest`, `Delivery::Held`; the callers of `cache_sample` (`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c`) hand a view | 0 (neither nostd image links the heap form) |
 
-Tests (`wz-ext-pubsub`): a record written from a view reads back through `RecordView` field by
-field, payload, attachment, encoding, both stamps, QoS and reliability (red if the writer and the
-reader disagree on any field); a cache's bound lets its own oldest go and then the ring's oldest of
-another owner, while the spare-room keep refuses rather than take a live record (red if the two
-rooms are one policy); a cache's answer replies the records it holds oldest first through the one
-reply body with the cache's QoS (red if the reply re-reads a field the view does not give). B8c's
-tests: the heap cache's answer equals the ring cache's for the same samples (red if the two
-placements answer differently).
+Tests (`wz-ext-pubsub`, `advanced_cache::ring`): a cache's keep lets its own oldest go past its
+bound and then the ring's oldest of another owner (red if the bound keeps the owner's oldest, or if
+a cache's keep takes only the spare room); the hold-back's keep refuses while every record is live
+and keeps once its oldest is let go, the view's reliability read back with it (red if the spare
+keep pops a live tail). B8c's tests: the heap cache's answer equals the ring cache's for the same
+samples (red if the two placements answer differently).
 
 ### 10.3 S5, read against P11
 
@@ -638,8 +636,8 @@ read by line.
 
 ### 10.5 What this section reaches, and the gap
 
-Sum of the ranges: B8 -700 to -1,600, S5a -600 to -1,200, U4 -2,700 to -5,800: about -4,000 to
--8,600 on the twin, against the plan's -20,450 for D and U4. The plan priced D as removing the
+Sum of the ranges: B8 -300 to -900, S5a -600 to -1,200, U4 -2,700 to -5,800: about -3,600 to
+-7,900 on the twin, against the plan's -20,450 for D and U4. The plan priced D as removing the
 held-back samples' and the cache's record form (about 6,000 and 6,700 over zenoh-pico's sorted maps
 and heap ring, `twin-doors.md` 7.5); the owner's ruling keeps the ring as the form both share, and
 10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5's

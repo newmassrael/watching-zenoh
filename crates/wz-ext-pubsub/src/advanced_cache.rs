@@ -309,7 +309,7 @@ const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
 pub(crate) mod ring;
 
-use ring::RecordRing;
+use ring::{RecordRing, Room, Stamps};
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a session's ring
 /// copies it into a record of its own length ([`CacheBytes`]), a cache on the heap into a
@@ -538,7 +538,8 @@ impl Samples {
                 let mut stamps = Some(source_info);
                 cache.with_ring(&mut |ring| {
                     if let (Some(body), Some(source_info)) = (body.take(), stamps.take()) {
-                        ring.keep(owner, max_samples, body, source_info, &timestamp);
+                        let sent = Stamps::sent(source_info, &timestamp);
+                        ring.keep(owner, Room::Bounded(max_samples), body, &sent);
                     }
                 });
                 None
@@ -884,7 +885,8 @@ impl CacheRows {
         timestamp: &TimestampHint,
     ) {
         if let Some(mut ring) = RecordRing::over(span) {
-            ring.keep(self.owner, self.max_samples, body, source_info, timestamp);
+            let sent = Stamps::sent(source_info, timestamp);
+            ring.keep(self.owner, Room::Bounded(self.max_samples), body, &sent);
         }
     }
 
