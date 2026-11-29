@@ -299,6 +299,10 @@ where
         on_variant!(self, link => link.takes_input())
     }
 
+    fn read_words(&self) -> wz_session_core::driver_loop::ReadWords<'_> {
+        on_variant!(self, link => link.read_words())
+    }
+
     fn keeps_input(&self) -> bool {
         on_variant!(self, link => link.keeps_input())
     }
@@ -630,6 +634,10 @@ impl<E: SessionDatagramLink + 'static, N: CountKind> SessionDatagramLink for Clo
 
     fn takes_input(&self) -> bool {
         self.0.takes_input()
+    }
+
+    fn read_words(&self) -> wz_session_core::driver_loop::ReadWords<'_> {
+        self.0.read_words()
     }
 
     fn keeps_input(&self) -> bool {

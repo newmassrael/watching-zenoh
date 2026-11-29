@@ -363,6 +363,10 @@ where
         either!(self, link => link.takes_input())
     }
 
+    fn read_words(&self) -> wz_session_core::driver_loop::ReadWords<'_> {
+        either!(self, link => link.read_words())
+    }
+
     fn keeps_input(&self) -> bool {
         either!(self, link => link.keeps_input())
     }

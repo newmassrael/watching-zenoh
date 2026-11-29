@@ -611,6 +611,10 @@ impl SessionDatagramLink for NoStream {
         match *self {}
     }
 
+    fn read_words(&self) -> wz_session_core::driver_loop::ReadWords<'_> {
+        match *self {}
+    }
+
     fn keeps_input(&self) -> bool {
         match *self {}
     }

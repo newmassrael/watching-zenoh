@@ -1042,6 +1042,46 @@ fn the_gate_reads_a_link_only_while_the_round_has_a_records_room() {
     );
 }
 
+/// The read of a datagram is lent the round's words through the gate, so the walk stops before a
+/// record the round has not the room of, as the gate's own answer between datagrams does: an empty
+/// round takes a record, one sealed takes none, and one handed out takes one again. Turned red by
+/// a gate that lends its link's words alone (`RoundGate::read_words` without the round's), which
+/// the read would hand every record of the datagram past a full round.
+#[test]
+fn a_gate_lends_the_read_its_rounds_words() {
+    use wz_runtime_coop::session_drive::SessionDatagramLink;
+
+    let round = round(4);
+    // SAFETY (each call): this thread is the round's one writer, and the datagram outlives the
+    // round's records of it.
+    let gate = unsafe { RoundGate::new(Quiet, round, ONE) };
+    let seen: Noted = Arc::default();
+    let first = noting(1, &seen);
+    let datagram = [1u8, 2];
+    assert!(
+        gate.read_words().takes() && gate.takes_input(),
+        "an empty round"
+    );
+    unsafe { round.set_lending(Some(&datagram[..])) };
+    unsafe { round.offer_sample(first.call(), &borrowed(&datagram[..1]), true) };
+    unsafe { round.set_lending(None) };
+    assert_eq!(
+        gate.read_words().takes(),
+        gate.takes_input(),
+        "the words a read is lent answer as the gate does between datagrams"
+    );
+    unsafe { round.seal() };
+    assert!(
+        !gate.read_words().takes(),
+        "sealed, the read takes no further record"
+    );
+    assert!(round.deliver());
+    assert!(
+        gate.read_words().takes(),
+        "handed out, the read takes one again"
+    );
+}
+
 /// While a source the gate does not hold back owes the round records (a lost face's tokens), the
 /// gate reads no link, an empty round's included, so what that source owes comes first. The
 /// CONTROL is the same round once nothing is owed.

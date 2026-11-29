@@ -152,6 +152,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.takes_input())
     }
 
+    fn read_words(&self) -> wz_session_core::driver_loop::ReadWords<'_> {
+        on_side!(EitherPump, self, link => link.read_words())
+    }
+
     fn keeps_input(&self) -> bool {
         on_side!(EitherPump, self, link => link.keeps_input())
     }
