@@ -11153,20 +11153,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the entity from its row; a liveliness subscriber is told as its Interest instead, at once
     /// without history, and with history once it was handed the tokens the session knows. A write
     /// filter is told as its Interest, at its place in the replay's order whether it asks or not,
-    /// and each group that a write filter asks is asked by the id the filter spent.
+    /// and each group that a write filter asks is asked by the id the filter spent. `unmade` is
+    /// the order, `Some` as each kind's call hands it; `None` declares nothing.
     // Out of line: the port's declarations of every kind are this one call.
     #[inline(never)]
     fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         retraction: Retraction,
-        order: EntityOrder<'_>,
+        // An `Option` handed whole, so the declaration takes the order where the caller made it
+        // rather than copy it into one of its own: what it does not take into a row, and what the
+        // tables refuse, is let go of after the lock, as is a token's key, which its row does not
+        // keep.
+        mut unmade: Option<EntityOrder<'_>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
-        let counted = counted_locally(order.table());
-        // Taken by the declaration into the row it offers the tables. What the tables refuse, and
-        // a token's key, which its row does not keep, are let go of after the lock.
-        let mut unmade = Some(order);
+        let counted = unmade
+            .as_ref()
+            .is_some_and(|order| counted_locally(order.table()));
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         let mut refused = None;
         #[cfg(feature = "liveliness")]
@@ -13267,11 +13271,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.declare_entity_on_wire(
             keyexpr,
             retraction.map_or(Retraction::ById, Retraction::Named),
-            EntityOrder::Subscriber {
+            Some(EntityOrder::Subscriber {
                 wire,
                 origin: allowed_origin,
                 sink,
-            },
+            }),
         )
     }
 
@@ -13464,12 +13468,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let declared = self.declare_entity_on_wire(
             keyexpr,
             Retraction::ById,
-            EntityOrder::WriteFilter {
+            Some(EntityOrder::WriteFilter {
                 wire,
                 plane,
                 ask,
                 count_local,
-            },
+            }),
         )?;
         // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
         Ok(Declared {
@@ -13604,12 +13608,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.declare_entity_on_wire(
             keyexpr,
             retraction.map_or(Retraction::ById, Retraction::Named),
-            EntityOrder::Queryable {
+            Some(EntityOrder::Queryable {
                 wire,
                 origin: allowed_origin,
                 complete,
                 sink,
-            },
+            }),
         )
     }
 
@@ -13679,7 +13683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         } else {
             Retraction::ById
         };
-        self.declare_entity_on_wire(keyexpr, named, EntityOrder::Token { wire })
+        self.declare_entity_on_wire(keyexpr, named, Some(EntityOrder::Token { wire }))
             .map(|declared| declared.id)
     }
 
@@ -13700,11 +13704,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let declared = self.declare_entity_on_wire(
             keyexpr,
             Retraction::ById,
-            EntityOrder::LivelinessSubscriber {
+            Some(EntityOrder::LivelinessSubscriber {
                 wire,
                 history,
                 sink,
-            },
+            }),
         )?;
         // The row is a liveliness subscriber's, named by its handle's bits.
         let handle: LivelinessSubscriberHandle =
