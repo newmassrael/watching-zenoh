@@ -998,4 +998,112 @@ mod tests {
             "CONTROL: the provided walk lends and counts both records"
         );
     }
+
+    /// The one fragment stage rejoins a group member's chain and a link's alike, by the face it is
+    /// handed: a member's completed chain is named to the sink ahead of its record, a link's comes
+    /// with its record alone; a chain that does not decode is reported for a link's face and not for
+    /// a member's. Turned red by a stage that names no source ahead of the records (`if let
+    /// Some(sender) = source` in `rejoin_fragment`) or reports a decode error whatever the face
+    /// (`filter(|_| reports_decode_error)`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        feature = "reassembly",
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed() {
+        use crate::driver_loop::{
+            rejoin_fragment, ChainFace, DriverLoopOutcome, EventSink, IterationEvent,
+            MulticastPeerId,
+        };
+        use crate::reassembly_dispatch::{Fragment, ReassemblyConfig, ReassemblyDispatcher};
+        #[derive(Debug, PartialEq)]
+        enum Seen {
+            Source(MulticastPeerId),
+            Declare,
+            DecodeError,
+        }
+        fn staged(
+            reasm: &mut ReassemblyDispatcher<2, 256>,
+            first_sn: u64,
+            message: &[u8],
+            source: Option<MulticastPeerId>,
+            reports_decode_error: bool,
+            sink: &mut dyn EventSink,
+        ) {
+            let (head, tail) = message.split_at(message.len() / 2);
+            for (sn, more, payload) in [(first_sn, 1, head), (first_sn + 1, 0, tail)] {
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+                let face = ChainFace::new(
+                    source,
+                    reports_decode_error,
+                    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                    &mut count,
+                );
+                let fragment = Fragment {
+                    peer_key: &[1, 0, 0, 0],
+                    reliable: true,
+                    sn,
+                    more,
+                    payload,
+                    priority: crate::qos::Priority::DEFAULT,
+                    markers: crate::extfragment::FragmentMarkers::NONE,
+                };
+                rejoin_fragment(
+                    reasm,
+                    fragment,
+                    crate::sn::mask_from_res(0x02),
+                    0,
+                    face,
+                    None,
+                    sink,
+                );
+            }
+        }
+        let message = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
+                .expect("the subscriber builds"),
+        );
+        // The keyexpr's last byte cut off: its length says more than the chain holds.
+        let cut = message
+            .get(..message.len() - 1)
+            .expect("a message of bytes");
+        let sender = MulticastPeerId::from_wire(&[0x5A; 8]);
+        let mut reasm: ReassemblyDispatcher<2, 256> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut seen: Vec<Seen> = Vec::new();
+        let mut sink = |event: IterationEvent<'_, '_>| match event {
+            IterationEvent::MulticastSource(id) => seen.push(Seen::Source(id)),
+            IterationEvent::InPlace(record) if record.declare().is_some() => {
+                seen.push(Seen::Declare)
+            }
+            IterationEvent::Poll(DriverLoopOutcome::ParseError(_)) => seen.push(Seen::DecodeError),
+            _ => {}
+        };
+        staged(&mut reasm, 1, &message, Some(sender), false, &mut sink);
+        staged(&mut reasm, 3, &message, None, true, &mut sink);
+        staged(&mut reasm, 5, cut, Some(sender), false, &mut sink);
+        staged(&mut reasm, 7, cut, None, true, &mut sink);
+        assert_eq!(
+            seen,
+            [
+                Seen::Source(sender),
+                Seen::Declare,
+                Seen::Declare,
+                Seen::Source(sender),
+                Seen::DecodeError,
+            ],
+            "a member's chain named ahead of its record, a link's alone; a decode error told \
+             for the link's face only"
+        );
+    }
 }

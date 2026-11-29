@@ -2107,10 +2107,72 @@ const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::
 /// whose copying path strips the namespace off the reassembled message's owned
 /// outcome before the fan-out. A lent record has no owned outcome to strip, so
 /// that build keeps the owned form here and the strip is not skipped.
-#[cfg(all(feature = "reassembly", feature = "routing-namespace"))]
+#[cfg(all(
+    feature = "reassembly",
+    feature = "routing-namespace",
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
 const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm =
     crate::network_message::RecordForm::Owned;
-#[cfg(all(feature = "reassembly", not(feature = "routing-namespace")))]
+#[cfg(all(
+    feature = "reassembly",
+    not(feature = "routing-namespace"),
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
 const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
@@ -3024,7 +3086,7 @@ impl UnitStep {
 /// and how the walk reads them. Small enough to travel in registers.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
-struct RecordCarrier {
+pub(crate) struct RecordCarrier {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
@@ -3036,6 +3098,54 @@ struct RecordCarrier {
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
     /// datagram).
     may_stop: bool,
+}
+
+/// The carrier of a rejoined message's records, where a link's fragments are staged alone
+/// (`driver_loop::rejoin_fragment`): the completing fragment's reliability, SN and priority, no
+/// extension chain of its own, read in the form a reassembled message is read in and to its end.
+#[cfg(all(
+    feature = "reassembly",
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
+impl RecordCarrier {
+    pub(crate) fn rejoined(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
+        Self {
+            reliable,
+            sn,
+            priority,
+            #[cfg(feature = "alloc")]
+            has_ext: false,
+            form: REASSEMBLED_RECORD_FORM,
+            may_stop: false,
+        }
+    }
 }
 
 /// [`count_rx_network_messages`] for the outcome a `Frame`'s owned record is reported in: what a
@@ -3149,7 +3259,7 @@ fn take_record_back(
         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     ))
 ))]
-fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
+pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
     #[cfg(all(
@@ -3476,84 +3586,115 @@ where
     reasm.set_fragmentation_markers(markers_negotiated);
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
     let sn_mask = actions.sn_mask_for(caps);
-    let mut dropped_by_decode = None;
-    let ingest_outcome = reasm.ingest_keeping(
-        ReassemblyFragment {
-            peer_key: peer.get(..peer_len).unwrap_or_default(),
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload: unit.get(payload_at..).unwrap_or_default(),
-            priority,
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        |chain: crate::reassembly_dispatch::ChainBytes<'_>| {
-            // ARCHITECTURE section 9.3: the completed message is read in the
-            // buffer its fragments were staged into, kept when the arena can
-            // give the buffer away and borrowed for this call when it cannot.
-            let carrier = RecordCarrier {
-                reliable,
-                sn,
-                priority,
-                #[cfg(feature = "alloc")]
-                has_ext: false,
-                form: REASSEMBLED_RECORD_FORM,
-                may_stop: false,
-            };
-            // A kept message lies in its chain's buffer for as long as the buffer is held: a host
-            // that holds the records it is handed keeps the buffer with them and reads them there.
-            if let crate::reassembly_dispatch::ChainBytes::Kept(kept) = &chain {
-                on_event.lend_rejoined(kept);
-            }
-            dropped_by_decode = walk_records_in_place(
-                chain.as_slice(),
-                carrier,
-                #[cfg(all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ))]
-                &mut || Ok(alloc::vec::Vec::new()),
-                // The reassembled message's copying path strips the namespace off its outcome
-                // before the fan-out; so does this one. A rejoined message's records count
-                // nothing: its fragments were counted as they came.
-                #[cfg(all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ))]
-                &mut |_outcome: &mut DriverLoopOutcome| {
-                    #[cfg(feature = "routing-namespace")]
-                    actions.apply_namespace_ingress(_outcome);
-                },
-                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                &mut |_: &crate::network_message::RecordClass<'_>| {},
-                record,
-                &mut *on_event,
-            )
-            .err();
-            if let crate::reassembly_dispatch::ChainBytes::Kept(kept) = chain {
-                on_event.end_rejoined(kept);
-            }
+    let face = crate::driver_loop::ChainFace::new(
+        None,
+        // A reassembled message that does not decode is reported and dropped; the session goes
+        // on, as on the copying path.
+        true,
+        // A rejoined message's records count nothing: its fragments were counted as they came.
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut |_: &crate::network_message::RecordClass<'_>| {},
+        // The reassembled message's copying path strips the namespace off its outcome before the
+        // fan-out; so does this one.
+        #[cfg(all(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            not(any(
+                all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile",
+                    any(
+                        all(feature = "session-slot", not(feature = "alloc")),
+                        all(
+                            feature = "session-unicast",
+                            feature = "alloc",
+                            feature = "rx-lent-control",
+                            any(not(feature = "transport-stats"), feature = "reassembly"),
+                            not(feature = "routing-namespace"),
+                            not(feature = "multicast-declarations"),
+                            not(feature = "multicast-ingress-gate")
+                        )
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "session-unicast",
+                    feature = "storage-profile",
+                    feature = "rx-lent-control",
+                    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+                )
+            ))
+        ))]
+        &mut |_outcome: &mut DriverLoopOutcome| {
+            #[cfg(feature = "routing-namespace")]
+            actions.apply_namespace_ingress(_outcome);
         },
     );
-    // The chain this fragment ended besides its own, which the in-place
-    // delivery above has already walked past.
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        on_event.event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
-    }
-    // A reassembled message that does not decode is reported and dropped; the
-    // session goes on, as on the copying path.
-    if let Some(parse_err) = dropped_by_decode {
-        on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
-            parse_err,
-        )));
-    }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        on_event.event(IterationEvent::ReassemblyDropped(reason));
-    }
+    let fragment = ReassemblyFragment {
+        peer_key: peer.get(..peer_len).unwrap_or_default(),
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+        priority,
+        markers,
+    };
+    // Where a group's member stages its fragments too, a link's reach the one stage through its
+    // sink as an object, as the member's do.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        any(
+            not(feature = "alloc"),
+            all(
+                feature = "rx-lent-control",
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    ))]
+    crate::driver_loop::rejoin_fragment(
+        reasm,
+        fragment,
+        sn_mask,
+        now_ms,
+        face,
+        Some(record),
+        &mut crate::driver_loop::ReadSink::new(false, on_event)
+            as &mut dyn crate::driver_loop::EventSink,
+    );
+    #[cfg(not(all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        any(
+            not(feature = "alloc"),
+            all(
+                feature = "rx-lent-control",
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    )))]
+    crate::driver_loop::rejoin_fragment(
+        reasm,
+        fragment,
+        sn_mask,
+        now_ms,
+        face,
+        Some(record),
+        on_event,
+    );
     DatagramPath::FragmentInPlace
 }
 
