@@ -3139,7 +3139,7 @@ impl EntityOrder<'_> {
             Self::Queryable { wire, .. } => wire,
             #[cfg(feature = "liveliness")]
             Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => wire,
-            Self::WriteFilter { wire, .. } => *wire,
+            Self::WriteFilter { wire, .. } => wire,
         }
     }
 }
