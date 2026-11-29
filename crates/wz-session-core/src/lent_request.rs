@@ -23,6 +23,7 @@ use wz_codecs::vle::zint_len as vle_len;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64, EXT_FLAG_Z};
+use crate::lent_layout::Layout;
 use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::reply_stage::EncodingParts;
@@ -94,15 +95,84 @@ impl<'a> RequestWriter<'a> {
         value.saturating_add(attachment)
     }
 
-    /// Encode the `Request` into `sink`. `LengthOutOfRange`, before a byte is written, for what
-    /// the owned builder refuses: a key suffix past the protocol's `u16` length, parameters, a
-    /// value or an attachment past its `u32` length, a schema past `SCHEMA_MAX`, and a source
-    /// info whose id is not 1 to 16 bytes.
-    pub fn encode<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
+    /// Encode the `Request` into `sink` in turn, by the one layout of a get (a transmit sink is
+    /// written through [`Self::encode_tx`], which stores a get in the window its buffer lends).
+    /// `LengthOutOfRange`, before a byte is written, for what the owned builder refuses: a key
+    /// suffix past the protocol's `u16` length, parameters, a value or an attachment past its
+    /// `u32` length, a schema past `SCHEMA_MAX`, and a source info whose id is not 1 to 16 bytes.
+    pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
         let body = self.checked_body()?;
+        let mut out = Layout::in_turn(sink);
+        self.write_layout(&body, &mut out);
+        out.finish()
+    }
+
+    /// [`Self::encode`] into a transmit sink: the get's bytes stored where they go, into the whole
+    /// room of a buffer with an end (a slot) with no count of them first, or into a window of the
+    /// counted length of one without; a buffer that hands out no window is written in turn by the
+    /// same layout. Refused as [`Self::encode`] refuses it, and with `BufferOverflow`, nothing of
+    /// it kept, where it does not fit.
+    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError> + ?Sized>(
+        &self,
+        sink: &mut crate::tx_buf::TxSink<'_, B>,
+    ) -> Result<(), CodecError> {
+        let body = self.checked_body()?;
+        let at = sink.position();
+        if let Some(room) = sink.reserve_rest() {
+            let total = room.len();
+            let mut out = Layout::window(room);
+            self.write_layout(&body, &mut out);
+            let written = out.left().map(|left| total.wrapping_sub(left));
+            sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
+            return match written {
+                Some(_) => Ok(()),
+                None => Err(CodecError::BufferOverflow),
+            };
+        }
+        match sink.reserve(self.counted(&body))? {
+            Some(window) => {
+                let mut out = Layout::window(window);
+                self.write_layout(&body, &mut out);
+                if out.left() == Some(0) {
+                    Ok(())
+                } else {
+                    Err(CodecError::BufferOverflow)
+                }
+            }
+            None => {
+                let mut out = Layout::in_turn(sink);
+                self.write_layout(&body, &mut out);
+                out.finish()
+            }
+        }
+    }
+
+    /// The bytes [`Self::encode`] writes for the get, laid out by its one layout with nothing
+    /// written: the size a session asks its link to lend for it. Refused as [`Self::encode`]
+    /// refuses it.
+    pub fn encoded_len(&self) -> Result<usize, CodecError> {
+        let body = self.checked_body()?;
+        Ok(self.counted(&body))
+    }
+
+    /// The bytes [`Self::write_layout`] lays out for the get whose body is `body`.
+    fn counted(&self, body: &Body<'a>) -> usize {
+        let mut out = Layout::count();
+        self.write_layout(body, &mut out);
+        out.counted()
+    }
+
+    /// The get's bytes into `out`, its body's extensions `body` as [`Self::checked_body`] read
+    /// them: the Request's header (the `N` bit when a suffix follows the key's id, the chain flag
+    /// when an extension follows), the request id, the key's id and suffix, the envelope's
+    /// extensions in the owned builder's order (the timestamp stack the last), then the Query's
+    /// header, its consolidation, its parameters and its body's extensions, each entry with its
+    /// length.
+    ///
+    /// The one body of the get's bytes, for its count, its window and its sink alike: out of line,
+    /// so no caller holds a copy of it.
+    #[inline(never)]
+    fn write_layout(&self, body: &Body<'a>, out: &mut Layout<'_>) {
         let GetParts { rid, key, query } = self.parts;
         let suffix = key.suffix();
         let parameters = sent_parameters(&query);
@@ -113,34 +183,35 @@ impl<'a> RequestWriter<'a> {
         let stack: Option<core::convert::Infallible> = None;
 
         let chained = envelope.iter().any(Option::is_some) || stack.is_some();
-        sink.write_u8(
+        out.byte(
             REQUEST_HEADER
                 | if suffix.is_some() { NAMED_FLAG } else { 0 }
                 | if chained { REQUEST_FLAG_Z } else { 0 },
-        )?;
-        sink.write_vle_u32(rid)?;
-        sink.write_vle_u32(u32::from(key.id()))?;
+        );
+        out.vle(u64::from(rid));
+        out.vle(u64::from(key.id()));
         if let Some(text) = suffix {
-            sink.write_vle_u64(widen(text.len()))?;
-            sink.write_bytes(text.as_bytes())?;
+            out.vle(widen(text.len()));
+            out.bytes(text.as_bytes());
         }
         let mut entries = envelope.iter().flatten().peekable();
         while let Some(&(header, value)) = entries.next() {
-            sink.write_u8(continued(
+            out.byte(continued(
                 header,
                 entries.peek().is_some() || stack.is_some(),
-            ))?;
-            sink.write_vle_u64(value)?;
+            ));
+            out.vle(value);
         }
-        // The timestamp stack is the last envelope extension, as the owned builder places it.
+        // The timestamp stack is the last envelope extension, as the owned builder places it, laid
+        // out by its one writer.
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
-            sink.write_u8(crate::ts_stack::TS_STACK_EXT_HEADER)?;
-            sink.write_vle_u64(widen(stack.encoded_len()))?;
-            stack.write(sink)?;
+            out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
+            out.vle(widen(stack.encoded_len()));
+            let Ok(()) = stack.write(out);
         }
 
-        sink.write_u8(
+        out.byte(
             QUERY_HEADER
                 | if query.consolidation.is_some() {
                     QUERY_FLAG_C
@@ -157,74 +228,21 @@ impl<'a> RequestWriter<'a> {
                 } else {
                     0
                 },
-        )?;
+        );
         if let Some(mode) = query.consolidation {
-            sink.write_vle_u64(u64::from(mode.wire_byte()))?;
+            out.vle(u64::from(mode.wire_byte()));
         }
         if let Some((stated, suffix)) = parameters {
-            sink.write_vle_u64(widen(stated.len().saturating_add(suffix.len())))?;
-            sink.write_bytes(stated)?;
-            sink.write_bytes(suffix)?;
+            out.vle(widen(stated.len().saturating_add(suffix.len())));
+            out.bytes(stated);
+            out.bytes(suffix);
         }
         let mut entries = body.iter().flatten().peekable();
         while let Some((extension, len)) = entries.next() {
-            sink.write_u8(continued(extension.header(), entries.peek().is_some()))?;
-            sink.write_vle_u64(*len)?;
-            extension.write_body(sink)?;
+            out.byte(continued(extension.header(), entries.peek().is_some()));
+            out.vle(*len);
+            extension.write_body(out);
         }
-        Ok(())
-    }
-
-    /// The bytes [`Self::encode`] writes for the get, counted off the layout it writes with
-    /// nothing written: the size a session asks its link to lend for it. No pass of the writer
-    /// counts a get. Refused as [`Self::encode`] refuses it.
-    pub fn encoded_len(&self) -> Result<usize, CodecError> {
-        let body = self.checked_body()?;
-        let GetParts { rid, key, query } = self.parts;
-        let suffix = key.suffix().map_or(0, |text| {
-            vle_len(widen(text.len())).saturating_add(text.len())
-        });
-        let envelope = envelope_extensions(&query)
-            .iter()
-            .flatten()
-            .fold(0usize, |len, &(_, value)| {
-                len.saturating_add(1).saturating_add(vle_len(value))
-            });
-        #[cfg(feature = "pubsub-ts-stack")]
-        let stack = query.ts_stack.map_or(0, |stack| {
-            let len = stack.encoded_len();
-            vle_len(widen(len)).saturating_add(len).saturating_add(1)
-        });
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let stack = 0usize;
-        let consolidation = query
-            .consolidation
-            .map_or(0, |mode| vle_len(u64::from(mode.wire_byte())));
-        let parameters = sent_parameters(&query).map_or(0, |(stated, suffix)| {
-            let len = stated.len().saturating_add(suffix.len());
-            vle_len(widen(len)).saturating_add(len)
-        });
-        let extensions = body.iter().flatten().fold(0usize, |total, &(_, len)| {
-            let bytes = usize::try_from(len).unwrap_or(usize::MAX);
-            total
-                .saturating_add(1)
-                .saturating_add(vle_len(len))
-                .saturating_add(bytes)
-        });
-        // The Request's header and the Query's, one byte each.
-        Ok([
-            2,
-            vle_len(u64::from(rid)),
-            vle_len(u64::from(key.id())),
-            suffix,
-            envelope,
-            stack,
-            consolidation,
-            parameters,
-            extensions,
-        ]
-        .into_iter()
-        .fold(0usize, usize::saturating_add))
     }
 
     /// What [`Self::encode`] refuses before a byte is written, as the owned builder refuses it (a
@@ -232,7 +250,7 @@ impl<'a> RequestWriter<'a> {
     /// `u32` length, a schema past `SCHEMA_MAX`, a source info whose id is not 1 to 16 bytes), and
     /// otherwise the body's extensions with the length of each: one reading for the writer and
     /// the count.
-    fn checked_body(&self) -> Result<[Option<(BodyExtension<'a>, u64)>; 3], CodecError> {
+    fn checked_body(&self) -> Result<Body<'a>, CodecError> {
         let GetParts { key, query, .. } = self.parts;
         if key
             .suffix()
@@ -307,6 +325,10 @@ enum BodyExtension<'a> {
     Attachment(&'a [u8]),
 }
 
+/// The body's extensions, each with the length of its body, as [`RequestWriter::checked_body`]
+/// reads them: what the writer lays out after the Query's header.
+type Body<'a> = [Option<(BodyExtension<'a>, u64)>; 3];
+
 /// The body's extensions the build composes and the query states. A value of no payload under
 /// the zero encoding is none, as zenoh-pico's `.body` predicate and the owned builder read it.
 fn body_extensions<'a>(query: &QueryParts<'a>) -> [Option<BodyExtension<'a>>; 3] {
@@ -377,37 +399,28 @@ impl BodyExtension<'_> {
             .ok_or(CodecError::LengthOutOfRange)
     }
 
-    /// Write the extension's body.
-    fn write_body<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
+    /// Lay out the extension's body, its bounds held by [`Self::body_len`] before it.
+    fn write_body(&self, out: &mut Layout<'_>) {
         match self {
             Self::Value { encoding, payload } => {
-                sink.write_vle_u32(encoding_word(*encoding))?;
+                out.vle(u64::from(encoding_word(*encoding)));
                 if let Some(schema) = encoding.schema {
-                    sink.write_vle_u64(widen(schema.len()))?;
-                    sink.write_bytes(schema)?;
+                    out.vle(widen(schema.len()));
+                    out.bytes(schema);
                 }
-                sink.write_bytes(payload)?;
+                out.bytes(payload);
             }
             Self::SourceInfo(info) => {
-                let zid = source_zid(info)?;
-                // The id's length less one, in the high nibble.
-                let nibble = zid
-                    .len()
-                    .checked_sub(1)
-                    .and_then(|n| u8::try_from(n).ok())
-                    .and_then(|n| n.checked_mul(16))
-                    .ok_or(CodecError::LengthOutOfRange)?;
-                sink.write_u8(nibble)?;
-                sink.write_bytes(zid)?;
-                sink.write_vle_u64(u64::from(info.eid))?;
-                sink.write_vle_u64(u64::from(info.sn))?;
+                // An id of 1 to 16 bytes (`source_zid`, which `body_len` held): its length less
+                // one, in the high nibble.
+                let zid = info.zid_prefix();
+                out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
+                out.bytes(zid);
+                out.vle(u64::from(info.eid));
+                out.vle(u64::from(info.sn));
             }
-            Self::Attachment(bytes) => sink.write_bytes(bytes)?,
+            Self::Attachment(bytes) => out.bytes(bytes),
         }
-        Ok(())
     }
 }
 
@@ -736,6 +749,101 @@ mod tests {
             }
         }
         assert_eq!(compared, 2 * keys().len());
+    }
+
+    /// A get stored by the transmit path is the bytes of the sink in turn, in each place a buffer
+    /// gives: the whole room of a slice, a slice held to a budget, a vector's window of the count,
+    /// and a buffer that hands out no window, written in turn. One that does not fit is refused
+    /// whole, nothing of it kept. Turned red by a window path that lays out another get than
+    /// `encode`, by a count (`counted`) that is not the bytes laid out, or by a window kept after a
+    /// refusal.
+    #[test]
+    fn a_get_is_stored_by_the_transmit_path_as_it_is_written_in_turn() {
+        /// A buffer that hands out no window.
+        struct NoWindow(Vec<u8>);
+        impl crate::tx_buf::TxBuf for NoWindow {
+            type Error = CodecError;
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+            fn as_slice(&self) -> &[u8] {
+                &self.0
+            }
+            fn truncate(&mut self, len: usize) {
+                self.0.truncate(len);
+            }
+            fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+                self.0.extend_from_slice(bytes);
+                Ok(())
+            }
+        }
+        use crate::tx_buf::TxBuf as _;
+        let short = SourceInfo::new(&[1], 0, 0);
+        let queries = [
+            QueryParts::PLAIN,
+            QueryParts {
+                parameters: b"_time=[..]",
+                consolidation: Some(ConsolidationMode::Latest),
+                target: Some(QueryTarget::All),
+                timeout_ms: 10_000,
+                qos: QOS_DECLARE,
+                source_info: Some(&short),
+                attachment: b"att",
+                value: Some((
+                    EncodingParts {
+                        packed_id: 0x0B,
+                        schema: Some(b"json"),
+                    },
+                    b"{}",
+                )),
+                ..QueryParts::PLAIN
+            },
+        ];
+        let mut compared = 0usize;
+        for key in keys() {
+            for query in queries {
+                let parts = GetParts {
+                    rid: 300,
+                    key,
+                    query,
+                };
+                let expected = lent_bytes(parts).expect("written");
+                let writer = RequestWriter::new(parts);
+                let mut storage = [0u8; 512];
+                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
+                writer
+                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice))
+                    .expect("fits");
+                assert_eq!(slice.as_slice(), expected.as_slice(), "{parts:?}: window");
+                let mut storage = [0u8; 512];
+                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
+                slice.hold_to(expected.len());
+                writer
+                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice))
+                    .expect("exactly fits");
+                assert_eq!(slice.as_slice(), expected.as_slice(), "{parts:?}: held");
+                let mut vector: Vec<u8> = Vec::new();
+                writer
+                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut vector))
+                    .expect("grows");
+                assert_eq!(vector, expected, "{parts:?}: vector");
+                let mut in_turn = NoWindow(Vec::new());
+                writer
+                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut in_turn))
+                    .expect("written in turn");
+                assert_eq!(in_turn.0, expected, "{parts:?}: in turn");
+                let mut storage = [0u8; 512];
+                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
+                slice.hold_to(expected.len() - 1);
+                assert_eq!(
+                    writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice)),
+                    Err(CodecError::BufferOverflow)
+                );
+                assert_eq!(slice.len(), 0, "{parts:?}: nothing of it is kept");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, keys().len() * 2);
     }
 
     /// The length the writer states for a body is the number of bytes it writes, at every VLE
