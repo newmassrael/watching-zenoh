@@ -97,21 +97,24 @@ unrolls the fill, and `HelloRow::locator` with its `from_utf8` with it, once per
 The three are independent and each compiles alone. Together: doors -3,000 to -3,900 est., in the
 scout step's and the connectivity step's cells.
 
-### 5.1 Designed, to step on twin-query's tip
+### 5.1 On twin-query's tip
 
-These doors hold the session's work too, but the reply doors and the get are rewritten by
-twin-query's committed steps (`3d00d9ffe1`, the one fan), which are not on this lane's base; a
-step here before int-1128n lands would conflict with them. Priced from this run, to re-read on
-that tip:
+The lane merged twin-query's tip (`21aa3c03eb`): its D1 (the three reply doors through one
+`send_reply`) and D2 (`fan_get` non-generic) are landed there, and get-querier's Q1 to Q3 with
+them, so those rows are not stepped again here. What is left, read on that tip:
 
-| door | wz | zenoh-pico | the structure |
+| door | wz | zenoh-pico | step, or why not now |
 |---|---:|---:|---|
-| `z_query_reply`, `_del`, `_err` | 1,530, 741, 502 | 249, 225, 188 | one body of the three (twin-query committed), the options read by one reader |
-| `z_declare_querier` | 1,362 | 274 | the querier a get row's options; the door validates and maps |
-| `clone_query_marshal` | 1,726 | 67 (`z_query_clone`) | the query object a row handle: a clone counts, it does not copy (B12) |
-| `z_reply_clone` | 336 | 9 | one body for the reply's two kinds, the kind as data |
-| `z_liveliness_declare_token` | 253 | 9 | the token a declare of the one declare body, the kind as data (B6) |
-| `issue_get`, `get_inner` | 1,768, 1,720 | 355 (`z_get_with_parameters_substr`) | the get one row of the table set (B6) |
+| `z_reply_clone`, `z_reply_err_clone` | 336, 130 | 9, 9 | DQ1 below |
+| `z_declare_querier` | 1,362 | 274 | the querier a get row's options: the write filter's declare (`FilteredKey::declare`) and the place's writes are the session's, which B6's one table set owns; a door step before it moves the bytes, it does not remove them |
+| `z_querier_get_with_parameters_substr` | 1,640 | 409 | the querier's get and `get_inner` share the moved options, the adoption, the ask and the issue; one body of the two after the adoption is the step, written once the get's row is found once (get-querier section 7, "Register") so the two do not move the same lines twice |
+| `clone_query_marshal` | 1,742 | 67 | the query object a row handle (B12, with B6); twin-query's interim candidate (the copies one value with one drop) is about 100 B |
+| `z_liveliness_declare_token` | 253 | 9 | already a door that validates, takes its place and calls `declare_token`; zenoh-pico's 9 B is a jump into its declare, and wz's remaining bytes are the place's fill, which B6 moves |
+| `issue_get`, `get_inner` | 1,768, 1,720 | 355 | get-querier's (its section 7) |
+
+| step | change | expected bytes (twin) | receive Ir | the test, and the line whose change turns it red |
+|---|---|---|---|---|
+| DQ1 | `refactor(capi-pico)`: `z_reply_clone` and `z_reply_err_clone` through one body (`clone_reply_into`) with their owned type's facts; the kept copy one out-of-line body (`keep_reply_copy`) the take from a loan shares | doors -200 to -350 in the query step (the err clone's inlined slot, copy and bind, and the two doors' prologues) | 0: a clone is not on the receive walk | `get::tests::both_reply_clones_keep_a_copy_through_one_body` (a body that refuses a null source before it nulls the destination leaves the stale handle: the last assertion reds) |
 
 ## 6. Where the steps stand
 
@@ -122,6 +125,8 @@ Committed on `twin-doors-data-1128`, not built or run by this lane; main builds 
 | DD1 | `af2334726e` `refactor(capi-pico): Write the connectivity value doors as one body each` | `connectivity::tests`: `every_value_null_is_all_zero_bits`, `the_facts_find_each_values_zid`, `a_link_event_clone_owns_its_texts_and_drop_releases_them`, `a_transport_event_take_moves_and_nulls_the_source` |
 | DD2 | `e7474dc4f6` `refactor(capi-pico): Write a kept hello by one loop over its own count` | `scout::tests::a_kept_hello_writes_its_count_and_empties_the_rest` (under `wz_process_pools`) |
 | DD3 | `5b78389015` `refactor(capi-pico): Fill a scouted hello's views over its own count` | `scout::tests::a_hello_as_long_as_the_views_lends_each_locator` |
+| merge | `b80f30e4e5` twin-query-1128 `21aa3c03eb` | (its own, `twin-query.md` section 5) |
+| DQ1 | `5cac474544` `refactor(capi-pico): Clone a reply and a reply error through one body` | `get::tests::both_reply_clones_keep_a_copy_through_one_body` |
 
 What to measure: the twin's per-feature run, its connectivity step's doors cell (+2,385 today)
 and its scout step's (+6,874), against section 5's ranges; the client case does not change (none
