@@ -4684,6 +4684,7 @@ mod lent_tests {
         let mut held = std::vec::Vec::new();
         crate::declare::local_token::HeldTokens::each_token(
             ObserverTables::held_tokens(&observer.tables),
+            crate::link_restriction::FaceLink::UNNAMED,
             &mut |id, key| held.push((id, std::string::String::from(key))),
         );
         assert_eq!(held, [(7, std::string::String::from("live/a"))]);
