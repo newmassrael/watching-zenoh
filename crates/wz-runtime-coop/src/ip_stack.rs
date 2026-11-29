@@ -68,7 +68,7 @@ use crate::session_drive::{
 use crate::session_drive::{LinkOpenError, LinkProto, Locator};
 #[cfg(feature = "session-slot")]
 use crate::stream_link::link_over;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::link_over_in;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::NoDial;
@@ -101,11 +101,17 @@ type PortPeerOf<U, N> = PortPeer<U, <N as CountKind>::Shared, <N as CountKind>::
 /// receive buffer and `X` the memory it encodes its frames into, the image's byte tables by
 /// default. The slot profile's link, a value in a session slot; the heap profile holds each driver
 /// behind its own table instead (`HeapLink`).
+///
+/// Laid out by its primitive representation (`repr(u8)`), as the heap profile's `IpLink` is: each
+/// variant is a C struct of the tag and the variant's field, so a stream link is written where the
+/// session's slot keeps the driver (`IpDriver::write_variant`) rather than built in the frame of
+/// the dial and moved there.
 // On a stack with no stream the `tcp/` and `tls/` cases are values of no size that cannot be
 // made, so the enum is its `udp/` case alone; clippy weighs the variants by size and calls that a
 // large difference. Boxing the datagram case would put the one live link on a heap the slot
 // profile does not have.
 #[allow(clippy::large_enum_variant)]
+#[repr(u8)]
 pub enum IpDriver<
     U: DatagramSocket + 'static,
     T: StreamSocket + 'static,
@@ -114,14 +120,61 @@ pub enum IpDriver<
     X: TxStore + 'static = ByteBuf,
 > {
     /// A `udp/` link.
-    Udp(UdpDriver<U, B, X>),
+    Udp(UdpDriver<U, B, X>) = DRIVER_UDP,
     /// A `tcp/` link.
-    Tcp(T::Link<B, X, crate::session_drive::WaitsInLoop>),
+    Tcp(T::Link<B, X, crate::session_drive::WaitsInLoop>) = DRIVER_TCP,
     /// A `tls/` link: the stream link over a secure channel.
-    Tls(L::Link<B, X, crate::session_drive::WaitsInLoop>),
+    Tls(L::Link<B, X, crate::session_drive::WaitsInLoop>) = DRIVER_TLS,
     /// A `ws/` link: the stream link over a plain stream, each batch one WebSocket message.
     #[cfg(feature = "ws")]
-    Ws(crate::stream_link::StreamDriver<T, B, X, crate::ws_link::WsFraming>),
+    Ws(crate::stream_link::StreamDriver<T, B, X, crate::ws_link::WsFraming>) = DRIVER_WS,
+}
+
+/// The discriminant of [`IpDriver::Udp`].
+const DRIVER_UDP: u8 = 0;
+/// The discriminant of [`IpDriver::Tcp`].
+const DRIVER_TCP: u8 = 1;
+/// The discriminant of [`IpDriver::Tls`].
+const DRIVER_TLS: u8 = 2;
+/// The discriminant of `IpDriver::Ws`.
+#[cfg(feature = "ws")]
+const DRIVER_WS: u8 = 3;
+
+#[cfg(feature = "session-slot")]
+impl<U, T, L, B, X> IpDriver<U, T, L, B, X>
+where
+    U: DatagramSocket + 'static,
+    T: StreamSocket + 'static,
+    L: StreamSocket + 'static,
+    B: crate::link_storage::RxStore + 'static,
+    X: TxStore + 'static,
+{
+    /// The variant `tag` written in `place`: its field by `make`, where the field lies, then its
+    /// tag. What a dial makes in the slot it claimed, so the link is no value of the dial's frame,
+    /// beneath which a `tls/` dial runs its handshake.
+    ///
+    /// # Safety
+    /// `tag` is the discriminant of the variant whose field is a `V`, and `make` leaves a whole
+    /// `V` at the place it is handed, which is what the makers of a link in place do
+    /// ([`link_over_in`]).
+    unsafe fn write_variant<V>(
+        place: &mut core::mem::MaybeUninit<Self>,
+        tag: u8,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<V>) -> &mut V,
+    ) {
+        let base = place.as_mut_ptr().cast::<u8>();
+        // SAFETY: a variant of a `repr(u8)` enum is a C struct of its tag and its field, so a field
+        // of `V` lies `align_of::<V>()` bytes in, inside the place and aligned for `V`; `make`
+        // leaves a whole `V` there and `tag` names that variant (the caller's contract), so the
+        // place holds a whole value once the tag is written.
+        unsafe {
+            let field = &mut *base
+                .add(core::mem::align_of::<V>())
+                .cast::<core::mem::MaybeUninit<V>>();
+            let _made: &mut V = make(field);
+            base.write(tag);
+        }
+    }
 }
 
 /// A link of the heap profile's stack ([`IpLinks`]), as the session shell holds it: the datagram
@@ -1505,23 +1558,29 @@ where
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
                 let socket = named(self.dial.dial(ip.at)?)?;
-                out.write(IpDriver::Tcp(link_over::<
-                    _,
-                    _,
-                    _,
-                    crate::session_drive::WaitsInLoop,
-                >(socket, rx, tx)));
+                // SAFETY: `DRIVER_TCP` is the discriminant of `Tcp`, whose field is the link
+                // `link_over_in` writes whole.
+                unsafe {
+                    IpDriver::write_variant(out, DRIVER_TCP, |place| {
+                        link_over_in::<_, _, _, crate::session_drive::WaitsInLoop>(
+                            place, socket, rx, tx,
+                        )
+                    });
+                }
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
                 let channel = named(self.tls.dial(ip.at)?)?;
-                out.write(IpDriver::Tls(link_over::<
-                    _,
-                    _,
-                    _,
-                    crate::session_drive::WaitsInLoop,
-                >(channel, rx, tx)));
+                // SAFETY: `DRIVER_TLS` is the discriminant of `Tls`, whose field is the link
+                // `link_over_in` writes whole.
+                unsafe {
+                    IpDriver::write_variant(out, DRIVER_TLS, |place| {
+                        link_over_in::<_, _, _, crate::session_drive::WaitsInLoop>(
+                            place, channel, rx, tx,
+                        )
+                    });
+                }
             }
         }
         Ok(())
