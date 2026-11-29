@@ -551,22 +551,6 @@ fn interest_view_admission(
     crate::ext_admit::judge_chain(C::Network(N::Interest), interest.extensions.entries())
 }
 
-/// [`NetworkMessage::ext_admission`] for an Oam read where its frame lies.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    feature = "rx-lent-control",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-fn oam_view_admission(oam: &wz_codecs::lent::Oam<'_>) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
-    crate::ext_admit::judge_chain(C::Network(N::Oam), oam.extensions.entries())
-}
-
 /// The verdict on a Push: its own chain, then the chain of the body it carries
 /// (`body`). The owned message's ([`NetworkMessage::ext_admission`]); the Push read
 /// where its frame lies keeps the same rule over the chains it reads (`push_read`), so the
@@ -1980,7 +1964,7 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         feature = "transport-stats",
         feature = "alloc"
     ))]
-    Oam(&'r wz_codecs::lent::Oam<'f>),
+    Oam(&'r wz_codecs::oam::OamView<'f>),
     /// A record the walk read and no consumer reads further: the tail of a payload
     /// that opens with a MID this build has no decoder for (the walk ends there, as
     /// the owned walk's `Unknown` ends it) ([`RecordForm::LentControl`]). It carries
@@ -2725,11 +2709,14 @@ fn read_interest<'f>(
 #[inline(never)]
 fn read_oam<'f>(
     cursor: &mut SceCursor<'f>,
-    oam: &mut wz_codecs::lent::Oam<'f>,
+    oam: &mut wz_codecs::oam::OamView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    wz_codecs::lent::Oam::decode_into(cursor, oam)
+    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
+    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
+    let mut hook = ChainAdmission::new(C::Network(N::Oam));
+    wz_codecs::oam::OamView::decode_with(cursor, oam, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(oam_view_admission(oam))
+    admit_lent(hook.verdict())
 }
 
 // The kinds the walk that keeps its other records lends ([`RecordForm::Lent`]), each into a binding
@@ -4378,12 +4365,7 @@ impl<'k> RecordClass<'k> {
             ))]
             WalkedRecord::Oam(oam) => Some(Self::control(
                 crate::stats::MessageLabel::Oam,
-                oam.extensions
-                    .as_ref()
-                    .map_or(&[][..], |chain| {
-                        sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                    })
-                    .iter(),
+                crate::ext_view::walked(oam.extensions.as_ref()),
             )),
             // A MID this build has no decoder for: the owned walk's `Unknown`, which carries no
             // extension to read a band off.

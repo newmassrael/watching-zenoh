@@ -697,6 +697,16 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
     )
 ))]
 pub(crate) struct ChainAdmission<'a> {
@@ -762,6 +772,16 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
         feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
@@ -894,15 +914,27 @@ impl<'a> ChainAdmission<'a> {
     ) -> Result<Option<ExtAdmission>, sce_forge_runtime::codec::EntryRefused> {
         // A build with no reader of a network or body chain through the hook judges headers alone,
         // and links no decode of an entry for it.
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-response-final",
-            feature = "rx-response",
-            feature = "rx-lent-control",
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+        #[cfg(any(
+            all(
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
             )
         ))]
         if !matches!(self.carrier, ExtCarrier::Transport(_)) {
@@ -995,6 +1027,16 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
         feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
@@ -1490,6 +1532,60 @@ mod tests {
                 .expect("the final reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             assert_eq!(view.request_id, 4, "{wire:02x?}");
+            assert_eq!(hook.verdict(), expected, "{wire:02x?}");
+            let walked = view
+                .extensions
+                .as_ref()
+                .map(|chain| crate::ext_view::walked(Some(chain)));
+            assert_eq!(
+                hook.verdict(),
+                judge_entries(carrier, walked),
+                "{wire:02x?}: as the rule judges the chain's own walk"
+            );
+        }
+    }
+
+    /// An Oam's chain is judged by the same hook against the Oam's space: what its read hands the
+    /// walk, the id read and the chain's verdict the rule's over the chain's own walk, the first
+    /// offender reported over a later entry. Turned red if the hook stops asking the rule
+    /// (`self.answer = self.judge(header, entry)?` in `ChainAdmission::show`): the third and fourth
+    /// chains would read as admissible.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            feature = "alloc",
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    #[test]
+    fn the_chain_hook_judges_an_oams_chain_against_the_oams_space() {
+        use wz_codecs::oam::OamView;
+        let carrier = ExtCarrier::Network(NetworkEnvelope::Oam);
+        let mid = wire_const::N_MID_OAM;
+        let z = wire_const::FLAG_N_Z;
+        // Id 6, a unit body; 0x0E is id 0xE unit, 0x1E the same with M, 0x9E with M and Z.
+        let cases: [(&[u8], ExtAdmission); 4] = [
+            (&[mid, 6], ExtAdmission::Admissible),
+            (&[mid | z, 6, 0x0E], ExtAdmission::Admissible),
+            (
+                &[mid | z, 6, 0x1E],
+                ExtAdmission::UnknownMandatory { eid: 0x1E },
+            ),
+            (
+                &[mid | z, 6, 0x9E, 0x0E],
+                ExtAdmission::UnknownMandatory { eid: 0x1E },
+            ),
+        ];
+        for (wire, expected) in cases {
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+            let mut view = OamView::default();
+            let mut hook = ChainAdmission::new(carrier);
+            OamView::decode_with(&mut cursor, &mut view, &mut hook).expect("the oam reads");
+            assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
+            assert_eq!(view.id, 6, "{wire:02x?}");
             assert_eq!(hook.verdict(), expected, "{wire:02x?}");
             let walked = view
                 .extensions
