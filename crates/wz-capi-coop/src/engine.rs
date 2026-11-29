@@ -7269,6 +7269,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .filter_map(|(at, face)| Some((at, face.up()?)))
     }
 
+    /// `step` on the batch window of each group the session joined, under the session's lock,
+    /// which a group's stage is written under: how many groups' windows took it.
+    #[cfg(feature = "group")]
+    fn batch_groups(&self, step: BatchStep) -> usize {
+        self.transport
+            .groups()
+            .filter(|group| match step {
+                BatchStep::Start => group.batch_start(),
+                BatchStep::Flush => group.batch_flush(),
+                BatchStep::Stop => group.batch_stop(),
+            })
+            .count()
+    }
+
     /// The link of the face a query that came in under `generation` came over, while it is up:
     /// where the query's answer goes. Found by the face's record of the link, as a lend of the
     /// link may find it held by the face's own read.
@@ -14387,33 +14401,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     /// Each group the session joined takes the step too, and is counted as a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
-    /// link's is.
+    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
+    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
+    /// another face.
     fn batch_all(&self, step: BatchStep) -> usize {
-        // The one link's place is taken before the session, as every send on it takes them.
-        self.live_on_link(|core, tx| {
-            let links = core
-                .up_wires_at()
-                .filter(|(_, wire)| {
-                    send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                        batch_link(actions, step)
-                    }) == Some(true)
-                })
-                .count();
+        // The session is taken once, to read which faces are up and to step the groups, whose
+        // stages are written under its lock; each face's step is made with it let go of.
+        #[cfg(wz_face_places)]
+        {
             #[cfg(feature = "group")]
-            let groups = core
-                .transport
-                .groups()
-                .filter(|group| match step {
-                    BatchStep::Start => group.batch_start(),
-                    BatchStep::Flush => group.batch_flush(),
-                    BatchStep::Stop => group.batch_stop(),
-                })
-                .count();
+            let reaches_rows = self.direct.any_awake() || self.joins_groups;
+            #[cfg(not(feature = "group"))]
+            let reaches_rows = self.direct.any_awake();
+            if !reaches_rows {
+                return 0;
+            }
+            let Some(core) = self.live() else {
+                return 0;
+            };
+            let take = self.mark_faces_up(&core.0);
+            #[cfg(feature = "group")]
+            let groups = core.0.batch_groups(step);
             #[cfg(not(feature = "group"))]
             let groups = 0;
+            drop(core);
+            let mut links = 0usize;
+            let _ = self.on_face_legs(
+                false,
+                take,
+                &mut |tx: LinkTx<'_, C, SinkOf<L>>| -> Result<usize, FanoutError> {
+                    if tx
+                        .alone_wire()
+                        .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
+                    {
+                        links += 1;
+                    }
+                    Ok(0)
+                },
+            );
             links.saturating_add(groups)
-        })
-        .unwrap_or(0)
+        }
+        // The one link's place is taken before the session, as every send on it takes them.
+        #[cfg(not(wz_face_places))]
+        {
+            self.live_on_link(|core, tx| {
+                let links = core
+                    .up_wires_at()
+                    .filter(|(_, wire)| {
+                        send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            batch_link(actions, step)
+                        }) == Some(true)
+                    })
+                    .count();
+                #[cfg(feature = "group")]
+                let groups = core.batch_groups(step);
+                #[cfg(not(feature = "group"))]
+                let groups = 0;
+                links.saturating_add(groups)
+            })
+            .unwrap_or(0)
+        }
     }
 
     #[cfg(feature = "queryable")]
