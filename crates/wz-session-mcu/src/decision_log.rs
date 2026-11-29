@@ -138,6 +138,7 @@ mod tests {
                 peer: "1f",
                 generation: None,
                 key: None,
+                digest: None,
             },
             channel: Channel::Pipe,
         }

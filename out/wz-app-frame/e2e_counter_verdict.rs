@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn e2e_counter_verdict(step: u64, max_gap: u64) -> u8 {
     if step == 0 {
         return 1;

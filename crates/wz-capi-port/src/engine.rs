@@ -30,6 +30,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::ReplyOut;
+use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
@@ -131,6 +132,21 @@ pub struct DeclarationReach {
     pub allowed_origin: Locality,
     /// The links the declaration is made on.
     pub links: LinkRestriction,
+}
+
+/// What a liveliness get is asked with ([`SessionEngine::liveliness_get_on_wire`]), built by the
+/// door that asks it and carried whole by every engine's issue of the get.
+#[derive(Clone, Copy)]
+pub struct LivelinessGetAsk<'a> {
+    /// The key expression the alive tokens are asked on.
+    pub keyexpr: &'a str,
+    /// How the wire names `keyexpr`.
+    pub wire: &'a WireKey,
+    /// How long the get stands, in milliseconds: `0` is the platform default, never none.
+    pub timeout_ms: u32,
+    /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by its end
+    /// alone.
+    pub told: DeadlineTold,
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -669,24 +685,21 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn release_held(&self, id: HeldQueryId) {
         let _ = id;
     }
-    /// Ask which liveliness tokens are alive on `keyexpr` (named on the wire as `wire`): one leg
-    /// per peer the engine reaches, each ended by its peer's DeclFinal, `timeout_ms` (`0` is the
-    /// platform default, never none) or the loss of its link. Its replies are token
-    /// declarations, with the token's key as the reply's. `callback` and `fan` are as
-    /// [`Self::get_on_wire`]'s: the get's one callback, dropped once when the get is over, and
-    /// the fan its legs are tagged with. The number of legs issued, `0`
-    /// for a get that reached nobody; refused as [`Self::get_on_wire`] is, and with
-    /// [`Refusal::NotBuilt`] by an engine with no liveliness get in this build, which is the
-    /// provided answer.
+    /// Ask which liveliness tokens are alive on the key `ask` names (on the wire as its `wire`):
+    /// one leg per peer the engine reaches, each ended by its peer's DeclFinal, its `timeout_ms`
+    /// or the loss of its link. Its replies are token declarations, with the token's key as the
+    /// reply's; a get its timeout ended is told so as its `told` says. `callback` and `fan` are
+    /// as [`Self::get_on_wire`]'s: the get's one callback, dropped once when the get is over, and
+    /// the fan its legs are tagged with. The number of legs issued, `0` for a get that reached
+    /// nobody; refused as [`Self::get_on_wire`] is, and with [`Refusal::NotBuilt`] by an engine
+    /// with no liveliness get in this build, which is the provided answer.
     fn liveliness_get_on_wire(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        timeout_ms: u32,
+        ask: LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let _ = (keyexpr, wire, timeout_ms, fan, callback);
+        let _ = (ask, fan, callback);
         Err(Refusal::NotBuilt)
     }
 
@@ -861,15 +874,13 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// ([`Refusal::NotHonoured`]), no leg is issued and `callback` is dropped.
     fn liveliness_get_on_link_set(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        timeout_ms: u32,
+        ask: LivelinessGetAsk<'_>,
         links: LinkRestriction,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.liveliness_get_on_wire(keyexpr, wire, timeout_ms, fan, callback)
+        self.liveliness_get_on_wire(ask, fan, callback)
     }
 }
 

@@ -81,6 +81,8 @@ pub(super) struct QueryHold {
     /// resolves it (`QueryOptions::resolved_consolidation`): `Latest` holds each key's newest
     /// reply until the query ends, as zenoh's session does.
     pub(super) consolidation: wz_session_core::query_mode::ConsolidationMode,
+    /// How the query's caller is told that its deadline ended it.
+    pub(super) told: wz_session_core::reply_sink::DeadlineTold,
     pub(super) ingress: Option<ReplyIngress>,
     pub(super) on_reply: ReplyHandler,
     pub(super) on_final: FinalHandler,
@@ -135,6 +137,8 @@ enum Command {
         timeout_ms: u32,
         /// How the replies are consolidated ([`QueryHold::consolidation`]).
         consolidation: wz_session_core::query_mode::ConsolidationMode,
+        /// How its deadline is told ([`QueryHold::told`]).
+        told: wz_session_core::reply_sink::DeadlineTold,
         on_reply: ReplyHandler,
         on_final: FinalHandler,
     },
@@ -364,6 +368,7 @@ impl State {
                 accept,
                 timeout_ms,
                 consolidation,
+                told,
                 mut on_reply,
                 on_final,
             } => {
@@ -386,7 +391,8 @@ impl State {
                         BoxedReplySink::new(
                             move |reply: &dyn ReplyView| on_reply(reply),
                             move |_| (ended.lock().unwrap_or_else(|p| p.into_inner()))(),
-                        ),
+                        )
+                        .with_deadline_told(told),
                     ),
                 );
                 if let Err(refusal) = held {
@@ -832,6 +838,7 @@ impl LocalLiveliness {
             accept,
             timeout_ms,
             consolidation,
+            told,
             ingress,
             on_reply,
             mut on_final,
@@ -861,6 +868,7 @@ impl LocalLiveliness {
             accept,
             timeout_ms,
             consolidation,
+            told,
             on_reply,
             on_final,
         });
@@ -953,6 +961,7 @@ mod tests {
             timeout_ms: 0,
             // Each reply handed over as it comes, so the hook's order is read reply by reply.
             consolidation: wz_session_core::query_mode::ConsolidationMode::None,
+            told: wz_session_core::reply_sink::DeadlineTold::Reply,
             ingress: Some(ingress),
             on_reply: Box::new(move |_view| replied.lock().unwrap().push("reply".to_owned())),
             on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),

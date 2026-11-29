@@ -16,7 +16,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_tokio::runtime_impl::TokioRuntime;
-use wz_session_core::deferred_fire::{DeferredFireQueue, DeferredListenerCell};
+use wz_session_core::deferred_fire::{DeferredFireQueue, DeferredListenerCell, Serializer};
 
 type Queue = DeferredFireQueue<TokioRuntime>;
 type Cell<F> = DeferredListenerCell<TokioRuntime, F>;
@@ -51,6 +51,44 @@ fn drain_runs_jobs_in_stage_order() {
     assert_eq!(*log.lock().unwrap(), vec![0, 1, 2]);
     assert!(queue.is_empty());
     assert_eq!(queue.drain(&serializer()), 0);
+}
+
+/// A serializer that records how many jobs the queue holds as each of its windows opens and as it
+/// closes.
+struct Recording<'a> {
+    queue: &'a Queue,
+    windows: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Serializer for Recording<'_> {
+    fn serialized<T>(&self, f: impl FnOnce() -> T) -> T {
+        let opened = self.queue.len();
+        let out = f();
+        let closed = self.queue.len();
+        self.windows.lock().unwrap().push((opened, closed));
+        out
+    }
+}
+
+/// A drain under a serializer that is not a mutex takes the staged jobs inside one window of it:
+/// the window opens on both jobs and closes on none. Red on a `run_batch` that takes the batch
+/// before or after `serializer.serialized`, where the window opens or closes on what it did not
+/// take.
+#[test]
+fn a_drain_under_a_serializer_takes_its_batch_inside_one_window() {
+    let queue = Queue::new();
+    let log: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+    for i in 0..2 {
+        let log = log.clone();
+        queue.stage(Box::new(move || log.lock().unwrap().push(i)));
+    }
+    let recording = Recording {
+        queue: &queue,
+        windows: Mutex::new(Vec::new()),
+    };
+    assert_eq!(queue.drain_under(&recording), 2);
+    assert_eq!(*recording.windows.lock().unwrap(), vec![(2, 0)]);
+    assert_eq!(*log.lock().unwrap(), vec![0, 1]);
 }
 
 /// A drain that finds nothing staged takes no lock: it returns while another thread holds the

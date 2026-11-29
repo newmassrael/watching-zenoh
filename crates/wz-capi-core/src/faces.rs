@@ -99,6 +99,7 @@ use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
 use wz_runtime_tokio::reply_sink::ReplyView;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
+use wz_runtime_tokio::session::OfferWatch;
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -1146,51 +1147,109 @@ fn zid_text(zid: &[u8]) -> String {
     wz_runtime_tokio::zid_hex::zid_to_zenoh_hex(zid)
 }
 
-/// The two nodes a face's subscriber names in its reception lines: this node and the node
-/// behind the face. A face with no remote zid is the local plane, `local`: a link's handshake
-/// always names the node (zenoh's `InitSyn` and `InitAck` carry the zid).
-struct FaceEnds {
-    node: String,
-    remote: String,
+thread_local! {
+    /// The node behind the face whose dispatch this thread is in, while `wz::routing` is written
+    /// ([`ReceivingFrom`]): the sender a subscriber's reception line names.
+    static RECEIVING_FROM: core::cell::RefCell<Option<String>> =
+        const { core::cell::RefCell::new(None) };
 }
 
-impl FaceEnds {
-    fn new(node: &[u8], remote: Option<&[u8]>) -> Self {
-        FaceEnds {
-            node: zid_text(node),
-            remote: remote.map_or_else(|| "local".to_owned(), zid_text),
+/// A face's dispatch naming the node behind the face to the reception lines of the samples it
+/// offers ([`reception_watch`]), until the dispatch ends. Opened only while `wz::routing` is
+/// written, so a run that does not log it pays a level check a dispatch.
+struct ReceivingFrom(Option<String>);
+
+impl ReceivingFrom {
+    fn enter(session: &TokioSession) -> Option<Self> {
+        if !wz_runtime_tokio::route_tracing() {
+            return None;
         }
+        // A link's handshake always names the node (zenoh's `InitSyn` and `InitAck` carry the
+        // zid); a face mid-handshake has none yet.
+        let remote = session
+            .actions()
+            .peer_zid()
+            .map_or_else(|| "?".to_owned(), |zid| zid_text(&zid));
+        Some(Self::naming(remote))
+    }
+
+    /// Name `remote` as the sender until this is dropped, which names the outer one again.
+    fn naming(remote: String) -> Self {
+        Self(RECEIVING_FROM.with(|from| from.replace(Some(remote))))
     }
 }
 
-/// Declare a subscriber on one face in `wire`'s form.
-///
-/// Each sample the face hands the subscriber is a `wz::routing` line naming this node, the node
-/// the sample came from and its timestamp (`peer <zid> receives from <zid>: key=<key>
-/// ts=<time>/<zid>`), the form the router writes its sends and boundary decisions in: a
-/// subscriber that was handed one message twice (debt item 934, upstream's
+/// `f` handed the sender a reception line names on this thread now: the node behind the face
+/// whose dispatch it is in, or `local`.
+fn receiving_from<T>(f: impl FnOnce(&str) -> T) -> T {
+    RECEIVING_FROM.with(|from| f(from.borrow().as_deref().unwrap_or("local")))
+}
+
+impl Drop for ReceivingFrom {
+    fn drop(&mut self) {
+        let outer = self.0.take();
+        RECEIVING_FROM.with(|from| *from.borrow_mut() = outer);
+    }
+}
+
+/// The watch of a C subscription's rows: each sample a row is offered is a `wz::routing` line
+/// naming this node, the node the sample came from and its timestamp (`peer <zid> receives from
+/// <zid>: key=<key> ts=<time>/<zid>`), the form the router writes its sends and boundary decisions
+/// in: a subscriber that was handed one message twice (debt item 934, upstream's
 /// `unique_timestamps`) is read back to the faces, and through them to the routers, that
-/// delivered each copy. A run that does not log `wz::routing` at debug pays a level check.
+/// delivered each copy. The sender is named by the dispatch that offers the sample, the face's
+/// (`ReceivingFrom`), and not by the row, which one half reaches from every face; a sample no
+/// face's dispatch offers is the session's own, from `local`. A run that does not log
+/// `wz::routing` at debug pays a level check a sample.
+fn reception_watch(node: [u8; 16]) -> OfferWatch {
+    Arc::new(move |sample: &dyn SampleView| {
+        if !wz_runtime_tokio::route_tracing() {
+            return;
+        }
+        receiving_from(|from| {
+            wz_runtime_tokio::route_trace(format_args!(
+                "peer {} receives from {from}: key={} ts={}",
+                zid_text(&node),
+                sample.keyexpr(),
+                wz_runtime_tokio::TimestampText(sample.timestamp()),
+            ));
+        });
+    })
+}
+
+#[cfg(test)]
+mod receiving_from_tests {
+    use super::*;
+
+    /// A dispatch inside another names its own face's node while it runs and the outer one's
+    /// again when it ends, and a thread in no dispatch names `local`. Red on a `ReceivingFrom`
+    /// whose drop clears the name in place of restoring the outer one.
+    #[test]
+    fn a_nested_dispatch_names_its_own_sender_and_then_the_outer_one() {
+        assert_eq!(receiving_from(str::to_owned), "local");
+        let outer = ReceivingFrom::naming("aa".to_owned());
+        assert_eq!(receiving_from(str::to_owned), "aa");
+        let inner = ReceivingFrom::naming("bb".to_owned());
+        assert_eq!(receiving_from(str::to_owned), "bb");
+        drop(inner);
+        assert_eq!(receiving_from(str::to_owned), "aa");
+        drop(outer);
+        assert_eq!(receiving_from(str::to_owned), "local");
+    }
+}
+
+/// Declare a subscriber on one face in `wire`'s form, its row watched by `watch`
+/// ([`reception_watch`]).
 fn declare_subscriber_on(
     session: &TokioSession,
     keyexpr: &str,
     wire: &WireKey,
     options: SubscribeOptions,
-    ends: FaceEnds,
+    watch: OfferWatch,
     callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
 ) -> Option<FaceSub> {
-    let callback = move |sample: &dyn SampleView| {
-        wz_runtime_tokio::route_trace(format_args!(
-            "peer {} receives from {}: key={} ts={}",
-            ends.node,
-            ends.remote,
-            sample.keyexpr(),
-            wz_runtime_tokio::TimestampText(sample.timestamp()),
-        ));
-        callback(sample);
-    };
     let row = session
-        .register_subscriber_row_shared(keyexpr, options, callback)
+        .register_subscriber_row_watched(keyexpr, options, callback, watch)
         .ok()?;
     // The link's naming of the key outlives the announcement that borrows its suffix.
     let on_wire = on_link(session, keyexpr, wire);
@@ -4116,6 +4175,7 @@ impl SharedSession {
                 .send_declare_keyexpr(entry.id(), entry.key());
         }
         let mut subs = BTreeMap::new();
+        let watch = reception_watch(self.zid);
         for entry in &guard.subs {
             // A subscription limited to some links is not replayed onto a link it does not name.
             if held.subs.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
@@ -4132,7 +4192,7 @@ impl SharedSession {
                             .retraction
                             .map(|key| RetractionName::of(key, &entry.keyexpr)),
                     ),
-                FaceEnds::new(&self.zid, held.peer_zid.as_deref()),
+                Arc::clone(&watch),
                 (entry.sink)(),
             ) {
                 subs.insert(entry.id, sub);
@@ -4717,7 +4777,9 @@ impl SharedSession {
         // Read before the event is handed on: of the events a face's drive reports, only
         // the lease check of a wake is due the sweeps below.
         let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        let receiving = ReceivingFrom::enter(session);
         session.dispatch_iteration_event(event);
+        drop(receiving);
         if deadline_wake {
             // The sweeps only STAGE what they expire; the one drain after them runs it.
             #[cfg(feature = "query")]
@@ -6148,8 +6210,9 @@ impl SharedSession {
     /// behind no link and is always asked, and one for each face whose slot the restriction
     /// names. A multicast group is a link no slot names, and the liveliness get has never been
     /// asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
-    /// `fan`, when the get can be cancelled, is told of each leg as it is issued. The number of
-    /// legs that were issued on a face.
+    /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
+    /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
+    /// on a face.
     ///
     /// With [`LinkRestriction::Any`] this is the walk the snapshot get has always made: the
     /// same faces, in the same order.
@@ -6158,12 +6221,14 @@ impl SharedSession {
         &self,
         keyexpr: &str,
         timeout_ms: u32,
+        told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         leg: &mut dyn FnMut() -> ReplyCallback,
     ) -> usize {
-        let opts =
-            crate::runtime::session::LivelinessGetOptions::default().with_timeout_ms(timeout_ms);
+        let opts = crate::runtime::session::LivelinessGetOptions::default()
+            .with_timeout_ms(timeout_ms)
+            .with_deadline_told(told);
         let mut issued = 0;
         // The leg no face is behind: the tokens of this session itself, which upstream's get
         // finds beside those of its peers. It answers at once, and its end is the leg being
@@ -6987,6 +7052,7 @@ impl SharedSession {
         //
         // R2580 — and it is in the walk rather than in a second block after it.
         // The second block is what the other six planes did not have.
+        let watch = reception_watch(self.zid);
         for face in guard.declaration_targets_on(links) {
             if let Some(sub) = declare_subscriber_on(
                 &face.session,
@@ -6997,7 +7063,7 @@ impl SharedSession {
                     .with_retraction_naming(
                         retraction.map(|key| RetractionName::of(key, &keyexpr)),
                     ),
-                FaceEnds::new(&self.zid, face.peer_zid.as_deref()),
+                Arc::clone(&watch),
                 sink(),
             ) {
                 face.subs.insert(id, sub);
@@ -11678,8 +11744,14 @@ mod face_up_order_tests {
                     counted.fetch_add(1, Ordering::SeqCst);
                 })
             };
-            let faces =
-                shared.liveliness_get_on_links("wz/link/live", 1000, links, None, &mut mint);
+            let faces = shared.liveliness_get_on_links(
+                "wz/link/live",
+                1000,
+                wz_session_core::reply_sink::DeadlineTold::Reply,
+                links,
+                None,
+                &mut mint,
+            );
             (faces, own.load(Ordering::SeqCst))
         };
         assert_eq!(
@@ -11731,9 +11803,12 @@ mod face_up_order_tests {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
             SessionEngine::liveliness_get_on_link_set(
                 engine,
-                "wz/link/live",
-                &WireKey::literal(),
-                1000,
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: "wz/link/live",
+                    wire: &WireKey::literal(),
+                    timeout_ms: 1000,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
                 links,
                 None,
                 callback,
@@ -13417,6 +13492,7 @@ mod dispatch_wake_tests {
             let asked = shared.liveliness_get_on_links(
                 "wz/wake/steady",
                 STEADY_DEADLINE_MS,
+                wz_session_core::reply_sink::DeadlineTold::Reply,
                 LinkRestriction::Any,
                 None,
                 &mut leg,

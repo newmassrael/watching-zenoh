@@ -530,6 +530,12 @@ mod frame_offer;
 #[cfg(feature = "transport-unicast")]
 mod sample_round;
 mod subscriber;
+
+/// What a watched subscriber row ([`Session::register_subscriber_row_watched`]) is told of each
+/// sample as it is offered, in the dispatch that offers it and before its callback is handed the
+/// sample: called under the observer's lock, so it does no more than note the sample.
+#[cfg(feature = "transport-unicast")]
+pub type OfferWatch = Arc<dyn Fn(&dyn wz_session_core::sink::SampleView) + Send + Sync>;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
 mod transport;
@@ -972,6 +978,11 @@ where
     /// (R311le forced-inline) is superseded for this tier — core keeps
     /// its plane-arm union for direct consumers.
     fires: wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    /// The lock of the application half the faces of this session's node share, when the session
+    /// is one of them ([`Session::over_shared_half`]): `fires` is then the half's one queue, every
+    /// face stages on it under this lock and a drain takes its batch under it, in place of this
+    /// session's observer.
+    shared_half: Option<Arc<dyn crate::observer::HalfLock>>,
     /// R311cw — the trait-mediated monotonic clock the query / get
     /// methods use to compute reply-pending deadlines. Folded from
     /// the prior method-level `<T: TimeSource>` generic into a
@@ -1496,6 +1507,7 @@ where
             #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
             reply_bounds: self.reply_bounds,
             fires: self.fires.clone(),
+            shared_half: self.shared_half.clone(),
             clock: self.clock.clone(),
             // An Arc bump, deliberately: a fork must SHARE the node clock, not
             // copy it (see the field doc).
@@ -2713,7 +2725,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             return 0;
         }
         let _draining = Draining::enter();
-        self.fires.drain(&self.observer)
+        match &self.shared_half {
+            Some(half) => self.fires.drain_under(&**half),
+            None => self.fires.drain(&self.observer),
+        }
     }
 
     /// Run the fires a registration staged on the registering thread, as the policy of the session
@@ -2745,7 +2760,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         let nested = Draining::active();
         let (fired, mark) = {
             let _draining = Draining::enter();
-            self.fires.drain_marked(&self.observer)
+            match &self.shared_half {
+                Some(half) => self.fires.drain_marked_under(&**half),
+                None => self.fires.drain_marked(&self.observer),
+            }
         };
         if !nested {
             let mut waited = 0u32;
@@ -2779,6 +2797,26 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // session tests is a real call site of exactly that shape), so this
         // reproduces the previous semantics instead of changing them.
         Arc::make_mut(&mut self.0).local_delivery = drain;
+        self
+    }
+
+    /// This session as one face of a node whose faces share `half`: its deferred fires are staged
+    /// on the half's one queue and drained under the half's lock, so what any face's dispatch
+    /// stages is run in the half's order by whichever face drains.
+    ///
+    /// For a session made over an observer opened on the same half
+    /// ([`ApplicationLayerObserver::sharing`] over [`SharedHalf::lock`]), before anything is
+    /// registered on it: a sink takes its queue when it is registered.
+    ///
+    /// [`SharedHalf::lock`]: crate::observer::SharedHalf::lock
+    #[must_use]
+    pub fn over_shared_half(mut self, half: &crate::observer::SharedHalf<R>) -> Self
+    where
+        <Tp as TransportState<R, T>>::Payload: Clone,
+    {
+        let inner = Arc::make_mut(&mut self.0);
+        inner.fires = half.fires().clone();
+        inner.shared_half = Some(half.lock());
         self
     }
 
@@ -3024,7 +3062,14 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// no-op the second time). Returns the number of entries swept.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries(&self) -> usize {
-        let swept = self.sweep_expired_queries_staged();
+        self.sweep_expired_queries_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries`] as of `now_ms` on this Session's monotonic scale, which is
+    /// what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_queries_staged_at(now_ms);
         // Drain OUTSIDE the observer lock (the standing drain-after-dispatch
         // contract) — a timed-out query's staged `on_final` runs here.
         self.drain_deferred_fires();
@@ -3039,7 +3084,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// acquisitions, per sweep.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_queries_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries_staged`] as of `now_ms`.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_staged_at(&self, now_ms: u64) -> usize {
         R::with_mutex_mut(&self.observer, |observer| {
             observer.face().replies.sweep_timed_out(now_ms)
         })
@@ -3452,6 +3502,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
             reply_bounds,
             fires: wz_session_core::deferred_fire::DeferredFireQueue::new(),
+            shared_half: None,
             clock,
             // The holds on the Finals this session's queryables owe: a group's queryable answers
             // queries that came over the group, and its handler jobs and held queries keep their
@@ -3980,29 +4031,39 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 // The group's own answer to a query it cannot resolve, as the unicast dispatch
                 // states its session's: the observer may serve more than this session.
                 obs.set_unanswerable_final(self.policy.query_unanswerable_final());
+                #[cfg(not(all(
+                    feature = "query-queryable",
+                    feature = "codec-push",
+                    feature = "codec-response-final"
+                )))]
                 obs.dispatch_event(event);
+                // The finals are staged in the dispatch's hold of the application half, one
+                // window with the handler jobs before them, which a half shared by several faces
+                // needs of its one queue.
                 #[cfg(all(
                     feature = "query-queryable",
                     feature = "codec-push",
                     feature = "codec-response-final"
                 ))]
                 {
-                    obs.take_owed_reply_bodies(owed);
                     let route = <Multicast as TransportState<R, T>>::reply_route(&self.transport);
-                    for (rid, qos) in obs.take_pending_final_rids() {
-                        let route = route.clone();
-                        let holds = self.final_holds.clone();
-                        self.fires.stage(Box::new(move || {
-                            if defer_final_to_holder(
-                                &holds,
-                                FinalKey { rid, local: false },
-                                Some(qos),
-                            ) {
-                                return;
-                            }
-                            route.send_final(rid, qos);
-                        }));
-                    }
+                    obs.dispatch_event_staging_finals(event, |finals| {
+                        for (rid, qos) in finals {
+                            let route = route.clone();
+                            let holds = self.final_holds.clone();
+                            self.fires.stage(Box::new(move || {
+                                if defer_final_to_holder(
+                                    &holds,
+                                    FinalKey { rid, local: false },
+                                    Some(qos),
+                                ) {
+                                    return;
+                                }
+                                route.send_final(rid, qos);
+                            }));
+                        }
+                    });
+                    obs.take_owed_reply_bodies(owed);
                 }
             });
             #[cfg(all(
@@ -4225,6 +4286,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // planes) clones a handle out of it at registration.
             // R311lh — unconditional, see the field doc.
             fires: wz_session_core::deferred_fire::DeferredFireQueue::new(),
+            shared_half: None,
             clock,
             node_hlc,
             policy,
@@ -5028,6 +5090,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 .face_ref()
                 .remote_subscribers
                 .initial_declarations_final();
+            #[cfg(feature = "query-queryable")]
+            obs.dispatch_event_staging_finals(event, |finals| self.stage_finals(finals));
+            #[cfg(not(feature = "query-queryable"))]
             obs.dispatch_event(event);
             #[cfg(feature = "declarations-synced-event")]
             if !was_final
@@ -5060,43 +5125,50 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // review flagged) is gone: a multicast session is a distinct type
             // that does not have this method, and is driven by
             // `dispatch_multicast_iteration_event` instead. Taken, not sent: the caller sends
-            // what is owed once it has let go of the observer, before the finals staged below
-            // leave with the deferred fires.
+            // what is owed once it has let go of the observer, before the finals the dispatch
+            // staged leave with the deferred fires.
             obs.take_owed_replies(owed, self.actions().as_ref());
             under_lock(obs);
-            #[cfg(feature = "query-queryable")]
-            {
-                let actions = self.actions();
-                for (rid, qos) in obs.take_pending_final_rids() {
-                    let actions = actions.clone();
-                    // R311y531 — the hold map is consulted INSIDE the job, not
-                    // here: a handler job takes its hold while running, and
-                    // every handler job of this batch runs before this one.
-                    let holds = self.final_holds.clone();
-                    self.fires.stage(Box::new(move || {
-                        // A handler escaped this query: the terminator is now
-                        // the last holder's to emit. Emitting it here would
-                        // close the requester's pending entry and silently
-                        // discard every reply the escaped query is about to
-                        // make. R2595 — the holder gets the query's QoS with
-                        // the debt; its release knows only the key.
-                        if defer_final_to_holder(&holds, FinalKey { rid, local: false }, Some(qos))
-                        {
-                            return;
-                        }
-                        // `actions` is the concrete `Arc<SessionLinkActions>`,
-                        // so call its inherent `send_response_final` directly —
-                        // the `ResponseSink` trait method (session_actions.rs)
-                        // is a pure forward to this same inherent fn, so the
-                        // `use ResponseSink as _` seam added nothing here and
-                        // went unused under feature-unification builds where
-                        // the trait method's `codec-response-final` arm is
-                        // absent (the `--all-targets` deny-warnings break).
-                        actions.send_response_final(rid, qos);
-                    }));
-                }
-            }
         });
+    }
+
+    /// The `Final`s a dispatch left owed, each staged behind the handler jobs the same dispatch
+    /// queued: called in the dispatch's hold of the application half
+    /// ([`ApplicationLayerObserver::dispatch_event_staging_finals`]), so the jobs and their
+    /// `Final`s are one window of the queue whoever drains it.
+    #[cfg(feature = "query-queryable")]
+    fn stage_finals(&self, finals: wz_session_core::reply_stage::FinalStage)
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        let actions = self.actions();
+        for (rid, qos) in finals {
+            let actions = actions.clone();
+            // R311y531 — the hold map is consulted INSIDE the job, not
+            // here: a handler job takes its hold while running, and
+            // every handler job of this batch runs before this one.
+            let holds = self.final_holds.clone();
+            self.fires.stage(Box::new(move || {
+                // A handler escaped this query: the terminator is now
+                // the last holder's to emit. Emitting it here would
+                // close the requester's pending entry and silently
+                // discard every reply the escaped query is about to
+                // make. R2595 — the holder gets the query's QoS with
+                // the debt; its release knows only the key.
+                if defer_final_to_holder(&holds, FinalKey { rid, local: false }, Some(qos)) {
+                    return;
+                }
+                // `actions` is the concrete `Arc<SessionLinkActions>`,
+                // so call its inherent `send_response_final` directly —
+                // the `ResponseSink` trait method (session_actions.rs)
+                // is a pure forward to this same inherent fn, so the
+                // `use ResponseSink as _` seam added nothing here and
+                // went unused under feature-unification builds where
+                // the trait method's `codec-response-final` arm is
+                // absent (the `--all-targets` deny-warnings break).
+                actions.send_response_final(rid, qos);
+            }));
+        }
     }
 
     /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the
@@ -5980,6 +6052,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+        told: wz_session_core::reply_sink::DeadlineTold,
     ) -> crate::reply_sink::BoxedReplySink {
         use crate::reply_sink::BoxedReplySink;
         let cell: wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedReplySink> =
@@ -6006,7 +6079,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 sink.on_final(rid)
             });
         };
-        BoxedReplySink::new(staged_reply, staged_final)
+        // The staging sink is the one the registry keeps and sweeps, so it is the one that tells
+        // the get's deadline as its caller chose.
+        BoxedReplySink::new(staged_reply, staged_final).with_deadline_told(told)
     }
 
     /// R239 — issue a query on `keyexpr` and route replies to
@@ -6256,7 +6331,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             };
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
-                self.deferred_reply_sink(on_reply, on_final),
+                self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
             // registry, ahead of what the consolidation does with it, so a `Latest` query records
@@ -8518,6 +8593,32 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         ))
     }
 
+    /// [`Self::register_subscriber_row_shared`], the row telling `watch` each sample it is
+    /// offered, in the dispatch that offers it ([`OfferWatch`]): what a host that serves several
+    /// links from one row reads the link a sample came over by, which the call, made after the
+    /// dispatch or by another thread's drain, no longer knows.
+    pub fn register_subscriber_row_watched(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        watch: OfferWatch,
+    ) -> Result<SubscriberRow<R>, RegisterError> {
+        let keyexpr = keyexpr.into();
+        let (id, callback) = self.register_subscriber_local(
+            &keyexpr,
+            &options,
+            subscriber::WatchedCallback { callback, watch },
+        )?;
+        Ok(SubscriberRow::new(
+            self.observer.clone(),
+            id,
+            keyexpr,
+            options,
+            callback,
+        ))
+    }
+
     /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
     /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_subscriber_shared`]
     /// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.
@@ -9809,7 +9910,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// Idempotent and cheap when nothing is expired. Returns entries swept.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets(&self) -> usize {
-        let swept = self.sweep_expired_liveliness_gets_staged();
+        self.sweep_expired_liveliness_gets_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets`] as of `now_ms` on this Session's monotonic
+    /// scale, which is what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_liveliness_gets_staged_at(now_ms);
         self.drain_deferred_fires();
         swept
     }
@@ -9819,7 +9927,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// interests still runs in the sweep's own lock window.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_liveliness_gets_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets_staged`] as of `now_ms`.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_staged_at(&self, now_ms: u64) -> usize {
         let actions = self.actions();
         R::with_mutex_mut(&self.observer, |observer| {
             let swept = observer.face().liveliness_gets.sweep_timed_out(now_ms);
@@ -10098,7 +10211,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // the host sweep task's trailing `drain_deferred_fires`. The
             // sink is built before the lock (a pure construction over the
             // cloned `fires` handle; it never touches the observer).
-            let sink = self.deferred_reply_sink(on_reply, on_final);
+            let sink = self.deferred_reply_sink(on_reply, on_final, options.deadline_told);
             // A get the registry refuses is registered nowhere and its Interest is not emitted.
             R::with_mutex_mut(&self.observer, |observer| {
                 observer

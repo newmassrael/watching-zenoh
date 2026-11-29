@@ -21,7 +21,7 @@ use crate::channel::{
 static LIBRARY: Mutex<()> = Mutex::new(());
 static STARTED: Once = Once::new();
 
-fn library() -> MutexGuard<'static, ()> {
+pub(crate) fn library() -> MutexGuard<'static, ()> {
     let guard = LIBRARY
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

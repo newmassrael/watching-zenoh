@@ -49,7 +49,7 @@ impl<S: AsRef<[Slot]> + AsMut<[Slot]>> Freshness<S> {
     /// A commander with no slot is not judged here: no grant names it, so the reference monitor
     /// refuses it before it asks the admission that takes the counter, and [`Self::take`] refuses
     /// it as [`SealError::NoContext`] should a policy permit it all the same.
-    pub fn check(&self, sealed: &Sealed) -> Result<(), SealError> {
+    pub fn check(&self, sealed: &Sealed<'_>) -> Result<(), SealError> {
         let Some(slot) = self.window.slot(&sealed.commander) else {
             return Ok(());
         };
@@ -63,7 +63,7 @@ impl<S: AsRef<[Slot]> + AsMut<[Slot]>> Freshness<S> {
 
     /// Take the counter of `verified`: the command, or the refusal of [`Self::check`], or
     /// [`SealError::NoContext`] for a commander with no slot. A refusal changes nothing.
-    pub fn take(&mut self, verified: Verified) -> Result<Sealed, SealError> {
+    pub fn take<'a>(&mut self, verified: Verified<'a>) -> Result<Sealed<'a>, SealError> {
         self.check(verified.sealed())?;
         verified.take(&mut self.window)
     }
@@ -80,11 +80,11 @@ mod tests {
     const BOOT: Echo = [0x5e; 16];
     const EARLIER_BOOT: Echo = [0x4d; 16];
 
-    fn command(commander: Zid, counter: u64, echo: Option<Echo>) -> Sealed {
+    fn command(commander: Zid, counter: u64, echo: Option<Echo>) -> Sealed<'static> {
         Sealed {
             commander,
             verb: Verb::Close,
-            object: Object {
+            object: Object::Peer {
                 peer: [0x20; 16],
                 generation: None,
             },

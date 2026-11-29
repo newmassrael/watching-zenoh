@@ -148,7 +148,7 @@ impl Commander {
         let command = wz_command_seal::Command {
             verb,
             node: zid_of(node),
-            object: Object {
+            object: Object::Peer {
                 peer: zid_of(PEER),
                 generation: None,
             },

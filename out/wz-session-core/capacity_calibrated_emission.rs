@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn capacity_calibrated_emission(recorded_ns: u64, measured_floor_ns: Option<u64>, headroom_percent: u64) -> u64 {
     if measured_floor_ns.is_some() {
         let with_room: u64 = sce_forge_runtime::algorithm::proven::div::<u64>(u64::saturating_mul(sce_forge_runtime::optional::proven(measured_floor_ns), headroom_percent), 100);

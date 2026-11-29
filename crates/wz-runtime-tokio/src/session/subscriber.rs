@@ -303,24 +303,55 @@ impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for SharedCall
         queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
         expose: bool,
     ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
-        let callback = self.0;
-        // The timestamp choice is made once here, and not at every call.
-        let callback: super::sample_round::SharedSampleFn = if expose {
-            Box::new(callback)
-        } else {
-            Box::new(move |sample: &dyn SampleView| {
-                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
-                    sample,
-                ));
-            })
-        };
-        let callback = super::sample_round::SharedSampleCallback::new(callback);
-        let sink = super::sample_round::SharedSampleSink::new(callback.clone(), queue.clone());
-        (
-            SubscriberCallback::Shared(callback),
-            wz_session_core::sink::BoxedSink::from_frame_sink(sink),
-        )
+        install_shared(self.0, None, queue, expose)
     }
+}
+
+/// A shared callback whose row tells `watch` each sample as it is offered
+/// ([`super::OfferWatch`]).
+#[cfg(feature = "transport-unicast")]
+pub(super) struct WatchedCallback<F> {
+    pub(super) callback: F,
+    pub(super) watch: super::OfferWatch,
+}
+
+#[cfg(feature = "transport-unicast")]
+impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for WatchedCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        install_shared(self.callback, Some(self.watch), queue, expose)
+    }
+}
+
+/// The row's sink and the handle's part of a shared callback, its row watched by `watch` when
+/// there is one.
+#[cfg(feature = "transport-unicast")]
+fn install_shared<R: SessionRuntime, F: Fn(&dyn SampleView) + Send + Sync + 'static>(
+    callback: F,
+    watch: Option<super::OfferWatch>,
+    queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    expose: bool,
+) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+    // The timestamp choice is made once here, and not at every call.
+    let callback: super::sample_round::SharedSampleFn = if expose {
+        Box::new(callback)
+    } else {
+        Box::new(move |sample: &dyn SampleView| {
+            callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
+                sample,
+            ));
+        })
+    };
+    let callback = super::sample_round::SharedSampleCallback::new(callback);
+    let sink =
+        super::sample_round::SharedSampleSink::new(callback.clone(), queue.clone()).watched(watch);
+    (
+        SubscriberCallback::Shared(callback),
+        wz_session_core::sink::BoxedSink::from_frame_sink(sink),
+    )
 }
 
 /// R311ou — the type-erased wire retraction a ROUTED subscriber carries.

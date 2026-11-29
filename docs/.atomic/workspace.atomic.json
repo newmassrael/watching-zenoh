@@ -9946,6 +9946,51 @@
       "carry_forward_bullets": [
         "The split doors library (wz-capi-pico-ext built alone) judges keys with the outbound gate off, so a non-canon key there answers Z_EINVAL where the built-in doors answer Z_ERR_INVALID; whether that crate forwards the switch is open (m-reds.md section 5)."
       ]
+    },
+    "Round 4766": {
+      "decision_summary": "Repay the six T2G kit images' rows (Layer Qzk and scripts/kit-lane.sh): the stack-bound contract claims every call through a register again, and each image's bound, chain, text and stack size are what its build and the board read on main.",
+      "changes_bullets": [
+        "deploy/stack_call_contracts.json: anchors moved where the calls now live (lent-write, the record walk in network_message/pull.rs), the go_on and per-byte VLE rules gone with their calls; new rules for the lifecycle monitor's policy calls, the seal's verify/check/take, the in-band verbs' seal host, the planner's machine reader and grant visitor, the tx buffer's reserve/truncate/len and the TxBuf write inlined at wireexpr.rs, the batching drain's predicate, the copied send's slot calls, the entropy fill, the zid writer, and a slot's release inlined at the end of open_claimed; the timer walk is null in every kit image (NONE, absent its functions); planner-call takes any closure the manager hands the planner.",
+        "Pins of the SCE engine and executor rules moved in all six images to what the build reads (engine-turn 18, engine-host 7, engine-behaviour 7, waker 5, engine-inbox 0, walk-entry-tables 0, record 0, sink 0).",
+        "deploy/resource_budget.json: bounds 2928 (fixed, batching, heap), 3024 (get), 5052 (tls), 11812 (admin); chains 4248 (tls) and 10368 (admin, also in stack_frame_gate.py); peaks read on the kit 2608, 2800, 3920 and 8336. Client main stacks sized from their bounds: 3904, 4032 (get), 6784 (tls).",
+        "deploy/text_budget.json: text and owners of five images as kit-lane.sh build read them (sce_rust_runtime about 4 KB less with the SCE pin 37b0fa4c05, the admin image about 11.5 KB more with the sealed commands and replies)."
+      ],
+      "verification_bullets": [
+        "scripts/kit-lane.sh build on the board host for all six images at this tree: the stack gate, the stack bound and the text gate hold each; stack_bound_gate.py --contract: 144 rules OK.",
+        "scripts/kit-lane.sh run on the T2G kit: all six inside their rows (the five whose peak moved read twice, the same figure each time); the admin image also held its passive and sealed scenarios on the kit at the tree of D21.",
+        "The round-fed array of the pre-push hook on this tree: 195 of 195 exit 0."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "feature-inventory--composable-framework-atomic--preset-catalog/6-presets/6-2-preset-mcu-extended"
+      ],
+      "carry_forward_bullets": [
+        "D22 with D23."
+      ]
+    },
+    "Round 4767": {
+      "decision_summary": "Build the first part of ruling D22 of docs/session-lifecycle-intent.md 5c: configure is a sealed verb whose object names the written key and the SHA-256 of the value, the node holds the value to that digest before the monitor, and the decision record keeps sixteen bytes of it.",
+      "changes_bullets": [
+        "wz-command-seal: Verb::Configure and Object as an enum (Peer {peer, generation} or Write {key, value digest}); a write's key is 1 to 128 bytes and the sealed bounds grow to 375 (payload 219, Sig_structure 319); a malformed write object is refused; digest_of is SHA-256; Command, Sealed and Verified borrow the key from the bytes; docs/command-seal.md carries the CDDL.",
+        "wz-session-core sealed_command: a sealed write is held to the key and to the digest of the value it carries before the monitor (SealRefused::NotTheValue, the refusal sealed to the request); lifecycle_monitor Request::write judges the node and the key, Object::digest is read by no grant, Decided::digest keeps 16 bytes and DecisionLine writes digest=<32 hex>.",
+        "lifecycle_node: Command::Configure and the Configure arm of lifecycle_verdict (monitor first, then LifecycleNode::configure, which refuses by default); ConfigureVerdict words; a declaration can grant configure to a zid.",
+        "Not yet: configure is not among the VERBS a key names, so no transport carries it, and D23 is not begun; docs/session-lifecycle-intent.md 5c says what waits.",
+        "The admin kit image's text row is 354800 bytes."
+      ],
+      "verification_bullets": [
+        "wz-command-seal: 55 passed, seal_command example builds; wz-session-core with the lifecycle and sealed-commands features --lib: 2153 passed, and it builds without sealed-commands; wz-session-mcu admin_fixed (sealed): 9, sealed-commands,adminspace-fixed,session-slot --lib: 30, admin_open_query with three verbs: 10; wz-runtime-tokio lifecycle_seal: 7 and node_declaration: 3.",
+        "clippy -D warnings, all targets: wz-command-seal, wz-session-core, wz-session-mcu, wz-runtime-tokio; host-slot-node with verbs,tls builds; the integration tests build.",
+        "wz_sealed_commander_zenohd_interop --ignored: 7 passed (4 fixed, 3 heap).",
+        "scripts/kit-lane.sh build of the six kit images: every gate holds but the admin image's text, committed here; the admin image's passive and sealed scenarios hold on the T2G kit.",
+        "The round-fed array of the pre-push hook on this tree: 195 of 195 exit 0."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "D22: the configure query on both profiles (VERBS, key grammar, the effect behind LifecycleNode::configure). D23: a sample carrying its link's proven zid, grants_anyone refused on secure images, the TLS admin images and the kit lane's REST write moved to declared writers."
+      ]
     }
   },
   "inventory_entries": {

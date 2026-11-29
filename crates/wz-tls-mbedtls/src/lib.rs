@@ -50,6 +50,7 @@ extern crate std;
 
 mod ffi;
 mod lock;
+mod wire;
 
 pub mod channel;
 /// ES256 for a sealed lifecycle command, over the library's PSA Crypto (decision D17).

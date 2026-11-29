@@ -4076,6 +4076,7 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
                 peer: key.peer_zid,
                 generation: None,
                 key: Some(keyexpr),
+                digest: None,
             },
             channel: Channel::Push,
         };

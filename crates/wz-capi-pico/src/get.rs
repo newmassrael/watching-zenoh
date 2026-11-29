@@ -1022,6 +1022,10 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
     let mut opts = QueryOptionsOf::get()
         .with_allowed_destination(qos.destination)
         .with_timeout_ms(get_timeout_ms(timeout_ms))
+        // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
+        // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
+        // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
+        .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent)
         // R311y551 — the request-side QoS trio. This function's own doc, and
         // `z_get`'s, used to record these as "carried for layout and dropped —
         // a NAMED DIVERGENCE ... wz's `QueryOptions` has no QoS arm to route
@@ -2232,6 +2236,23 @@ mod tests {
         assert_eq!(sample_time(&Stamped { time: None }), None, "none stated");
     }
 
+    /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
+    /// its dropper alone, whatever else its options state. Turned red by `get_options` leaving the
+    /// options' default, upstream zenoh's timeout reply.
+    #[test]
+    fn a_pico_get_asks_its_deadline_told_silently() {
+        use wz_session_core::reply_sink::DeadlineTold;
+        assert_eq!(
+            get_options(&asking(&[]), false).deadline_told(),
+            DeadlineTold::Silent
+        );
+        assert_eq!(
+            get_options(&asking(b"_time=[..]"), true).deadline_told(),
+            DeadlineTold::Silent,
+            "with parameters and the flag appended"
+        );
+    }
+
     /// pico rewrites `timeout_ms == 0` to `Z_GET_TIMEOUT_DEFAULT` before
     /// issuing (`api.c:1762-1764`); [`get_timeout_ms`] mirrors that so C's 0
     /// becomes the 10s default. R311y326 — the rewrite is now belt-and-suspenders
@@ -2843,7 +2864,11 @@ mod tests {
     /// kind: the place is taken from the kind's pool, held while a leg holds it, and given back
     /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
     /// from one pool whatever the kind, or one that mints a leg without holding the place.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness-get"
+    ))]
     #[test]
     fn a_query_and_a_snapshot_are_fanned_by_one_body() {
         use crate::object_slot::{Kind, Slot};

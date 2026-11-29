@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn drop_report_due(pending: u64, has_last: bool, last_ms: u64, now_ms: u64, interval_ms: u64) -> u8 {
     if pending == 0 {
         return 0;
