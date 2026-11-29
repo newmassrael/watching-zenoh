@@ -807,8 +807,7 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let engine = engine_held(handle).clone();
-        let token =
-            TokenState::declare(PicoSession::of(handle), "demo/tok/*", None).expect("declared");
+        let token = declare_token(PicoSession::of(handle), "demo/tok/*", None).expect("declared");
         let held = engine
             .acquire_keyexpr("demo/tok/*")
             .expect("room for a hold");
@@ -822,7 +821,7 @@ mod tests {
         );
         held.release(EngineHold::as_ref(&engine));
         assert_eq!(count.holds(), 1, "the token's record holds it alone");
-        drop(token);
+        wz_capi_port::SessionEngine::undeclare_entity(EngineHold::as_ref(&engine), token);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
