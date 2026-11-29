@@ -112,8 +112,8 @@ use wz_runtime_tokio::session::{
     WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
-    LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions,
-    LivelinessTokenAnnouncement, LivelinessTokenRow,
+    LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
+    LivelinessSubscriberRow, LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
@@ -1296,23 +1296,37 @@ struct FaceToken {
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
 
-/// Declare a liveliness subscriber on one face in `wire`'s form: its Interest names the key as
-/// the face's key-wire form says, as a token's declaration does.
+/// Declare liveliness subscriber `id` on one face in `wire`'s form: its row in the face's half,
+/// under the id the session issued it, then the face's `Interest`, which names the key as the
+/// face's key-wire form says, as a token's declaration does.
 fn declare_liveliness_subscriber_on(
     session: &TokioSession,
+    id: SubId,
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessSubscriberOptions,
     sink: impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static,
-) -> Option<LivelinessSubscriber<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_liveliness_subscriber(keyexpr.to_string(), options, sink)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_liveliness_subscriber_aliased(mapping_id, suffix, options, sink)
-            .ok(),
-    }
+) -> Option<FaceLiveSub> {
+    let row = session
+        .register_liveliness_subscriber_row(id, keyexpr, options, sink)
+        .ok()?;
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    // A link that refuses the interest takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_liveliness_subscriber_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceLiveSub {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C liveliness subscription, as [`FaceSub`] is of a subscription: the row
+/// first, so that its callback is killed before the face's interest is ended.
+struct FaceLiveSub {
+    _row: LivelinessSubscriberRow<TokioRuntime>,
+    _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
 
 /// The first face id of the dial (`connect`) role: a client's one face is this
@@ -1341,7 +1355,7 @@ struct FaceEntry {
     /// Per-face liveliness SUBSCRIBERS, keyed by the C subscription id so they
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
-    live_subs: BTreeMap<SubId, LivelinessSubscriber<TokioRuntime>>,
+    live_subs: BTreeMap<SubId, FaceLiveSub>,
     /// Per-face matching listeners, keyed by the C listener id. Holding the
     /// handle is what keeps the watch installed; dropping it undeclares that
     /// face's half of one C listener.
@@ -4156,6 +4170,7 @@ impl SharedSession {
             opts.history = entry.history;
             if let Some(sub) = declare_liveliness_subscriber_on(
                 &session,
+                entry.id,
                 &entry.keyexpr,
                 &entry.wire,
                 opts,
@@ -5988,6 +6003,7 @@ impl SharedSession {
         for face in guard.declaration_targets_on(links) {
             if let Some(sub) = declare_liveliness_subscriber_on(
                 &face.session,
+                id,
                 &keyexpr,
                 &wire,
                 options.clone(),
@@ -12857,7 +12873,7 @@ mod send_deferral_tests {
     }
 }
 
-/// The id a face holds a C token under.
+/// The ids a face holds C liveliness entities under.
 #[cfg(all(test, feature = "liveliness"))]
 mod token_id_tests {
     use super::*;
@@ -12911,6 +12927,51 @@ mod token_id_tests {
             None,
             "no token is held under an id of the face's own"
         );
+    }
+
+    /// A face holds a C liveliness subscription under the id the session issued it, whether the
+    /// subscription was declared before the face came up (its replay) or after (the walk), and
+    /// not under an interest id of the face's own. Red when `declare_liveliness_subscriber_on`
+    /// registers the row under an id other than the `id` it is given.
+    #[tokio::test]
+    async fn a_face_holds_a_liveliness_subscription_under_the_id_the_session_issued() {
+        let pair = establish_capability_pair_between(0x09, 0x0a, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
+        let replayed = shared
+            .declare_liveliness_subscriber(
+                "wz/live/replayed/**".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                Arc::clone(&sink),
+            )
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_liveliness_subscriber(
+                "wz/live/walked/**".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                sink,
+            )
+            .expect("the id space has room");
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let pattern = |id: SubId| {
+            session.observer().guard().read_app(|app_half| {
+                app_half
+                    .liveliness_subscribers
+                    .keyexpr(u64::from(id))
+                    .map(str::to_owned)
+            })
+        };
+        assert_eq!(pattern(replayed).as_deref(), Some("wz/live/replayed/**"));
+        assert_eq!(pattern(walked).as_deref(), Some("wz/live/walked/**"));
     }
 }
 
