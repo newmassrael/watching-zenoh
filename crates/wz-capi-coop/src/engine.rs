@@ -6921,7 +6921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         row: usize,
         join: GroupJoin,
-    ) -> Result<GroupJoining, OpenError> {
+    ) -> Result<GroupJoining<SinkOf<L>, C>, OpenError> {
         let halves = self
             .transport
             .open_group(&join.endpoint)
@@ -6962,6 +6962,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .transport
                 .group_at(face.at())
                 .map_or_else(group::member_place, GroupFace::members),
+            // The row the group held at its last join, which this join places its own in.
+            group_row: self.transport.group_at(face.at()).map_or_else(
+                || alloc::rc::Rc::new(group::GroupRow::vacant()),
+                GroupFace::group_row,
+            ),
             // SAFETY: a group's transport is driven by the session's step alone, under its lock;
             // the round's handle is held by the group, which the session's tasks hold, all dropped
             // before its state (`Core`'s fields), whose round's owner changes it no more.
@@ -7200,6 +7205,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(not(wz_round))]
         let outcome = group.take_outcome();
         if let Some(outcome) = outcome {
+            // What the join received is retired as its end is read: a join of the group again
+            // places its cells in the group's row, the ended join's own let go of.
+            #[cfg(feature = "resource-snapshot")]
+            self.retired_groups.retire(&group.ended_reading());
             self.lose_link(id);
             if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
                 self.rejoin_group_at(at, again_at(ms));
@@ -7238,9 +7247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     if let Some(ended) = self.transport.group_at_mut(at) {
                         // A change of a member untold outlives the join that ended in the
                         // group's member table, which the joined face holds and its session
-                        // renews.
-                        #[cfg(feature = "resource-snapshot")]
-                        self.retired_groups.retire(&ended.message_reading());
+                        // renews; what the join received was retired as its end was read.
                         *ended = joined;
                     }
                 }

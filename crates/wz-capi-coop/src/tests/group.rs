@@ -631,8 +631,8 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading of
-/// the links alone, or by a join replaced or let go of at the close with its count not retired
-/// (`Core::retired_groups`).
+/// the links alone, or by a join whose end was read, or one let go of at the close, with its count
+/// not retired (`Core::retired_groups`), or retired from the cells of the join that replaced it.
 #[cfg(feature = "resource-snapshot")]
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
