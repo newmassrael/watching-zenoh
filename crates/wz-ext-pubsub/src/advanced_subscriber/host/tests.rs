@@ -1169,6 +1169,37 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
+/// and gives it back when it goes: its entities and its jobs are rows of the engine's tables, which
+/// hold no count of their own.
+///
+/// # Control
+///
+/// An entity or a job that keeps a count of the engine of its own reds the first assertion.
+#[test]
+fn a_subscriber_holds_one_count_of_its_engine_for_every_entity() {
+    let script = Script::new(1);
+    let engine = engine(&script);
+    let before = Arc::strong_count(&script);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_subscriber_detection(SubscriberDetection::new());
+    let subscriber = EngineSubscriber::declare(&engine, "demo/data", options, |_| {})
+        .expect("a subscriber of every entity declares");
+    assert_eq!(
+        Arc::strong_count(&script) - before,
+        1,
+        "one count, the subscriber's, for its four entities and its jobs"
+    );
+    drop(subscriber);
+    assert_eq!(
+        Arc::strong_count(&script),
+        before,
+        "given back with the subscriber"
+    );
+}
+
 /// The detection token is declared last, named with the subscriber's own identity, and the
 /// entities retract in the tokio runtime's order.
 #[test]

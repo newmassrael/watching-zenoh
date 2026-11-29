@@ -60,7 +60,7 @@ use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::os;
 use wz_capi_port::{
     EngineHolder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine, SubscriberSink,
-    Tick, Ticker, WireKey,
+    Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -666,43 +666,79 @@ unsafe fn let_go_weak<E: EngineHolder>(context: *mut c_void) {
     drop(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
 }
 
-/// A subscription (or liveliness subscription) the engine holds, retracted when this is dropped.
-struct Subscription<E: EngineHolder> {
+/// What a subscriber declared on its engine, as the rows of the engine's tables it took and the
+/// one count of the engine it retracts them on: the subscription, the two jobs, the teardown of the
+/// gets in flight, the late-publisher subscription, the heartbeat subscription and the detection
+/// token, retracted in that order, the tokio runtime's, when this is dropped. Filled as each part
+/// stands, so a declaration refused part way retracts exactly what stood.
+struct Rows<E: EngineHolder> {
     engine: E,
-    id: EntityRow,
-    retract: bool,
+    subscriber: Option<EntityRow>,
+    periodic: Option<TickerId>,
+    #[cfg(feature = "advanced-retention")]
+    retention: Option<TickerId>,
+    cancel: Option<GetCancel<E>>,
+    late_publishers: Option<EntityRow>,
+    heartbeat: Option<EntityRow>,
+    detection_token: Option<EntityRow>,
 }
 
-impl<E: EngineHolder> Subscription<E> {
-    /// The subscription `id` names on `engine`, retracted when this is dropped.
-    fn retracted_on(engine: &E, id: EntityRow) -> Self {
+impl<E: EngineHolder> Rows<E> {
+    /// No row yet, on `engine`.
+    fn on(engine: &E) -> Self {
         Self {
             engine: E::clone(engine),
-            id,
-            retract: true,
+            subscriber: None,
+            periodic: None,
+            #[cfg(feature = "advanced-retention")]
+            retention: None,
+            cancel: None,
+            late_publishers: None,
+            heartbeat: None,
+            detection_token: None,
         }
+    }
+
+    /// Let every row stand with nothing left to retract it: the jobs run on until their weak counts
+    /// stop upgrading, and the gets in flight run to their Final.
+    fn let_stand(&mut self) {
+        self.subscriber = None;
+        self.periodic = None;
+        #[cfg(feature = "advanced-retention")]
+        {
+            self.retention = None;
+        }
+        if let Some(cancel) = self.cancel.as_mut() {
+            cancel.armed = false;
+        }
+        self.late_publishers = None;
+        self.heartbeat = None;
+        self.detection_token = None;
     }
 }
 
-impl<E: EngineHolder> Drop for Subscription<E> {
+impl<E: EngineHolder> Drop for Rows<E> {
     fn drop(&mut self) {
-        if self.retract {
-            self.engine.undeclare_subscriber(self.id);
+        let engine = &self.engine;
+        if let Some(row) = self.subscriber.take() {
+            engine.undeclare_subscriber(row);
         }
-    }
-}
-
-/// A liveliness token the engine holds, retracted when this is dropped.
-struct Token<E: EngineHolder> {
-    engine: E,
-    id: EntityRow,
-    retract: bool,
-}
-
-impl<E: EngineHolder> Drop for Token<E> {
-    fn drop(&mut self) {
-        if self.retract {
-            self.engine.undeclare_liveliness_token(self.id);
+        if let Some(job) = self.periodic.take() {
+            engine.stop_ticker(job);
+        }
+        #[cfg(feature = "advanced-retention")]
+        if let Some(job) = self.retention.take() {
+            engine.stop_ticker(job);
+        }
+        drop(self.cancel.take());
+        if let Some(row) = self.late_publishers.take() {
+            engine.undeclare_subscriber(row);
+        }
+        if let Some(row) = self.heartbeat.take() {
+            engine.undeclare_subscriber(row);
+        }
+        if let Some(row) = self.detection_token.take() {
+            engine.undeclare_liveliness_token(row);
         }
     }
 }
@@ -795,17 +831,8 @@ pub struct Callbacks {
 /// A live advanced subscriber on an engine's port, named by the engine's type `E` (the port's
 /// object unless the holder names its engine's own).
 pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {
-    // THE FIELD ORDER IS THE RETRACTION ORDER, the tokio runtime's: the subscription, the two
-    // jobs, the gets in flight, the late-publisher subscription, the heartbeat subscription and
-    // the detection token.
-    subscriber: Subscription<E>,
-    periodic: Option<Ticker<E>>,
-    #[cfg(feature = "advanced-retention")]
-    retention: Option<Ticker<E>>,
-    cancel: GetCancel<E>,
-    late_publishers: Option<Subscription<E>>,
-    heartbeat: Option<Subscription<E>>,
-    detection_token: Option<Token<E>>,
+    // Retracted before the shared part is let go of, as the field order drops them.
+    rows: Rows<E>,
     shared: Strong<Shared<E>>,
     id: EntityGlobalId,
 }
@@ -1028,33 +1055,38 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         let history = options.history;
         let base = shared.base();
 
+        // What stands is written into the rows as it stands, so a refusal below retracts it.
+        let mut rows = Rows::on(engine);
+
         // The live subscription.
-        let subscriber = Subscription::retracted_on(
+        let subscriber = declarer.subscriber(
             engine,
-            declarer.subscriber(
-                engine,
-                base,
-                options.allowed_origin,
-                own_sink(&shared, on_live::<E>),
-            )?,
-        );
+            base,
+            options.allowed_origin,
+            own_sink(&shared, on_live::<E>),
+        )?;
+        rows.subscriber = Some(subscriber);
         // A subscription its session's close retracted at once names the null id, as
         // zenoh-pico's `z_subscriber_id` answers for a closed session. The id is the one its
         // declaration carries, of the width an identity holds.
         let id =
-            EntityGlobalId::of_session(zid, engine.entity_id_of(subscriber.id).unwrap_or_default());
+            EntityGlobalId::of_session(zid, engine.entity_id_of(subscriber).unwrap_or_default());
 
         // The retention sweep and the periodic re-ask: jobs the engine runs, over one body
         // (`start_job`). The sweep is a build's that lets go of the sources that went away
         // (`advanced-retention`).
         #[cfg(feature = "advanced-retention")]
-        let retention = recovery
-            .map(|c| start_job(engine, &shared, c.retention_period(), sweep_job::<E>))
-            .transpose()?;
-        let periodic = recovery
-            .and_then(|c| c.periodic_queries())
-            .map(|period| start_job(engine, &shared, period, periodic_job::<E>))
-            .transpose()?;
+        if let Some(recovery) = recovery {
+            rows.retention = Some(start_job(
+                engine,
+                &shared,
+                recovery.retention_period(),
+                sweep_job::<E>,
+            )?);
+        }
+        if let Some(period) = recovery.and_then(|c| c.periodic_queries()) {
+            rows.periodic = Some(start_job(engine, &shared, period, periodic_job::<E>)?);
+        }
 
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
@@ -1064,7 +1096,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
-        let late_publishers = if history.is_some_and(|h| h.detect_late_publishers) {
+        if history.is_some_and(|h| h.detect_late_publishers) {
             let keyexpr = crate::advanced_ke::publisher_detection_ke(base);
             // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after
             // the last call; a call reads the subscriber through a shared borrow, which it admits
@@ -1076,59 +1108,41 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     Some(let_go::<E>),
                 )
             };
-            Some(Subscription::retracted_on(
-                engine,
-                declarer.late_publishers(engine, &keyexpr, sink)?,
-            ))
-        } else {
-            None
-        };
+            rows.late_publishers = Some(declarer.late_publishers(engine, &keyexpr, sink)?);
+        }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
         // failing when its derived key is one the outbound gate refuses.
-        let heartbeat = if recovery.is_some_and(|c| c.heartbeat()) {
+        if recovery.is_some_and(|c| c.heartbeat()) {
             let keyexpr = crate::advanced_ke::publisher_detection_ke(base);
             if crate::advanced_ke::adv_ke_is_outbound_safe(&keyexpr) {
-                Some(Subscription::retracted_on(
+                rows.heartbeat = Some(declarer.heartbeat(
                     engine,
-                    declarer.heartbeat(
-                        engine,
-                        &keyexpr,
-                        options.allowed_origin,
-                        own_sink(&shared, on_heartbeat::<E>),
-                    )?,
-                ))
+                    &keyexpr,
+                    options.allowed_origin,
+                    own_sink(&shared, on_heartbeat::<E>),
+                )?);
             } else {
                 wz_session_core::diag_warn!(
                     "advanced subscriber on '{base}': heartbeat recovery was REQUESTED \
                      but its derived keyexpr '{keyexpr}' is refused by the outbound pico-safety \
                      gate, so the channel is DEGRADED; the live subscription is unaffected"
                 );
-                None
             }
-        } else {
-            None
-        };
+        }
 
         // The detection token, last: a subscriber advertises itself once it can receive.
-        let detection_token = declare_detection_token(engine, base, options, declarer, id)?;
+        rows.detection_token = declare_detection_token(engine, base, options, declarer, id)?;
 
-        let cancel = GetCancel {
+        rows.cancel = Some(GetCancel {
             shared: shared.clone(),
             armed: true,
-        };
+        });
         let at = place.as_mut_ptr();
         // SAFETY: each field is written once through a pointer to it, inside the place, after the
         // last step that can refuse.
         unsafe {
-            addr_of_mut!((*at).subscriber).write(subscriber);
-            addr_of_mut!((*at).periodic).write(periodic);
-            #[cfg(feature = "advanced-retention")]
-            addr_of_mut!((*at).retention).write(retention);
-            addr_of_mut!((*at).cancel).write(cancel);
-            addr_of_mut!((*at).late_publishers).write(late_publishers);
-            addr_of_mut!((*at).heartbeat).write(heartbeat);
-            addr_of_mut!((*at).detection_token).write(detection_token);
+            addr_of_mut!((*at).rows).write(rows);
             addr_of_mut!((*at).shared).write(shared);
             addr_of_mut!((*at).id).write(id);
         }
@@ -1136,14 +1150,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // to compile rather than leaving its place unwritten.
         let _every_field_written = |subscriber: &Self| {
             let Self {
-                subscriber: _,
-                periodic: _,
-                #[cfg(feature = "advanced-retention")]
-                    retention: _,
-                cancel: _,
-                late_publishers: _,
-                heartbeat: _,
-                detection_token: _,
+                rows: _,
                 shared: _,
                 id: _,
             } = subscriber;
@@ -1157,6 +1164,11 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         self.id
     }
 
+    /// The engine the subscriber was declared on, which it holds while it stands.
+    pub fn engine(&self) -> &E {
+        &self.rows.engine
+    }
+
     /// The key expression this subscriber subscribes to.
     pub fn keyexpr(&self) -> &str {
         self.shared.base()
@@ -1165,7 +1177,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// Whether the heartbeat channel is actually live: a request that the derived key made
     /// impossible degrades, and this is the outcome.
     pub fn heartbeat_channel_is_live(&self) -> bool {
-        self.heartbeat.is_some()
+        self.rows.heartbeat.is_some()
     }
 
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
@@ -1194,39 +1206,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// retract it. The entities stay declared, the gets in flight run to their Final, and the
     /// jobs run on until their weak references stop upgrading. What names an entity is held by
     /// the session's record of it, which nothing retracts.
-    pub fn background(self) {
-        let Self {
-            mut subscriber,
-            periodic,
-            #[cfg(feature = "advanced-retention")]
-            retention,
-            mut cancel,
-            late_publishers,
-            heartbeat,
-            detection_token,
-            shared: _,
-            id: _,
-        } = self;
-        cancel.armed = false;
-        subscriber.retract = false;
-        if let Some(ticker) = periodic {
-            ticker.detach();
-        }
-        #[cfg(feature = "advanced-retention")]
-        if let Some(ticker) = retention {
-            ticker.detach();
-        }
-        // One arm per entity and not a loop over an array of them: the array's iterator moves both
-        // entities into it and carries the drop of those it did not reach.
-        if let Some(mut entity) = late_publishers {
-            entity.retract = false;
-        }
-        if let Some(mut entity) = heartbeat {
-            entity.retract = false;
-        }
-        if let Some(mut entity) = detection_token {
-            entity.retract = false;
-        }
+    pub fn background(mut self) {
+        self.rows.let_stand();
     }
 }
 
@@ -1312,7 +1293,7 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     options: &AdvancedSubscriberOptions,
     declarer: &D,
     id: EntityGlobalId,
-) -> Result<Option<Token<E>>, HostError> {
+) -> Result<Option<EntityRow>, HostError> {
     let Some(detection) = options.subscriber_detection.as_ref() else {
         return Ok(None);
     };
@@ -1324,11 +1305,7 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
         Some(id.eid()),
         detection.metadata.as_deref(),
     );
-    Ok(Some(Token {
-        engine: E::clone(engine),
-        id: declarer.token(engine, &ke)?,
-        retract: true,
-    }))
+    declarer.token(engine, &ke).map(Some)
 }
 
 /// The options every get of this subscriber carries: it reads each reply's timestamp (it is the
@@ -1610,13 +1587,14 @@ fn start_job<E: EngineHolder>(
     shared: &Strong<Shared<E>>,
     period: core::time::Duration,
     run: unsafe fn(context: *mut c_void) -> bool,
-) -> Result<Ticker<E>, HostError> {
+) -> Result<TickerId, HostError> {
     let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
     let context = WeakRef::into_raw(Strong::downgrade(shared));
     // SAFETY: the context is a weak count of the subscriber, let go of once by `let_go_weak`
     // after the job's last run; a run upgrades it, which it admits from any thread.
     let tick = unsafe { Tick::raw(run, context, Some(let_go_weak::<E>)) };
-    Ticker::start_on(E::clone(engine), period_ms, tick)
+    engine
+        .start_ticker(period_ms, tick)
         .map_err(HostError::of("the engine runs no periodic jobs"))
 }
 

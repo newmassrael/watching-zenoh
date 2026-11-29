@@ -964,7 +964,6 @@ impl ze_owned_advanced_subscriber_t {
 /// Behind a `ze_owned_advanced_subscriber_t` handle, in a place of its session's
 /// ([`AdvSubPlace`]).
 pub(crate) struct AdvSubState {
-    engine: crate::session::EngineHold,
     /// The subscriber the engine hosts, declared in this place ([`EngineSubscriber::declare_in`])
     /// and written for every state a handle names: a state whose declaration is refused is retired
     /// before any handle names it. Its owner's release drops it, which retracts everything it
@@ -1422,7 +1421,6 @@ unsafe fn declare_subscriber_state(
         // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
         unsafe {
             at.as_ptr().write(AdvSubState {
-                engine: crate::session::EngineHold::clone(engine),
                 subscriber: core::mem::MaybeUninit::uninit(),
                 loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
                 session: Some(session),
@@ -1954,7 +1952,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // so it gets that call's whole-key declaration and interest on it.
         // The subscriber's place is taken from its session before anything is declared, so a
         // session with no place left refuses the declaration and declares nothing.
-        let engine = state.engine.clone();
+        let engine = state.subscriber().engine().clone();
         let Some(slot) = crate::object_slot::Slot::take_entity(
             &engine,
             crate::object_slot::Kind::LivelinessSubscriber,
@@ -2227,8 +2225,10 @@ pub(crate) unsafe fn advanced_publisher_keyexpr(
 pub(crate) unsafe fn advanced_subscriber_identity(
     sub: *const ze_loaned_advanced_subscriber_t,
 ) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
-    crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(sub)
-        .map(|state| (state.engine.zid(), state.subscriber().id().eid()))
+    crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(sub).map(|state| {
+        let subscriber = state.subscriber();
+        (subscriber.engine().zid(), subscriber.id().eid())
+    })
 }
 
 /// The cached keyexpr borrow behind a loaned advanced subscriber.
@@ -2321,13 +2321,13 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
         };
         // A closed session takes no declaration, and the count kept for it is read only while
         // the session is open.
-        if state.engine.is_closed() {
+        if state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
         }
         let keyexpr = state.keyexpr();
         let detection = wz_ext_pubsub::advanced_ke::publisher_detection_ke(keyexpr);
         let history = !options.is_null() && (*options).history;
-        let engine = state.engine.clone();
+        let engine = state.subscriber().engine().clone();
         let Some(slot) = crate::object_slot::Slot::take_entity(
             &engine,
             crate::object_slot::Kind::LivelinessSubscriber,
@@ -2467,7 +2467,6 @@ mod tests {
         shared: &Arc<wz_capi_core::faces::SharedSession>,
     ) -> ze_owned_advanced_subscriber_t {
         let engine = shared.as_engine();
-        let kept_engine = crate::session::EngineHold::clone(&engine);
         let subscriber = EngineSubscriber::declare(
             &engine,
             "demo/data",
@@ -2484,7 +2483,6 @@ mod tests {
             // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
             unsafe {
                 at.as_ptr().write(AdvSubState {
-                    engine,
                     subscriber: core::mem::MaybeUninit::new(subscriber),
                     loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(std::ptr::null(), 0),
                     session: None,
@@ -2499,7 +2497,7 @@ mod tests {
                 AdvSubKept::write_in(
                     at,
                     SampleKept::new(CClosure::uncounted(std::ptr::null_mut(), None, None), None),
-                    kept_engine,
+                    engine,
                 )
             }
         };
