@@ -235,6 +235,15 @@ pub trait Storage: 'static {
     /// [`RowList`](crate::row_pool::RowList).
     type Pooled<T, const N: usize>: crate::row_pool::PeerSeq<T, Self::Keys>;
 
+    /// The aliases among a peer's declarations ([`DeclaredAliases`](crate::id_map::DeclaredAliases)),
+    /// at most [`MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS): the policy's sequence of a
+    /// peer's rows (`Self::Pooled`), read in order, where the table keeps its rows itself; and on the
+    /// lent policy whose peers' rows lie in pools the session's faces share, a table of a peer's ids
+    /// in such a pool (`Self::Ids`), which finds and rebinds an alias by the walk the peer's
+    /// declarations take, so the build carries no searches of the sequence's own for it.
+    #[cfg(feature = "alloc")]
+    type Aliases: crate::id_map::AliasTable<Self::Keys>;
+
     /// What a table of this policy moves after every change to it, for a reader that
     /// must not take the table's lock to ask "has anything changed since I looked": a
     /// shared counter where the policy can share one (the allocator, 64-bit atomics),
@@ -740,6 +749,8 @@ impl Storage for Heap {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     #[cfg(target_has_atomic = "64")]
     type Epoch = alloc::sync::Arc<core::sync::atomic::AtomicU64>;
     #[cfg(not(target_has_atomic = "64"))]
@@ -779,6 +790,9 @@ impl Storage for Static {
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -828,6 +842,11 @@ impl Storage for Lent {
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
+    type Aliases = crate::id_map::IdAliases;
+    #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -863,6 +882,9 @@ impl Storage for Region {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -905,6 +927,8 @@ impl Storage for OnUse {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -921,9 +945,9 @@ unsafe impl ZeroSeqs for Region {}
 // both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
 // to compose in a `ComposeInline` (`ZeroEmpty`).
 unsafe impl ZeroTables for Region {}
-// SAFETY: with `peer-row-pools` its ids are a `PooledIdMap` and its pooled sequences
-// `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`); without
-// it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
+// SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
+// sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
+// without it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
 // `ComposeRow` lent no row (`ZeroEmpty`).
 unsafe impl ZeroTables for Lent {}
 
