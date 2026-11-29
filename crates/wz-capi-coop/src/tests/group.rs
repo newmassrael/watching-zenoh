@@ -597,6 +597,38 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     SessionDrive::close(&*first);
 }
 
+/// A group joined at the open is the row of the face table at the place its tables name, holding
+/// no link of the faces' with its life `Idle`, and a put on the group moves no row: the group is a
+/// face row whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by
+/// a join that holds the group apart from the face table (`Core::join_groups` without its
+/// `place_face` of `Face::of_group`), a row placed elsewhere than its tables' place, or a row
+/// built with a link or a life past `Idle` (`Face::of_group`).
+#[test]
+fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let rows = first.group_face_rows();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the member's one group is one row of its face table"
+    );
+    let (place, named, rests) = rows[0];
+    assert!(place > 0, "CONTROL: the dial role's place holds no group");
+    assert_eq!(
+        place, named,
+        "the group's row lies at the place its tables name"
+    );
+    assert!(rests, "the group's row holds no link and its life is idle");
+    put(&first, "demo/group/rows", b"one");
+    assert_eq!(
+        first.group_face_rows(),
+        rows,
+        "a put on the group moves no row of the table"
+    );
+    SessionDrive::close(&*first);
+}
+
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading of
 /// the links alone, or by a join replaced or let go of at the close with its count not retired

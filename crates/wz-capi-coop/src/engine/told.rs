@@ -53,7 +53,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
     /// when none holds one, no row for a change told by none.
     fn take_first_untold(&mut self) -> Option<(u64, Option<(FaceEventKind, FaceLinkRow)>)> {
-        // Where the first change lies: a face's place, or a group's member rows.
+        // Where the first change lies: a face's place, or the member rows of the group at a place.
         enum First {
             Face(usize),
             #[cfg(feature = "group")]
@@ -68,7 +68,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         #[cfg(feature = "group")]
-        for (at, group) in self.transport.groups.iter().enumerate() {
+        for (at, group) in self
+            .transport
+            .links
+            .placed()
+            .filter_map(|(at, face)| Some((at, face.group.as_ref()?)))
+        {
             if let Some(stamp) = group.first_untold() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Group(at)));
@@ -89,7 +94,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some((stamp, change))
             }
             #[cfg(feature = "group")]
-            First::Group(at) => Some((stamp, self.transport.groups.get(at)?.take_untold())),
+            First::Group(at) => Some((stamp, self.transport.group_at(at)?.take_untold())),
         }
     }
 
@@ -111,7 +116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         #[cfg(feature = "group")]
-        for group in &self.transport.groups {
+        for group in self.transport.groups() {
             match at.checked_sub(group.member_rows()) {
                 Some(rest) => at = rest,
                 None => return group.member_row(at),
@@ -144,7 +149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         #[cfg(feature = "group")]
-        for group in &self.transport.groups {
+        for group in self.transport.groups() {
             if let Some(row) = group.announced_member_row(&mut at) {
                 return Some(row);
             }
@@ -172,8 +177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "group")]
         let faces = faces.chain(
             self.transport
-                .groups
-                .iter()
+                .groups()
                 .flat_map(|group| group.member_snapshots()),
         );
         faces.collect()

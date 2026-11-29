@@ -2569,7 +2569,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.join_groups()?;
             // Each group's row is the group's from its join on, which its read walks to.
             #[cfg(feature = "group")]
-            for group in &core.transport.groups {
+            for group in core.transport.groups() {
                 // Where the tables take their memory on use, the group's row is made at its join.
                 #[cfg(wz_on_use)]
                 if self
@@ -3024,7 +3024,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return;
             }
             #[cfg(feature = "group")]
-            for group in &core.transport.groups {
+            for group in core.transport.groups() {
                 let Some((input, due_us)) = group.in_run(now_us) else {
                     return;
                 };
@@ -3220,8 +3220,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "threads", feature = "group"))]
     fn groups_stay_in_run(core: &Core<L, C>, now_us: u64, until_us: &mut u64) -> bool {
         core.transport
-            .groups
-            .iter()
+            .groups()
             .all(|group| match group.in_run(now_us) {
                 Some((_, due_us)) => {
                     *until_us = (*until_us).min(due_us);
@@ -3325,9 +3324,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A group keeps its place across its joins.
             if let Some(seat) = state
                 .transport
-                .groups
-                .iter_mut()
-                .find(|group| group.at() == place)
+                .group_at_mut(place)
                 .and_then(GroupFace::take_seat)
             {
                 #[cfg(all(
@@ -3463,13 +3460,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         self.step_groups(None);
         let held = self.live().ok_or(OpenError::NoEndpoint)?;
-        // The open joined the config's groups in its order, each at the place of its row.
+        // Each group names the config's row it was joined by.
         match held
             .0
             .transport
-            .groups
-            .iter()
-            .position(|group| group.has_ended())
+            .groups()
+            .find(|group| group.has_ended())
+            .map(GroupFace::row)
         {
             Some(row) => Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
@@ -3631,13 +3628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if let (Some(awaits), IdleWait::Input { on, ms }) = (awaits, &wait) {
             if let [only] = on.as_slice() {
-                if held
-                    .0
-                    .transport
-                    .groups
-                    .iter()
-                    .any(|group| group.awaits(only))
-                {
+                if held.0.transport.groups().any(|group| group.awaits(only)) {
                     *awaits = Some(u64::from(*ms) * 1000);
                 }
             }
@@ -4767,7 +4758,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rows = self.direct.group_rows().map(|(at, _)| at).collect();
         let places = self
             .live()
-            .map(|held| held.0.transport.groups.iter().map(GroupFace::at).collect())
+            .map(|held| held.0.transport.groups().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }
@@ -4794,7 +4785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .collect();
         let places = self
             .live()
-            .map(|held| held.0.transport.groups.iter().map(GroupFace::at).collect())
+            .map(|held| held.0.transport.groups().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }

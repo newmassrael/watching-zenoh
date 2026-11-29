@@ -3837,6 +3837,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// the session's order of its faces' changes (`told`).
     #[cfg(feature = "connectivity")]
     untold: Untold<FaceLinkRow>,
+    /// The multicast group the face is, where the session joined one at its place (`group`):
+    /// its link stays `Idle` and its life never leaves `Idle`, the group's members, beacon and
+    /// sweep are this column's, and its session is moved by the group's own step.
+    #[cfg(feature = "group")]
+    group: Option<GroupFace<SinkOf<L>, C>>,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -3974,6 +3979,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     type Wire = FaceLink<C, L>;
     type Pump = L::Pump;
     type Dial = L::Dial;
+    #[cfg(feature = "group")]
+    type Group = GroupFace<SinkOf<L>, C>;
 
     fn id(&self) -> FaceId {
         self.id
@@ -3999,6 +4006,37 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self) -> bool {
         self.untold.owes_departure()
+    }
+
+    #[cfg(feature = "group")]
+    fn group(&self) -> Option<&GroupFace<SinkOf<L>, C>> {
+        self.group.as_ref()
+    }
+
+    #[cfg(feature = "group")]
+    fn group_mut(&mut self) -> Option<&mut GroupFace<SinkOf<L>, C>> {
+        self.group.as_mut()
+    }
+}
+
+#[cfg(feature = "group")]
+impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
+    /// The row of `group`, joined at its face's place: the group's face id, no link of the faces'
+    /// and a life of a taken face over no endpoint, `Idle` for as long as the row stands, since no
+    /// step gives it an input (`TransportState::face_step`); `times` are the session's.
+    fn of_group(group: GroupFace<SinkOf<L>, C>, times: LinkTimes) -> Self {
+        Self {
+            id: group.id(),
+            link: Link::Idle,
+            life: UnicastLink::new(times, LinkRole::Taken, 0),
+            replay: Replay::idle(),
+            facts: None,
+            #[cfg(feature = "connectivity")]
+            departed: false,
+            #[cfg(feature = "connectivity")]
+            untold: Untold::new(),
+            group: Some(group),
+        }
     }
 }
 
@@ -4035,6 +4073,8 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
                     departed: _,
                 #[cfg(feature = "connectivity")]
                     untold: _,
+                #[cfg(feature = "group")]
+                    group: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -4057,6 +4097,8 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
             core::ptr::addr_of_mut!((*at).departed).write(false);
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
+            #[cfg(feature = "group")]
+            core::ptr::addr_of_mut!((*at).group).write(None);
             &mut *at
         }
     }
@@ -6379,7 +6421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(wz_round)]
     fn links_settle(&self) -> Option<LinksSettled> {
         #[cfg(feature = "group")]
-        if !self.transport.groups.is_empty() {
+        if self.transport.joins_groups() {
             return None;
         }
         let links = &self.transport.links;
@@ -6727,12 +6769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let _ = tx;
         // What a group's records owe its members is sent through its stage at once.
         #[cfg(feature = "group")]
-        for group in self
-            .transport
-            .groups
-            .iter()
-            .filter(|group| !group.has_ended())
-        {
+        for group in self.transport.groups().filter(|group| !group.has_ended()) {
             self.session
                 .registry
                 .settle(HeldFace::new(group.at(), group.id()), group.replies());
@@ -6877,13 +6914,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     .registry
                     .install_shared_key_ids(id, ids.clone());
             }
-            match self.join_group(held, at, join) {
-                Ok(face) => self.transport.add_group(face),
+            let group = match self.join_group(held, at, join) {
+                Ok(group) => group,
                 Err(refused) => {
                     self.session.registry.remove_face(held);
                     return Err(refused);
                 }
+            };
+            // The group is the row of the face table at its tables' place, which the table holds
+            // free for it: the registry's places size the table.
+            let row = Face::of_group(group, link_times(&self.config));
+            if self.transport.links.place_face(held.at(), row).is_err() {
+                self.session.registry.remove_face(held);
+                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
+            self.transport.links.advance_face_id();
         }
         #[cfg(not(feature = "group"))]
         if !self.config.groups.is_empty() {
@@ -6946,6 +6991,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(GroupJoining {
             face,
             join,
+            row,
             transport: halves.transport,
             receive: halves.receive,
             #[cfg(wz_round)]
@@ -7123,7 +7169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), tx);
         #[cfg(feature = "group")]
-        for group in &self.transport.groups {
+        for group in self.transport.groups() {
             group.retract_keyexpr(mapping_id);
         }
     }
@@ -7152,7 +7198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let tables = tables(&self.session.registry);
             if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
-                for group in &self.transport.groups {
+                for group in self.transport.groups() {
                     group.ask_liveliness(row.id(), row.key().as_str(), &wire, row.history());
                 }
             }
@@ -7169,7 +7215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(feature = "group")]
     #[inline(never)]
     fn announce_row_to_groups(&self, row: DeclaredRow) {
-        if self.transport.groups.is_empty() {
+        if !self.transport.joins_groups() {
             return;
         }
         let tables = tables(&self.session.registry);
@@ -7198,11 +7244,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn poll_groups(&mut self, redial_ms: Option<u64>) {
         let now_us = self.clock.now_us();
         let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
-        for at in 0..self.transport.groups.len() {
-            let Some(group) = self.transport.groups.get_mut(at) else {
+        for at in 0..self.transport.links.places() {
+            let Some(group) = self.transport.group_at_mut(at) else {
                 continue;
             };
             let id = group.id();
+            let row = group.row();
             let face = HeldFace::new(group.at(), id);
             #[cfg(wz_round)]
             let outcome = group.take_outcome(&self.local);
@@ -7217,12 +7264,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
             let due = self
                 .transport
-                .groups
-                .get(at)
+                .group_at(at)
                 .filter(|group| group.rejoin_due(now_us))
                 .map(|group| group.group_join().clone());
             if let Some(join) = due {
-                match self.join_group(face, at, join) {
+                match self.join_group(face, row, join) {
                     Ok(joined) => {
                         // Where the read steps the group's session itself, the new join's
                         // session is built in the row of the group's place by the row's next
@@ -7244,7 +7290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                                 );
                             }
                         }
-                        if let Some(ended) = self.transport.groups.get_mut(at) {
+                        if let Some(ended) = self.transport.group_at_mut(at) {
                             // A change of a member untold outlives the join that ended.
                             #[cfg(feature = "connectivity")]
                             joined.keep_untold_of(ended);
@@ -7271,7 +7317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// round's bookkeeping, and the read that steps each group's session itself.
     #[cfg(feature = "group")]
     fn ask_groups_for_keyexprs(&mut self) {
-        for group in &self.transport.groups {
+        for group in self.transport.groups() {
             if group.owes_keyexpr_ask() {
                 if let Some(interest_id) = self.session.take_entity_id() {
                     group.ask_keyexprs(u64::from(interest_id));
@@ -7280,11 +7326,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
-    /// Join the group at place `at` again at `at_us`, on the session's clock; a place no group
-    /// stands at waits for nothing.
+    /// Join the group whose row lies at place `at` again at `at_us`, on the session's clock; a
+    /// place no group stands at waits for nothing.
     #[cfg(feature = "group")]
     fn rejoin_group_at(&mut self, at: usize, at_us: u64) {
-        if let Some(group) = self.transport.groups.get_mut(at) {
+        if let Some(group) = self.transport.group_at_mut(at) {
             group.wait_to_rejoin(at_us);
         }
     }
@@ -7613,10 +7659,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(wz_round)]
             self.run_tasks();
             #[cfg(feature = "resource-snapshot")]
-            for group in &self.transport.groups {
+            for group in self.transport.groups() {
                 self.retired_groups.retire(&group.message_reading());
             }
-            self.transport.groups.clear();
+            self.transport.drop_groups();
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
@@ -8232,6 +8278,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 departed: false,
                 #[cfg(feature = "connectivity")]
                 untold: Untold::new(),
+                #[cfg(feature = "group")]
+                group: None,
             },
             places,
             room,
@@ -8275,8 +8323,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).tx_pool_short).write(lent.tx_pool_short);
             addr_of_mut!((*transport).links).write(supervised);
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
-            #[cfg(feature = "group")]
-            addr_of_mut!((*transport).groups).write(Vec::new());
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*transport).admission).write(link_admission);
             addr_of_mut!((*transport).wire_zid).write(wire);
@@ -9003,10 +9049,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.live().map_or(0, |core| {
             core.0
                 .transport
-                .groups
-                .iter()
+                .groups()
                 .map(|group| group.congestion_drops(priority))
                 .sum()
+        })
+    }
+
+    /// Each row of the session's face table that holds a group: its place, the place its group's
+    /// tables name, and whether the row holds no link of the faces' with its life `Idle`.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .transport
+                .links
+                .placed()
+                .filter_map(|(at, face)| {
+                    let group = face.group.as_ref()?;
+                    let rests = matches!(face.link, Link::Idle)
+                        && face.life.phase() == wz_session_core::link_life::LinkPhase::Idle;
+                    Some((at, group.at(), rests))
+                })
+                .collect()
         })
     }
 
@@ -9028,7 +9092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
         if let Some(core) = self.live() {
-            for group in &core.0.transport.groups {
+            for group in core.0.transport.groups() {
                 for _ in 0..count {
                     group.reply_stage().enqueue(reply());
                 }
@@ -9587,7 +9651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // where the tokio engine's group charges it, the transport's dropped messages; it
             // leaves with the group's join, as what the group received does.
             #[cfg(feature = "group")]
-            for group in &core.0.transport.groups {
+            for group in core.0.transport.groups() {
                 report.absorb(&group.stats_report());
                 report.tx.n_dropped = report
                     .tx
@@ -9613,7 +9677,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let held = self.core.lock();
         #[cfg(feature = "group")]
         {
-            let groups = held.0.transport.groups.iter();
+            let groups = held.0.transport.groups();
             let mut total = held
                 .0
                 .retired_groups
@@ -10141,7 +10205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let plan_at = match (put.by, row) {
             (PutBy::Plain(None), Some(row)) => {
                 #[cfg(feature = "group")]
-                let groups_left = core.transport.groups.is_empty();
+                let groups_left = !core.transport.joins_groups();
                 #[cfg(not(feature = "group"))]
                 let groups_left = true;
                 if groups_left {
@@ -10192,7 +10256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A group is sent a put by the general publish, which pushes it onto the group's stage,
         // where no leg of the put is the groups' own.
         #[cfg(all(wz_round, feature = "group"))]
-        if first && !core.transport.groups.is_empty() {
+        if first && core.transport.joins_groups() {
             return PutGoes::Unsent(Answer::NotPlain);
         }
         PutGoes::Plain(params, PlainBy::Named { head, plan_at })
@@ -11030,7 +11094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let _ = tx;
             let mut outcome = Ok(0);
-            for group in &core.transport.groups {
+            for group in core.transport.groups() {
                 if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
                     continue;
                 }
@@ -11058,7 +11122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(always)]
     fn put_on_groups(&self, core: &Core<L, C>, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
-        for group in &core.transport.groups {
+        for group in core.transport.groups() {
             let _sending = SendingOn::enter(
                 &self.sending_on,
                 Holder::Sending(mark_of_place(direct::GROUPS_LEG)),
@@ -11587,7 +11651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A listener's own filter asked no group.
                 #[cfg(feature = "group")]
                 if let WatchedRow::Filter(handle) = what {
-                    for group in &core.transport.groups {
+                    for group in core.transport.groups() {
                         group.end_filter(row_id(handle));
                     }
                 }
@@ -11772,13 +11836,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .zip(row.handle::<kind::WriteFilter>())
                 .filter(|_| {
                     core.transport
-                        .groups
-                        .iter()
+                        .groups()
                         .any(|group| group.declarations().asks_for_filters())
                 });
             #[cfg(feature = "group")]
             if let Some(((plane, wire), handle)) = asked {
-                for group in &core.transport.groups {
+                for group in core.transport.groups() {
                     group.ask_filter(row_id(handle), u64::from(declared.id), plane, keyexpr, wire);
                 }
             }
@@ -11852,7 +11915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     }
                     #[cfg(feature = "liveliness")]
                     if asked {
-                        for group in &core.transport.groups {
+                        for group in core.transport.groups() {
                             group.end_liveliness_ask(id);
                         }
                     }
@@ -12256,12 +12319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             };
             asked = Some(face);
-            let Some(group) = core
-                .transport
-                .groups
-                .iter()
-                .find(|group| group.id() == face)
-            else {
+            let Some(group) = core.transport.groups().find(|group| group.id() == face) else {
                 continue;
             };
             let finals = opts.remote_finals(group.member_count());
@@ -13251,8 +13309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if core
             .transport
-            .groups
-            .iter()
+            .groups()
             .any(|group| !group.declarations().asks_for_filters())
         {
             return true;
@@ -13490,8 +13547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let (first_group, first_member) = member_places(from);
         core.0
             .transport
-            .groups
-            .iter()
+            .groups()
             .enumerate()
             .skip(usize::try_from(first_group).ok()?)
             .find_map(|(at, group)| {
@@ -13516,8 +13572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let core = &mut guard.0;
         let asked = core
             .transport
-            .groups
-            .iter()
+            .groups()
             .filter(|group| group.ask_join())
             .count();
         if asked == 0 {
@@ -13824,7 +13879,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 }
                 // And each group told the session's keyexprs, as a link is.
                 #[cfg(feature = "group")]
-                for group in &core.transport.groups {
+                for group in core.transport.groups() {
                     group.announce_keyexpr(id, keyexpr);
                 }
             }
@@ -14045,8 +14100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             #[cfg(feature = "group")]
             let groups = core
                 .transport
-                .groups
-                .iter()
+                .groups()
                 .filter(|group| match step {
                     BatchStep::Start => group.batch_start(),
                     BatchStep::Flush => group.batch_flush(),

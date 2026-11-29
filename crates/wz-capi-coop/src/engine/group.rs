@@ -763,6 +763,8 @@ pub(super) struct GroupJoining {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
     pub(super) join: GroupJoin,
+    /// The config's row the group is stated in, which a refusal of it names.
+    pub(super) row: usize,
     /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
     /// The half of the transport that receives, held apart from the half that sends.
@@ -844,6 +846,9 @@ where
 pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     face: HeldFace,
     join: GroupJoin,
+    /// The config's row the group is stated in: a group is found by its face's place, and named
+    /// by this row where it is refused.
+    row: usize,
     /// The group's session; `None` once the session's end was read ([`Self::take_outcome`]).
     #[cfg(wz_round)]
     task: Option<CoopLocalJoinHandle<MulticastOutcome>>,
@@ -1015,6 +1020,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let GroupJoining {
             face,
             join,
+            row,
             transport,
             receive,
             #[cfg(wz_round)]
@@ -1090,6 +1096,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let face = Self {
             face,
             join,
+            row,
             #[cfg(wz_round)]
             task: None,
             #[cfg(not(wz_round))]
@@ -1284,6 +1291,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// The place of the group's face in the session's tables, its room's among them.
     pub(super) fn at(&self) -> usize {
         self.face.at()
+    }
+
+    /// The config's row the group is stated in.
+    pub(super) fn row(&self) -> usize {
+        self.row
     }
 
     /// What the session tells the group of its declarations.
