@@ -1091,7 +1091,12 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
         if let Some(history) = history {
-            issue_history_query(&shared, history.sample_depth, history.max_age);
+            ask(
+                &shared,
+                GetOn::History,
+                &GetParameters::history(history.sample_depth, history.max_age),
+                Finish::History,
+            );
         }
 
         // The late-publisher subscription, declared to replay the tokens already alive: the
@@ -1433,16 +1438,46 @@ fn recovery_key(base: &str, zid: &[u8], eid: u32) -> FixedKey {
     key
 }
 
-/// Issue one get on the key written in `key`, as [`issue_get`] does; a key too long to write is
-/// a get no session sends, and it is over before it starts.
-fn issue_get_on<E: EngineHolder>(
+/// Where a get of the subscriber is asked, as data: the key every get's one path writes or
+/// lends ([`ask`]).
+#[derive(Clone, Copy)]
+enum GetOn<'a> {
+    /// The startup get's `<base>/@adv/**`.
+    History,
+    /// One source's cache, `<base>/@adv/*/<zid>/<eid>/**`: a recovery get, or a sequenced late
+    /// publisher's history get.
+    Source(&'a [u8], u32),
+    /// A late publisher's token's own key expression, the one its cache queryable is declared on.
+    Token(&'a str),
+}
+
+/// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
+/// it is over. The one path every get of the subscriber takes, the selector and the key as data. A
+/// key too long to write is a get no session sends, and it is over before it starts. MUST be
+/// called with the state lock released.
+// Out of line: the recovery, the history and the late publishers' gets call this one body.
+#[inline(never)]
+fn ask<E: EngineHolder>(
     shared: &Strong<Shared<E>>,
-    key: &FixedKey,
-    opts: &QueryOptionsOf<'_>,
+    on: GetOn<'_>,
+    parameters: &GetParameters,
     finish: Finish,
 ) {
-    match key.finish() {
-        Ok(keyexpr) => issue_get(shared, keyexpr, opts, finish),
+    // Written where this call keeps it, for the two keys the subscriber derives.
+    let key;
+    let keyexpr = match on {
+        GetOn::History => {
+            key = history_key(shared.base());
+            key.finish()
+        }
+        GetOn::Source(zid, eid) => {
+            key = recovery_key(shared.base(), zid, eid);
+            key.finish()
+        }
+        GetOn::Token(keyexpr) => Ok(keyexpr),
+    };
+    match keyexpr {
+        Ok(keyexpr) => issue_get(shared, keyexpr, &get_options(shared, parameters), finish),
         Err(_) => finish_get(shared, finish),
     }
 }
@@ -1450,68 +1485,12 @@ fn issue_get_on<E: EngineHolder>(
 /// Issue a `_sn` recovery get against the gapped source's `@adv` cache: the open range from the
 /// next sequence number, or the bounded one a heartbeat asks for.
 fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: RecoveryRequest) {
-    let key = recovery_key(shared.base(), request.source.zid(), request.source.eid());
-    let parameters = GetParameters::recovery(request.from_sn, request.to_sn);
-    let opts = get_options(shared, &parameters);
-    issue_get_on(shared, &key, &opts, Finish::Sequenced(request.tag));
-}
-
-/// Issue the startup get over `<base>/@adv/**`, capped and bounded as the history config says.
-fn issue_history_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let key = history_key(shared.base());
-    let parameters = GetParameters::history(depth, age);
-    issue_get_on(
+    ask(
         shared,
-        &key,
-        &get_options(shared, &parameters),
-        Finish::History,
+        GetOn::Source(request.source.zid(), request.source.eid()),
+        &GetParameters::recovery(request.from_sn, request.to_sn),
+        Finish::Sequenced(request.tag),
     );
-}
-
-/// Issue the history get of one detected late publisher `(zid, eid)`, whose row is `tag`.
-fn issue_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    zid: &[u8],
-    eid: u32,
-    tag: SourceTag,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let key = recovery_key(shared.base(), zid, eid);
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get_on(shared, &key, &opts, Finish::Sequenced(tag));
-}
-
-/// The timestamped twin: the target is the token's own key expression, which is the one the
-/// publisher declared its cache queryable on.
-fn issue_timestamped_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    token_keyexpr: &str,
-    tag: SourceTag,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get(shared, token_keyexpr, &opts, Finish::Timestamped(tag));
-}
-
-/// The get for a publisher whose token's zid does not decode: counted globally, since there is no
-/// source to count it against.
-fn issue_unidentified_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    token_keyexpr: &str,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get(shared, token_keyexpr, &opts, Finish::History);
 }
 
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
@@ -1539,6 +1518,7 @@ fn on_late_publisher_detected<E: EngineHolder>(
         return;
     }
     let now = shared.now_ms();
+    let parameters = GetParameters::history(depth, age);
     match parse_heartbeat_source(token_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
             let asked = {
@@ -1548,7 +1528,12 @@ fn on_late_publisher_detected<E: EngineHolder>(
                 asked
             };
             if let Some(tag) = asked {
-                issue_late_publisher_query(shared, &zid, eid, tag, depth, age);
+                ask(
+                    shared,
+                    GetOn::Source(&zid, eid),
+                    &parameters,
+                    Finish::Sequenced(tag),
+                );
             }
         }
         Some(AdvPublisherSource::Timestamped { zid }) => {
@@ -1559,12 +1544,23 @@ fn on_late_publisher_detected<E: EngineHolder>(
                 asked
             };
             if let Some(tag) = asked {
-                issue_timestamped_late_publisher_query(shared, token_keyexpr, tag, depth, age);
+                ask(
+                    shared,
+                    GetOn::Token(token_keyexpr),
+                    &parameters,
+                    Finish::Timestamped(tag),
+                );
             }
         }
         Some(AdvPublisherSource::Unidentified) => {
             shared.lock().open_global_history_slot();
-            issue_unidentified_late_publisher_query(shared, token_keyexpr, depth, age);
+            // Counted globally, since there is no source to count it against.
+            ask(
+                shared,
+                GetOn::Token(token_keyexpr),
+                &parameters,
+                Finish::History,
+            );
         }
         None => {}
     }

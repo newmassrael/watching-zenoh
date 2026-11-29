@@ -1963,6 +1963,49 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     );
 }
 
+/// Every get of a subscriber takes the one path, its key as data: the history's key, a source's
+/// cache key and a token's own key, each with the parameters it is handed.
+///
+/// # Control
+///
+/// An arm of `ask` that writes another arm's key, or that drops the parameters, reds the list.
+#[test]
+fn every_get_is_asked_on_the_key_its_data_names() {
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_on(&script, &delivered);
+    let parameters = super::GetParameters::history(Some(2), None);
+    for on in [
+        super::GetOn::History,
+        super::GetOn::Source(&[0x02], 7),
+        super::GetOn::Token("demo/data/@adv/pub/token"),
+    ] {
+        super::ask(&shared, on, &parameters, super::Finish::History);
+    }
+    let asked: Vec<(String, String)> = script
+        .gets
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|get| (get.keyexpr.clone(), get.stated.clone()))
+        .collect();
+    let stated = String::from_utf8(parameters.as_bytes().to_vec()).expect("a selector is text");
+    assert_eq!(
+        asked,
+        [
+            (
+                crate::advanced_ke::history_get_ke("demo/data"),
+                stated.clone()
+            ),
+            (
+                crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7),
+                stated.clone()
+            ),
+            ("demo/data/@adv/pub/token".to_owned(), stated),
+        ]
+    );
+}
+
 /// A subscription whose history key is longer than any key a session stores asks no get: the
 /// get is over before it starts, which hands on what the history held back.
 #[test]
@@ -1982,7 +2025,12 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
         "a live sample is held while the history is in flight"
     );
 
-    super::issue_history_query(&shared, None, None);
+    super::ask(
+        &shared,
+        super::GetOn::History,
+        &super::GetParameters::history(None, None),
+        super::Finish::History,
+    );
 
     assert_eq!(script.get_count(), 0, "no get is asked of the engine");
     assert_eq!(
