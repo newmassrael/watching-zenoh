@@ -74,11 +74,13 @@ use wz_session_core::tx_deadline::PushOutcome;
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(not(wz_round))]
 use {
+    super::direct::LinkWord,
     super::SessionReassembly,
     core::mem::MaybeUninit,
     wz_runtime_coop::CoopTime,
     wz_session_core::chain_staging::ChainStaging,
     wz_session_core::driver_loop::EventSink,
+    wz_session_core::due_word::{DueLend, DueWord},
     wz_session_core::handshake_encode::encode_multicast_close_into_slice,
     wz_session_core::link::LostCause,
     wz_session_core::multicast_rx::{
@@ -240,6 +242,10 @@ struct FaceCells {
     /// Where the read that steps the group's session leaves how it ended.
     #[cfg(not(wz_round))]
     end: GroupEnd,
+    /// The word of the group's row the session holds its due in, as the read slot that steps it
+    /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
+    #[cfg(not(wz_round))]
+    row_due: Cell<Option<RowDue>>,
     /// What the session's watchers of its faces are told of the members (`connectivity`).
     #[cfg(feature = "connectivity")]
     events: MemberEvents,
@@ -722,6 +728,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             stage: face.tx.answers(),
             #[cfg(feature = "connectivity")]
             watch: Some(face.cells().events.watch()),
+            due: None,
         };
         let reads = GroupReads {
             shared: face.shared.clone(),
@@ -780,6 +787,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             stop: Cell::new(false),
             #[cfg(not(wz_round))]
             end: GroupEnd::default(),
+            #[cfg(not(wz_round))]
+            row_due: Cell::new(None),
             #[cfg(feature = "connectivity")]
             events: MemberEvents {
                 watchers,
@@ -1150,10 +1159,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             Some(true) => Some(0),
             Some(false) if self.tx.holds() => {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
-                Some(self.shared.due_us().map_or(0, |due_us| due_us.min(tick_us)))
+                Some(
+                    self.session_due_us()
+                        .map_or(0, |due_us| due_us.min(tick_us)),
+                )
             }
-            Some(false) => Some(self.shared.due_us().unwrap_or(0)),
+            Some(false) => Some(self.session_due_us().unwrap_or(0)),
             None => self.rejoin_at_us,
+        }
+    }
+
+    /// When the group's session is next due with nothing arriving on it, on the session's clock in
+    /// microseconds, as its last step held it: the word of the group's row of the read slots,
+    /// which the session holds its due in (`GroupRun::due`), or, where the session is a task, what
+    /// the task published. `None` until the session has a word, or stepped: due at once.
+    fn session_due_us(&self) -> Option<u64> {
+        #[cfg(wz_round)]
+        {
+            self.shared.due_us()
+        }
+        #[cfg(not(wz_round))]
+        {
+            self.cells().row_due.get().map(|row| row.due_us())
         }
     }
 
@@ -1544,6 +1571,9 @@ struct GroupSessionSeed<T> {
     /// of its faces (`MemberEvents::watch`); `None` holds none.
     #[cfg(feature = "connectivity")]
     watch: Option<MemberWatch>,
+    /// The word of the group's row the session holds its due in, lent by the read slot that
+    /// builds it (`GroupPump`); `None` keeps a word of the session's own.
+    due: Option<DueLend<LinkWord>>,
 }
 
 /// The records of a group's replies, a set for each face, that the group's read hands out.
@@ -1606,9 +1636,10 @@ struct GroupRun<T> {
     /// The session's one due, on the clock's epoch, as its last reading of its deadlines held it:
     /// the first of its beacon, its members' first lapse and its chains' first deadline. A
     /// receipt moves a lapse only later and writes nothing here; what may bring a deadline earlier
-    /// (a member admitted or restating its lease, a JOIN asked) re-arms it, `0` being a due to be
-    /// read anew at the next step, as a link's lease and keep-alive due is held.
-    due_ms: u64,
+    /// (a member admitted or restating its lease, a JOIN asked, a chain begun, a datagram kept)
+    /// re-arms it to be read anew at the next step, as a link's lease and keep-alive due is held,
+    /// in the word of the group's row the read slot lends it, which the group's wait reads.
+    due: DueWord<LinkWord>,
     /// The transport did not open as the session's link: the first step reports the loss.
     lost_at_open: bool,
     /// Whether the last step's reads ended on their bound, where the socket may hold more.
@@ -1623,6 +1654,8 @@ struct GroupRun<T> {
 /// and the read's reading of the clock.
 #[cfg(not(wz_round))]
 struct GroupTurn<'a, C: ClockSource + 'static> {
+    /// The runtime whose clock the meter spaces the session's transport messages on.
+    #[cfg(feature = "resource-snapshot")]
     runtime: &'a CoopRuntime<C>,
     clock: &'a CoopTime<C>,
     stop: &'a Cell<bool>,
@@ -1641,7 +1674,10 @@ impl<'a, C: ClockSource + 'static> GroupTurn<'a, C> {
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> Self {
+        #[cfg(not(feature = "resource-snapshot"))]
+        let _ = runtime;
         Self {
+            #[cfg(feature = "resource-snapshot")]
             runtime,
             clock,
             stop: &reads.shared.host().stop,
@@ -1728,6 +1764,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             stage,
             #[cfg(feature = "connectivity")]
             watch,
+            due,
         } = seed;
         let dispatcher = if self.built {
             // SAFETY: the dispatcher is built while `built` says so.
@@ -1751,7 +1788,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             stage,
             resume: None,
             beaconed_ms: None,
-            due_ms: 0,
+            due: DueWord::of(due),
             lost_at_open,
             read_to_bound: false,
             fresh: true,
@@ -1788,13 +1825,18 @@ impl<T: GroupTransport> GroupPlace<T> {
         reasm.set_max_message_bytes(run.params.link_rx.max_message_size);
         if run.shared.take_join_ask() {
             run.beaconed_ms = None;
-            run.due_ms = 0;
+            run.due.rearm();
         }
         let outcome = run.step(dispatcher, reasm, &turn, events);
         match outcome {
-            None => run
-                .shared
-                .publish_due(run.next_due_us(reasm.due_ms(), &turn)),
+            // A datagram the transport keeps is read on at once, and a chain a member began since
+            // the due was held may come before it: either has the due read anew.
+            None if run.resume.is_some()
+                || run.due.held().is_some_and(|due_ms| reasm.due_ms() < due_ms) =>
+            {
+                run.due.rearm();
+            }
+            None => {}
             Some(_) => {
                 reasm.abort_every();
             }
@@ -1805,22 +1847,6 @@ impl<T: GroupTransport> GroupPlace<T> {
 
 #[cfg(not(wz_round))]
 impl<T: GroupTransport> GroupRun<T> {
-    /// When the session next has work no datagram brings, as a reading of the runtime's clock:
-    /// at once while a datagram the transport keeps is to be read on, else its held due, or the
-    /// first deadline of a chain its members began since, `chains_ms` (the Router's due). A
-    /// frame the stage's driver holds back is offered again on the face's own tick
-    /// (`GroupFace::due_us`).
-    fn next_due_us<C: ClockSource + 'static>(
-        &self,
-        chains_ms: u64,
-        turn: &GroupTurn<'_, C>,
-    ) -> u64 {
-        if self.resume.is_some() {
-            return turn.runtime.clock().now_us();
-        }
-        turn.clock.us_at_ms(self.due_ms.min(chains_ms))
-    }
-
     /// One step: the stop, the carrier, the frame the stage's driver holds, the beacon, then up
     /// to `turn.most` datagrams read, each walked into `events` as it is read, and the sweep on a
     /// step that read none. The order is the MCU image's loop's over a stage
@@ -1849,7 +1875,7 @@ impl<T: GroupTransport> GroupRun<T> {
             stage,
             resume,
             beaconed_ms,
-            due_ms,
+            due,
             read_to_bound,
             ..
         } = self;
@@ -1896,8 +1922,12 @@ impl<T: GroupTransport> GroupRun<T> {
         }
 
         let now = turn.clock.ms_at(turn.now_us);
-        // The held due came: the deadlines are read anew at this step. Before it nothing is read.
-        let due_came = now >= *due_ms;
+        // The held due came: the deadlines are read anew at this step, the word marked as read so
+        // a re-arm meanwhile is not lost to the hold. Before it nothing is read.
+        let due_came = due.held().is_none_or(|due_ms| now >= due_ms);
+        if due_came {
+            due.begin_read();
+        }
         let interval_ms = params.join_interval_ms;
         let beacon_due =
             move |beaconed: Option<u64>| beaconed.map_or(0, |at| at.saturating_add(interval_ms));
@@ -1961,7 +1991,7 @@ impl<T: GroupTransport> GroupRun<T> {
         *read_to_bound = read == turn.most.get();
         // A member admitted, or one that restated its lease, may lapse before the held due.
         if dispatcher.take_lapse_rearm() {
-            *due_ms = (*due_ms).min(dispatcher.lapse_due_ms());
+            due.rearm();
         }
         // The members and chains are judged on a step that read nothing, the due held past until
         // one does.
@@ -1976,9 +2006,11 @@ impl<T: GroupTransport> GroupRun<T> {
         >| {
             events.event(event)
         });
-        *due_ms = beacon_due(*beaconed_ms)
-            .min(dispatcher.lapse_due_ms())
-            .min(reasm.due_ms());
+        due.hold(
+            beacon_due(*beaconed_ms)
+                .min(dispatcher.lapse_due_ms())
+                .min(reasm.due_ms()),
+        );
         None
     }
 }
@@ -2070,8 +2102,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
 #[cfg(not(wz_round))]
 pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static> {
     runtime: CoopRuntime<C>,
-    /// The epoch the session's cadences are kept on, one for every join of the group.
+    /// The epoch the session's cadences are kept on, the session's own, one for every join of the
+    /// group, so the due the session holds in its row's word reads as a link's does.
     clock: CoopTime<C>,
+    /// The word of the group's row of the read slots, which each join's session is lent for its
+    /// due and the row takes back as the session is let go (`Self::let_go`).
+    row_due: core::ptr::NonNull<LinkWord>,
     place: alloc::boxed::Box<GroupPlace<SessionLink>>,
     reads: GroupReads<K, C>,
     /// What each record is handed out with: the group's face, the sink of its replies, and the
@@ -2083,54 +2119,83 @@ pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static> {
 
 #[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
-    /// The read slot of the group's first join, `seat`, its session built on `runtime`'s clock
-    /// in a place of its own, the one place the group's joins take.
-    pub(super) fn new(runtime: CoopRuntime<C>, seat: GroupSeat<K, C>) -> Self {
+    /// The read slot of the group's first join, `seat`, its session built on `runtime` and the
+    /// session's `clock` in a place of its own, the one place the group's joins take, its due held
+    /// in `row_due`, the word of the group's row of the read slots.
+    pub(super) fn new(
+        runtime: CoopRuntime<C>,
+        clock: CoopTime<C>,
+        seat: GroupSeat<K, C>,
+        row_due: core::ptr::NonNull<LinkWord>,
+    ) -> Self {
         let GroupSeat {
-            seed,
+            mut seed,
             reads,
             records,
             rx,
         } = seat;
-        let clock = CoopTime::new(&runtime);
+        seed.due = Some(Self::due_lend(row_due));
         let mut place = GroupPlace::empty();
         place.build(seed);
         let pump = Self {
             runtime,
             clock,
+            row_due,
             place,
             reads,
             records,
             rx: Some(rx),
         };
-        pump.lend_table();
+        pump.lend_to_face();
         pump
     }
 
-    /// Lend the place's member table to the join the slot holds now, whose face reads it.
-    fn lend_table(&self) {
+    /// The lend of the row's word to the session built next.
+    fn due_lend(row_due: core::ptr::NonNull<LinkWord>) -> DueLend<LinkWord> {
+        // SAFETY: the word lies in the group's row of the read slots, which outlives the slot and
+        // every session it builds; the session is its one writer while it is lent, and the slot
+        // takes it back as it lets the session go (`Self::let_go`, `Self::leave`), while a session
+        // built anew is lent it again only through this. A cell word is reached under the
+        // session's lock alone, as the session is stepped and its face reads it.
+        unsafe { DueLend::new(row_due) }
+    }
+
+    /// Lend the place's member table and the row's due word to the join the slot holds now, whose
+    /// face reads them.
+    fn lend_to_face(&self) {
         // SAFETY: the table lies in the place's box, which the slot keeps until it is dropped,
         // and the lend is withdrawn then (`Drop`) and when another join is seated (`rejoin`); a
         // step changes the table only under the session's lock, which the face reads it under.
         unsafe { self.reads.shared.lend_members(self.place.table()) };
+        self.reads.shared.host().row_due.set(Some(RowDue {
+            word: self.row_due,
+            epoch_us: self.clock.us_at_ms(0),
+        }));
+    }
+
+    /// Withdraw from the join the slot holds what `Self::lend_to_face` lent it.
+    fn withdraw_from_face(&self) {
+        // SAFETY: withdrawing a lend makes no table readable.
+        unsafe { self.reads.shared.lend_members(None) };
+        self.reads.shared.host().row_due.set(None);
     }
 
     /// Take the group's next join, `seat`, into the slot: its session built in the place the
     /// last one lay in, that one let go of first if the slot still holds it.
     pub(super) fn rejoin(&mut self, seat: GroupSeat<K, C>) {
         let GroupSeat {
-            seed,
+            mut seed,
             reads,
             records,
             rx,
         } = seat;
+        seed.due = Some(Self::due_lend(self.row_due));
         self.place.build(seed);
-        // SAFETY: withdrawing a lend makes no table readable.
-        unsafe { self.reads.shared.lend_members(None) };
+        self.withdraw_from_face();
         self.reads = reads;
         self.records = records;
         self.rx = Some(rx);
-        self.lend_table();
+        self.lend_to_face();
     }
 
     /// Whether the group's receive half waits in its receive (`Self::await_input`).
@@ -2170,6 +2235,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     pub(super) fn let_go(&mut self) {
         self.place.leave();
         self.rx = None;
+        self.take_due_back();
+    }
+
+    /// Take the row's word back from the session let go of: it holds no due, and nothing the
+    /// session left writes it.
+    fn take_due_back(&self) {
+        // SAFETY: the word lies in the group's row, which outlives the slot (`Self::due_lend`).
+        wz_session_core::due_word::end_lend(unsafe { self.row_due.as_ref() });
     }
 
     /// A reading of the session's clock, for a step with none at hand.
@@ -2226,14 +2299,36 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
         {
             self.reads.end_with(outcome);
         }
+        self.take_due_back();
     }
 }
 
 #[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> Drop for GroupPump<K, C> {
     fn drop(&mut self) {
-        // SAFETY: withdrawing a lend makes no table readable.
-        unsafe { self.reads.shared.lend_members(None) };
+        self.withdraw_from_face();
+    }
+}
+
+/// The word of a group's row the group's session holds its due in, as the read slot lends it to
+/// the join's face (`GroupFace::session_due_us`): the word, and the reading of the session's clock
+/// its milliseconds count from.
+#[cfg(not(wz_round))]
+#[derive(Clone, Copy)]
+struct RowDue {
+    word: core::ptr::NonNull<LinkWord>,
+    epoch_us: u64,
+}
+
+#[cfg(not(wz_round))]
+impl RowDue {
+    /// The due the word holds, in microseconds of the session's clock: at once where it is to be
+    /// read anew, `u64::MAX` where it holds none.
+    fn due_us(&self) -> u64 {
+        // SAFETY: the word lies in the group's row, which outlives every join's face; a face reads
+        // it under the session's lock, which a cell word is written under (`GroupPump::due_lend`).
+        let due_ms = wz_session_core::due_word::wait_due_ms(unsafe { self.word.as_ref() });
+        self.epoch_us.saturating_add(due_ms.saturating_mul(1000))
     }
 }
 
@@ -2888,6 +2983,7 @@ mod place_tests {
             stage: idle_stage(),
             #[cfg(feature = "connectivity")]
             watch: None,
+            due: None,
         }
     }
 
@@ -2976,6 +3072,50 @@ mod place_tests {
         );
     }
 
+    /// The due the session in `place` holds, in milliseconds on its clock: `None` while it is to
+    /// be read anew, or the place holds no session.
+    fn held_due(place: &GroupPlace<Socket>) -> Option<u64> {
+        place.run.as_ref().and_then(|run| run.due.held())
+    }
+
+    /// A session's due lies in the word its row lends it: the lend has it read at once, and the
+    /// first step holds the next beacon there, which the row's wait reads. The CONTROL is a session
+    /// built with no lend, which leaves the row's word holding no due. Turned red by a session
+    /// that keeps its due in a word of its own whatever its row lends (`GroupPlace::build`).
+    #[test]
+    fn a_sessions_due_lies_in_the_word_its_row_lends() {
+        use wz_session_core::due_word::{wait_due_ms, NO_DUE};
+        use wz_session_core::runtime_cell::WordCell;
+        let row = <LinkWord as WordCell>::new(NO_DUE);
+        let shell = Shell::new();
+        let first = Rc::new(RefCell::new(Wire::default()));
+        let shared = GroupShared::new(());
+        let mut place = GroupPlace::empty();
+        place.build(seed(&first, &shared));
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            wait_due_ms(&row),
+            NO_DUE,
+            "CONTROL: no lend leaves the row's word"
+        );
+
+        let second = Rc::new(RefCell::new(Wire::default()));
+        let again = GroupShared::new(());
+        place.build(GroupSessionSeed {
+            // SAFETY: `row` outlives the place, and only the session it is lent to writes it.
+            due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row)) }),
+            ..seed(&second, &again)
+        });
+        assert_eq!(wait_due_ms(&row), 0, "lent to be read at once");
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            wait_due_ms(&row),
+            1_000,
+            "the next beacon, in the row's word"
+        );
+        assert_eq!(held_due(&place), Some(1_000));
+    }
+
     /// What the socket took, each as `join`, `close` or `other`.
     fn taken(wire: &RefCell<Wire>) -> alloc::vec::Vec<&'static str> {
         wire.borrow()
@@ -3011,8 +3151,11 @@ mod place_tests {
         }
 
         fn step(&self, place: &mut GroupPlace<Socket>) -> Option<MulticastOutcome> {
+            #[cfg(not(feature = "resource-snapshot"))]
+            let _ = &self.runtime;
             place.step(
                 GroupTurn {
+                    #[cfg(feature = "resource-snapshot")]
                     runtime: &self.runtime,
                     clock: &self.clock,
                     stop: &self.stop,
@@ -3050,7 +3193,7 @@ mod place_tests {
     /// face asks at the next, says after each step when it is next due, and a session built
     /// again in the same place beacons on its own transport while the first's is let go of. The
     /// CONTROL is the step between, which beacons nothing. Turned red by a step that takes no
-    /// JOIN ask (`GroupPlace::step`), publishes no due, or a build that keeps the last session.
+    /// JOIN ask (`GroupPlace::step`), holds no due, or a build that keeps the last session.
     #[test]
     fn a_session_in_its_place_beacons_at_its_first_step_and_an_asked_join_and_is_built_again_there()
     {
@@ -3059,12 +3202,12 @@ mod place_tests {
         let shared = GroupShared::new(());
         let mut place = GroupPlace::empty();
         place.build(seed(&first, &shared));
-        assert_eq!(shared.due_us(), None, "due at once until it has stepped");
+        assert_eq!(held_due(&place), None, "due at once until it has stepped");
 
         assert!(shell.step(&mut place).is_none());
         assert_eq!(taken(&first), ["join"], "the first beacon");
         // The clock stands at zero, so the next beacon is one interval away.
-        assert_eq!(shared.due_us(), Some(1_000_000));
+        assert_eq!(held_due(&place), Some(1_000));
 
         assert!(shell.step(&mut place).is_none());
         assert_eq!(taken(&first), ["join"], "CONTROL: no beacon is due");
@@ -3088,7 +3231,7 @@ mod place_tests {
             ["join", "join"],
             "the first hears nothing more"
         );
-        assert_eq!(again.due_us(), Some(1_000_000));
+        assert_eq!(held_due(&place), Some(1_000));
     }
 
     /// A session let go of lets its transport go at once and keeps the place: a step of the empty
@@ -3242,12 +3385,12 @@ mod place_tests {
         );
     }
 
-    /// A chain a member began between two steps is in the session's due: the due a step publishes
-    /// is the first of the held due (here the next beacon, one interval away) and the Router's
-    /// first chain deadline, read as one word at each step, while nothing of the members is read
-    /// before the held due comes. The CONTROL is the due before the chain: the beacon's. Turned
-    /// red by a due that leaves the chains to a sweep on a tick of its own, or that reads only
-    /// the beacon (`GroupRun::next_due_us`).
+    /// A chain a member began between two steps is in the session's due: one that comes before
+    /// the held due (here the next beacon, one interval away) has the due read anew, and the next
+    /// step holds the first of the beacon and the Router's first chain deadline, while nothing of
+    /// the members is read before the held due comes. The CONTROL is the due before the chain:
+    /// the beacon's. Turned red by a due that leaves the chains to a sweep on a tick of its own,
+    /// or that reads only the beacon (`GroupPlace::step`).
     #[test]
     fn a_chain_begun_between_two_steps_is_in_the_sessions_due() {
         let shell = Shell::new();
@@ -3256,18 +3399,22 @@ mod place_tests {
         let mut place = GroupPlace::empty();
         place.build(seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
-        assert_eq!(
-            shared.due_us(),
-            Some(shell.clock.us_at_ms(1_000)),
-            "CONTROL: the next beacon"
-        );
+        assert_eq!(held_due(&place), Some(1_000), "CONTROL: the next beacon");
         shell.open_chain(0);
         let chain_ms = shell.router.borrow().due_ms();
         assert_ne!(chain_ms, u64::MAX, "CONTROL: a chain begun has a deadline");
         assert!(shell.step(&mut place).is_none());
+        if chain_ms < 1_000 {
+            assert_eq!(
+                held_due(&place),
+                None,
+                "a chain first has the due read anew"
+            );
+            assert!(shell.step(&mut place).is_none());
+        }
         assert_eq!(
-            shared.due_us(),
-            Some(shell.clock.us_at_ms(chain_ms.min(1_000))),
+            held_due(&place),
+            Some(chain_ms.min(1_000)),
             "the first of the beacon and the chain's deadline"
         );
     }
