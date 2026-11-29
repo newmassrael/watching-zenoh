@@ -48,8 +48,10 @@ pub type FaceRouter = ();
 pub enum Waited {
     /// One unit the link read: a batch of a stream, its length taken off, or a datagram.
     Unit(RxFrame),
-    /// The wait ended with no unit: its bound passed, or the link was woken.
+    /// The wait ended with no unit because the link was woken.
     Woken,
+    /// The wait ended with no unit because its bound passed.
+    Bound,
     /// The link is gone.
     Lost(LostCause),
 }
@@ -165,7 +167,7 @@ impl<R: RxReassembly> FacePump<R> {
                 turn.frame(frame, &mut self.engine, &self.actions, &mut *on_event);
                 turn.end(&mut self.engine, &self.actions, on_event);
             }
-            Waited::Woken => turn.end(&mut self.engine, &self.actions, on_event),
+            Waited::Woken | Waited::Bound => turn.end(&mut self.engine, &self.actions, on_event),
             Waited::Lost(cause) => turn.lose(&mut self.engine, cause, on_event),
         }
         None
