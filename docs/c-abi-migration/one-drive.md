@@ -481,3 +481,12 @@ for a connection taken off a port, by `attach_face` and by `Core::join_groups` f
 row), and the face table reaches the rows through the table of their allocations
 (`OnceRows::reach`): the same one table, `ReservedRows` left to the build whose links are tasks. Test:
 `tests::listen::each_faces_record_lies_in_its_row`.
+
+The form whose links are tasks (`wz_round`) keeps `ReservedRows`, and it is already one table
+there: that form has no read rows (`engine::direct` is not built; each link's session runs as a
+task of the round), so the session's record of each face is the only row the face has and there is
+no second table to fold it into. What that table could still lose is its reservation on the heap
+at the open (`ReservedRows` reserves a `Vec`), a no-heap step of that form and not a second table.
+
+D3 (section 5: the pass steps a quiet face with no look, `read_quiet`'s step and hand-out gone) is
+T1 (section 16, `29ab6261d4`): the read's one turn is built.
