@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct ScoutZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `ScoutIn` and the codecs it holds ask of a storage profile.
@@ -178,9 +178,9 @@ impl<S: ScoutStorage> ScoutIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Scout` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: ScoutFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: ScoutFrom<'f> {
         Self::read(cursor)
     }
 
@@ -263,7 +263,7 @@ pub trait ScoutSource {
     /// The `cbyte` field.
     fn cbyte(&self) -> u8;
     /// The `zid` field.
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16, 1>>;
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>>;
 }
 
 impl<T: ScoutSource + ?Sized> ScoutSource for &T {
@@ -273,7 +273,7 @@ impl<T: ScoutSource + ?Sized> ScoutSource for &T {
     fn cbyte(&self) -> u8 {
         (**self).cbyte()
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16, 1>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
         (**self).zid()
     }
 }
@@ -299,7 +299,7 @@ impl<'a> ScoutSource for ScoutParts<'a> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16, 1>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
         self.zid
     }
 }
@@ -311,7 +311,7 @@ impl<S: ScoutStorage> ScoutSource for ScoutOwned<S> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16, 1>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
         self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
 }
@@ -350,7 +350,7 @@ impl ScoutWire {
         w.write_u8(src.version())?;
         w.write_u8(_c_cbyte)?;
         if let Some(_v) = src.zid() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         Ok(())
     }
@@ -396,6 +396,15 @@ impl ScoutWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `ScoutView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait ScoutHook<'f> {}
+
+impl<'f, H: ?Sized> ScoutHook<'f> for H {}
+
 /// How a list of `Scout` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -405,11 +414,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ScoutWalk {
     type Entry<'b> = ScoutView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        ScoutView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        ScoutView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: ScoutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ScoutWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        ScoutView::read_with(_r, _h)
+    }
 }
 
 // `Scout` holds no bounded list, embedded body or variant, so a

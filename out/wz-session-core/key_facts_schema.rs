@@ -34,11 +34,18 @@ pub struct KeyFactsSchemaPayload {
     pub key: bool,
 }
 
-/// docs/adr/0108, D1: a payload is a key of a map by its fields, in the order
-/// its schema declares them.
+/// docs/adr/0108, D1: a payload is a key of a map by its fields' atoms, in the
+/// order its schema declares the fields.
 impl ::sce_portable_bytes::MapKey for KeyFactsSchemaPayload {
-    fn feed_key(&self, into: &mut dyn ::sce_portable_bytes::KeyFeed) {
-        ::sce_portable_bytes::MapKey::feed_key(&self.wild, into);
-        ::sce_portable_bytes::MapKey::feed_key(&self.key, into);
+    const ATOMS: usize = ::sce_portable_bytes::RecordAtoms::<Self>::new()
+        .field(|key| &key.wild)
+        .field(|key| &key.key)
+        .atoms();
+    #[inline]
+    fn atom(&self, at: usize) -> ::sce_portable_bytes::KeyAtom<'_> {
+        ::sce_portable_bytes::FieldAtoms::at(at)
+            .field(&self.wild)
+            .field(&self.key)
+            .atom()
     }
 }

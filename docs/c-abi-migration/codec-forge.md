@@ -346,6 +346,119 @@ B2's owner, or after B2 has landed.
   to the owned decode, which keeps every entry (red if the slot or in-place read refuses, or
   reaches, other than that decode).
 
+- **RD4, the Push (the wz half, on `codec-forge-rd4-pin`; needs the SCE pin of the codec ADR).**
+  Written against the chain hook as the SCE codec decision accepts it, which the pinned runtime
+  does not have, so the branch does not build until the pin moves and its code is regenerated.
+  The form assumed, held in the one impl block that names the trait
+  (`impl ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a>`):
+  `trait ChainHook<'f, E> { fn entry(&mut self, site: ChainSite, entry: &E, bytes: &'f [u8])
+  -> Result<(), EntryRefused>; }`, implemented by `()` for every `E`; a view's
+  `decode_with<H: ChainHook<'a, ExtEntryView<'a>>>`; `walk_chain` showing the entry its walk
+  decoded with its bytes for the frame's lifetime, and the chain rule's constant site (`C::SITE`).
+  If the accepted spelling differs (a generic method, a site number), the impl block and the three
+  site constants are what change. What it does:
+  - `ChainAdmission` judges each chain against its own space (`carrier_at`: the Push's own chain,
+    a Put's and a Del's by their sites), in the order the read shows them, the first chain that is
+    not admissible being the message's verdict, as `then_judge` orders a held message's chains; a
+    Put's first shared-memory marker is judged by the marker's own header and kept nothing of; an
+    entry is judged from the read's decode (`JudgedEntry::of`), not decoded again, and a handshake's
+    answers read it the same way (`ChainAnswers::note_shown` takes the view).
+  - `ChainAdmission::push` keeps the entries a Push's delivery reads (`PushExts`) from that decode.
+  - `push_read::read_push` is `PushView::decode_with` with that hook; the owned parse is the same
+    read and `PushView::into_builder`. Gone: the hand reads of a Push's body (`read_push_view`,
+    `read_body`), `PushExts`' sink, the owned parse's sink (`Owning`, `PutKept`). `body_read`'s
+    Put and Del readers are the Response's and the Request's alone; the plain lane keeps the
+    envelope read (`read_envelope`), since no generated read stops at a body's header.
+  Expected (est., to measure after the pin): twin -1,500 to -3,000 (`read_push` 3,001,
+  `read_chain::<PushExts>` 1,522 and the Push's instances of the Put and Del readers, against
+  `PushView`'s, `MsgPutView`'s and `MsgDelView`'s hooked reads); client -800 to -1,800. Receive
+  Ir: a Push about as before (one decode of each entry, the site folded), to be read. Tests
+  (`push_read::tests`, as before over every shape, cut and damaged byte, now through the
+  generated read): `every_identity_on_each_chain_is_judged_against_that_chains_space` (new; red if
+  `carrier_at` names no body site, or a body's verdict replaces the Push's own), and the delivery's
+  kept entries against the walks of the view on every shape, a refused Del included.
+
+- **RD4, the Response and the Request (on `codec-forge-rd4-pin`; needs the SCE pin).** The hook
+  gains the Reply's, the Err's and the Query's sites (`body_chain`), a second impl for the Query's
+  entries (`ChainHook<'a, QueryExtEntryView<'a>>`, judging through the entry type's
+  `ext_view::ExtEntryView`, kept out of line in `show_query`), and a chain no rule judges
+  (`current: None`): a Request's Put or Del in a build without `request-put-del`, which
+  `read_request_view` answers `Unjudged` past the Request's own chain, as the owned rule does.
+  `read_response_view` and `read_request_view` are `decode_with` with the hook; gone: their hand
+  reads of the envelope, the Reply and the body, the Request's second walk in a build without
+  `request-put-del`, and `body_read`'s Put and Del readers, chain sink and `InPlace`.
+  `body_read` is the plain lane's envelope and payload reads alone (`alloc`, `codec-push`).
+  Expected (est.): twin -1,500 to -2,800 (`read_response` 1,809, `read_request` 1,221, the Put and
+  Del readers' instances 1,153 and 658, against the generated Response, Reply, Err, Request and
+  Query reads with the hook); client 0 to -300 (it reads no Response or Request). Tests: the two
+  modules' tests, as before over every shape, cut and damaged byte, now through the generated read
+  (red if a body's site is missing from `ChainAdmission::carrier_at`); the Request's refusal count
+  reads 1 without `request-put-del` (the Put's and the Del's chains are not judged there).
+
+- **F2 again, on the arm's entry (SCE codec ADR 0171, decisions 1 and 2).** `ResponseWriter`
+  describes a reply as the codec's envelope parts (`ResponseEnvelopeParts`) and its arm
+  (`ArmParts`: a Reply over its Put or Del, or an Err), and `write_layout` hands them to that
+  arm's entry, `ResponseWire::encode_codec_zenoh_reply` or `encode_codec_zenoh_err`, into
+  `Layout`. The hand layout (`BodyView`, `BodyExtras`, `write_encoding`, `direct_bounds`) is
+  gone, as in the reverted F2; what differs is that no whole-message writer is called, so a build
+  without `query-reply-err` calls no Err entry and holds no Err writer, and the default arm's
+  writer is compiled nowhere. `Layout` writes a generated writer's VLE by its one loop
+  (`write_vle_inner`), and `zbuf_entry` goes with its last caller. Expected: twin -500 to
+  +300 against the hand layout (the generated envelope, Reply, Put, Del writers over one sink,
+  which write the arms the hand layout skipped: consolidation, the Reply's own chain, a Put's
+  shared-memory arm); client 0 (it sends no reply). Tests: `lent_response::tests` hold the
+  entry's bytes against the owned path (`a_reply_is_written_as_the_owned_path_writes_it`,
+  `an_err_is_written_as_the_owned_path_writes_it`) and against the whole-message writer over
+  another sink (`encode_generic`, red if `write_layout` hands an arm the envelope of another, or
+  `with_envelope` drops the chain); `lent_layout::tests::a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it`
+  (red if `write_vle_inner` lays out another value than it is handed).
+
+- **F5 again, the publication on the arm's entry, with W1.** `lent_push::lay_push` describes a
+  Push's envelope as `PushEnvelopeParts` (the key, the QoS and the timestamp stack on the outer
+  chain) and hands it with the body's parts to `PushWire::encode_codec_zenoh_msg_put` or
+  `encode_codec_zenoh_msg_del`, into `Layout`; `write_plain_put`, `write_publication` and
+  `PutHead::new` lay out through it, and `store_push` stores it by `lent_layout::store_tx`. The
+  hand writer (`write_push`, `Head`) is gone, as in the reverted F5; the identity body and the
+  chain helpers (`IdentityBody`, `filled`, `UNUSED_ENTRY`) are `lent_layout`'s, shared with
+  the reply; every store of `Layout` is out of line (W1). What differs from the reverted step is
+  that the writer of the arm a tag no arm names is read as (`encode_default`) is called nowhere,
+  and the Push's envelope is written by its one `write_envelope` for both arms. Expected: client
+  and twin to be measured against F2 (the reverted step measured client +3,051 and twin +1,183
+  with the whole-message writer, W1 -1,485 in the client). Tests: `lent_push::tests` (every
+  shape against the owned builders, the count against the bytes, a refused field keeping nothing),
+  `session_actions`'s lent frame tests (`WRITER_RUNS`), `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers`
+  (red if `IdentityBody::new` writes a sequence number for a responder).
+
+- **F5's Interest and final again.** `lent_control::InterestOf`, the one writer of a lent
+  Interest a link (`dispatch_interest_lent`) and a group (`multicast_tx_interest`) send, stores
+  it over `Layout` (`store_tx`); `ResponseFinalOf` does the same, and `response_final_len` is
+  the final run into `Layout::count`, so the codec's writer of each is one copy, over the layout,
+  for its count and its store. `lent_layout` is compiled wherever the storage profile is.
+  Neither codec has a variant, so no arm entry is involved. Tests:
+  `lent_control::tests::the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes` (new;
+  red if `InterestOf` lays out another Interest than it holds) and
+  `the_one_writer_of_a_final_writes_the_borrowed_finals_bytes`, which now holds
+  `response_final_len` to the bytes (red if the count runs another final).
+
+- **F6, interim, on R2 and the arm's entry.** `RequestWriter::write_layout` hands the envelope as
+  `RequestEnvelopeParts` (the key, the QoS, the target, the timeout, the timestamp stack) and the
+  Query as `GetQuery`, a `QuerySource` of the module's own, to
+  `RequestWire::encode_codec_zenoh_query`, into `Layout`. `GetQuery` presents the parameters
+  and the `_anyke` flag as one `Gathered` run, and each ZBuf entry of its chain (`GetEntry`,
+  `GetBody`) as the run of slices it lies in: the value as its encoding head, its schema and its
+  payload, the source info as its identity body, the attachment as itself; nothing is copied
+  together. The hand layout (the header flags, `continued`, `BodyExtension`, `checked_body`,
+  `write_body`) is gone; the bounds are the parts' construction. Interim: the value's encoding
+  head (the id word and the schema's length) is still laid out here, because every ZBuf entry of
+  a Query is one codec (`query_value_zbuf`) and an R1 description of the value's body would
+  misread the attachment and the source info; it goes when the Query's entries are told apart by
+  their id (SCE, ADR 0100 sections 1.1 and 1.2, in progress). `lent_layout::filled` is generic
+  over the entry. Expected: twin -1,000 to -2,000 against the hand layout (to be measured); client
+  0 (it sends no get). Tests: `lent_request::tests` as before, against the owned builder for
+  every key, envelope extension and body extension, refusals before a byte is written, the count
+  against the bytes (red if `GetQuery` presents the parameters without the flag, or an entry's
+  run leaves a slice out).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

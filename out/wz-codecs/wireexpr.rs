@@ -273,12 +273,25 @@ impl<'s, A0: ?Sized, A1: ?Sized> WireexprVariantSource<'s, A0, A1> {
 }
 
 // ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Wireexpr` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`WireexprWire::encode_source`]).
-pub trait WireexprSource {
+/// What a value of `Wireexpr` says beside the arm of its variant: its
+/// presented fields. A length, a count or the flag a gated field is
+/// announced by is not among them; the encode computes those from what
+/// is. The entry of an arm (`WireexprWire::encode_{arm}`) reads them here
+/// and the arm's body apart (docs/adr/0171).
+pub trait WireexprEnvelopeSource {
+}
+
+/// What a value of `Wireexpr` says: its presented fields
+/// ([`WireexprEnvelopeSource`]) and the arm of its variant it holds. A length, a
+/// count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is
+/// ([`WireexprWire::encode_source`]).
+pub trait WireexprSource: WireexprEnvelopeSource {
     /// The arm of the variant this value holds.
     fn body(&self) -> WireexprVariantSource<'_, impl super::wireexpr_nonlocal::WireexprNonlocalSource, impl super::wireexpr_local::WireexprLocalSource>;
+}
+
+impl<T: WireexprEnvelopeSource + ?Sized> WireexprEnvelopeSource for &T {
 }
 
 impl<T: WireexprSource + ?Sized> WireexprSource for &T {
@@ -305,6 +318,18 @@ pub struct WireexprParts<'a> {
     pub body: WireexprPartsBody<'a>,
 }
 
+/// The fields of [`WireexprParts`] beside the arm of the variant, in the same
+/// types: a source of what a value of `Wireexpr` says beside its arm
+/// ([`WireexprEnvelopeSource`]), which the entry of an arm is handed with that
+/// arm's body (docs/adr/0171).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct WireexprEnvelopeParts {
+}
+
+impl<'a> WireexprEnvelopeSource for WireexprParts<'a> {
+}
+
 impl<'a> WireexprSource for WireexprParts<'a> {
     fn body(&self) -> WireexprVariantSource<'_, impl super::wireexpr_nonlocal::WireexprNonlocalSource, impl super::wireexpr_local::WireexprLocalSource> {
         match &self.body {
@@ -314,6 +339,12 @@ impl<'a> WireexprSource for WireexprParts<'a> {
     }
 }
 
+impl WireexprEnvelopeSource for WireexprEnvelopeParts {
+}
+
+impl<S: WireexprStorage> WireexprEnvelopeSource for WireexprOwned<S> {
+}
+
 impl<S: WireexprStorage> WireexprSource for WireexprOwned<S> {
     fn body(&self) -> WireexprVariantSource<'_, impl super::wireexpr_nonlocal::WireexprNonlocalSource, impl super::wireexpr_local::WireexprLocalSource> {
         match &self.body {
@@ -321,6 +352,9 @@ impl<S: WireexprStorage> WireexprSource for WireexprOwned<S> {
             WireexprOwnedVariant::WireexprLocal(_b) => WireexprVariantSource::WireexprLocal(_b),
         }
     }
+}
+
+impl<'a> WireexprEnvelopeSource for WireexprView<'a> {
 }
 
 impl<'a> WireexprSource for WireexprView<'a> {
@@ -380,6 +414,58 @@ impl WireexprWire {
         let Ok(()) = Self::write_source(src, &mut _c);
         _c.len()
     }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `WireexprVariantSource::WireexprNonlocal`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_wireexpr_nonlocal<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_nonlocal::WireexprNonlocalSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_wireexpr_nonlocal(src, body, w)
+    }
+
+    /// [`Self::encode_wireexpr_nonlocal`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_wireexpr_nonlocal<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_nonlocal::WireexprNonlocalSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        let _ = src;
+        super::wireexpr_nonlocal::WireexprNonlocalWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_wireexpr_nonlocal`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_wireexpr_nonlocal<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_nonlocal::WireexprNonlocalSource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_wireexpr_nonlocal(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `WireexprVariantSource::WireexprLocal`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_wireexpr_local<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_local::WireexprLocalSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_wireexpr_local(src, body, w)
+    }
+
+    /// [`Self::encode_wireexpr_local`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_wireexpr_local<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_local::WireexprLocalSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        let _ = src;
+        super::wireexpr_local::WireexprLocalWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_wireexpr_local`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_wireexpr_local<S: WireexprEnvelopeSource + ?Sized, B: super::wireexpr_local::WireexprLocalSource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_wireexpr_local(src, body, &mut _c);
+        _c.len()
+    }
 }
 
 impl<S: WireexprSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for WireexprWire {
@@ -413,6 +499,15 @@ impl WireexprWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `WireexprView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait WireexprHook<'f>: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> + super::wireexpr_local::WireexprLocalHook<'f> {}
+
+impl<'f, H: ?Sized> WireexprHook<'f> for H where H: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> + super::wireexpr_local::WireexprLocalHook<'f> {}
+
 // `WireexprView` is what a decode of `Wireexpr` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Wireexpr` holds it, an embedded body or a variant arm as its
@@ -482,7 +577,7 @@ impl<'a> WireexprView<'a> {
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, n: u8, tag: u8, _hook: &mut H) -> Self {
+    pub fn read_with<H: WireexprHook<'a>>(cursor: &mut SceReader<'a>, n: u8, tag: u8, _hook: &mut H) -> Self {
         // Declared-but-unconsumed flag inputs: defensive suppress per declared
         // `<sce:flag-input>` so codecs that haven't (yet) consumed an
         // input via `present-if` compile cleanly. The validator enforces
@@ -519,7 +614,7 @@ impl<'a> WireexprView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, n: u8, tag: u8, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: WireexprHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, n: u8, tag: u8, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, n, tag, hook))
     }
 
