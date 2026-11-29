@@ -1,31 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311lx — the shared multicast TX emit SSOT.
+//! What a multicast group's transmit state reads of the messages it sends: the items a pull seam
+//! or a producer hands over (`MulticastTxItem`, and the borrowed `MulticastTxPut` of a build with
+//! no allocator), how each is framed onto a group (`MulticastTxMeta`), written
+//! (`multicast_tx_item_body`), counted (`MulticastTxTally`) and handed on as a message lent for
+//! the call (`multicast_tx_item_encoded`, `multicast_tx_offer_encoded`).
 //!
-//! The §3.1 TxData decision — "given a queued outbound [`MulticastTxItem`],
-//! which channel SN does it mint and which `T_MID_FRAME` (or `T_MID_FRAGMENT`
-//! chain) does it become?" — lives here ONCE, consumed by BOTH the AP drive
-//! loop (`wz_runtime_tokio::multicast_glue::drive_multicast_session`) and the
-//! MCU drive loop (`wz_session_lwip::multicast_drive::run_multicast_session`).
-//! It is the TX twin of [`crate::multicast_rx::dispatch_multicast_inbound`]:
-//! the engine-free contract those loops state — every decision PRIMITIVE is the
-//! shared `wz_session_core` SSOT — applied to the egress half, so the
-//! item-variant -> `encode_frame_with_*` mapping is not copied per loop. The
-//! loops own only the IO around it: how the next item is OBTAINED (the AP's
-//! `tokio::sync::mpsc` receiver vs the MCU's per-iteration pull) and how each
-//! returned datagram is physically SENT (the AP's async `LinkDriver::send` vs
-//! the MCU's `send_to_group`).
-//!
-//! The per-variant `mint -> encode_frame_with_* -> multicast_frame_or_fragments`
-//! orchestration is behaviour-identical to the inline arm the AP loop carried
-//! before R311lx; only its home moved.
-//!
-//! A group whose sends are paced by a queue sends through its transmit state
-//! (`transport_tx::GroupTx`), which frames with the walk a unicast session
-//! writes with; what this module keeps for it is how an item is framed
-//! (`MulticastTxMeta`), written (`multicast_tx_item_body`) and handed on as a message lent for the
-//! call (`multicast_tx_item_encoded`).
+//! Every group sends through its transmit state (`transport_tx::GroupTx`), which mints the
+//! channel numbers and frames with the walk a unicast session writes with: the MCU pump's own
+//! (`wz_session_mcu::group_drive::GroupTransmit`), the shared stage, and the tokio engine's
+//! pipeline. Nothing here frames a datagram.
 
 // Only the boxed variants (Push / Response / DeclareReply) name Box; a build
 // with only the unboxed ResponseFinal (or no data codec) must not import it.
@@ -38,33 +23,31 @@
     )
 ))]
 use alloc::boxed::Box;
-#[cfg(feature = "alloc")]
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-push",
+    not(feature = "transport-tx-lend")
+))]
 use alloc::vec::Vec;
 
 // R311y227 — the per-priority multicast conduit send-side band type, named by what a group
 // frames and counts: a build that frames no message names no band.
 #[cfg(any(
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    ),
-    all(feature = "codec-push", feature = "transport-tx-lend")
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 use crate::qos::Priority;
 
 /// One queued outbound data emission for a multicast drive loop's TX half
 /// (A1c). The application enqueues items (the AP via a
 /// `tokio::sync::mpsc::UnboundedSender`, the MCU via its per-iteration pull
-/// seam); the loop hands each to [`multicast_tx_emit`], which mints the channel
-/// SN, wraps the network message in a `T_MID_FRAME` — re-framed as a
-/// `T_MID_FRAGMENT` chain when it exceeds the group batch budget (R311ko,
-/// [`multicast_frame_or_fragments`](crate::frame_encode::multicast_frame_or_fragments))
-/// — for the loop to multicast to the group: the multicast mirror of the
+/// seam); the loop hands each to its group's transmit state
+/// ([`GroupTx`](crate::transport_tx::GroupTx)), which mints the channel SN and wraps the
+/// network message in a `T_MID_FRAME`, or a `T_MID_FRAGMENT` chain when it exceeds the group
+/// batch budget, for the loop to multicast to the group: the multicast mirror of the
 /// unicast writer-channel seam (zenoh-pico `_z_send_n_msg` over the multicast
 /// transport). The enum is unconditional (signature stability); the variants
 /// are gated by the codec that encodes them, so a build without any data codec
@@ -184,7 +167,7 @@ pub enum MulticastTxItem {
     /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
     /// `if we have a multicast group, we use it to propagate subscribers to upstream gateways.`).
     /// Framed, sent and counted as a
-    /// `MulticastTxItem::DeclareReply` is (`MulticastTxFraming::of_item`); the two
+    /// `MulticastTxItem::DeclareReply` is (`multicast_tx_outbound`); the two
     /// differ in what produced them, an interest or the session.
     // A group session sends through its producer only under `codec-push`, so the variant is
     // built where both are.
@@ -198,7 +181,7 @@ pub enum MulticastTxItem {
     /// opens and for their subscribers or queryables when an entity's write filter is made, over
     /// the multicast transport it holds (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`). Framed as a `Declare` is
-    /// (`MulticastTxFraming::of_item`): reliable and DEFAULT-band, as pico sends it with
+    /// (`multicast_tx_outbound`): reliable and DEFAULT-band, as pico sends it with
     /// `Z_RELIABILITY_RELIABLE` and no QoS of its own.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     Interest {
@@ -207,40 +190,20 @@ pub enum MulticastTxItem {
     },
 }
 
-/// The wire datagrams one [`MulticastTxItem`] becomes, plus the channel
-/// reliability the loop sends them on. `datagrams` is a single `T_MID_FRAME`
-/// for a sub-budget emission, or the `T_MID_FRAGMENT` chain an oversize one
-/// re-frames into (R311ko); they are sent in order. `reliable` selects the link
-/// send mode — the MCU `send_to_group` ignores it (multicast UDP is best-effort
-/// either way), while the AP `LinkDriver::send` maps it to
-/// `Reliability::{Reliable, BestEffort}`.
-#[cfg(feature = "alloc")]
-#[derive(Debug)]
-pub struct MulticastTxFrames {
-    /// The wire datagrams to multicast, in send order (one frame, or a
-    /// ring-consecutive fragment chain).
-    pub datagrams: Vec<Vec<u8>>,
-    /// The channel the frame rode (the reliable SN ring + the R flag).
-    pub reliable: bool,
-}
-
 /// R311y227 — the multicast send-side band clamp: the app / routing priority
 /// when the group negotiated `is_qos` under `transport-qos`, else
 /// [`Priority::DEFAULT`]. A build WITHOUT `transport-qos` has no per-priority
 /// conduit, so the band is always elided to DEFAULT — no non-DEFAULT frame can
 /// ride (the pico-faithful 2-channel default), and a non-qos / pico receiver
 /// never decodes an "Unknown priority" frame.
-#[cfg(any(
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    ),
-    all(feature = "codec-push", feature = "transport-tx-lend")
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
 ))]
 fn effective_mcast_priority(priority: Priority, is_qos: bool) -> Priority {
     #[cfg(feature = "transport-qos")]
@@ -258,127 +221,39 @@ fn effective_mcast_priority(priority: Priority, is_qos: bool) -> Priority {
     }
 }
 
-/// R311y227 — the Frame `ext_qos` for a clamped conduit priority: `Some` only for
-/// a non-DEFAULT priority (zenoh OMITS the QoS ext on a DEFAULT / Data frame; the
-/// receiver decodes its ABSENCE as DEFAULT). `None` ⇒ byte-identical to the
-/// pre-qos wire — the anchor the layer3 byte-equiv tests pin.
-#[cfg(any(
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    ),
-    all(feature = "codec-push", feature = "transport-tx-lend")
-))]
-fn frame_ext_qos(priority: Priority) -> Option<Priority> {
-    (priority != Priority::DEFAULT).then_some(priority)
-}
-
-/// Mint the channel SN for `item`, encode its network message into a
-/// `T_MID_FRAME`, and re-frame it into a `T_MID_FRAGMENT` chain when the frame exceeds
-/// the group's frame budget ([`frame_budget`](crate::multicast_params::MulticastParams::frame_budget)),
-/// with no queue in the way; each datagram is a batch when the group compresses. The TX twin
-/// of [`dispatch_multicast_inbound`](crate::multicast_rx::dispatch_multicast_inbound);
-/// the caller multicasts the returned [`MulticastTxFrames::datagrams`] in order on its own
-/// driver, as zenoh-pico's multicast TX writes straight to the socket.
-///
-/// The frame is written by the item's one writer ([`multicast_tx_item_body`]) and cut by
-/// [`multicast_frame_or_fragments`](crate::frame_encode::multicast_frame_or_fragments), so an
-/// item of any kind instantiates one frame writer. A message its encoder refuses is not sent,
-/// and the number minted for it is skipped.
-///
-/// Gated on the union of the body codecs that inhabit [`MulticastTxItem`]: with
-/// none, the item is uninhabited and can never be enqueued, so the emit SSOT
-/// does not exist (the loops consume the uninhabited item with an empty match).
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-pub fn multicast_tx_emit(
-    item: MulticastTxItem,
-    tx_sn: &mut crate::sn::MulticastTxConduits,
-    params: &crate::multicast_params::MulticastParams,
-) -> MulticastTxFrames {
-    let FrameMeta {
-        priority,
-        ext_qos,
-        reliable,
-        ..
-    } = MulticastTxFraming::of_item(&item).meta(params);
-    let worst_case = multicast_tx_bytes(&item);
-    let sn = tx_sn.mint(priority, reliable);
-    let frame = multicast_tx_item_body(&item, |body| {
-        crate::frame_encode::encode_frame_envelope(
-            crate::sn::to_wire(sn),
-            crate::frame_encode::frame_flags(reliable),
-            worst_case,
-            ext_qos,
-            crate::tx_buf::wire_body(body),
-        )
-    });
-    let Ok(frame) = frame else {
-        return MulticastTxFrames {
-            datagrams: Vec::new(),
-            reliable,
-        };
-    };
-    let datagrams = crate::frame_encode::multicast_frame_or_fragments(
-        frame,
-        sn,
-        reliable,
-        params.frame_budget(),
-        tx_sn,
-        ext_qos,
-    );
-    // Each datagram of a compressing group, a frame or a fragment, is a batch on the wire: the
-    // `BatchHeader` in front, the payload lz4-compressed when that is smaller, as upstream's
-    // batch is written for a link whose config says `is_compression`.
-    #[cfg(feature = "transport-compression")]
-    let datagrams = if params.compression {
-        datagrams
-            .into_iter()
-            .map(|datagram| crate::compression::compress_batch(&datagram))
-            .collect()
-    } else {
-        datagrams
-    };
-    MulticastTxFrames {
-        datagrams,
-        reliable,
-    }
-}
-
 /// A message a group's producer pushes for the call without owning it: the network message's
 /// own QoS, the channel it rides, the most its body encodes to, and the encoder that writes the
 /// body where the frame is built. A message a writer writes from borrowed parts (a query's
 /// `lent_request::RequestWriter`) is pushed as this and is never an owned message, so it costs
-/// no allocation of its own.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+/// no allocation of its own. Named in a build with no allocator too, whose pull seam yields a
+/// borrowed Put ([`multicast_tx_offer_encoded`]).
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
+))]
 #[derive(Clone, Copy)]
 pub struct MulticastTxEncoded<'a> {
-    /// How the message is framed: its band, channel, congestion control and express flag.
-    pub framing: MulticastTxFraming,
+    /// The message before its body: its conduit and channel, its own QoS and the bound of its body
+    /// as the transport sizes a frame by it.
+    pub outbound: crate::transport_tx::Outbound,
     /// The most the body encodes to.
     pub size: usize,
     /// The encoder of the network message the frame carries.
-    pub body: &'a crate::frame_encode::BodyEncoder<'a>,
+    pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     /// What the network counters take of the message once it is pushed: its own band and its
     /// class, read off the parts it is written from as the owned message of the same bytes is read
     /// (`multicast_tx_stats_class`).
     pub tally: MulticastTxTally,
 }
 
-/// How a message is framed onto a group, an owned item ([`Self::of_item`]) or one lent for the
-/// call: the three ways a group's messages take their band.
+/// The message `item` is before its body, bounded by `size`: framed as a link frames a message
+/// of its kind (`Outbound::publication`, `Outbound::own_band`, `Outbound::control`), its band
+/// mapped by the conduits of the group it is sent on (`group_conduit`). The one reading of an owned
+/// item's QoS on the transmit side, as a message written from its parts is read by the constructor
+/// its writer names.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -388,124 +263,68 @@ pub struct MulticastTxEncoded<'a> {
         any(feature = "liveliness-token", feature = "declare-subscriber")
     )
 ))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MulticastTxFraming {
-    /// A message whose own `ext_qos` names its band: a query, a reply.
-    OwnBand {
-        /// The message's `ext_qos`.
-        qos: crate::sample::QosLevel,
-        /// The channel: the reliable ring, or the best-effort one.
-        reliable: bool,
-    },
-    /// A publication: the band its publisher chose, and its congestion control and express flag
-    /// those of its own `ext_qos`.
-    Publication {
-        /// The publication's `ext_qos`.
-        qos: crate::sample::QosLevel,
-        /// The channel.
-        reliable: bool,
-        /// The band its publisher chose.
-        priority: Priority,
-    },
-    /// A declaration or an interest: the DEFAULT band and no frame `ext_qos`, reliable, and
-    /// droppable as its own `ext_qos` says.
-    Control {
-        /// The message's `ext_qos`.
-        qos: crate::sample::QosLevel,
-    },
-}
-
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-impl MulticastTxFraming {
-    /// How `item` is framed: the one reading of an owned item's QoS on the transmit side, which
-    /// its emit ([`multicast_tx_emit`]) and its push through a group's transmit state
-    /// ([`MulticastTxMeta::of_item`]) frame by, as a message written from its parts is framed by
-    /// the framing its writer names.
-    pub fn of_item(item: &MulticastTxItem) -> Self {
-        match item {
-            // The congestion control comes off the Push's own ext_qos, as upstream's
-            // `congestion_control()` reads it
-            // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
-            #[cfg(feature = "codec-push")]
-            MulticastTxItem::Push {
-                push,
-                reliable,
-                priority,
-            } => Self::Publication {
-                qos: crate::declare_ext_qos::read_push_qos(push),
-                reliable: *reliable,
-                priority: *priority,
-            },
-            // A query's band comes off its own `ext_qos`, clamped as a Response's is; it rides the
-            // reliable ring, as the unicast query does.
-            #[cfg(all(feature = "codec-push", feature = "codec-request"))]
-            MulticastTxItem::Request { request } => Self::OwnBand {
-                qos: crate::declare_ext_qos::read_request_qos(request),
-                reliable: true,
-            },
-            // A reply's band comes off its own `ext_qos`, where upstream's transport reads it:
-            // `commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Response(msg) => msg.ext_qos.get_priority(),`
-            #[cfg(feature = "codec-response")]
-            MulticastTxItem::Response { response } => Self::OwnBand {
-                qos: crate::declare_ext_qos::read_response_qos(response),
-                reliable: true,
-            },
-            // The terminator rides its query's band, as the replies do.
-            #[cfg(feature = "codec-response-final")]
-            MulticastTxItem::ResponseFinal { qos, .. } => Self::OwnBand {
-                qos: *qos,
-                reliable: true,
-            },
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            MulticastTxItem::DeclareReply { declare } => Self::of_declare(declare),
-            #[cfg(all(feature = "codec-declare", feature = "codec-push"))]
-            MulticastTxItem::Declare { declare } => Self::of_declare(declare),
-            #[cfg(feature = "codec-push")]
-            MulticastTxItem::Interest { interest } => Self::Control {
-                qos: crate::declare_ext_qos::read_interest_qos(interest),
-            },
-        }
-    }
-
-    /// How a `Declare` the group carries is framed, an answer to an interest or the session's
-    /// own: as a control message, by its own `ext_qos`.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        any(
-            feature = "codec-push",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    ))]
-    fn of_declare(declare: &crate::transport_profile::owned::DeclareOwned) -> Self {
-        Self::Control {
-            qos: crate::declare_ext_qos::read_declare_qos(declare),
-        }
-    }
-
-    fn meta(self, params: &crate::multicast_params::MulticastParams) -> FrameMeta {
-        match self {
-            Self::OwnBand { qos, reliable } => qos_frame_meta(qos, reliable, params),
-            Self::Publication {
-                qos,
-                reliable,
-                priority,
-            } => publication_frame_meta(qos, reliable, priority, params),
-            Self::Control { qos } => control_frame_meta(qos),
-        }
+pub fn multicast_tx_outbound(
+    item: &MulticastTxItem,
+    size: crate::transport_tx::SizeHint,
+) -> crate::transport_tx::Outbound {
+    use crate::transport_tx::Outbound;
+    match item {
+        // The congestion control comes off the Push's own ext_qos, as upstream's
+        // `congestion_control()` reads it
+        // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
+        #[cfg(feature = "codec-push")]
+        MulticastTxItem::Push {
+            push,
+            reliable,
+            priority,
+        } => Outbound::publication(
+            *priority,
+            *reliable,
+            crate::declare_ext_qos::read_push_qos(push),
+            size,
+        ),
+        // A query rides the reliable ring, as the unicast query does.
+        #[cfg(all(feature = "codec-push", feature = "codec-request"))]
+        MulticastTxItem::Request { request } => Outbound::own_band(
+            crate::declare_ext_qos::read_request_qos(request),
+            true,
+            size,
+        ),
+        #[cfg(feature = "codec-response")]
+        MulticastTxItem::Response { response } => Outbound::own_band(
+            crate::declare_ext_qos::read_response_qos(response),
+            true,
+            size,
+        ),
+        // The terminator rides its query's band, as the replies do.
+        #[cfg(feature = "codec-response-final")]
+        MulticastTxItem::ResponseFinal { qos, .. } => Outbound::own_band(*qos, true, size),
+        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+        MulticastTxItem::DeclareReply { declare } => Outbound::control(
+            crate::declare_ext_qos::read_declare_qos(declare),
+            true,
+            size,
+        ),
+        #[cfg(all(feature = "codec-declare", feature = "codec-push"))]
+        MulticastTxItem::Declare { declare } => Outbound::control(
+            crate::declare_ext_qos::read_declare_qos(declare),
+            true,
+            size,
+        ),
+        #[cfg(feature = "codec-push")]
+        MulticastTxItem::Interest { interest } => Outbound::control(
+            crate::declare_ext_qos::read_interest_qos(interest),
+            true,
+            size,
+        ),
     }
 }
 
-/// How a publication is framed: the band its publisher chose, clamped as every message's is, and
-/// its congestion control and express flag those of its own `ext_qos`.
+/// The conduit `message` mints on in a group of `params`: its band mapped by the group's
+/// conduits, as zenoh's one pipeline maps every message by the stages its transport was built with
+/// (`io/zenoh-transport/src/common/pipeline.rs` @
+/// `// If the queue is not QoS, it means that we only have one priority with index 0.`). The
+/// frame's `ext_qos` and channel are the group's transmit state's to write.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -515,78 +334,15 @@ impl MulticastTxFraming {
         any(feature = "liveliness-token", feature = "declare-subscriber")
     )
 ))]
-fn publication_frame_meta(
-    qos: crate::sample::QosLevel,
-    reliable: bool,
-    priority: Priority,
+fn group_conduit(
+    message: crate::transport_tx::Outbound,
     params: &crate::multicast_params::MulticastParams,
-) -> FrameMeta {
-    // R311y227 — clamp the app / routing band to DEFAULT unless the group negotiated `is_qos`
-    // (else a non-qos / pico receiver bails "Unknown priority"). Under `transport-qos` on a qos
-    // group the clamped band selects the per-priority TX conduit AND rides the frame `ext_qos`.
-    let eff = effective_mcast_priority(priority, params.is_qos);
-    FrameMeta {
-        priority: eff,
-        ext_qos: frame_ext_qos(eff),
-        reliable,
-        droppable: is_droppable(reliable, qos.congestion()),
-        express: qos.is_express(),
-    }
+) -> Priority {
+    effective_mcast_priority(message.conduit.priority, params.is_qos)
 }
 
-/// How a declaration or an interest is framed: DEFAULT-band, no frame `ext_qos`, reliable, and
-/// droppable as its own `ext_qos` says.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn control_frame_meta(qos: crate::sample::QosLevel) -> FrameMeta {
-    FrameMeta {
-        priority: Priority::DEFAULT,
-        ext_qos: None,
-        reliable: true,
-        droppable: is_droppable(true, qos.congestion()),
-        express: false,
-    }
-}
-
-/// What a push of a message with `qos` on the channel `reliable` onto a group of `params` must
-/// know besides its bytes: the band its own `ext_qos` names clamped as every message's is, the
-/// frame's `ext_qos`, and whether it may be dropped. The one reading of such a message, owned or
-/// lent.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn qos_frame_meta(
-    qos: crate::sample::QosLevel,
-    reliable: bool,
-    params: &crate::multicast_params::MulticastParams,
-) -> FrameMeta {
-    let eff = effective_mcast_priority(qos.priority(), params.is_qos);
-    FrameMeta {
-        priority: eff,
-        ext_qos: frame_ext_qos(eff),
-        reliable,
-        droppable: is_droppable(reliable, qos.congestion()),
-        express: qos.is_express(),
-    }
-}
-
-/// How a message is framed onto a group, read off it once: the conduit it mints on, the frame's
-/// `ext_qos`, its channel, whether it may be dropped and whether it is express. A group that keeps
-/// a message's encoded body until a sequence number can be minted for it keeps this beside the
-/// bytes, so the frame it is put in later is the one it would have been put in at once.
+/// The conduit a message mints on in a group, read off it once: what a group counts a message's
+/// drop against.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -597,7 +353,7 @@ fn qos_frame_meta(
     )
 ))]
 #[derive(Clone, Copy)]
-pub struct MulticastTxMeta(FrameMeta);
+pub struct MulticastTxMeta(Priority);
 
 #[cfg(all(
     feature = "alloc",
@@ -615,188 +371,12 @@ impl MulticastTxMeta {
         message: &MulticastTxEncoded<'_>,
         params: &crate::multicast_params::MulticastParams,
     ) -> Self {
-        Self(message.framing.meta(params))
-    }
-
-    /// How `item` is framed onto a group of `params`.
-    pub fn of_item(
-        item: &MulticastTxItem,
-        params: &crate::multicast_params::MulticastParams,
-    ) -> Self {
-        Self(MulticastTxFraming::of_item(item).meta(params))
+        Self(group_conduit(message.outbound, params))
     }
 
     /// The conduit the message mints on: the lane its datagrams take.
     pub fn conduit(self) -> Priority {
-        self.0.priority
-    }
-
-    /// The message a group's transmit state sends for one framed so, whose body encodes to at
-    /// most `size` bytes (`GroupTx::send`): its conduit,
-    /// channel, congestion control and express flag as this framing reads them, so a group that
-    /// sends through the walk frames a message as its stage did.
-    pub fn group_message(self, size: usize) -> crate::transport_tx::GroupTxMessage {
-        crate::transport_tx::GroupTxMessage {
-            priority: self.0.priority,
-            reliable: self.0.reliable,
-            droppable: self.0.droppable,
-            express: self.0.express,
-            worst_case_payload: size,
-        }
-    }
-}
-
-/// A reply built as its owned record, lent for the call: a queryable's `Response` a handler built,
-/// or a `Declare` that answers a member's interest
-/// ([`MulticastReply::Response`](crate::multicast_reply_sink::MulticastReply::Response)). A
-/// backing that keeps its replies owned copies it ([`Self::to_item`]); one that keeps them encoded
-/// writes it from where it lies ([`Self::encoded`]).
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-#[derive(Clone, Copy)]
-pub enum MulticastTxReply<'a> {
-    /// A queryable's `Response` to a member's query.
-    #[cfg(feature = "codec-response")]
-    Response(&'a crate::wire::ResponseOwned),
-    /// A `Declare` that answers a member's interest.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    DeclareReply(&'a crate::transport_profile::owned::DeclareOwned),
-}
-
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-impl MulticastTxReply<'_> {
-    /// What the network counters take of the reply once it is pushed, as [`MulticastTxTally::of`]
-    /// reads its owned item: its own band and its class.
-    pub fn tally(self) -> MulticastTxTally {
-        #[cfg(feature = "transport-stats")]
-        {
-            match self {
-                #[cfg(feature = "codec-response")]
-                Self::Response(response) => MulticastTxTally::new(
-                    crate::declare_ext_qos::read_response_qos(response).priority(),
-                    crate::network_message::response_stats_class(response, |_| None),
-                ),
-                #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-                Self::DeclareReply(declare) => MulticastTxTally::new(
-                    crate::declare_ext_qos::read_declare_qos(declare).priority(),
-                    crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-                ),
-            }
-        }
-        #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = self;
-            MulticastTxTally::new(Priority::DEFAULT, crate::stats::NetworkStatsClass::unread())
-        }
-    }
-
-    /// The reply as the owned item a backing that keeps owned replies queues, copied.
-    pub fn to_item(self) -> MulticastTxItem {
-        match self {
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => MulticastTxItem::Response {
-                response: Box::new(response.clone()),
-            },
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::DeclareReply(declare) => MulticastTxItem::DeclareReply {
-                declare: Box::new(declare.clone()),
-            },
-        }
-    }
-
-    /// The most bytes the reply's network message encodes to, as [`multicast_tx_bytes`] counts
-    /// the owned item: in a lend-only build its one writer run into a count, as the item's is.
-    pub fn bytes(self) -> usize {
-        #[cfg(all(feature = "tx-lend-only", feature = "codec-push"))]
-        {
-            crate::tx_buf::encoded_len(&ReplyBody(self))
-        }
-        #[cfg(not(all(feature = "tx-lend-only", feature = "codec-push")))]
-        {
-            match self {
-                #[cfg(feature = "codec-response")]
-                Self::Response(response) => {
-                    wz_codecs::response::ResponseWire::measure(response).len()
-                }
-                #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-                Self::DeclareReply(declare) => {
-                    wz_codecs::declare::DeclareWire::measure(declare).len()
-                }
-            }
-        }
-    }
-
-    /// `f` handed the reply as a message lent for the call: framed as its owned item is
-    /// ([`MulticastTxFraming::of_item`]), bounded by [`Self::bytes`], written by `ReplyBody`, this
-    /// crate's one writer of a reply, and tallied by [`Self::tally`].
-    #[cfg(feature = "codec-push")]
-    pub fn encoded<R>(self, f: impl FnOnce(&MulticastTxEncoded<'_>) -> R) -> R {
-        let framing = match self {
-            // A reply rides the reliable channel on the band its own `ext_qos` names, as its owned
-            // item does.
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => MulticastTxFraming::OwnBand {
-                qos: crate::declare_ext_qos::read_response_qos(response),
-                reliable: true,
-            },
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::DeclareReply(declare) => MulticastTxFraming::of_declare(declare),
-        };
-        f(&MulticastTxEncoded {
-            framing,
-            size: self.bytes(),
-            body: &ReplyBody(self),
-            tally: self.tally(),
-        })
-    }
-}
-
-/// The writer of a reply's network message, whatever its kind: one body, not generic, compiled
-/// here, for the reason [`ItemBody`] is.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-struct ReplyBody<'a>(MulticastTxReply<'a>);
-
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-impl crate::tx_buf::WireWrite for ReplyBody<'_> {
-    fn write_wire(
-        &self,
-        sink: &mut crate::tx_buf::TxSink<'_>,
-    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        match self.0 {
-            #[cfg(feature = "codec-response")]
-            MulticastTxReply::Response(response) => response.encode(sink),
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            MulticastTxReply::DeclareReply(declare) => declare.encode(sink),
-        }
+        self.0
     }
 }
 
@@ -871,19 +451,29 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
 }
 
 /// `f` handed `item` as a message lent for the call: framed as the item reads
-/// ([`MulticastTxFraming::of_item`]), bounded by what the item counts for ([`multicast_tx_bytes`]),
+/// ([`multicast_tx_outbound`]), bounded by what the item counts for ([`multicast_tx_bytes`]),
 /// written by its one writer and tallied by its own band and class. A holder that is handed only
 /// lent messages, behind one body for every type of its group's stage, takes an owned item as
 /// this, so the item's encoders are compiled where an owned item is pulled, with that caller, and
 /// not with the holder's methods.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token",
+        feature = "declare-subscriber"
+    )
+))]
 pub fn multicast_tx_item_encoded<R>(
     item: &MulticastTxItem,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
 ) -> R {
+    let size = multicast_tx_bytes(item);
     f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::of_item(item),
-        size: multicast_tx_bytes(item),
+        outbound: multicast_tx_outbound(item, crate::transport_tx::size_hint(|| size)),
+        size,
         body: &ItemBody(item),
         tally: MulticastTxTally::of(item),
     })
@@ -918,9 +508,11 @@ pub fn multicast_tx_interest<R>(
     let size = encoded_size(&body)?;
     Some(f(&MulticastTxEncoded {
         // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).
-        framing: MulticastTxFraming::Control {
-            qos: crate::sample::QosLevel::DEFAULT,
-        },
+        outbound: crate::transport_tx::Outbound::control(
+            crate::sample::QosLevel::DEFAULT,
+            true,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &body,
         tally: MulticastTxTally::new(
@@ -1270,7 +862,11 @@ pub fn multicast_tx_declaration<R>(
     let size = encoded_size(&declaration)?;
     let qos = declaration.qos();
     Some(f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::Control { qos },
+        outbound: crate::transport_tx::Outbound::control(
+            qos,
+            true,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &declaration,
         tally: MulticastTxTally::new(
@@ -1312,10 +908,11 @@ pub fn multicast_tx_response_final<R>(
     let body = crate::lent_control::ResponseFinalOf { request_id, qos };
     let size = encoded_size(&body)?;
     Some(f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::OwnBand {
+        outbound: crate::transport_tx::Outbound::own_band(
             qos,
-            reliable: true,
-        },
+            true,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &body,
         tally: MulticastTxTally::new(
@@ -1338,10 +935,11 @@ pub fn multicast_tx_reply_parts<R>(
     let size = writer.encoded_len().ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     Some(f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::OwnBand {
-            qos: parts.qos,
-            reliable: true,
-        },
+        outbound: crate::transport_tx::Outbound::own_band(
+            parts.qos,
+            true,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &body,
         tally: MulticastTxTally::of_reply_parts(&parts),
@@ -1366,10 +964,11 @@ pub fn multicast_tx_request<R>(
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     Some(f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::OwnBand {
+        outbound: crate::transport_tx::Outbound::own_band(
             qos,
-            reliable: true,
-        },
+            true,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &body,
         tally: MulticastTxTally::new(qos.priority(), class),
@@ -1510,31 +1109,16 @@ pub fn multicast_tx_publication<R>(
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     Ok(f(&MulticastTxEncoded {
-        framing: MulticastTxFraming::Publication {
-            qos,
-            reliable,
+        outbound: crate::transport_tx::Outbound::publication(
             priority,
-        },
+            reliable,
+            qos,
+            crate::transport_tx::size_hint(|| size),
+        ),
         size,
         body: &body,
         tally: MulticastTxTally::new(priority, class),
     }))
-}
-
-/// zenoh's `is_droppable`: a best-effort message, or one whose congestion
-/// control is `Drop`
-/// (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn is_droppable(reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
-    !reliable || congestion == crate::qos::CongestionControl::Drop
 }
 
 /// The most bytes `item`'s network message encodes to: what its frame is reserved by when it is
@@ -1644,30 +1228,6 @@ pub fn multicast_tx_frames(
     }
 }
 
-/// How a message is framed onto a group, besides its bytes.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-#[derive(Clone, Copy)]
-struct FrameMeta {
-    /// The effective (clamped) band: the conduit the SN mints on and the lane
-    /// the datagrams take.
-    priority: Priority,
-    /// The frame's `ext_qos` — `Some` iff `priority` is not DEFAULT.
-    ext_qos: Option<Priority>,
-    reliable: bool,
-    droppable: bool,
-    /// Whether the message leaves at once even inside a batch window, as its own `ext_qos`
-    /// says.
-    express: bool,
-}
-
 /// Convenience builder: a literal-keyexpr Put as a queued [`MulticastTxItem`]
 /// on the RELIABLE channel — zenoh's put default (zenoh-pico
 /// `Z_RELIABILITY_DEFAULT = Z_RELIABILITY_RELIABLE`, api/constants.h:203,
@@ -1768,14 +1328,12 @@ pub fn multicast_tx_stats_class(
 /// congestion drop is known only after, and by then the item is on the wire or
 /// gone. Without `transport-stats` there is nothing to count and the tally is
 /// empty.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 #[derive(Clone, Copy)]
 pub struct MulticastTxTally {
@@ -1785,18 +1343,17 @@ pub struct MulticastTxTally {
     class: crate::stats::NetworkStatsClass,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 impl MulticastTxTally {
     /// The tally of `item`, by its own band and class
     /// (`multicast_tx_stats_class`).
+    #[cfg(feature = "alloc")]
     pub fn of(item: &MulticastTxItem) -> Self {
         #[cfg(feature = "transport-stats")]
         {
@@ -1828,7 +1385,7 @@ impl MulticastTxTally {
     /// The tally of the reply `parts` describes, written from them with no owned `Response`, as
     /// [`Self::of`] reads the owned one the same parts build: on the reply's own band, by its
     /// class.
-    #[cfg(feature = "codec-response")]
+    #[cfg(all(feature = "alloc", feature = "codec-response"))]
     pub fn of_reply_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
         #[cfg(feature = "transport-stats")]
         {
@@ -1857,18 +1414,12 @@ impl MulticastTxTally {
     }
 }
 
-// ─────────── the TX of a build with no allocator ───────────
+// ─────────── the pull seam of a build with no allocator ───────────
 //
-// Fixed-memory step S9e. The emit above frames a queued item into a `Vec<Vec<u8>>`
-// of datagrams: a boxed owned message, a vector for the frame, a vector for each
-// fragment. A node with no allocator frames the same message into ONE buffer the
-// caller lends, a datagram at a time, from the borrowed `Push` over the text and the
-// bytes the caller holds ([`crate::lent_push::literal_put`]), and sends each datagram
-// before the buffer is written again. The wire is the same: the frame is
-// [`crate::frame_encode::encode_frame_envelope_into`] and a fragment is
-// [`crate::frame_encode::write_fragment`], the writers the heap emit uses, over the
-// same [`FragmentPlan`](crate::frame_encode::FragmentPlan), and the SN walk is the
-// emit's (`multicast_frame_or_fragments`), so the two cannot differ in a byte.
+// A node with no allocator offers its group a Put borrowed over the text and the bytes the caller
+// holds, written by the borrowed `Push` (`crate::lent_push::literal_put`) into the slots of its
+// transmit state's driver, through the walk every group send takes
+// ([`multicast_tx_offer_encoded`]).
 
 /// A `Put` the multicast TX seam of a build with no allocator is offered: the
 /// literal keyexpr and the payload as the caller holds them, borrowed for the call
@@ -1926,7 +1477,7 @@ pub type MulticastTxOffer<'a> = MulticastTxPut<'a>;
 /// `MulticastTxPut` over `keyexpr` and `payload` on a build with no allocator. One
 /// call for both, so a caller that queues a Put names no profile. `None` when the
 /// owned message cannot be built (a keyexpr longer than the codec's text bound); the
-/// borrowed form reports that where it is framed (`MulticastTxRefused::Unencodable`).
+/// borrowed form is refused where it is written ([`multicast_tx_offer_encoded`]).
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_offer_put_literal<'a>(
     keyexpr: &'a str,
@@ -1947,161 +1498,28 @@ pub fn multicast_tx_offer_put_literal<'a>(
     Some(MulticastTxPut::literal(keyexpr, payload))
 }
 
-/// Why `multicast_tx_emit_lent` sent nothing.
-#[cfg(all(feature = "codec-push", feature = "transport-tx-lend"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MulticastTxRefused {
-    /// The frame does not fit the group's batch (or the buffer lent) and this build
-    /// cuts no fragment chain: zenoh-pico's "Sending the message required
-    /// fragmentation feature that is deactivated". The heap emit passes such a frame
-    /// through whatever its size, which a buffer of fixed size cannot.
-    NeedsFragmentation,
-    /// A datagram of the message does not fit the buffer lent: a fragment's head and
-    /// chunk are at most the batch, so the buffer is smaller than the group's batch
-    /// budget allows for. Nothing is truncated.
-    DatagramTooSmall,
-    /// The message does not encode (a keyexpr past the protocol's `u16` length, or a
-    /// payload past its `u32` length).
-    Unencodable,
-}
-
-/// Frame `put` into the datagram buffer `datagram` and hand each datagram it becomes
-/// to `send`, in order: a single `T_MID_FRAME` when it fits the group's batch
-/// ([`MulticastParams::batch_size`](crate::multicast_params::MulticastParams::batch_size),
-/// held to the buffer's own length), else the `T_MID_FRAGMENT` chain it re-frames
-/// into. Answers how many datagrams were sent.
-///
-/// The no-allocator twin of the heap profile's `multicast_tx_emit`, with the same
-/// minting: the frame takes its conduit's next SN, and a chain takes one more for
-/// each further fragment, on the SAME conduit, so the ring stays consecutive and the
-/// next JOIN beacon advertises the post-chain `next_*`. `send` may borrow the
-/// buffer's bytes for the call only: the buffer is written again for the next
-/// datagram.
-#[cfg(all(feature = "codec-push", feature = "transport-tx-lend"))]
-pub fn multicast_tx_emit_lent(
-    put: &MulticastTxPut<'_>,
-    tx_sn: &mut crate::sn::MulticastTxConduits,
-    params: &crate::multicast_params::MulticastParams,
-    datagram: &mut [u8],
-    send: &mut dyn FnMut(&[u8]),
-) -> Result<usize, MulticastTxRefused> {
-    use crate::tx_buf::{SliceTxBuf, TxBuf};
-
-    // Composed before the SN is minted, so a Put past its protocol bounds leaves the
-    // conduit's ring as it was.
-    let push = crate::lent_push::literal_put(put.keyexpr, put.payload)
-        .map_err(|_| MulticastTxRefused::Unencodable)?;
-    let priority = effective_mcast_priority(put.priority, params.is_qos);
-    let ext_qos = frame_ext_qos(priority);
-    let reliable = put.reliable;
-    let sn = tx_sn.mint(priority, reliable);
-    let mtu = core::cmp::min(params.batch_size as usize, datagram.len());
-    let flags = crate::frame_encode::frame_flags(reliable);
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
-
-    // The frame whole, when it fits the batch: the hold makes a refusal mean "past it".
-    let whole = {
-        let mut buf = SliceTxBuf::new(&mut *datagram);
-        buf.hold_to(mtu);
-        crate::frame_encode::encode_frame_envelope_into(
-            &mut buf,
-            crate::sn::to_wire(sn),
-            flags,
-            ext_qos,
-            body,
-        )
-        .ok()
-        .map(|()| TxBuf::len(&buf))
-    };
-    // The length is what the buffer over `datagram` holds.
-    if let Some(frame) = whole.and_then(|len| datagram.get(..len)) {
-        send(frame);
-        return Ok(1);
-    }
-
-    #[cfg(feature = "transport-fragmentation")]
+/// `f` handed `offer`, what a group's pull seam yields, as a message lent for the call, which a
+/// group's transmit state sends as it sends every message (`transport_tx::GroupTx::send_at_once`):
+/// the owned item of the heap profile through its one writer ([`multicast_tx_item_encoded`]), or
+/// on a build with no allocator the borrowed Put, a publication on its band and channel with the
+/// default QoS a literal Put carries, written from the `Push` over the caller's key and bytes
+/// (`lent_push::literal_put`). `None` when the Put does not encode (a key past the protocol's
+/// `u16` length), with `f` not called. A build with no allocator counts nothing
+/// (`transport-stats` names the heap), so its tally reads nothing.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
+))]
+pub fn multicast_tx_offer_encoded<R>(
+    offer: &MulticastTxOffer<'_>,
+    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+) -> Option<R> {
+    #[cfg(feature = "alloc")]
     {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentPlan};
-        let encode: &crate::frame_encode::BodyEncoder<'_> = &body;
-        // Measured by its first fragment's write, which runs the encoder over the whole
-        // message: nothing counts it first.
-        let mut plan = FragmentPlan::measured_by_first(mtu, sn, tx_sn.mask(), ext_qos);
-        let mut sent = 0usize;
-        while let Some(span) = plan.next_span() {
-            // The first fragment rides the frame's SN, each further one mints the
-            // conduit's next, as `multicast_frame_or_fragments` does.
-            if sent > 0 {
-                tx_sn.mint(priority, reliable);
-            }
-            let (len, reached) = {
-                let mut buf = SliceTxBuf::new(&mut *datagram);
-                // A refusal that is not for room is the encoder's.
-                let reached = write_fragment(
-                    &mut buf,
-                    &span,
-                    FragmentBody::Encoded(encode),
-                    reliable,
-                    ext_qos,
-                )
-                .map_err(|why| match why {
-                    sce_forge_runtime::codec::CodecError::BufferOverflow => {
-                        MulticastTxRefused::DatagramTooSmall
-                    }
-                    _ => MulticastTxRefused::Unencodable,
-                })?;
-                (TxBuf::len(&buf), reached)
-            };
-            if span.first {
-                plan.measure(reached);
-            }
-            send(
-                datagram
-                    .get(..len)
-                    .ok_or(MulticastTxRefused::DatagramTooSmall)?,
-            );
-            sent = sent.saturating_add(1);
-        }
-        Ok(sent)
-    }
-    #[cfg(not(feature = "transport-fragmentation"))]
-    {
-        Err(MulticastTxRefused::NeedsFragmentation)
-    }
-}
-
-/// Emit one offer of a pull seam: the heap profile's `multicast_tx_emit` over the
-/// owned item, or `multicast_tx_emit_lent` over a lent `Put`, whichever the
-/// build's [`MulticastTxOffer`] is, handing each datagram to `send`. Answers how many
-/// datagrams went out (none for a refused offer, which a best-effort multicast TX
-/// has no one to tell). `scratch` is the datagram buffer of the lent form and is not
-/// touched by the heap one.
-///
-/// One call for both profiles, so a drive loop carries no `cfg` at its TX drain, and
-/// a build with no TX body codec, whose offer cannot be made, matches on an empty
-/// type.
-pub fn multicast_tx_emit_offer(
-    offer: MulticastTxOffer<'_>,
-    tx_sn: &mut crate::sn::MulticastTxConduits,
-    params: &crate::multicast_params::MulticastParams,
-    scratch: &mut [u8],
-    send: &mut dyn FnMut(&[u8]),
-) -> usize {
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    ))]
-    {
-        let _ = scratch;
-        let frames = multicast_tx_emit(offer, tx_sn, params);
-        for datagram in &frames.datagrams {
-            send(datagram);
-        }
-        frames.datagrams.len()
+        Some(multicast_tx_item_encoded(offer, f))
     }
     #[cfg(all(
         not(feature = "alloc"),
@@ -2109,44 +1527,44 @@ pub fn multicast_tx_emit_offer(
         feature = "transport-tx-lend"
     ))]
     {
-        multicast_tx_emit_lent(&offer, tx_sn, params, scratch, send).unwrap_or(0)
+        let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
+        let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
+        let size = crate::tx_buf::encoded_len(&body);
+        Some(f(&MulticastTxEncoded {
+            outbound: crate::transport_tx::Outbound::publication(
+                offer.priority,
+                offer.reliable,
+                crate::sample::QosLevel::DEFAULT,
+                crate::transport_tx::size_hint(|| size),
+            ),
+            size,
+            body: &body,
+            tally: MulticastTxTally::new(offer.priority, crate::stats::NetworkStatsClass::unread()),
+        }))
     }
-    #[cfg(not(any(
-        all(
-            feature = "alloc",
-            any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            )
-        ),
-        all(
-            not(feature = "alloc"),
-            feature = "codec-push",
-            feature = "transport-tx-lend"
-        )
-    )))]
+    // The owned item has no variant without the heap: the seam yields nothing.
+    #[cfg(all(
+        not(feature = "alloc"),
+        not(all(feature = "codec-push", feature = "transport-tx-lend"))
+    ))]
     {
-        let _ = (tx_sn, params, scratch, send);
-        match offer {}
+        let _ = f;
+        match *offer {}
     }
 }
 
-// R311y227 — the emit-level witness: `multicast_tx_emit` clamps the band by the
-// group's `is_qos`, selects the per-priority TX conduit, and writes the frame
-// `ext_qos` — the composition the sn.rs (conduit) + frame_encode (wire) unit
-// tests exercise separately. Gated on `transport-qos` (the per-priority conduit)
-// + `codec-push` (the Push item) — `transport-qos` pulls `codec-frame`, so the
-// real `parse_inbound` decoder is in scope.
-#[cfg(all(test, feature = "transport-qos", feature = "codec-push"))]
-mod qos_emit_tests {
+// A declaration's framing onto a group: the band the group's conduits map it to.
+#[cfg(all(
+    test,
+    feature = "transport-qos",
+    feature = "codec-push",
+    feature = "codec-declare"
+))]
+mod qos_framing_tests {
     use super::*;
-    use crate::inbound::{parse_inbound, InboundFrame};
     use crate::multicast_params::MulticastParams;
     use crate::qos::Priority;
     use crate::session_init_params::TxQueueConf;
-    use crate::sn::{mask_from_res, MulticastTxConduits};
     use crate::WhatAmI;
 
     fn params(is_qos: bool) -> MulticastParams {
@@ -2172,71 +1590,19 @@ mod qos_emit_tests {
         }
     }
 
-    /// On a qos group a non-DEFAULT-priority Push emits a Frame that carries the
-    /// on-wire `ext_qos` (the priority `parse_inbound` recovers) AND mints on that
-    /// priority's own conduit — the DEFAULT ring stays untouched.
+    /// A declaration rides the Control band as a link sends it, mapped by the group's conduits: a
+    /// group that runs QoS mints it on its Control conduit, one without on its one DEFAULT conduit,
+    /// as zenoh's pipeline maps every message. Turned red by a mapping that puts a declaration on
+    /// DEFAULT whatever the group runs, or one that names Control on a group without QoS.
     #[test]
-    fn qos_group_emits_frame_ext_qos_and_mints_on_the_priority_conduit() {
-        let params = params(true);
-        let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-        let item = MulticastTxItem::Push {
-            push: Box::new(crate::push_build::build_push_literal("k", b"v").unwrap()),
-            reliable: true,
-            priority: Priority::RealTime,
+    fn a_declaration_rides_the_control_band_the_groups_conduits_map() {
+        let item = MulticastTxItem::Declare {
+            declare: Box::new(crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap()),
         };
-        let frames = multicast_tx_emit(item, &mut tx, &params);
-        assert_eq!(frames.datagrams.len(), 1);
-        let InboundFrame::Frame { priority, sn, .. } = parse_inbound(&frames.datagrams[0]).unwrap()
-        else {
-            panic!("expected a Frame");
-        };
-        assert_eq!(
-            priority,
-            Priority::RealTime,
-            "the emitted frame carries its ext_qos band"
-        );
-        assert_eq!(sn, 0, "first mint on the RealTime conduit is SN 0");
-        // The DEFAULT conduit is untouched — proof the mint went to RealTime's ring.
-        assert_eq!(tx.advertise_default().next_reliable, 0);
-        assert_eq!(
-            tx.advertise_per_priority()[Priority::RealTime as usize].next_reliable,
-            1
-        );
-    }
-
-    /// A NON-qos group clamps the same Push to DEFAULT: no frame ext_qos
-    /// (byte-identical to the pre-qos wire), minted on the DEFAULT ring — a pico /
-    /// non-qos receiver never sees an "Unknown priority" frame.
-    #[test]
-    fn non_qos_group_clamps_to_default_no_ext_qos() {
-        let params = params(false);
-        let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-        let item = MulticastTxItem::Push {
-            push: Box::new(crate::push_build::build_push_literal("k", b"v").unwrap()),
-            reliable: true,
-            priority: Priority::RealTime, // requested high, but the group is non-qos
-        };
-        let frames = multicast_tx_emit(item, &mut tx, &params);
-        let InboundFrame::Frame {
-            priority, has_ext, ..
-        } = parse_inbound(&frames.datagrams[0]).unwrap()
-        else {
-            panic!("expected a Frame");
-        };
-        assert_eq!(
-            priority,
-            Priority::DEFAULT,
-            "clamped to DEFAULT: an absent ext decodes as DEFAULT"
-        );
-        assert!(
-            !has_ext,
-            "no frame transport ext on a non-qos clamp (byte-identical to pre-qos)"
-        );
-        assert_eq!(
-            tx.advertise_default().next_reliable,
-            1,
-            "minted on the DEFAULT conduit"
-        );
+        let message = multicast_tx_outbound(&item, crate::transport_tx::size_hint(|| 0));
+        assert!(message.conduit.reliable);
+        assert_eq!(group_conduit(message, &params(true)), Priority::Control);
+        assert_eq!(group_conduit(message, &params(false)), Priority::DEFAULT);
     }
 }
 
@@ -2247,8 +1613,10 @@ mod push_tests {
     use super::*;
     use crate::multicast_params::MulticastParams;
     use crate::session_init_params::TxQueueConf;
+    #[cfg(feature = "transport-fragmentation")]
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use crate::WhatAmI;
+    use alloc::vec::Vec;
 
     fn params(batch_size: u16) -> MulticastParams {
         MulticastParams {
@@ -2273,47 +1641,48 @@ mod push_tests {
         }
     }
 
-    /// A framing's message for a group's transmit state carries the framing's conduit, channel,
-    /// congestion control and express flag, and the size it is given. Turned red by a field taken
-    /// from another, or a size that is not the one given.
+    /// An owned reply's final is the message its own QoS makes it: on the band it names, on the
+    /// reliable channel, droppable and express as its congestion control and express flag say, and
+    /// bounded by the size given; a group that runs QoS maps it to that band. Turned red by an arm
+    /// of `multicast_tx_outbound` that reads another band or channel, or a size that is not the
+    /// one given.
     #[cfg(feature = "codec-response-final")]
     #[test]
-    fn a_framing_is_the_group_message_it_reads_as() {
+    fn an_owned_final_is_the_message_its_qos_makes_it() {
         use crate::qos::CongestionControl;
         use crate::sample::QosLevel;
         let mut params = params(512);
         params.is_qos = true;
-        for qos in [
-            QosLevel::DEFAULT,
-            QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, true),
-        ] {
-            let meta = MulticastTxMeta::of_item(
-                &MulticastTxItem::ResponseFinal { request_id: 7, qos },
-                &params,
-            );
-            let message = meta.group_message(9);
-            assert_eq!(message.priority, meta.0.priority);
-            assert_eq!(message.reliable, meta.0.reliable);
-            assert_eq!(message.droppable, meta.0.droppable);
-            assert_eq!(message.express, meta.0.express);
-            assert_eq!(message.worst_case_payload, 9);
-        }
-        let express = MulticastTxMeta::of_item(
-            &MulticastTxItem::ResponseFinal {
-                request_id: 7,
-                qos: QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, true),
-            },
-            &params,
-        )
-        .group_message(9);
-        assert!(express.express, "an express reply leaves at once");
-        assert!(express.reliable, "a reply rides the reliable channel");
+        let qos = QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, true);
+        let message = multicast_tx_outbound(
+            &MulticastTxItem::ResponseFinal { request_id: 7, qos },
+            crate::transport_tx::size_hint(|| 9),
+        );
+        assert_eq!(
+            message,
+            crate::transport_tx::Outbound::own_band(
+                qos,
+                true,
+                crate::transport_tx::size_hint(|| 9)
+            )
+        );
+        assert_eq!(message.conduit.priority, Priority::DataHigh);
+        assert!(
+            message.conduit.reliable,
+            "a reply rides the reliable channel"
+        );
+        assert!(
+            message.droppable(),
+            "dropped as its congestion control says"
+        );
+        assert!(message.express(), "an express reply leaves at once");
+        assert_eq!(group_conduit(message, &params), Priority::DataHigh);
     }
 
     /// Each kind of item is framed by what its kind reads its band off: a publication by its
     /// publisher's band and channel, a terminator by its query's `ext_qos` on the reliable
     /// channel, a declaration as a control message by its own `ext_qos`. Turned red by an arm of
-    /// `MulticastTxFraming::of_item` that reads another framing, as a Push read by its own
+    /// `multicast_tx_outbound` that reads another framing, as a Push read by its own
     /// `ext_qos` on the reliable channel.
     #[test]
     fn an_item_is_framed_as_its_kind_reads_its_band() {
@@ -2324,13 +1693,10 @@ mod push_tests {
             reliable: false,
             priority: Priority::DataHigh,
         };
+        let none = crate::transport_tx::size_hint(|| 0);
         assert_eq!(
-            MulticastTxFraming::of_item(&item),
-            MulticastTxFraming::Publication {
-                qos,
-                reliable: false,
-                priority: Priority::DataHigh,
-            }
+            multicast_tx_outbound(&item, none),
+            crate::transport_tx::Outbound::publication(Priority::DataHigh, false, qos, none)
         );
         #[cfg(feature = "codec-response-final")]
         {
@@ -2338,11 +1704,8 @@ mod push_tests {
             use crate::sample::QosLevel;
             let qos = QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, true);
             assert_eq!(
-                MulticastTxFraming::of_item(&MulticastTxItem::ResponseFinal { request_id: 7, qos }),
-                MulticastTxFraming::OwnBand {
-                    qos,
-                    reliable: true,
-                }
+                multicast_tx_outbound(&MulticastTxItem::ResponseFinal { request_id: 7, qos }, none),
+                crate::transport_tx::Outbound::own_band(qos, true, none)
             );
         }
         #[cfg(feature = "codec-declare")]
@@ -2353,8 +1716,8 @@ mod push_tests {
                 declare: Box::new(declare),
             };
             assert_eq!(
-                MulticastTxFraming::of_item(&item),
-                MulticastTxFraming::Control { qos }
+                multicast_tx_outbound(&item, none),
+                crate::transport_tx::Outbound::control(qos, true, none)
             );
         }
     }
@@ -2402,13 +1765,13 @@ mod push_tests {
         }
     }
 
-    /// A group's item and reply count for the bytes the codec measures their own message to: in a
-    /// lend-only build that count is the item's one writer run into a count, so a frame is
-    /// reserved by what it writes. Turned red by a count of another message than the item's (an
-    /// arm of `ItemBody` or `ReplyBody` that writes another kind), or by `multicast_tx_bytes`
-    /// counting a body its writer does not write.
+    /// A group's item counts for the bytes the codec measures its own message to: in a lend-only
+    /// build that count is the item's one writer run into a count, so a frame is reserved by what
+    /// it writes. Turned red by a count of another message than the item's (an arm of `ItemBody`
+    /// that writes another kind), or by `multicast_tx_bytes` counting a body its writer does not
+    /// write.
     #[test]
-    fn an_item_and_a_reply_count_for_what_the_codec_measures() {
+    fn an_item_counts_for_what_the_codec_measures() {
         #[cfg(feature = "codec-declare")]
         {
             let declare = crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap();
@@ -2431,12 +1794,6 @@ mod push_tests {
             .unwrap();
             let measured = wz_codecs::response::ResponseWire::measure(&response).len();
             assert!(measured > 0, "CONTROL: the Response has bytes");
-            assert_eq!(MulticastTxReply::Response(&response).bytes(), measured);
-            #[cfg(feature = "transport-tx-lend")]
-            assert_eq!(
-                crate::tx_buf::encoded_len(&ReplyBody(MulticastTxReply::Response(&response))),
-                measured
-            );
             let item = MulticastTxItem::Response {
                 response: Box::new(response),
             };
@@ -2470,9 +1827,22 @@ mod push_tests {
         let narrow = params(64);
         let counted = multicast_tx_frames(&put(true, &[0x5a; 400]), &narrow);
         let mut tx_sn = MulticastTxConduits::new(mask_from_res(narrow.seq_num_res));
-        let sent = multicast_tx_emit(put(true, &[0x5a; 400]), &mut tx_sn, &narrow)
-            .datagrams
-            .len();
+        let sn = tx_sn.mint(Priority::DEFAULT, true);
+        let frame = crate::frame_encode::encode_frame_with_push_qos(
+            crate::sn::to_wire(sn),
+            crate::push_build::build_push_literal("k", &[0x5a; 400]).unwrap(),
+            true,
+            None,
+        );
+        let sent = crate::frame_encode::multicast_frame_or_fragments(
+            frame,
+            sn,
+            true,
+            narrow.frame_budget(),
+            &mut tx_sn,
+            None,
+        )
+        .len();
         assert!(sent >= 2, "400 bytes at a batch of 64 is a chain: {sent}");
         assert!(counted >= sent, "counted {counted}, sent {sent}");
     }
@@ -2489,64 +1859,53 @@ mod push_tests {
         );
     }
 
-    /// How a group's transmit state is handed a message framed by `meta`, of at most `size`
-    /// bytes, written by `body`: the message's framing and bound, and the bytes its body writes.
+    /// The message an owned `item` is, bounded by what it counts for.
+    fn owned_outbound(item: &MulticastTxItem) -> crate::transport_tx::Outbound {
+        multicast_tx_outbound(
+            item,
+            crate::transport_tx::size_hint(|| multicast_tx_bytes(item)),
+        )
+    }
+
+    /// How a group of `params` is handed `message`, written by `body`: the message, the conduit
+    /// the group maps it to, and the bytes its body writes.
     fn handed(
-        meta: MulticastTxMeta,
-        size: usize,
+        message: crate::transport_tx::Outbound,
+        params: &MulticastParams,
         body: &crate::frame_encode::BodyEncoder<'_>,
-    ) -> ((Priority, bool, bool, bool, usize), Vec<u8>) {
-        let message = meta.group_message(size);
+    ) -> ((crate::transport_tx::Outbound, Priority), Vec<u8>) {
         let mut bytes: Vec<u8> = Vec::new();
         body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
             .expect("the message encodes");
-        (
-            (
-                message.priority,
-                message.reliable,
-                message.droppable,
-                message.express,
-                message.worst_case_payload,
-            ),
-            bytes,
-        )
+        ((message, group_conduit(message, params)), bytes)
     }
 
     /// A message lent for the call is handed to a group's transmit state as the owned one is:
     /// the same framing, the same bound and the same body bytes, so the walk sends the same
     /// datagrams under the same numbers. Turned red by a lent framing that reads another band,
-    /// channel or congestion control than the owned item's (`MulticastTxFraming::meta`).
+    /// channel or congestion control than the owned item's (`multicast_tx_outbound`).
     #[test]
     fn a_lent_message_is_framed_as_the_owned_one_is() {
         let params = params(512);
         let owned = put(true, b"lent");
         let push = crate::push_build::build_push_literal("k", b"lent").unwrap();
         let body = crate::frame_encode::push_body(&push);
+        let size = multicast_tx_bytes(&owned);
         let lent = MulticastTxEncoded {
-            framing: MulticastTxFraming::OwnBand {
-                qos: crate::declare_ext_qos::read_push_qos(&push),
-                reliable: true,
-            },
-            size: multicast_tx_bytes(&owned),
+            outbound: crate::transport_tx::Outbound::own_band(
+                crate::declare_ext_qos::read_push_qos(&push),
+                true,
+                crate::transport_tx::size_hint(|| size),
+            ),
+            size,
             body: &body,
             tally: MulticastTxTally::of(&owned),
         };
         let by_owned = multicast_tx_item_body(&owned, |encode| {
-            handed(
-                MulticastTxMeta::of_item(&owned, &params),
-                multicast_tx_bytes(&owned),
-                encode,
-            )
+            handed(owned_outbound(&owned), &params, encode)
         });
         assert!(!by_owned.1.is_empty(), "CONTROL: the Put has bytes");
-        assert_eq!(
-            handed(
-                MulticastTxMeta::of_encoded(&lent, &params),
-                lent.size,
-                lent.body
-            ),
-            by_owned
-        );
+        assert_eq!(handed(lent.outbound, &params, lent.body), by_owned);
     }
 
     /// An owned item handed as a message lent for the call is handed as the item: the same
@@ -2558,11 +1917,7 @@ mod push_tests {
         let params = params(512);
         let check = |item: &MulticastTxItem| {
             let by_owned = multicast_tx_item_body(item, |encode| {
-                handed(
-                    MulticastTxMeta::of_item(item, &params),
-                    multicast_tx_bytes(item),
-                    encode,
-                )
+                handed(owned_outbound(item), &params, encode)
             });
             assert!(!by_owned.1.is_empty(), "CONTROL: the item has bytes");
             #[cfg(feature = "transport-stats")]
@@ -2573,11 +1928,7 @@ mod push_tests {
                     (lent.tally.priority(), *lent.tally.class()),
                     (of_item.priority(), *of_item.class())
                 );
-                handed(
-                    MulticastTxMeta::of_encoded(lent, &params),
-                    lent.size,
-                    lent.body,
-                )
+                handed(lent.outbound, &params, lent.body)
             });
             assert_eq!(by_lent, by_owned);
         };
@@ -2614,11 +1965,7 @@ mod push_tests {
         for qos in qualities {
             let owned = MulticastTxItem::ResponseFinal { request_id: 7, qos };
             let by_owned = multicast_tx_item_body(&owned, |encode| {
-                handed(
-                    MulticastTxMeta::of_item(&owned, &params),
-                    multicast_tx_bytes(&owned),
-                    encode,
-                )
+                handed(owned_outbound(&owned), &params, encode)
             });
             #[cfg(feature = "transport-stats")]
             let of_item = MulticastTxTally::of(&owned);
@@ -2628,11 +1975,7 @@ mod push_tests {
                     (lent.tally.priority(), *lent.tally.class()),
                     (of_item.priority(), *of_item.class())
                 );
-                handed(
-                    MulticastTxMeta::of_encoded(lent, &params),
-                    lent.size,
-                    lent.body,
-                )
+                handed(lent.outbound, &params, lent.body)
             })
             .expect("a final written from its numbers");
             assert_eq!(by_lent, by_owned, "{qos:?}");
@@ -2647,59 +1990,6 @@ mod push_tests {
         let large = multicast_tx_bytes(&put(true, &[7u8; 300]));
         assert!(small > 1, "{small}");
         assert!(large >= small + 299, "{small} then {large}");
-    }
-
-    /// A message rides the channel its item names and mints on that channel's ring alone, one
-    /// frame for one that fits the batch. Turned red by an emit that reads the channel off
-    /// anything but the item's framing, or mints on the other ring.
-    #[test]
-    fn a_message_mints_on_the_ring_of_its_channel() {
-        let params = params(2_048);
-        let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-        let sent = multicast_tx_emit(put(false, b"v"), &mut tx, &params);
-        assert!(!sent.reliable);
-        assert_eq!(sent.datagrams.len(), 1);
-        assert_eq!(tx.advertise_default().next_best_effort, 1);
-        assert_eq!(tx.advertise_default().next_reliable, 0);
-    }
-
-    /// A message past the group's batch is sent as the chain its frame fragments into, with one
-    /// number for each datagram: the frame of the owned Push cut as every group frame is cut
-    /// (`multicast_frame_or_fragments`). Turned red by an emit that mints otherwise or writes
-    /// the item's frame with another body.
-    #[cfg(feature = "transport-fragmentation")]
-    #[test]
-    fn a_chain_is_the_frame_its_message_fragments_into() {
-        let params = params(128);
-        let payload = [0x5a; 1_000];
-        let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-        let emitted = multicast_tx_emit(put(true, &payload), &mut tx, &params);
-        assert!(emitted.datagrams.len() > 2, "the message fragments");
-        assert_eq!(
-            crate::sn::to_wire(tx.advertise_default().next_reliable),
-            emitted.datagrams.len() as u64
-        );
-        let mut whole_tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-        let sn = whole_tx.mint(Priority::DEFAULT, true);
-        let frame = crate::frame_encode::encode_frame_with_push_qos(
-            crate::sn::to_wire(sn),
-            crate::push_build::build_push_literal("k", &payload).unwrap(),
-            true,
-            None,
-        );
-        let whole = crate::frame_encode::multicast_frame_or_fragments(
-            frame,
-            sn,
-            true,
-            params.batch_size as usize,
-            &mut whole_tx,
-            None,
-        );
-        assert_eq!(emitted.datagrams, whole);
-        assert_eq!(
-            whole_tx.advertise_default().next_reliable,
-            tx.advertise_default().next_reliable
-        );
     }
 
     /// A compressing group frames one byte under its batch, for the `BatchHeader` that is
@@ -2739,255 +2029,6 @@ mod push_tests {
         assert_eq!(group.framed_to(Some(9_000)), None);
         assert_eq!(group.framed_to(None), None);
     }
-
-    /// A compressing group's frame is a batch: the `BatchHeader` in front, the payload lz4-compressed
-    /// when that is smaller. What the header and the payload give back is the frame the plain group
-    /// sends, on the same sequence number; a frame that does not shrink is sent raw behind a clear
-    /// header, one byte longer.
-    #[cfg(feature = "transport-compression")]
-    #[test]
-    fn a_compressing_group_sends_its_frame_as_a_batch() {
-        let plain = params(2_048);
-        let squeezing = MulticastParams {
-            compression: true,
-            ..params(2_048)
-        };
-        for (payload, shrinks) in [(&[0x5a; 600][..], true), (&b"v"[..], false)] {
-            let mut plain_tx = MulticastTxConduits::new(mask_from_res(plain.seq_num_res));
-            let plain_sent = multicast_tx_emit(put(true, payload), &mut plain_tx, &plain);
-            let mut tx = MulticastTxConduits::new(mask_from_res(squeezing.seq_num_res));
-            let sent = multicast_tx_emit(put(true, payload), &mut tx, &squeezing);
-            assert_eq!(sent.datagrams.len(), 1);
-            let wire = &sent.datagrams[0];
-            let frame = &plain_sent.datagrams[0];
-            assert_eq!(
-                crate::compression::decompress_batch(wire, 2_048).as_deref(),
-                Some(&frame[..])
-            );
-            let compressed = wire[0] & crate::compression::BATCH_HEADER_COMPRESSION != 0;
-            assert_eq!(compressed, shrinks, "payload of {} bytes", payload.len());
-            if shrinks {
-                assert!(wire.len() < frame.len());
-            } else {
-                assert_eq!(wire.len(), frame.len() + 1);
-            }
-            assert_eq!(
-                tx.advertise_default().next_reliable,
-                plain_tx.advertise_default().next_reliable
-            );
-        }
-    }
-
-    /// A message that fragments does so against the budget a compressing group's header leaves,
-    /// so no datagram is past the batch size, header included: the chain is the one a plain group
-    /// at that budget sends, each fragment in its batch. A frame that would fit the whole batch
-    /// exactly is past the budget and is fragmented too.
-    #[cfg(all(feature = "transport-compression", feature = "transport-fragmentation"))]
-    #[test]
-    fn a_compressing_groups_fragments_fit_the_batch_with_their_header() {
-        let squeezing = MulticastParams {
-            compression: true,
-            ..params(128)
-        };
-        // Bytes lz4 cannot shrink, so that a datagram is its header and its fragment.
-        let noise = |len: usize| -> Vec<u8> {
-            (0..len as u32)
-                .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
-                .collect()
-        };
-        let plain_at_budget = params(127);
-        let mut payload = noise(1_000);
-        let mut plain_tx = MulticastTxConduits::new(mask_from_res(plain_at_budget.seq_num_res));
-        let chain = multicast_tx_emit(put(true, &payload), &mut plain_tx, &plain_at_budget);
-        assert!(chain.datagrams.len() > 2, "the message fragments");
-
-        let mut tx = MulticastTxConduits::new(mask_from_res(squeezing.seq_num_res));
-        let sent = multicast_tx_emit(put(true, &payload), &mut tx, &squeezing);
-        assert_eq!(sent.datagrams.len(), chain.datagrams.len());
-        for (wire, fragment) in sent.datagrams.iter().zip(&chain.datagrams) {
-            assert!(wire.len() <= 128, "a datagram of {} bytes", wire.len());
-            assert_eq!(
-                crate::compression::decompress_batch(wire, 128).as_deref(),
-                Some(&fragment[..])
-            );
-        }
-
-        // The payload whose frame is exactly the batch: sent whole by a plain group, and
-        // fragmented by a compressing one, which leaves a byte for the header.
-        let plain = params(128);
-        let exact = (1..127)
-            .find(|&len| {
-                payload = noise(len);
-                let mut tx = MulticastTxConduits::new(mask_from_res(plain.seq_num_res));
-                let sent = multicast_tx_emit(put(true, &payload), &mut tx, &plain);
-                sent.datagrams.len() == 1 && sent.datagrams[0].len() == 128
-            })
-            .expect("a payload whose frame is exactly the batch");
-        assert_eq!(payload.len(), exact);
-        let mut tx = MulticastTxConduits::new(mask_from_res(squeezing.seq_num_res));
-        let sent = multicast_tx_emit(put(true, &payload), &mut tx, &squeezing);
-        assert!(
-            sent.datagrams.len() > 1,
-            "the whole frame is past the budget"
-        );
-        assert!(sent.datagrams.iter().all(|wire| wire.len() <= 128));
-    }
-}
-
-/// The TX of a build with no allocator, held against the heap emit it replaces: the
-/// same bytes on the wire and the same walk of the SN ring, in one build that has both.
-#[cfg(all(
-    test,
-    feature = "alloc",
-    feature = "codec-push",
-    feature = "transport-tx-lend"
-))]
-mod lent_emit_tests {
-    use super::*;
-    use crate::multicast_params::MulticastParams;
-    use crate::session_init_params::TxQueueConf;
-    use crate::sn::{mask_from_res, MulticastTxConduits};
-    use crate::WhatAmI;
-
-    fn params(batch_size: u16, is_qos: bool) -> MulticastParams {
-        MulticastParams {
-            whatami: WhatAmI::Peer,
-            zid: crate::session_zid::SessionZid::from_array([1, 2, 3, 4]),
-            lease_ms: 5_000,
-            join_interval_ms: 50,
-            seq_num_res: 0x02,
-            req_id_res: 0x02,
-            batch_size,
-            is_qos,
-            compression: false,
-            tx_queue: TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
-            link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
-            max_sessions: None,
-            policy: crate::policy::SessionPolicy::defaults(),
-            limits: crate::limits::SessionLimits::BUILD,
-        }
-    }
-
-    fn conduits(params: &MulticastParams) -> MulticastTxConduits {
-        MulticastTxConduits::new(mask_from_res(params.seq_num_res))
-    }
-
-    /// The datagrams the lent emit sends for `put`, in order, and what it answered.
-    fn lent(
-        put: &MulticastTxPut<'_>,
-        tx: &mut MulticastTxConduits,
-        params: &MulticastParams,
-        scratch: &mut [u8],
-    ) -> (Vec<Vec<u8>>, Result<usize, MulticastTxRefused>) {
-        let mut sent = Vec::new();
-        let answer = multicast_tx_emit_lent(put, tx, params, scratch, &mut |datagram| {
-            sent.push(datagram.to_vec());
-        });
-        (sent, answer)
-    }
-
-    /// For a Put that fits the batch, and (where the build fragments) for one that does
-    /// not, on both channels and with and without a QoS band: the datagrams are the heap
-    /// emit's byte for byte, and the ring stands where the heap emit leaves it, so the
-    /// next beacon advertises the same `next_*`.
-    #[test]
-    fn the_lent_emit_is_the_heap_emit_byte_for_byte() {
-        let mut compared = 0usize;
-        for batch_size in [64u16, 2_048] {
-            for payload_len in [0usize, 1, 20, 200] {
-                // Past the batch a build without fragmentation sends the frame whole
-                // from the heap and refuses it lent: not a pair to compare.
-                let fragments = payload_len + 16 > usize::from(batch_size);
-                if fragments && !cfg!(feature = "transport-fragmentation") {
-                    continue;
-                }
-                for reliable in [true, false] {
-                    for (is_qos, priority) in
-                        [(false, Priority::DEFAULT), (true, Priority::RealTime)]
-                    {
-                        let params = params(batch_size, is_qos);
-                        let payload: Vec<u8> = (0..payload_len)
-                            .map(|i| (i as u8).wrapping_mul(7))
-                            .collect();
-                        let put = MulticastTxPut {
-                            keyexpr: "demo/mc",
-                            payload: &payload,
-                            reliable,
-                            priority,
-                        };
-                        let mut heap_tx = conduits(&params);
-                        let item = MulticastTxItem::Push {
-                            push: Box::new(
-                                crate::push_build::build_push_literal("demo/mc", &payload)
-                                    .expect("a literal Put builds"),
-                            ),
-                            reliable,
-                            priority,
-                        };
-                        let heap = multicast_tx_emit(item, &mut heap_tx, &params).datagrams;
-
-                        let mut lent_tx = conduits(&params);
-                        let mut scratch = [0u8; 1_472];
-                        let (sent, answer) = lent(&put, &mut lent_tx, &params, &mut scratch);
-
-                        let what = alloc::format!(
-                            "batch {batch_size}, {payload_len} bytes, reliable {reliable}, \
-                             qos {is_qos}"
-                        );
-                        assert_eq!(answer, Ok(heap.len()), "{what}");
-                        assert_eq!(sent, heap, "{what}");
-                        assert_eq!(
-                            lent_tx.mint(priority, reliable),
-                            heap_tx.mint(priority, reliable),
-                            "the ring stands where the heap emit leaves it: {what}"
-                        );
-                        compared += 1;
-                    }
-                }
-            }
-        }
-        assert!(compared >= 16, "the sweep compared {compared} cases");
-    }
-
-    /// A buffer too small to hold even a fragment's head refuses the Put and sends
-    /// nothing: no truncated datagram ever reaches the wire.
-    #[test]
-    fn a_buffer_too_small_for_a_datagram_sends_nothing() {
-        let params = params(64, false);
-        let payload = [0x55u8; 200];
-        let put = MulticastTxPut::literal("demo/mc", &payload);
-        let mut tx = conduits(&params);
-        let mut scratch = [0u8; 1];
-        let (sent, answer) = lent(&put, &mut tx, &params, &mut scratch);
-        assert!(answer.is_err(), "refused, got {answer:?}");
-        assert!(sent.is_empty(), "nothing was sent: {sent:?}");
-    }
-
-    /// The offer seam of the heap profile is the heap emit: one call, the same datagrams.
-    #[test]
-    fn the_offer_seam_of_a_heap_build_is_the_heap_emit() {
-        let params = params(64, false);
-        let payload = [0xA5u8; 120];
-        let offer = multicast_tx_offer_put_literal("demo/mc", &payload).expect("builds");
-        let mut via_offer = conduits(&params);
-        let mut sent = Vec::new();
-        let count = multicast_tx_emit_offer(offer, &mut via_offer, &params, &mut [], &mut |d| {
-            sent.push(d.to_vec())
-        });
-        let mut direct = conduits(&params);
-        let heap = multicast_tx_emit(
-            multicast_put_literal("demo/mc", &payload).expect("builds"),
-            &mut direct,
-            &params,
-        )
-        .datagrams;
-        assert_eq!(count, heap.len());
-        assert_eq!(sent, heap);
-    }
 }
 
 /// A group's declaration written from its parts is the bytes its owned builder builds, framed as the
@@ -3001,6 +2042,7 @@ mod lent_emit_tests {
 mod group_declarations_written_from_parts {
     use super::*;
     use crate::declare_form::{GroupDeclaration, GroupKey};
+    use alloc::vec::Vec;
 
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
@@ -3060,16 +2102,18 @@ mod group_declarations_written_from_parts {
                     .expect("an owned retraction");
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let (bytes, size, framing) = multicast_tx_group_retraction(what, 5, key, |m| {
-                    (written(m.body), m.size, m.framing)
+                    (written(m.body), m.size, m.outbound)
                 })
                 .expect("a retraction written from its parts");
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
                 assert_eq!(size, expected.len());
                 assert_eq!(
                     framing,
-                    MulticastTxFraming::Control {
-                        qos: crate::declare_ext_qos::read_declare_qos(&owned),
-                    }
+                    crate::transport_tx::Outbound::control(
+                        crate::declare_ext_qos::read_declare_qos(&owned),
+                        true,
+                        crate::transport_tx::size_hint(|| size),
+                    )
                 );
                 compared += 1;
             }
@@ -3123,16 +2167,19 @@ mod group_declarations_written_from_parts {
             ];
             for (declaration, owned) in cases {
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, size, framing) =
-                    multicast_tx_declaration(declaration, |m| (written(m.body), m.size, m.framing))
-                        .expect("a declaration written from its parts");
+                let (bytes, size, framing) = multicast_tx_declaration(declaration, |m| {
+                    (written(m.body), m.size, m.outbound)
+                })
+                .expect("a declaration written from its parts");
                 assert_eq!(bytes, expected, "{id} {keyexpr:?}");
                 assert_eq!(size, expected.len(), "{id} {keyexpr:?}");
                 assert_eq!(
                     framing,
-                    MulticastTxFraming::Control {
-                        qos: crate::declare_ext_qos::read_declare_qos(&owned),
-                    }
+                    crate::transport_tx::Outbound::control(
+                        crate::declare_ext_qos::read_declare_qos(&owned),
+                        true,
+                        crate::transport_tx::size_hint(|| size),
+                    )
                 );
                 compared += 1;
             }
@@ -3238,16 +2285,18 @@ mod group_declarations_written_from_parts {
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             let (bytes, size, framing) =
                 multicast_tx_token_reply(token_id, keyexpr, interest_id, |m| {
-                    (written(m.body), m.size, m.framing)
+                    (written(m.body), m.size, m.outbound)
                 })
                 .expect("a reply written from the borrowed one");
             assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
             assert_eq!(size, expected.len());
             assert_eq!(
                 framing,
-                MulticastTxFraming::Control {
-                    qos: crate::declare_ext_qos::read_declare_qos(&owned),
-                }
+                crate::transport_tx::Outbound::control(
+                    crate::declare_ext_qos::read_declare_qos(&owned),
+                    true,
+                    crate::transport_tx::size_hint(|| size),
+                )
             );
         }
         let past = "k".repeat(usize::from(u16::MAX) + 1);
@@ -3314,15 +2363,17 @@ mod group_declarations_written_from_parts {
             let owned = reply.owned().expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             let (bytes, size, framing) =
-                multicast_tx_declaration_reply(reply, |m| (written(m.body), m.size, m.framing))
+                multicast_tx_declaration_reply(reply, |m| (written(m.body), m.size, m.outbound))
                     .expect("an answer written from its parts");
             assert_eq!(bytes, expected, "{reply:?}");
             assert_eq!(size, expected.len(), "{reply:?}");
             assert_eq!(
                 framing,
-                MulticastTxFraming::Control {
-                    qos: crate::declare_ext_qos::read_declare_qos(&owned),
-                },
+                crate::transport_tx::Outbound::control(
+                    crate::declare_ext_qos::read_declare_qos(&owned),
+                    true,
+                    crate::transport_tx::size_hint(|| size),
+                ),
                 "{reply:?}"
             );
             #[cfg(feature = "transport-stats")]
@@ -3412,6 +2463,7 @@ mod group_publications_written_from_parts {
     use crate::metadata::PushMetadata;
     use crate::push_build;
     use crate::sample::SampleKind;
+    use alloc::vec::Vec;
 
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
@@ -3790,9 +2842,8 @@ mod reply_tallies {
 
     /// A reply written from its parts is counted as the owned `Response` the same parts build: a
     /// Put by its payload and attachment, a Del by its attachment, each in its key's space and on
-    /// its own band; and a reply handed as its owned record is counted as the item it copies to.
-    /// Turned red by a lent reply counted by other bytes, in another space or on another band than
-    /// the owned one, or a lent record whose tally is not its item's.
+    /// its own band. Turned red by a lent reply counted by other bytes, in another space or on
+    /// another band than the owned one.
     #[test]
     fn a_reply_written_from_its_parts_is_counted_as_its_owned_response() {
         let mut compared = 0usize;
@@ -3805,14 +2856,6 @@ mod reply_tallies {
                         read(&MulticastTxTally::of_reply_parts(&parts)),
                         expected,
                         "{keyexpr}"
-                    );
-                    let response = crate::query::QueryReply::from_parts(&parts)
-                        .into_response()
-                        .expect("the owned reply");
-                    let lent = MulticastTxReply::Response(&response);
-                    assert_eq!(
-                        read(&lent.tally()),
-                        read(&MulticastTxTally::of(&lent.to_item()))
                     );
                     compared += 1;
                 }
@@ -3843,20 +2886,17 @@ mod reply_tallies {
         );
     }
 
-    /// The answer to a member's interest, handed as its owned record, is counted as the item it
-    /// copies to: a control message of the declare kind. Turned red by a lent record whose tally
-    /// is not its item's.
+    /// The answer to a member's interest, queued as its owned item (what an engine that keeps
+    /// owned replies takes from `GroupKeyexprAnswers::take_answers`), is counted as a control
+    /// message of the declare kind. Turned red by an item tallied as data.
     #[cfg(feature = "liveliness-token")]
     #[test]
-    fn a_declare_reply_handed_as_its_record_is_counted_as_its_item() {
-        let declare = crate::declare_build::build_declare_final_reply(7);
-        let lent = MulticastTxReply::DeclareReply(&declare);
+    fn a_declare_reply_item_is_counted_as_a_control_declaration() {
+        let item = MulticastTxItem::DeclareReply {
+            declare: Box::new(crate::declare_build::build_declare_final_reply(7)),
+        };
         assert_eq!(
-            read(&lent.tally()),
-            read(&MulticastTxTally::of(&lent.to_item()))
-        );
-        assert_eq!(
-            *lent.tally().class(),
+            read(&MulticastTxTally::of(&item)).1,
             NetworkStatsClass::control(MessageLabel::Declare)
         );
     }

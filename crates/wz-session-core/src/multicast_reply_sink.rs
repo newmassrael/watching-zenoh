@@ -31,12 +31,6 @@ use alloc::boxed::Box;
 #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
 use crate::multicast_tx::DeclarationReply;
 use crate::multicast_tx::MulticastTxItem;
-#[cfg(any(
-    feature = "codec-response",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
-))]
-use crate::multicast_tx::MulticastTxReply;
 
 /// A reply a group's sink hands its backing, lent for the call: each kind as what its writer is
 /// made from. A backing that queues owned items queues [`Self::to_item`]; one that encodes its
@@ -47,9 +41,6 @@ pub enum MulticastReply<'a> {
     /// A queryable's reply, as the parts its stage lends.
     #[cfg(feature = "codec-response")]
     Parts(crate::reply_stage::ReplyParts<'a>),
-    /// A queryable's reply a handler built as its owned record.
-    #[cfg(feature = "codec-response")]
-    Response(&'a crate::wire::ResponseOwned),
     /// The answer to a member's interest in liveliness tokens for the held token `token_id` on
     /// `keyexpr`. A keyexpr past the protocol's bound is answered by neither form: the chain's
     /// `DeclFinal` still ends the interest.
@@ -97,8 +88,6 @@ impl MulticastReply<'_> {
                 .map(|response| MulticastTxItem::Response {
                     response: Box::new(response),
                 }),
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => Some(MulticastTxReply::Response(response).to_item()),
             #[cfg(feature = "liveliness-token")]
             Self::Token {
                 token_id,
@@ -145,8 +134,6 @@ impl MulticastReply<'_> {
         match self {
             #[cfg(feature = "codec-response")]
             Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_parts(parts, f),
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => Some(MulticastTxReply::Response(response).encoded(f)),
             #[cfg(feature = "liveliness-token")]
             Self::Token {
                 token_id,
@@ -253,14 +240,16 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     }
 }
 
-// A reply a handler built as the owned record on the tokio engine's own path is sent as it is,
-// the one place a `wz_codecs` owned type is named for a group: here in wz-session-core, not in
-// the backing crates.
+// A reply a handler built as the owned record on the tokio engine's own path is queued as the
+// owned item it is, never handed on as a reply to write: a backing that writes its replies where
+// they wait writes them from their parts with the writers a link's replies use, and so links no
+// writer of the owned record.
 #[cfg(feature = "codec-response")]
 impl<Q: MulticastReplyEnqueue> crate::response_sink::OwnedResponseSink for MulticastReplySink<Q> {
     fn send_response(&self, response: crate::wire::ResponseOwned) {
-        self.queue
-            .enqueue_reply(MulticastReply::Response(&response));
+        self.queue.enqueue(MulticastTxItem::Response {
+            response: Box::new(response),
+        });
     }
 }
 
@@ -559,14 +548,15 @@ impl GroupKeyexprAnswers {
         }
     }
 
-    /// [`Self::take_declarations`], each answer handed as its owned `Declare`, lent for the call
+    /// [`Self::take_declarations`], each answer handed as the owned item of its `Declare`
     /// ([`DeclarationReply::owned`]); one the wire cannot carry is skipped. An engine whose push may
-    /// wait for room keeps a copy ([`MulticastTxReply::to_item`]) and queues it with its own lock
-    /// let go.
-    pub fn take_answers(&mut self, mut each: impl FnMut(MulticastTxReply<'_>)) {
+    /// wait for room queues each with its own lock let go.
+    pub fn take_answers(&mut self, mut each: impl FnMut(MulticastTxItem)) {
         self.take_declarations(|reply| {
             if let Some(declare) = reply.owned() {
-                each(MulticastTxReply::DeclareReply(&declare));
+                each(MulticastTxItem::DeclareReply {
+                    declare: Box::new(declare),
+                });
             }
         });
     }
@@ -596,6 +586,46 @@ mod tests {
                 self.0.borrow_mut().push(item);
             }
         }
+    }
+
+    /// Which door of the backing each reply came through: the owned item's, or the reply's.
+    #[cfg(feature = "codec-response")]
+    #[derive(Default)]
+    struct Doors {
+        owned: core::cell::Cell<usize>,
+        replies: core::cell::Cell<usize>,
+    }
+
+    #[cfg(feature = "codec-response")]
+    impl MulticastReplyEnqueue for &Doors {
+        fn enqueue(&self, item: MulticastTxItem) {
+            assert!(matches!(item, MulticastTxItem::Response { .. }));
+            self.owned.set(self.owned.get() + 1);
+        }
+
+        fn enqueue_reply(&self, _reply: MulticastReply<'_>) {
+            self.replies.set(self.replies.get() + 1);
+        }
+    }
+
+    /// A reply a handler built as its owned record reaches the backing as the owned item it is,
+    /// never as a reply for the backing to write, so a backing that writes its replies where they
+    /// wait is handed no owned record to write. Turned red by a sink that hands the owned record
+    /// on through `enqueue_reply`.
+    #[cfg(feature = "codec-response")]
+    #[test]
+    fn an_owned_response_is_queued_as_its_owned_item() {
+        use crate::response_sink::OwnedResponseSink;
+        let doors = Doors::default();
+        let sink = MulticastReplySink::new(&doors);
+        let response = crate::response_build::build_response_reply(
+            42,
+            crate::wire_key::WireKey::literal("k").expect("a literal key"),
+            b"v",
+        )
+        .expect("a reply");
+        sink.send_response(response);
+        assert_eq!((doors.owned.get(), doors.replies.get()), (1, 0));
     }
 
     /// Compiles only for a sink a whole observer drain takes.
@@ -639,7 +669,7 @@ mod tests {
                     self.finals.borrow_mut().push((request_id, qos));
                 }
                 #[cfg(feature = "codec-response")]
-                MulticastReply::Parts(_) | MulticastReply::Response(_) => {
+                MulticastReply::Parts(_) => {
                     panic!("no query's reply is sent here");
                 }
                 #[cfg(feature = "liveliness-token")]
@@ -764,16 +794,15 @@ mod tests {
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_reply_written_where_it_lies_is_its_owned_items_message() {
-        use crate::multicast_tx::{
-            multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxFraming,
-        };
-        fn read(message: &MulticastTxEncoded<'_>) -> (MulticastTxFraming, Vec<u8>) {
+        use crate::multicast_tx::{multicast_tx_item_encoded, MulticastTxEncoded};
+        use crate::transport_tx::Outbound;
+        fn read(message: &MulticastTxEncoded<'_>) -> (Outbound, Vec<u8>) {
             let mut bytes: Vec<u8> = Vec::new();
             message
                 .body
                 .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
                 .expect("the message encodes");
-            (message.framing, bytes)
+            (message.outbound, bytes)
         }
         let replies = [
             MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }),
@@ -871,9 +900,13 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|reply| match reply {
-            MulticastTxReply::DeclareReply(declare) => replies.push(declare.clone()),
-            #[cfg(feature = "codec-response")]
+        answers.take_answers(|item| match item {
+            MulticastTxItem::DeclareReply { declare } => replies.push(*declare),
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final"
+            ))]
             _ => panic!("an answer is a declaration reply"),
         });
         assert_eq!(
@@ -924,9 +957,13 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|reply| match reply {
-            MulticastTxReply::DeclareReply(declare) => replies.push(declare.clone()),
-            #[cfg(feature = "codec-response")]
+        answers.take_answers(|item| match item {
+            MulticastTxItem::DeclareReply { declare } => replies.push(*declare),
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final"
+            ))]
             _ => panic!("an answer is a declaration reply"),
         });
         assert_eq!(

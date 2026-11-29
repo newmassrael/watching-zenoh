@@ -3279,6 +3279,69 @@ mod facts_lock {
         assert!(actions.fragmentation_markers_negotiated());
     }
 
+    /// The rule a fragment is staged under is written into the receive state when the Open is
+    /// admitted, from the level the facts hold then, in the admission's one hold: none before,
+    /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
+    /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
+    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// The session keeps its peer as the one peer row a group keeps for each member: the ring its
+    /// frames are judged on and the patch level its chains are read under are that row's, so a
+    /// write to the row is what the session's receive reads. Turned red by a session that keeps
+    /// its gates or its chains' rule apart from the row.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn the_sessions_peer_is_held_as_one_peer_row() {
+        let (actions, _link) = bundle();
+        let ring = crate::sn::mask_from_res(0x00);
+        assert_ne!(
+            actions.rx_ring(),
+            ring,
+            "CONTROL: the session's own ring is another"
+        );
+        actions.core.peer.gates().set_ring(ring);
+        assert_eq!(actions.rx_ring(), ring, "the row's ring is the session's");
+        assert!(!actions.rx_fragment_markers(), "CONTROL: no level read yet");
+        actions
+            .core
+            .peer
+            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        assert!(
+            actions.rx_fragment_markers(),
+            "the row's level is the rule the session's fragments are staged under"
+        );
+    }
+
+    #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
+    #[test]
+    fn the_fragment_rule_is_written_when_the_open_is_admitted() {
+        use crate::session_actions::OpenAckAdmission;
+        let (actions, _link) = bundle();
+        actions.fact_negotiated_patch(|slot| *slot = Some(u8::MAX));
+        assert!(
+            !actions.rx_fragment_markers(),
+            "no Open admitted, no rule written"
+        );
+        actions.fact_awaiting_open_ack(|slot| *slot = true);
+        let mut admitted = None;
+        let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, Ok(None))));
+        assert_eq!(admitted, Some(OpenAckAdmission::Taken));
+        assert_eq!(holds, 1, "the rule is read in the admission's hold");
+        assert!(
+            actions.rx_fragment_markers(),
+            "the admitted Open wrote the settled level's rule"
+        );
+        actions.fact_negotiated_patch(|slot| *slot = Some(crate::extpatch::NO_PATCH));
+        assert!(
+            actions.rx_fragment_markers(),
+            "written once: a later write of the facts does not reach it"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert!(!actions.rx_fragment_markers(), "a reopen clears it");
+        }
+    }
+
     /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
     /// and is none before the peer's zid is known.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
@@ -5090,7 +5153,7 @@ mod group_tx_tests {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
-    use crate::transport_tx::{GroupTx, GroupTxLimits, GroupTxMessage};
+    use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
     use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
@@ -5196,12 +5259,19 @@ mod group_tx_tests {
     }
 
     /// A reliable message that waits for room, of two bytes.
-    const PUT: GroupTxMessage = GroupTxMessage {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        droppable: false,
-        express: false,
-        worst_case_payload: 2,
+    const PUT: Outbound = Outbound {
+        conduit: Conduit {
+            priority: Priority::DEFAULT,
+            reliable: true,
+            #[cfg(feature = "transport-batching")]
+            held: false,
+        },
+        qos: crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        ),
+        size: 2,
     };
 
     fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
@@ -5228,6 +5298,141 @@ mod group_tx_tests {
             7,
             "the best-effort channel minted nothing"
         );
+    }
+
+    /// A group of `limits` numbered from 7.
+    fn group_of(limits: GroupTxLimits) -> (GroupTx<PlainRuntime>, Arc<Socket>) {
+        let socket = Arc::new(Socket::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
+        (GroupTx::new(sink, 7, limits), socket)
+    }
+
+    /// On a group that runs QoS a message of another priority than the default leaves in a frame
+    /// whose `ext_qos` names its band, numbered on that band's conduit, the default conduit
+    /// untouched; on a group that does not, the same message is clamped to the one default
+    /// conduit and its frame carries no extension, byte for byte the frame a receiver without QoS
+    /// reads. Turned red by a group that frames by the message's band whatever its conduits, or
+    /// mints on another conduit than the one its frame names.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_group_frames_a_band_by_the_conduits_it_runs() {
+        use crate::inbound::{parse_inbound, InboundFrame};
+
+        let urgent = Outbound {
+            conduit: Conduit {
+                priority: Priority::RealTime,
+                ..PUT.conduit
+            },
+            ..PUT
+        };
+        let (with_qos, socket) = group_of(GroupTxLimits {
+            qos: true,
+            ..limits()
+        });
+        assert!(matches!(
+            with_qos.send(urgent, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        let sent = socket.sent();
+        let Some(Ok(InboundFrame::Frame { priority, sn, .. })) =
+            sent.first().map(|datagram| parse_inbound(datagram))
+        else {
+            panic!("one Frame");
+        };
+        assert_eq!((priority, sn), (Priority::RealTime, 7));
+        assert_eq!(with_qos.next_sn(Priority::RealTime, true), 8);
+        assert_eq!(with_qos.next_sn(Priority::DEFAULT, true), 7);
+
+        let (without, socket) = group();
+        assert!(matches!(
+            without.send(urgent, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert_eq!(socket.sent(), [vec![0x25, 0x07, 0xAA, 0xBB]]);
+        assert_eq!(without.next_sn(Priority::DEFAULT, true), 8);
+    }
+
+    /// A message past the group's frame budget leaves as a fragment chain, one number for each
+    /// fragment, consecutive on its channel's ring, so the next JOIN advertises the number after
+    /// the chain. Turned red by a group that sends a frame past its budget, or numbers a chain
+    /// with one number.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_message_past_the_budget_leaves_as_a_chain_of_numbers() {
+        let payload = [0x5a; 200];
+        let long = |sink: &mut TxSink<'_>| sink.write_bytes(&payload);
+        let (group, socket) = group_of(GroupTxLimits {
+            frame_budget: 64,
+            ..limits()
+        });
+        let message = Outbound {
+            size: payload.len(),
+            ..PUT
+        };
+        assert!(matches!(
+            group.send(message, &long),
+            Ok(PushOutcome::Pushed)
+        ));
+        let sent = socket.sent();
+        assert!(sent.len() > 2, "200 bytes at a budget of 64 is a chain");
+        assert!(sent.iter().all(|datagram| datagram.len() <= 64));
+        assert!(sent
+            .iter()
+            .all(|datagram| datagram.first().map(|header| header & 0x1f)
+                == Some(crate::wire_const::T_MID_FRAGMENT)));
+        assert_eq!(
+            group.next_sn(Priority::DEFAULT, true),
+            7 + sent.len() as crate::sn::Sn
+        );
+    }
+
+    /// A compressing group's frame is a batch: the `BatchHeader` in front, the payload
+    /// lz4-compressed when that is smaller. What the header and the payload give back is the frame
+    /// a plain group sends, on the same number; a frame that does not shrink is sent raw behind a
+    /// clear header, one byte longer. Turned red by a group that sends its frames plain whatever
+    /// it negotiated, or compresses one that does not shrink.
+    #[cfg(feature = "transport-compression")]
+    #[test]
+    fn a_compressing_group_sends_each_frame_as_a_batch() {
+        for (payload, shrinks) in [(&[0x5a; 600][..], true), (&[0x5a][..], false)] {
+            let write = |sink: &mut TxSink<'_>| sink.write_bytes(payload);
+            let message = Outbound {
+                size: payload.len(),
+                ..PUT
+            };
+            let (plain, plain_socket) = group();
+            assert!(matches!(
+                plain.send(message, &write),
+                Ok(PushOutcome::Pushed)
+            ));
+            let (squeezing, socket) = group_of(GroupTxLimits {
+                compresses: true,
+                ..limits()
+            });
+            assert!(matches!(
+                squeezing.send(message, &write),
+                Ok(PushOutcome::Pushed)
+            ));
+            let (wire, frame) = (socket.sent(), plain_socket.sent());
+            let (Some(wire), Some(frame)) = (wire.first(), frame.first()) else {
+                panic!("one datagram each");
+            };
+            assert_eq!(
+                crate::compression::decompress_batch(wire, 1_024).as_deref(),
+                Some(&frame[..])
+            );
+            let compressed = wire[0] & crate::compression::BATCH_HEADER_COMPRESSION != 0;
+            assert_eq!(compressed, shrinks, "payload of {} bytes", payload.len());
+            if shrinks {
+                assert!(wire.len() < frame.len());
+            } else {
+                assert_eq!(wire.len(), frame.len() + 1);
+            }
+            assert_eq!(
+                squeezing.next_sn(Priority::DEFAULT, true),
+                plain.next_sn(Priority::DEFAULT, true)
+            );
+        }
     }
 
     /// A group whose socket's writer went away refuses its next send typed, as a link's closed
@@ -5394,8 +5599,11 @@ mod group_tx_tests {
             0,
             "data is no barrier"
         );
-        let control = GroupTxMessage {
-            priority: Priority::Control,
+        let control = Outbound {
+            conduit: Conduit {
+                priority: Priority::Control,
+                ..PUT.conduit
+            },
             ..PUT
         };
         assert!(matches!(
@@ -5477,8 +5685,8 @@ mod group_tx_tests {
         group: &GroupTx<PlainRuntime>,
         link: &Fillable,
     ) -> (Option<PushOutcome>, Option<PushOutcome>) {
-        let droppable = GroupTxMessage {
-            droppable: true,
+        let droppable = Outbound {
+            qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
             ..PUT
         };
         let waited = core::cell::Cell::new(None);

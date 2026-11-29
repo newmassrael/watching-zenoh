@@ -475,14 +475,14 @@ pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliab
 /// ceiling.
 /// R311jq lifts the prefix write into [`begin_frame`] so the batching
 /// open-frame writer shares the same bytes-producing code.
-// Its readers: the unicast send's heap frame, the group's heap frame, and the QoS wire tests.
+// Its readers: the heap frame of the walk a link and a group send with, and the QoS wire tests.
 #[cfg(all(
     feature = "alloc",
     any(
         all(test, feature = "transport-qos"),
         all(
             feature = "storage-profile",
-            feature = "session-unicast",
+            any(feature = "session-unicast", feature = "session-multicast"),
             not(feature = "tx-lend-only"),
             any(
                 feature = "codec-push",
@@ -495,18 +495,6 @@ pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliab
                 feature = "declare-token",
                 feature = "declare-interest",
                 feature = "liveliness-token"
-            )
-        ),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile",
-            any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "liveliness-token",
-                feature = "declare-subscriber"
             )
         )
     )
@@ -567,8 +555,8 @@ fn owned_frame(
 /// already written stay in the buffer, so the caller rolls back with
 /// [`TxBuf::truncate`] to the length it saw before the call.
 // The union of its callers: see [`frame_flags`].
-// Its readers: [`encode_frame_envelope`], a lent unicast frame, a group's frame in the buffer a
-// build with no allocator lends (`multicast_tx_emit_lent`), and the fixed-buffer tests.
+// Its readers: [`encode_frame_envelope`], a lent unicast frame, a group's frame in a slot its
+// transmit state's driver lends, and the fixed-buffer tests.
 #[cfg(all(
     any(
         feature = "alloc",
@@ -584,45 +572,15 @@ fn owned_frame(
         )
     ),
     any(
-        all(
-            feature = "alloc",
-            any(
-                all(test, feature = "transport-qos"),
-                all(
-                    feature = "storage-profile",
-                    feature = "session-unicast",
-                    not(feature = "tx-lend-only"),
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "declare-interest",
-                        feature = "liveliness-token"
-                    )
-                ),
-                all(
-                    feature = "session-multicast",
-                    feature = "codec-frame",
-                    feature = "storage-profile",
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "liveliness-token",
-                        feature = "declare-subscriber"
-                    )
-                )
-            )
-        ),
+        all(test, feature = "codec-push"),
+        all(feature = "alloc", test, feature = "transport-qos"),
         all(
             feature = "storage-profile",
-            feature = "session-unicast",
-            feature = "transport-tx-lend",
+            any(feature = "session-unicast", feature = "session-multicast"),
+            any(
+                all(feature = "alloc", not(feature = "tx-lend-only")),
+                feature = "transport-tx-lend"
+            ),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -635,15 +593,7 @@ fn owned_frame(
                 feature = "declare-interest",
                 feature = "liveliness-token"
             )
-        ),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile",
-            feature = "codec-push",
-            feature = "transport-tx-lend"
-        ),
-        all(test, feature = "codec-push")
+        )
     )
 ))]
 pub(crate) fn encode_frame_envelope_into<P>(
@@ -961,9 +911,8 @@ pub fn encode_frame_with_push(sn: u64, push: PushOwned, reliable: bool) -> Vec<u
 /// R311y227 — the QoS-carrying twin of [`encode_frame_with_push`]: writes the
 /// Frame `ext_qos` (id 0x1, header 0x31, low-3-bit priority — `begin_frame` /
 /// `qos_entry`) when `ext_qos` is `Some(non-DEFAULT priority)`, else
-/// byte-identical to the anchor. The multicast per-priority TX emit
-/// ([`crate::multicast_tx::multicast_tx_emit`]) passes the clamped conduit
-/// priority; `None` (DEFAULT / non-qos group) carries no ext, so a pico /
+/// byte-identical to the anchor. A group's frame is written by its transmit state
+/// ([`crate::transport_tx::GroupTx`]) with the clamped conduit priority; `None` (DEFAULT / non-qos group) carries no ext, so a pico /
 /// non-qos receiver never decodes an "Unknown priority" frame (zenoh
 /// `io/zenoh-transport/src/multicast/rx.rs` bails on a non-DEFAULT frame at a
 /// non-qos peer). The unicast TX writes the same ext through its batch writer

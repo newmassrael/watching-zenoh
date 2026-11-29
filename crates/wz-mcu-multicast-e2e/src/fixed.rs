@@ -17,19 +17,20 @@
 //! same transitions.
 //!
 //! The run asks the heap for nothing on a build without the `heap` feature (S9e): the
-//! member's JOIN is written into an array, its Put and the node's queued `Put` are
-//! borrowed offers each framed into one lent buffer a datagram at a time, and the
-//! received records are lent where their datagram lies. It is written against the
-//! profile-agnostic seams of `wz-session-core` (`multicast_tx_emit_offer`,
-//! `IterationEvent::delivers_push`), so a build that does name `heap` runs the same code
-//! over the owned forms.
+//! member and the node each send through a transmit state whose driver lies in a place of the
+//! statics, their Puts borrowed offers framed into the driver's slots, and the received records
+//! are lent where their datagram lies. It is written against the profile-agnostic seams
+//! (`GroupTransmit`, `IterationEvent::delivers_push`), so a build that does name `heap` runs the
+//! same code over the owned forms.
 
 use wz::link_lwip::rx_sockets::{
     bind_session_multicast_rx_in, SessionMulticastRxPool, SESSION_MULTICAST_GROUP_DEFAULT,
 };
 use wz::link_lwip::UdpSocketPool;
 use wz::runtime_coop::RuntimeCell;
-use wz::session_lwip::multicast_drive::{LwipMulticastDriver, MulticastSession, MulticastSlots};
+use wz::session_lwip::multicast_drive::{
+    GroupTransmit, LwipMulticastDriver, MulticastSession, MulticastSlots, TransmitPlace,
+};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_params::MulticastParams;
@@ -37,9 +38,9 @@ use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
 use wz_session_core::policy::SessionPolicy;
 
 use crate::{
-    fragments_read, member_sends, params, resolve_policy, ClockSource, LwipLink, MemberSocket,
-    MulticastE2eReport, MulticastOutcome, MulticastStage, BATCH_SIZE, KEYEXPR, MAX_ITERS,
-    MAX_PEERS, MEMBER_DATAGRAM, MEMBER_PORT, MEMBER_QUEUE, PAYLOAD_LEN, PORT, SELF_ZID,
+    fragments_read, member_params, member_sends, params, resolve_policy, ClockSource, LwipLink,
+    MemberSocket, MulticastE2eReport, MulticastOutcome, MulticastStage, BATCH_SIZE, KEYEXPR,
+    MAX_ITERS, MAX_PEERS, MEMBER_DATAGRAM, MEMBER_PORT, MEMBER_QUEUE, PAYLOAD_LEN, PORT, SELF_ZID,
 };
 
 impl MulticastE2eReport {
@@ -132,6 +133,8 @@ pub struct MulticastE2eStatics<C: ClockSource + 'static> {
     sockets: SessionMulticastRxPool<1>,
     /// The other member's socket's storage: one cell of its few short datagrams.
     members: UdpSocketPool<MEMBER_DATAGRAM, MEMBER_QUEUE, 1>,
+    /// Where the driver of the other member's transmit state lies.
+    member_tx: TransmitPlace,
 }
 
 // SAFETY: the profile's rule, stated on the type: the e2e is one loop on one core, the
@@ -146,6 +149,7 @@ impl<C: ClockSource + 'static> MulticastE2eStatics<C> {
             groups: MulticastSlots::new(),
             sockets: SessionMulticastRxPool::new(),
             members: UdpSocketPool::new(),
+            member_tx: TransmitPlace::new(),
         }
     }
 }
@@ -201,7 +205,13 @@ where
     let policy = resolve_policy();
     let own = own_params(&policy);
     let payload = payload();
-    member_sends(&member, group, &policy, &payload);
+    let peer = member_params(&policy);
+    let Some(member_tx) = GroupTransmit::<C>::placed(&statics.member_tx, &peer, None, &peer.limits)
+    else {
+        let _ = link.leave_multicast_group(group);
+        return MulticastE2eReport::no_join();
+    };
+    member_sends(&member, &member_tx, group, &payload);
     let session = MulticastSession {
         dispatcher: MulticastDispatcher::<MAX_PEERS>::new(MulticastConfig::new(5_000)),
         driver: LwipMulticastDriver::new(socket, group, MEMBER_PORT),

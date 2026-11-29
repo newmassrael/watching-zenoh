@@ -21,10 +21,16 @@ use wz_link_lwip::{Datagram, LwipLink};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
+#[cfg(not(feature = "session-slot"))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::group_locator::sent_by_own;
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
+#[cfg(not(feature = "session-slot"))]
+use wz_session_core::multicast_dispatch::MulticastConfig;
+use wz_session_core::multicast_dispatch::MulticastDispatcher;
+use wz_session_core::multicast_params::MulticastParams;
+#[cfg(not(feature = "session-slot"))]
+use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome};
+#[cfg(not(feature = "session-slot"))]
 use wz_session_core::multicast_tx::MulticastTxOffer;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_mcu::group_drive as group;
@@ -38,10 +44,12 @@ use wz_session_mcu::group_drive as group;
 ))]
 pub use wz_session_mcu::group_drive::MulticastReplyQueue;
 #[cfg(feature = "session-slot")]
+pub use wz_session_mcu::group_drive::TransmitPlace;
+#[cfg(feature = "session-slot")]
 pub use wz_session_mcu::group_drive::{
     multicast_pump_task, spawn_multicast_pump, MulticastSpawnRefused,
 };
-pub use wz_session_mcu::group_drive::{GroupTransport, MulticastPump};
+pub use wz_session_mcu::group_drive::{GroupTransmit, GroupTransport, MulticastPump};
 
 /// The MCU multicast I/O seam: a [`SessionMulticastRxSocket`] (joined to the
 /// group at bind) plus the group `(addr, port)` the loop multicasts to. The
@@ -198,6 +206,7 @@ impl<L: Deref<Target = LwipLink>, D: BorrowMut<LwipMulticastDriver>> GroupTransp
 ///
 /// The other parameters are the shared loop's.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session<'g, C, F, G, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -227,6 +236,7 @@ where
 /// R2375 — [`run_multicast_session`] plus the GRACEFUL STOP signal; the shared
 /// loop's `run_multicast_session_with_shutdown` over a [`LwipGroupTransport`].
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_with_shutdown<'g, C, F, G, H, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -263,6 +273,7 @@ where
 /// the reasoning is on the shared function). `rebind` answers a fresh driver, or
 /// `None` to give up.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_rejoining<'g, C, F, G, H, B, D, const MAX_PEERS: usize>(
     new_dispatcher: D,
     cfg: MulticastDriveConfig<'_>,
@@ -299,7 +310,7 @@ where
 }
 
 /// What a multicast session OWNS when it runs as a task: everything
-/// [`run_multicast_session_with_shutdown`] borrows from its caller's stack,
+/// `run_multicast_session_with_shutdown` borrows from its caller's stack,
 /// which a detached task cannot do.
 ///
 /// Open-debt item 900. The heap profiles hold this in the task's future, so its
@@ -320,10 +331,12 @@ pub struct MulticastSession<const MAX_PEERS: usize> {
     /// The value of every policy this session's machines read: the snapshot its creator
     /// resolved for it.
     pub policy: SessionPolicy,
-    /// The sweep cadence (see [`MulticastDriveConfig::tick_ms`]).
+    /// The sweep cadence (see
+    /// [`MulticastDriveConfig::tick_ms`](wz_session_core::multicast_params::MulticastDriveConfig::tick_ms)).
     pub tick_ms: u64,
-    /// The test budget (see [`MulticastDriveConfig::max_iters`]); `None` in
-    /// production.
+    /// The test budget (see
+    /// [`MulticastDriveConfig::max_iters`](wz_session_core::multicast_params::MulticastDriveConfig::max_iters));
+    /// `None` in production.
     pub max_iters: Option<usize>,
 }
 
@@ -358,6 +371,7 @@ impl<const MAX_PEERS: usize> MulticastSession<MAX_PEERS> {
 /// `multicast_session_task` over a [`LwipGroupTransport`] of `link` and the
 /// session's driver. `should_stop` is the graceful-stop predicate the synchronous
 /// entry takes; pass `|| false` for a session that runs until its link is lost.
+#[cfg(not(feature = "session-slot"))]
 pub async fn multicast_session_task<'g, C, L, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
     link: L,
@@ -422,6 +436,7 @@ where
 /// the task keeps it. A caller that spawns
 /// the session beside others uses this one to keep the dispatcher (7.7 KB at four peers) off its
 /// own stack, where [`MulticastSession`] makes it hold two.
+#[cfg(not(feature = "session-slot"))]
 pub struct MulticastSeed<const MAX_PEERS: usize> {
     config: MulticastConfig,
     driver: LwipMulticastDriver,
@@ -431,6 +446,7 @@ pub struct MulticastSeed<const MAX_PEERS: usize> {
     max_iters: Option<usize>,
 }
 
+#[cfg(not(feature = "session-slot"))]
 impl<const MAX_PEERS: usize> MulticastSeed<MAX_PEERS> {
     /// A seed over `driver`, with no test budget; the fields of [`MulticastSession`] of the same
     /// names mean the same here, and `config` is what the dispatcher is built over.
@@ -569,7 +585,7 @@ impl<C: ClockSource + 'static, const MAX_PEERS: usize, const N: usize>
 
     /// Put `session` and its pump in a free cell: the dispatcher comes up (Idle to
     /// Running) and the JOIN and sweep cadences are armed, as
-    /// [`MulticastPump::new`] does. Nothing of that is done when no cell is free: the
+    /// a pump does as it is made. Nothing of that is done when no cell is free: the
     /// session offered is dropped (its socket goes back to its pool) and the refusal
     /// is counted.
     pub fn claim(
@@ -617,8 +633,6 @@ mod tests {
     use wz_session_core::multicast_dispatch::MulticastConfig;
     use wz_session_core::multicast_join::encode_join;
     use wz_session_core::multicast_params::MulticastParams;
-    #[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
-    use wz_session_core::multicast_tx::multicast_tx_emit;
     use wz_session_core::WhatAmI;
 
     /// Frozen host clock — `now_us` is constant, so no JOIN-interval / lease
@@ -656,6 +670,34 @@ mod tests {
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::defaults(),
             limits: wz_session_core::limits::SessionLimits::BUILD,
+        }
+    }
+
+    /// A group transport that keeps what it is given, for a transmit state a test reads.
+    #[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
+    #[derive(Default)]
+    struct Captured(std::vec::Vec<std::vec::Vec<u8>>);
+
+    #[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
+    impl GroupTransport for Captured {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, datagram: &[u8]) {
+            self.0.push(datagram.to_vec());
+        }
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
         }
     }
 
@@ -880,7 +922,7 @@ mod tests {
 
     /// R311ly — the multicast TX seam end-to-end over real lwIP: a `z_put` Push
     /// queued on the loop's `next_tx` pull-seam is framed by the shared
-    /// `multicast_tx_emit` SSOT and multicast to the group, where another member
+    /// group's transmit state (`GroupTransmit`) and multicast to the group, where another member
     /// reads it: a session of its own on a port of its own (7552), which the node
     /// sends to, since one host holds one socket on a port. The node's JOIN beacon
     /// goes first on its first iteration, so the member admits the node, then
@@ -964,7 +1006,7 @@ mod tests {
         );
         std::assert!(
             saw_push,
-            "the queued Put was framed by multicast_tx_emit, multicast to the \
+            "the queued Put was framed by the group's transmit state, multicast to the \
              group, and observed by the member as a Push"
         );
 
@@ -974,7 +1016,7 @@ mod tests {
     /// R311lz — the multicast TX seam is variant-complete: a NON-`codec-push`
     /// item (a liveliness `DeclareReply` — the terminating `DeclFinal` for an
     /// interest) queued on `next_tx` is framed by the SAME shared
-    /// `multicast_tx_emit` SSOT, multicast to the group, and observed by another
+    /// group's transmit state (`GroupTransmit`), multicast to the group, and observed by another
     /// member as a `Declare(DeclFinal)`. This proves the loop's TX gate reaches
     /// every forwarded variant, not just Push. The same member as the Push test's:
     /// a session of its own on a port of its own (7553), which the node sends to;
@@ -1067,7 +1109,7 @@ mod tests {
         std::assert_eq!(member_outcome, MulticastOutcome::IterationLimit);
         std::assert!(
             saw_declare,
-            "the queued DeclareReply was framed by multicast_tx_emit, multicast to \
+            "the queued DeclareReply was framed by the group's transmit state, multicast to \
              the group, and observed by the member as a Declare carrying interest id 9"
         );
 
@@ -1080,7 +1122,7 @@ mod tests {
     /// `DeclFinal`; the `on_event` closure drains them through
     /// [`MulticastReplyQueue`]'s `DeclareReplySink` impl into the shared queue,
     /// and the loop's `next_tx` seam drains the queue back out (each item then
-    /// framed by `multicast_tx_emit`). The MCU mirror of the AP
+    /// framed by the group's transmit state). The MCU mirror of the AP
     /// `drive_loop_emits_liveliness_token_reply_over_multicast`. Asserts the
     /// observer staged exactly the two declare replies and the seam drained
     /// both — proving the observer -> sink -> next_tx wiring.
@@ -1329,7 +1371,7 @@ mod tests {
 
     /// R311mf — the multicast Fragment RX/TX leg end-to-end over real lwIP: an
     /// oversize `z_put` queued on `next_tx` is split by the shared
-    /// `multicast_tx_emit` SSOT into multiple `T_MID_FRAGMENT` datagrams (the
+    /// group's transmit state (`GroupTransmit`) into multiple `T_MID_FRAGMENT` datagrams (the
     /// 200-byte payload exceeds the 64-byte batch budget), multicast to the
     /// group, and reassembled by another member's R311mf Fragment arm back into
     /// the SAME single Push the whole-Frame path fans. The member is the Push
@@ -1362,17 +1404,19 @@ mod tests {
         self_params.batch_size = 64;
         let payload: std::vec::Vec<u8> = (0..200u32).map(|i| (i.wrapping_mul(13)) as u8).collect();
 
-        // Prove the TX side actually fragments at this budget BEFORE the loop:
-        // the shared SSOT splits the oversize frame into >1 datagram, so the
-        // round trip below exercises the Fragment RX arm, not the whole-Frame
-        // arm (a single frame would ride the admitted-Frame path instead).
-        let mut probe_sn = MulticastTxConduits::new(sn::mask_from_res(self_params.seq_num_res));
-        let probe = multicast_put_literal("demo/mc", &payload).expect("build put");
-        let probe_frames = multicast_tx_emit(probe, &mut probe_sn, &self_params);
+        // Prove the TX side actually fragments at this budget BEFORE the loop: a transmit state
+        // of the node's parameters cuts the oversize message into more than one datagram behind
+        // its first JOIN, so the round trip below exercises the Fragment RX arm, not the
+        // whole-Frame arm (a single frame would ride the admitted-Frame path instead).
+        let probe = GroupTransmit::<FrozenClock>::new(&self_params, None, &self_params.limits)
+            .expect("the heap takes the driver");
+        let mut captured = Captured::default();
+        let put = multicast_put_literal("demo/mc", &payload).expect("build put");
+        probe.send(&mut captured, &put);
         std::assert!(
-            probe_frames.datagrams.len() > 1,
-            "the 200-byte payload must fragment at batch_size 64 (got {} datagrams)",
-            probe_frames.datagrams.len()
+            captured.0.len() > 2,
+            "the 200-byte payload must fragment at batch_size 64 (got {} datagrams after the JOIN)",
+            captured.0.len().saturating_sub(1)
         );
 
         // One queued Put on the reliable channel; the pull-seam yields it once,
@@ -1439,7 +1483,7 @@ mod tests {
         );
         std::assert!(
             saw_push,
-            "the fragmented Put was split by multicast_tx_emit, multicast to the \
+            "the fragmented Put was split by the group's transmit state, multicast to the \
              group, and reassembled by the member's Fragment RX arm into one Push"
         );
 

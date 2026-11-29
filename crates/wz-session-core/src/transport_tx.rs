@@ -2760,19 +2760,210 @@ impl GroupTxLimits {
     }
 }
 
-/// One message a group sends: how it is framed, and the bound its codec gives its bytes.
-#[derive(Debug, Clone, Copy)]
-pub struct GroupTxMessage {
-    /// The priority the message is sent at; the group's one conduit's when it runs no QoS.
+/// The conduit a network message rides: its priority and whether its reliable channel. Two bytes,
+/// passed in a register.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Conduit {
+    /// The priority the message is sent at, before its transport maps it to a conduit it runs.
     pub priority: Priority,
     /// Whether it rides the reliable channel.
     pub reliable: bool,
-    /// Whether it may be dropped when its conduit's link has no room within its wait.
-    pub droppable: bool,
-    /// Whether it leaves at once, with what its conduit and the more urgent ones hold open.
-    pub express: bool,
-    /// The most bytes its body encodes to.
-    pub worst_case_payload: usize,
+    /// A reply that may wait in its conduit's open frame while a link's read holds its replies, so
+    /// that it leaves with the `Final` after it. A group holds none.
+    #[cfg(feature = "transport-batching")]
+    pub held: bool,
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl Conduit {
+    /// The conduit of a message that is not held.
+    pub fn new(priority: Priority, reliable: bool) -> Self {
+        Self {
+            priority,
+            reliable,
+            #[cfg(feature = "transport-batching")]
+            held: false,
+        }
+    }
+}
+
+/// What a send tells its transport of the bytes its message encodes to: a heap frame is reserved
+/// by it, and a link that sizes its slot by the ask is asked for it. A lend-only build has neither:
+/// each of its frames asks for the whole batch budget, as zenoh-pico's batch is the budget whatever
+/// it carries, so its sends measure nothing and the hint is nothing.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+pub type SizeHint = usize;
+
+/// [`SizeHint`] of a lend-only build: nothing.
+#[cfg(all(
+    feature = "tx-lend-only",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeHint;
+
+/// The hint of a message `measure` sizes, measured only where a frame is sized by it.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[inline(always)]
+pub fn size_hint(measure: impl FnOnce() -> usize) -> SizeHint {
+    #[cfg(not(feature = "tx-lend-only"))]
+    {
+        measure()
+    }
+    #[cfg(feature = "tx-lend-only")]
+    {
+        let _ = measure;
+        SizeHint
+    }
+}
+
+/// One network message a transport sends, before its body: the conduit it rides, its own QoS
+/// (whose congestion control says whether it may be dropped and whose express flag whether it
+/// leaves at once) and the bound of its body. What the counters take it as is counted where the
+/// message is pushed, beside it, and is no part of how it is sent. The same value
+/// whatever the transport: a link's dispatch and a group's transmit state read it alike, as
+/// zenoh-pico's one send reads one `_z_network_message_t` for either
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(`).
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outbound {
+    /// The conduit and channel the message rides.
+    pub conduit: Conduit,
+    /// The message's own QoS.
+    pub qos: crate::sample::QosLevel,
+    /// The most its body encodes to.
+    pub size: SizeHint,
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl Outbound {
+    /// A publication: on the band its publisher chose, on its channel, by its own QoS.
+    pub fn publication(
+        priority: Priority,
+        reliable: bool,
+        qos: crate::sample::QosLevel,
+        size: SizeHint,
+    ) -> Self {
+        Self {
+            conduit: Conduit::new(priority, reliable),
+            qos,
+            size,
+        }
+    }
+
+    /// A message whose own QoS names its band: a query, a reply, the final of a query's replies
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `NetworkBodyRef::Response(msg) => msg.ext_qos.get_priority(),`).
+    pub fn own_band(qos: crate::sample::QosLevel, reliable: bool, size: SizeHint) -> Self {
+        Self {
+            conduit: Conduit::new(qos.priority(), reliable),
+            qos,
+            size,
+        }
+    }
+
+    /// A control message, a declaration, an interest or an OAM: on the Control band, by its own
+    /// QoS's congestion control and express flag.
+    pub fn control(qos: crate::sample::QosLevel, reliable: bool, size: SizeHint) -> Self {
+        Self {
+            conduit: Conduit::new(Priority::Control, reliable),
+            qos,
+            size,
+        }
+    }
+
+    /// Whether the message may be dropped when its conduit's link has no room within its wait:
+    /// zenoh's `is_droppable`, a best-effort message or one whose congestion control drops
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
+    pub fn droppable(&self) -> bool {
+        !self.conduit.reliable || self.qos.congestion() == crate::qos::CongestionControl::Drop
+    }
+
+    /// Whether the message leaves at once, with what its conduit and the more urgent ones hold.
+    pub fn express(&self) -> bool {
+        self.qos.is_express()
+    }
 }
 
 /// The transmit state of a multicast group: the conduits and frame numbers of a transport, over
@@ -2931,14 +3122,14 @@ impl<R: SessionRuntime> GroupTx<R> {
     ))]
     pub fn send(
         &self,
-        message: GroupTxMessage,
+        message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         self.send_within(
             message,
             body,
             &self.limits.tx_queue,
-            message.droppable,
+            message.droppable(),
             false,
         )
     }
@@ -2962,7 +3153,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     ))]
     pub fn send_at_once(
         &self,
-        message: GroupTxMessage,
+        message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         let at_once = crate::session_init_params::TxQueueConf {
@@ -2985,7 +3176,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     pub fn try_reserve(
         &self,
-        message: GroupTxMessage,
+        message: Outbound,
         frames: usize,
     ) -> Result<Option<crate::link::RoomPermit>, crate::send_wire_error::SendWireError> {
         if !self.link.transport_available.is_open() {
@@ -2993,8 +3184,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         }
         Ok(crate::link::BoxedLinkDriver::try_reserve_rooms_for(
             self.link.link_driver(),
-            crate::reliability::Reliability::from_reliable_bool(message.reliable),
-            self.conduit_of(message.priority),
+            crate::reliability::Reliability::from_reliable_bool(message.conduit.reliable),
+            self.conduit_of(message.conduit.priority),
             frames,
         ))
     }
@@ -3007,7 +3198,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     pub fn send_reserved(
         &self,
-        message: GroupTxMessage,
+        message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         self.send_within(message, body, &self.limits.tx_queue, false, true)
@@ -3083,7 +3274,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     ))]
     fn send_within(
         &self,
-        message: GroupTxMessage,
+        message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
         conf: &crate::session_init_params::TxQueueConf,
         try_lock: bool,
@@ -3093,7 +3284,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         if !self.link.transport_available.is_open() {
             return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
         }
-        let priority = self.conduit_of(message.priority);
+        let priority = self.conduit_of(message.conduit.priority);
         // A frame of the default priority carries no QoS extension, as a unicast frame does not.
         #[cfg(feature = "transport-qos")]
         let ext_qos = (priority != Priority::DEFAULT).then_some(priority);
@@ -3106,9 +3297,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
         }
         let deadline = if reserved {
-            PushDeadline::covered(message.droppable, conf)
+            PushDeadline::covered(message.droppable(), conf)
         } else {
-            PushDeadline::new(message.droppable, conf)
+            PushDeadline::new(message.droppable(), conf)
         };
         let route = self.route();
         let take = if try_lock {
@@ -3126,13 +3317,13 @@ impl<R: SessionRuntime> GroupTx<R> {
             FrameEmit {
                 ext_qos,
                 sn: 0,
-                reliable: message.reliable,
+                reliable: message.conduit.reliable,
                 mtu: self.limits.frame_budget,
                 sn_mask: self.limits.sn_mask,
                 max_reassembly_bytes: self.limits.max_reassembly_bytes,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
-                worst_case_payload: message.worst_case_payload,
+                worst_case_payload: message.size,
             },
             body,
         ) {
@@ -3141,7 +3332,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         };
         // An express message takes what its conduit and the more urgent ones hold open with it.
         #[cfg(feature = "transport-batching")]
-        if message.express {
+        if message.express() {
             let band = TxConduits::<R>::conduit_index(priority);
             route.drain_conduits(&|idx| idx <= band, true);
         }

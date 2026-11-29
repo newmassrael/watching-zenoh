@@ -238,6 +238,20 @@ constructor per kind (push, declare, interest, request, response, final, OAM) in
 the link's dispatch (`dispatch_network_message_at` takes it) and by the group's transmit state
 (`GroupTx::send` takes it; droppable and express are read off its `qos` as the link reads them). Steps:
 
+The conduit a message lands on is the transport's, not the sender's: zenoh's one pipeline, which its
+unicast and multicast transports share, maps a message by the stages its transport was built with, one
+when QoS was not negotiated (`io/zenoh-transport/src/common/pipeline.rs` @
+`// If the queue is not QoS, it means that we only have one priority with index 0.`), the message's own
+priority otherwise. So every kind takes its priority as a link gives it (a declaration, an interest and an
+OAM the Control band; a request and a reply their own `ext_qos`'s; a publication its publisher's), and each
+transport maps it by its own conduits (`GroupTx::conduit_of`, the link's `conduit_priority`). A group
+framed its declarations on DEFAULT whatever it ran; `f3babbba3b` frames them on the Control band the
+group's conduits map, which is the wire zenoh 1.10.2 sends on a group that runs QoS and the same wire as
+before on one that does not.
+
+- TR2a (built, `7ddc6afc9c`): `Conduit`, `SizeHint` and `Outbound` in `transport_tx`; `GroupTx` takes an
+  `Outbound`; `GroupTxMessage` gone. The stats class stays beside the message (a group's tally has none
+  without `transport-stats`). Before it was built the plan read:
 - TR2a: `Outbound` and its constructors; the link's `dispatch_*_at` become calls of them. Test: the
   link's frame of each kind is the bytes it was (the existing frame tests), and an `Outbound` of each kind
   names the conduit, congestion and class the old sender did.
@@ -292,6 +306,171 @@ nothing else; an admission or a JOIN that restates a lease re-arms the due; at t
 each member's lease a whole lease after it was heard (`MulticastDispatcher::sweep_one` over a
 `LapseWalk`) and reads the next lapse of those left, whatever the step read, in the direct form's step
 (the due a word of the group's row) and the MCU pump alike (the pump's tick sweep is gone).
+
+## 6.6 TR2c, TR3 (link side) and TR5 read against the code after TR2b
+
+- **TR2c.** The owned item (`MulticastTxItem`) and its standalone emit (`multicast_tx_emit`,
+  `multicast_tx_emit_lent`, `multicast_tx_emit_offer`, which mint numbers outside any transmit state)
+  are on neither measured image: the twin's explain holds no `multicast_tx_emit*` body and no
+  `MulticastTxItem` encoder of its own. Their callers are the tokio group pipeline (owned items through
+  `GroupTx` since TR2a), the MCU end-to-end harness (`crates/wz-mcu-multicast-e2e/src/lib.rs` @
+  `multicast_tx_emit_offer(offer, &mut tx_sn, &peer, &mut scratch, &mut |datagram| {`) and tests. Deleting
+  the emit is a second transmit walk gone from the tree, not from either case; it is ordered after the
+  steps that move bytes on the cases.
+- **TR3, link side.** A link's one peer row is today the session core's gates, the link's receipt
+  stamp and, on the frag-rx lane's branch (`twin-driver-1128` `504e6e1550`, not on this base), the markers
+  rule written when the Open is admitted (`rx_fragment_markers`). Holding them as one `PeerRx` edits the
+  same fields that commit adds, so it is built after that commit is on this branch.
+- **TR5.** One reassembly stage for a link's one peer is the frag-rx lane's F3 (the chain found by its
+  channel's index in a one-peer router, not by a walk) and F4 (one room test), built on its F1 and F2,
+  with the slot machine compiled (F5, SCE ADR 0168). It is the same seam; taken here it would be a second
+  writer of `fragment_in_place`. The client's reassembly row (4,157 B against zenoh-pico's 825 inside its
+  receive) is closed there.
+
+## 6.7 TR5 and TR3 as built (link side)
+
+- F1, F2, F6 taken from the frag-rx lane (`0dbd70f9b0`, `8fd473e0c3`, `05bef93e91`, their Change-Ids kept).
+- **F3, read and not built.** A one-peer Router's census (`ReassemblyDispatcher::census`) is already the
+  walk of its slots by channel: `OnePeer::is` answers `true` as a constant, so the peer compare and its
+  key fold away, and the Router's slots are the session's chain buffers (`SESSION_REASSEMBLY_SLOTS`, the
+  per-peer quota, two). A slot per channel would need a slot for each of a QoS session's sixteen
+  channels, chain buffers zenoh-pico does not keep either (one per reliability per peer); so the walk of
+  two slots is the channel's index, and there is nothing left of W8 to take.
+- **F4** (`0707395de2`): `ChainStaging::append_fitted` stages bytes `fits` admitted; the lent and owned
+  arenas stage them without asking the room again; the Router's `stage` uses it. One room test a
+  fragment.
+- **TR3, link side** (`28ba0cbd98`): the session core's gates and its chains' patch level are one
+  `PeerRx` (`peer`), seeded and cleared together. The receipt stamp stays the link's
+  (`LinkStamps::last_inbound_at`): a session that aggregates links keeps a lease per link, which one
+  instant on the peer's row would merge.
+
+## 6.8 TR6: the merged chart (`sources/session/proposed/transport.scxml`)
+
+SCE answered that the merged chart is wz's document to write and SCE's to review and compile (ADR 0168
+stage 2). The document is one machine for every row of the one transport: a unicast link with its
+session, a multicast group, a member of a group. It sits one directory below the documents the C11 lane
+and the code generation read (`scripts/c11-lane.sh` @ `mapfile -t SOURCES < <(LC_ALL=C ls sources/*/*.scxml)`),
+so no lane generates it before SCE takes a delay computed from host-written words; it moves up beside the
+machines it replaces, and those four are deleted, at the SCE pin move that generates it.
+
+### What each hand-written path becomes
+
+| today (hand code or machine) | in the chart |
+|---|---|
+| `unicast_link.scxml` `Idle`, `Dialing`, `Handshaking`, `Up`, `Backoff`, `Held`, `Departing`, `Closed` | `Idle`, `Dialing`, `Opening` or `Accepting`, `Established`, `Backoff`, `Held`, `Departing`, `Closed`; a link that ended passes `Released`, where the host classifies (next endpoint, wait, end, face gone) as it does today |
+| `session_fsm_unicast.scxml` `Init`, `LinkOpening`, `Opening{SentInitSyn,GotInitAck}`, `Accepting{AwaitingInitSyn,SentInitAck}`, `Established`, `Closing`, `Closed` | `Idle`, `Dialing`, `Opening{SentInitSyn,GotInitAck}`, `Accepting{AwaitingInitSyn,SentInitAck}`, `Established`, `Closing`, `Released` |
+| `link_life::UnicastLink`'s dial deadline (`open_timeout_ms`) and `wake_at` | `Dialing`'s `dial.timeout` (`dial_ms`), then `give_up_dial` and the host's classification |
+| `link_life::UnicastLink`'s handshake deadline (the dial's, carried) | `Opening`'s `open.timeout` (`open_bound_ms`), the composite's bound |
+| `link_life::UnicastLink`'s backoff end (`redial_ms`) | `Backoff`'s `backoff.over` (`backoff_ms`) |
+| `session_timeouts::HandshakeDeadlineTracker` (one deadline per handshake state, armed when the timers first see the state), raised by `TransportTimers::fire_due` | each waiting state's own delayed send, cancelled on its exit: `init_ack.timeout`, `open_ack.timeout`, the accept's two steps; the composites' bounds `open.timeout` and `accepting.inactivity_timeout`; `Closing`'s `closing.timeout` |
+| `drive::lease_deadlines`, `drive::judge_lease`, `transport_timers::check_link_deadlines`'s lease half, `start_lease_monitor`/`stop_lease_monitor` | `Established`'s `lease.check` armed on entry and cancelled on exit, re-armed by the guard `heard_ms !== armed_heard_ms` for `heard_ms - armed_heard_ms` |
+| `drive::keepalive_deadlines`, `drive::judge_keepalive`, `LinkState::end_keepalive_tick`, `LinkStamps::keepalive_tick_at`, `start_keepalive_worker`/`stop_keepalive_worker` | `Established`'s `keepalive.tick`, re-armed by `sent_ms !== armed_sent_ms`, else `send_keep_alive` and a whole interval |
+| `LinkState`'s due word (`DueWord`) written by `TransportTimers` | the compiled machine's earliest pending delayed send, which the host stores in the same word (SCE's due seam), and SCE's timer entry the host calls when it passes |
+| `session_fsm_multicast.scxml` `Idle`, `LinkOpening`, `Running`, `Stopped` | `Idle` (`group.create`), `GroupOpening`, `GroupRunning`, `GroupStopped` |
+| the group's JOIN beacon due (the group's run in `crates/wz-capi-coop/src/engine/group.rs`, its stage's `write_join`) | `GroupRunning`'s `join.tick` (`join_interval_ms`), `send_join` |
+| `multicast_peer.scxml` `Free`, `Discovered`, `Active`, `Expired` | `Idle` (`member.discovered`), `MemberActive`, `MemberExpired`; `member.recycle` back to `Idle` |
+| `MulticastDispatcher::sweep_with` (a walk of every member row for a lapsed lease) | each member row's `lease.check`, the same rule as a link's peer (`PeerRx::lapse_due_ms` is the instant it fires) |
+
+### The hand code the compiled form deletes
+
+- `crates/wz-session-core/src/session_timeouts.rs`: `HandshakeDeadlineTracker` (the per-state deadline
+  table); `SessionTimeouts` stays as the bounds the host states, written into the chart's data.
+- `crates/wz-session-core/src/transport_timers.rs`: `TransportTimers` (`next_due_ms`, `fire_due`,
+  `check_link_deadlines`, `read_link_due`); what remains is the host's store of the machine's due in the
+  due word and its call of the timer entry.
+- `crates/wz-session-core/src/drive.rs`: `lease_deadlines`, `LeaseDeadlines`, `judge_lease`,
+  `check_lease_deadline`, `lease_wake_deadline`, `keepalive_deadlines`, `KeepaliveDeadlines`,
+  `judge_keepalive`, `check_keepalive_deadline`, `keepalive_wake_deadline`.
+- `crates/wz-session-core/src/session_actions.rs`: `LinkState::end_keepalive_tick`,
+  `LinkStamps::keepalive_tick_at`, the `lease_armed` and `keepalive_armed` flags (the states are the
+  duties), the due's `rearm` on arming and lowering a duty (a state's entry and exit arm and cancel).
+- `crates/wz-session-core/src/link_life.rs`: `UnicastLink`'s deadline fields (`LinkTimes`), `wake_at`,
+  and the input that turns a passed deadline into an event; the value becomes the host of one row of
+  the one machine.
+- `crates/wz-session-core/src/multicast_dispatch.rs`: `sweep_with` and the per-member engine instance
+  of `multicast_peer` (group lane's file; its member rows become rows of this machine).
+- The four documents `sources/session/unicast_link.scxml`, `session_fsm_unicast.scxml`,
+  `session_fsm_multicast.scxml`, `multicast_peer.scxml` and their generated forms under `out/`, and with
+  them the table-engine instance each runs (row M of section 2, the monomorph copies of section 3 item 6).
+
+### Questions the document puts to SCE's review
+
+1. How a field the host writes without an event (`heard_ms`, `sent_ms`) is bound: a receipt must store
+   one word and touch no timer.
+2. `sce:requires` on a `<send>` and a `<cancel>` (the keep-alive's, absent without
+   `transport-keepalive`), or the form SCE prefers for a delayed send a feature removes.
+3. The due seam's shape: the earliest pending delayed send as one value of the session's clock, and the
+   entry that fires what has passed.
+
+## 6.9 TR2c read to the code: the second group transmit path is the MCU pump's
+
+The standalone emit is not only scaffolding. The MCU group pump (`crates/wz-session-mcu/src/group_drive.rs`
+@ `pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {`) sends in one
+of two forms: through a stage it was given (`staged`, which ends in `GroupTx`, a build with the heap and
+the push codec and no session slot), or by its own numbers and scratch buffer (`tx_sn`, `tx_scratch`,
+`tx_backlog`) through `multicast_tx_emit_offer`, which frames each datagram outside any transmit state:
+the heap form by `multicast_tx_emit`, the fixed-memory form by `multicast_tx_emit_lent`. The fixed-memory
+MCU node (`crates/wz-mcu-multicast-e2e/src/fixed.rs`) and every pump a holder starts without a stage
+(`wz_session_lwip::run_multicast_session`) take the second form. One transmit path for groups is the pump
+with one `GroupTx` in every build, which deletes:
+
+- `MulticastPump`'s `tx_sn`, `tx_scratch` and the unstaged drain, and the `staged: Option<..>` branch
+  (the pump always holds its transmit state);
+- `multicast_tx_emit`, `multicast_tx_emit_lent`, `multicast_tx_emit_offer`, `MulticastTxFrames` and
+  `MulticastTxPut`'s lent framing, and the tests that held those three framings to each other;
+- the JOIN's own read of `tx_sn` (`encode_join_into_slice(params, tx_sn, ..)`): the JOIN advertises
+  `GroupTx::advertise`, as the staged form already does.
+
+What it needs, in this order:
+
+1. A `GroupTx` the fixed-memory profile can hold: a `SessionRuntime` over the group's driver with no
+   heap, the driver lending its transmit slot (`tx-lend-only`), as a link's driver lends its own. The
+   group's driver implements the link driver's surface only in a build with the heap, the push codec and
+   no session slot today (the module `driver` of `group_drive`)
+   (`crates/wz-session-mcu/src/group_drive/driver.rs` @
+   `impl<T: GroupTransport, P: GroupTxPace> BoxedLinkDriver for GroupDriver<T, P> {`).
+2. The pump made with its transmit state on every profile, its pull seam drained through it
+   (`GroupTx::send_at_once`, a socket with no room a congestion answer the backlog holds today).
+3. The member simulator of the MCU end-to-end harness (`crates/wz-mcu-multicast-e2e/src/lib.rs` @
+   `multicast_tx_emit_offer(offer, &mut tx_sn, &peer, &mut scratch, &mut |datagram| {`) sending through a
+   `GroupTx` of its own, and the session-lwip tests likewise.
+4. The emit and its types deleted.
+
+Step 1 is a runtime-coop change of the group driver's no-heap surface; it is the step the rest waits on.
+
+### As built (TR2c, steps 1-4)
+
+- **The driver's port.** The group's driver is one generic type over how it reaches the socket, its
+  host's wait and its slots (`crates/wz-session-mcu/src/group_drive/driver.rs` @
+  `pub struct GroupLinkDriver<L, P, S: TxStore> {`). The port is the weak handle on the link the
+  face shares (the heap stage's, `GroupDriver<T, P>` is that alias) or the transport its one holder
+  lends for the length of a call (`LentPort`), and the slots are the heap's or a store of fixed size
+  (`FixedTx`, one datagram without a batch window, `SESSION_TX_SLOTS` with one, one more with the
+  hold). The held frames are a `heapless::Deque` in every build.
+- **One transmit state.** The stage's body is `GroupTxCore` (`group_drive/tx_state.rs`), in every
+  profile; the heap stage is an `Rc` of it. The pump's own is `GroupTransmit`
+  (`group_drive/lent_tx.rs`): `GroupTxCore` in `CoopRuntime<C, LentDriver>`, its driver in a cell of
+  the heap or, on the slot profile, in a `DriverSlot` (`crates/wz-session-core/src/session_slot.rs`
+  @ `pub struct DriverSlot<D: 'static> {`), whose sink is the runtime's `SlotSink`.
+- **The pump.** `MulticastPump` holds `PumpTx`: its own `GroupTransmit`, or the holder's stage
+  (`MulticastPump::new_shared`, which replaced `attach_tx_stage`), or nothing where the heap refused
+  the transmit state, which is a session lost at its open. `tx_sn`, `tx_scratch`, `TxBacklog`, the
+  unstaged drain, `attach_stats` and `with_stats` are gone; the counters are the transmit state's
+  (`MulticastPump::stats`). The JOIN advertises the walk's numbers in every build. On the slot
+  profile a pump is made only in a cell of `MulticastSlots`, beside its driver's place; the
+  synchronous loop and the task forms are the heap profile's.
+- **The callers.** The MCU end-to-end member, the lwIP tests' peers and the FreeRTOS demo's member
+  send through a `GroupTransmit` of their own.
+- **Deleted.** `multicast_tx_emit`, `multicast_tx_emit_lent`, `multicast_tx_emit_offer`,
+  `MulticastTxFrames` and the lent framing's refusal type, with the tests that held the three
+  framings to each other: there is one framing. What they proved of the band, the chain and the
+  compression is held of `GroupTx` (`session_actions/bundle_tests.rs`, `group_tx_tests`).
+- **The reply writers.** A group's replies and declarations are written by the lent writers a link
+  uses: `MulticastReply::Response`, `MulticastTxReply` and `ReplyBody` are gone; an owned
+  `Response` a handler built is queued as its owned item.
+
+Not measured here: the multicast 3500 B receive Ir and the client size are the main session's to
+read on the merged branch.
 
 ## 7. Seams
 
