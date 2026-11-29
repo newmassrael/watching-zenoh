@@ -417,3 +417,17 @@ both call the engine's one `SessionEngine::get_on_wire`, both build their option
 ABI's `get_row.rs` (a program's closure, or the recovery machine). What differs per get is the
 record kind's callback, which is row-kind data. The bodies main counts as a second get family are
 asked for from the twin explain before anything more is moved.
+
+### 9.7 From the twin bodies at `dbed29f6a4`
+
+At `dbed29f6a4` main read the twin at 599,034 B, -13,608 B from the integration base's 612,642,
+and the client unchanged at 178,498 B. The advanced bodies of the twin's dump sum to 50,439 B
+(54,918 B at `e4f941ec71`); the largest by symbol are `declare_subscriber_state` 4,300,
+`ze_declare_advanced_publisher` 3,921, `answer_cache` 2,857, `Block::publish` 2,381 and
+`State::admit` 2,287, each one body over the shared machine.
+
+| commit | what | measurement point |
+|---|---|---|
+| `2bc33fc1ae` | the subscriber's detection token and its publishers' detection key written in fixed memory (`write_entity_adv_ke`, `write_publisher_detection_ke`); a key past a session's row refused as the engine refuses it | yes: `entity_adv_ke` 1,071 B and part of `adv_ke` 440 B leave the twin |
+| `ed437137fc` | a pico `_time` range resolved once per query (`PicoRange::resolve_at`, `ResolvedRange`), the per-sample `contains_at` gone | yes: `PicoTimeReader::contains` (1,013 B) becomes a comparison |
+| `57b21f0d91` | both publisher-detection doors write their key through one helper (`publishers_key`) in fixed memory | yes: the rest of `adv_ke` leaves the twin |
