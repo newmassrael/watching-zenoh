@@ -948,9 +948,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text), tell the observers once per entity, and flip-fire the matching watches.
-    // Out of line: the owned and the lent forms of a declaration both apply it.
+    // Out of line where a peer's rows are inline (no `peer-row-pools`), whose case read smaller
+    // with it; inline where they are pooled, whose case read larger by the body it made.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[inline(never)]
+    #[cfg_attr(not(feature = "peer-row-pools"), inline(never))]
     fn apply_declared<Q: Storage>(
         &mut self,
         kind: DeclKind,
