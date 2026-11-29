@@ -23,7 +23,12 @@ use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
 use wz_session_core::multicast_tx::{multicast_tx_offer_encoded, MulticastTxOffer};
 #[cfg(feature = "session-slot")]
 use wz_session_core::session_slot::DriverSlot;
@@ -191,7 +196,12 @@ impl<C: ClockSource> GroupTransmit<C> {
     /// Send `offer`, what a pull seam yields, on `transport` at once, as a reply is sent
     /// ([`GroupTxAnswers::admit_reply`]): admitted by the quota, or dropped and counted. A Put
     /// that does not encode is neither.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     pub fn send<T: GroupTransport>(&self, transport: &mut T, offer: &MulticastTxOffer<'_>) {
         self.lend(transport, |core| {
             let _ = multicast_tx_offer_encoded(offer, |message| core.admit_reply(message));

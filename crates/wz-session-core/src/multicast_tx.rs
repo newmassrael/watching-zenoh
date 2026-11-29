@@ -45,14 +45,10 @@ use alloc::vec::Vec;
 // frames and counts: a build that frames no message names no band.
 #[cfg(any(
     feature = "codec-push",
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    )
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 use crate::qos::Priority;
 
@@ -364,7 +360,13 @@ pub fn multicast_tx_emit(
 /// `lent_request::RequestWriter`) is pushed as this and is never an owned message, so it costs
 /// no allocation of its own. Named in a build with no allocator too, whose pull seam yields a
 /// borrowed Put ([`multicast_tx_offer_encoded`]).
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
+))]
 #[derive(Clone, Copy)]
 pub struct MulticastTxEncoded<'a> {
     /// The message before its body: its conduit and channel, its own QoS and the bound of its body
@@ -594,7 +596,16 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
 /// lent messages, behind one body for every type of its group's stage, takes an owned item as
 /// this, so the item's encoders are compiled where an owned item is pulled, with that caller, and
 /// not with the holder's methods.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token",
+        feature = "declare-subscriber"
+    )
+))]
 pub fn multicast_tx_item_encoded<R>(
     item: &MulticastTxItem,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
@@ -1479,14 +1490,10 @@ pub fn multicast_tx_stats_class(
 /// empty.
 #[cfg(any(
     feature = "codec-push",
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    )
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 #[derive(Clone, Copy)]
 pub struct MulticastTxTally {
@@ -1498,14 +1505,10 @@ pub struct MulticastTxTally {
 
 #[cfg(any(
     feature = "codec-push",
-    all(
-        feature = "alloc",
-        any(
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )
-    )
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
 ))]
 impl MulticastTxTally {
     /// The tally of `item`, by its own band and class
@@ -1669,7 +1672,13 @@ pub fn multicast_tx_offer_put_literal<'a>(
 /// (`lent_push::literal_put`). `None` when the Put does not encode (a key past the protocol's
 /// `u16` length), with `f` not called. A build with no allocator counts nothing
 /// (`transport-stats` names the heap), so its tally reads nothing.
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
+))]
 pub fn multicast_tx_offer_encoded<R>(
     offer: &MulticastTxOffer<'_>,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
@@ -1678,7 +1687,11 @@ pub fn multicast_tx_offer_encoded<R>(
     {
         Some(multicast_tx_item_encoded(offer, f))
     }
-    #[cfg(all(not(feature = "alloc"), feature = "transport-tx-lend"))]
+    #[cfg(all(
+        not(feature = "alloc"),
+        feature = "codec-push",
+        feature = "transport-tx-lend"
+    ))]
     {
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
@@ -1696,7 +1709,10 @@ pub fn multicast_tx_offer_encoded<R>(
         }))
     }
     // The owned item has no variant without the heap: the seam yields nothing.
-    #[cfg(all(not(feature = "alloc"), not(feature = "transport-tx-lend")))]
+    #[cfg(all(
+        not(feature = "alloc"),
+        not(all(feature = "codec-push", feature = "transport-tx-lend"))
+    ))]
     {
         let _ = f;
         match *offer {}

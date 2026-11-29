@@ -22,7 +22,12 @@ use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
 use wz_session_core::multicast_tx::{MulticastTxEncoded, MulticastTxTally};
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
@@ -30,7 +35,12 @@ use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::HeldFrame;
@@ -87,7 +97,12 @@ pub trait GroupTxAnswers {
     /// counted. An owned reply is handed as one
     /// ([`multicast_tx_item_encoded`](wz_session_core::multicast_tx::multicast_tx_item_encoded)),
     /// so this table of methods reaches no encoder of an owned message.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     fn admit_reply(&self, message: &MulticastTxEncoded<'_>);
 
     /// Hand every conduit's open frame to the driver, keeping the batch window open.
@@ -209,13 +224,23 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
 
     /// Whether a frame of the state may leave now: a JOIN of the group left already, or the
     /// group's JOIN leaves at once ahead of it ([`Self::announced`]).
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     pub(super) fn lead(&self) -> bool {
         self.announced.get() || self.join_at_once()
     }
 
     /// The group's JOIN offered to the socket now, with no wait and held nowhere: whether it left.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     pub(super) fn join_at_once(&self) -> bool {
         // A socket that still refuses a frame the driver holds has no room for the JOIN either.
         if self.driver.offer_held() {
@@ -232,7 +257,12 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     }
 
     /// One network message of `tally`'s class sent.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     pub(super) fn count_sent(&self, tally: &MulticastTxTally) {
         #[cfg(feature = "transport-stats")]
         self.tx.stats().network_message_sent(tally);
@@ -259,7 +289,12 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// Send `message`, a reply whose body `body` writes, at once: counted as `tally` says once
     /// sent, and in the replies' drops when the quota or the socket refused it. A reply its codec
     /// refuses is neither.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     fn admit_reply_body(
         &self,
         message: wz_session_core::transport_tx::Outbound,
@@ -337,7 +372,12 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
         self.reply_slot()
     }
 
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     fn admit_reply(&self, message: &MulticastTxEncoded<'_>) {
         self.admit_reply_body(message.outbound, message.body, message.tally);
     }

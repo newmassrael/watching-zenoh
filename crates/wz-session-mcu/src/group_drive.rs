@@ -188,7 +188,12 @@ use wz_session_core::multicast_rx::{
 // `MulticastTxOffer` is the unconditional pull-seam item type of the build's profile (the owned
 // `MulticastTxItem` on the heap, a borrowed `Put` with no allocator; uninhabited without a TX body
 // codec), and `multicast_tx_offer_encoded` hands it to the group's transmit state either way.
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
 use wz_session_core::multicast_tx::multicast_tx_offer_encoded;
 #[cfg(all(
     feature = "alloc",
@@ -1224,7 +1229,12 @@ impl<C: ClockSource> PumpTx<C> {
 
     /// Send what `next_tx` yields at once, pulled while the state has a reply slot for it: what
     /// stays on the seam waits for a later step.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
     fn drain<'g, T, G>(&self, transport: &mut T, next_tx: &mut G)
     where
         T: GroupTransport,
@@ -1246,7 +1256,12 @@ impl<C: ClockSource> PumpTx<C> {
 /// Send what `next_tx` yields through `state` at once while it has a reply slot. Each offer is
 /// handed on lent, so the encoders of an owned message are compiled with this seam, and with none
 /// for a seam that yields nothing.
-#[cfg(feature = "codec-push")]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
 fn pull<'g, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
     state: &dyn GroupTxAnswers,
     next_tx: &mut G,
@@ -1778,9 +1793,19 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // what stays on the seam waits for a later step. Drained right after the JOIN beacon so
         // the datagrams ride THIS iteration's run_until_idle. With no TX body codec the offer is
         // uninhabited and nothing is pulled.
-        #[cfg(feature = "codec-push")]
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        ))]
         tx.drain(&mut *transport, next_tx);
-        #[cfg(not(feature = "codec-push"))]
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        )))]
         let _ = &next_tx;
 
         // Drive the stack's input path (lwIP: loopback / QEMU shape) + the runtime
