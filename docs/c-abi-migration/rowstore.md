@@ -179,5 +179,17 @@ session of many faces is unchanged.
 | RS3 | `1619838bb5` | the pools on the slot core: a pool is a slot table (`slot_map::ChainSlots`) whose free list, generations and bound are the one core's, a row its item alone, a table's chain link the slot's metadata link; the pool's own state, link and counts deleted |
 | RS3b | `3a7d21de04` | a pool is a slot map of the lent policy in its own span: its head holds the same two lent columns and core as every lent and region table, its slots taken and added by the same body (`take_lent_slot`); the pool's own lazy growth deleted |
 
+| RS4a | `20f615dc33` | the peers' row directory as data: each slot its rows and the layout they were laid out for, one out-of-line read for every kind; `InterestSpace` and `RowSpace::as_kind` deleted |
+| RS4b | `86175e47de` | every slot table walked by the one shared walk: `iter`, `iter_mut` and the walks of places step by the untyped walk, no zip loop per caller |
+| RS4c | `7796105480` | a pooled id bound in one walk (`RawRows::bind_place`) |
+| RS4d | `50e3c768a9`, `24ad415578` | a pooled table's push, bind, removal and release one body per value type; a peer's declaration, its token bind, its reach, a face set's give-back and unpeered write one body each |
+| taken back | `89b900a8e2` | the inline id table's shared scan and the repeats as an id table (`9a7fb7d84b`, `96ad3e9b0f`): the client grew 265 B with them (178,763 against 178,498) |
+
+Measured: `051d10419d` twin 605,764 (-6,878), client 178,341 (-157); `e6208eaed7` twin 605,439
+(-7,203), client 178,763 (+265, taken back by `89b900a8e2`). What is left of the stores' share
+in the twin lies in the per-kind entity bodies (`declare_entity_on_wire`, the drive's `close`,
+`replay::told`, `deliver`), each kind's typed insert, removal and row move: the entity tables
+merged into one store with the kind as data, which is the entity machine lane's step (E3).
+
 What is left of section 6: RS4 and RS5 as planned there are read again against the explain of RS3,
 since the region form's pools would add to the client the pool code it links none of today.
