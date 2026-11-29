@@ -368,6 +368,9 @@ advanced = [
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",
+    # The subscribers' miss listeners are rows of the session's extension listener rows, which
+    # either engine's `advanced` holds.
+    "wz-capi-port/ext-listeners",
 ]
 # `clock-source`: the clock a program registers (`zext_clock_source_register`), which
 # `z_timestamp_new` reads in place of the system clock, and the report of its standing

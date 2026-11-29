@@ -34,21 +34,21 @@
 //!
 //! Upstream's own `z_advanced_sub.c` declares the subscriber first and
 //! `ze_advanced_subscriber_declare_sample_miss_listener` second, and any number
-//! of listeners may follow. The C subscriber is one wz subscriber PER FACE, so
-//! each face's wz subscriber reports into one set that belongs to the C handle
-//! (`MissRooms`), and each C listener takes one room of it.
+//! of listeners may follow. Each C listener is a row of the session's extension listener rows
+//! (`wz_capi_port::ext_listeners`) whose owner is the subscriber, and the subscriber's one miss
+//! callback walks its rows.
 //!
-//! R2814 — that set replaced a single slot a listener "installed into": a
+//! R2814 — the listeners replaced a single slot a listener "installed into": a
 //! second listener replaced the first, and dropping the first then silenced
 //! the second. The slot existed because the wz subscriber took exactly one miss
 //! callback at declare; wz's subscriber now has a registry of its own, and this
-//! ABI's fan-in is a set for the same reason.
+//! ABI's fan-in is a set of rows for the same reason.
 
 use core::ffi::c_void;
-use core::ptr::{addr_of_mut, NonNull};
+use core::ptr::NonNull;
 use core::time::Duration;
 
-use wz_capi_port::os::{condvar_in, mutex_in, Condvar, Mutex};
+use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
     AdvancedPublisherError, AdvancedPublisherOn, AdvancedPublisherOptions, AdvancedPutOptions,
@@ -65,7 +65,7 @@ use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_forms::{AnchorRooms, PicoSubscriberForms};
 use crate::advanced_plane::PicoPlane;
 use crate::entity::z_entity_global_id_t;
-use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
+use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
 use crate::prelude::*;
 use crate::pubsub::{
@@ -127,18 +127,6 @@ impl ze_owned_closure_miss_t {
         }
     }
 }
-
-/// The Rust-side wrapper a miss listener holds — this plane's instantiation of
-/// the shared [`crate::ffi::CClosure`] drop-once mechanism.
-pub(crate) type CMissClosure = FfiClosure<ze_closure_miss_callback_t>;
-
-// SAFETY: the same per-plane argument the sample plane makes. A miss is
-// produced only by the advanced subscriber's ordering state, which runs on the
-// session's single drive task, so `call` never runs concurrently with itself;
-// `drop` runs when its room is let go of, after the last call that read it
-// (`MissRooms`). Written out per plane rather than blanket-implemented, because the
-// argument is about THIS plane's producer.
-unsafe impl Sync for CMissClosure {}
 
 /// Zero an owned miss closure (pico `ze_internal_closure_miss_null`).
 #[no_mangle]
@@ -935,208 +923,6 @@ impl ze_owned_advanced_subscriber_t {
     }
 }
 
-/// The rooms of one advanced subscriber's miss listeners, `MAX_SAMPLE_MISS_LISTENERS` of them,
-/// reserved with the subscriber's place: a listener takes a room and gives it back, so declaring
-/// one takes no memory, and one past the rooms is refused.
-///
-/// The book, under its lock, says which listener holds each room and how many calls read its
-/// closure; a closure is written only while no call reads it (its room free, or its listener
-/// leaving with no call left), so a call reads it unlocked and a listener may retract itself from
-/// inside its own callback. A listener retracted while a call runs it is let go of by the last such
-/// call, and the retraction waits for that unless it is made from inside a callback, which may be
-/// that call: zenoh-pico's undeclare returns once its callback is finished (`_z_sync_group_wait`).
-pub(crate) struct MissRooms {
-    book: Mutex<MissBook>,
-    vacated: Condvar,
-    closures: [core::cell::UnsafeCell<Option<CMissClosure>>;
-        wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS],
-}
-
-// SAFETY: a room's closure is read only by calls the book counts and written only while none
-// does, under the book's lock; a C miss closure is called and let go of from any thread
-// (`CMissClosure` is `Sync`).
-unsafe impl Sync for MissRooms {}
-
-/// Who holds each room of a [`MissRooms`].
-struct MissBook {
-    /// The id the next listener takes; ids grow, so a call reaches the listeners in the order
-    /// they were declared, and `0` names none.
-    next_id: u64,
-    rooms: [MissRoom; wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS],
-}
-
-/// One room of a [`MissRooms`]: free while its id is `0`.
-#[derive(Clone, Copy, Default)]
-struct MissRoom {
-    id: u64,
-    /// The calls reading the room's closure now.
-    calls: usize,
-    /// Retracted: no call starts on it, and the last one running lets its closure go.
-    leaving: bool,
-    /// Declared with no handle, so its subscriber's release retracts it.
-    background: bool,
-}
-
-impl MissRooms {
-    /// Rooms all free, made in `place`, where they stay: the book's lock and the condition
-    /// variable are made there ([`mutex_in`]).
-    ///
-    /// # Safety
-    /// `place` is valid for writes of a `Self`, aligned for it and holds none; the rooms are not
-    /// moved from it until they are dropped there.
-    unsafe fn write_in(place: NonNull<Self>) {
-        let at = place.as_ptr();
-        // SAFETY: the caller's: each field is made once through a pointer to it, not null as it
-        // is inside the place.
-        unsafe {
-            mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).book)), |book| {
-                book.write(MissBook {
-                    next_id: 1,
-                    rooms: [MissRoom::default(); wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS],
-                })
-            });
-            condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
-            addr_of_mut!((*at).closures)
-                .write(core::array::from_fn(|_| core::cell::UnsafeCell::new(None)));
-        }
-    }
-
-    /// A free room for `closure`, `background` when no handle retracts it: the room's index, or
-    /// the closure handed back when every room is taken, for the caller to let go of unlocked.
-    fn insert(&self, closure: CMissClosure, background: bool) -> Result<usize, CMissClosure> {
-        let mut guard = self.book.lock();
-        let book = &mut *guard;
-        let free = book
-            .rooms
-            .iter_mut()
-            .zip(&self.closures)
-            .enumerate()
-            .find(|(_, (room, _))| room.id == 0);
-        let Some((index, (room, cell))) = free else {
-            return Err(closure);
-        };
-        // SAFETY: a free room's closure is read by no call, and it is written under the book's
-        // lock.
-        unsafe { *cell.get() = Some(closure) };
-        *room = MissRoom {
-            id: book.next_id,
-            calls: 0,
-            leaving: false,
-            background,
-        };
-        book.next_id = book.next_id.wrapping_add(1).max(1);
-        Ok(index)
-    }
-
-    /// Retract the listener in room `index` when it is `background` as asked: its closure goes
-    /// now when no call runs it, else with the last call, which this waits for unless it is made
-    /// from inside a callback.
-    fn remove(&self, index: usize, background: bool) {
-        let mut guard = self.book.lock();
-        let Some((room, cell)) = guard.rooms.get_mut(index).zip(self.closures.get(index)) else {
-            return;
-        };
-        if room.id == 0 || room.leaving || room.background != background {
-            return;
-        }
-        room.leaving = true;
-        let id = room.id;
-        if room.calls == 0 {
-            // SAFETY: the room is leaving and no call reads it, so none will.
-            let closure = unsafe { (*cell.get()).take() };
-            drop(guard);
-            // The closure's `drop(context)` runs unlocked, as it may re-enter the session.
-            drop(closure);
-            self.vacate(index);
-            return;
-        }
-        if crate::ffi::InCallback::here() {
-            return;
-        }
-        while guard.rooms.get(index).is_some_and(|room| room.id == id) {
-            guard = self.vacated.wait(guard);
-        }
-    }
-
-    /// Retract every listener declared with no handle.
-    fn leave_background(&self) {
-        for index in 0..wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS {
-            self.remove(index, true);
-        }
-    }
-
-    /// Call `call` with each listener the rooms hold as it starts, in the order they were
-    /// declared, each with the book unlocked: one retracted during the calls and not yet reached
-    /// is not called, and one declared during them is not either.
-    fn each(&self, mut call: impl FnMut(&CMissClosure)) {
-        let end = self.book.lock().next_id;
-        let mut from = 1;
-        loop {
-            let mut guard = self.book.lock();
-            let next = guard
-                .rooms
-                .iter_mut()
-                .zip(&self.closures)
-                .enumerate()
-                .filter(|(_, (room, _))| room.id >= from && room.id < end && !room.leaving)
-                .min_by_key(|(_, (room, _))| room.id)
-                .map(|(index, (room, cell))| {
-                    room.calls = room.calls.saturating_add(1);
-                    (index, room.id, cell)
-                });
-            drop(guard);
-            let Some((index, id, cell)) = next else {
-                break;
-            };
-            // SAFETY: this call is counted in the room's book, so its closure is not written
-            // until the call leaves.
-            if let Some(closure) = unsafe { (*cell.get()).as_ref() } {
-                call(closure);
-            }
-            self.leave_call(index, cell);
-            from = id.saturating_add(1);
-        }
-    }
-
-    /// A call of room `index` returned: the last call of a retracted listener lets its closure go
-    /// and gives the room back.
-    fn leave_call(&self, index: usize, cell: &core::cell::UnsafeCell<Option<CMissClosure>>) {
-        let mut guard = self.book.lock();
-        let Some(room) = guard.rooms.get_mut(index) else {
-            return;
-        };
-        room.calls = room.calls.saturating_sub(1);
-        if !(room.leaving && room.calls == 0) {
-            return;
-        }
-        // SAFETY: the room is leaving and this was the last call reading it.
-        let closure = unsafe { (*cell.get()).take() };
-        drop(guard);
-        drop(closure);
-        self.vacate(index);
-    }
-
-    /// Room `index`'s listener is gone, its closure let go of: the room is free, and a retraction
-    /// waiting for it returns.
-    fn vacate(&self, index: usize) {
-        if let Some(room) = self.book.lock().rooms.get_mut(index) {
-            *room = MissRoom::default();
-        }
-        self.vacated.notify_all();
-    }
-
-    /// The listeners declared and not retracted.
-    #[cfg(all(test, feature = "engine-tokio"))]
-    fn declared(&self) -> usize {
-        self.book
-            .lock()
-            .rooms
-            .iter()
-            .filter(|room| room.id != 0 && !room.leaving)
-            .count()
-    }
-}
-
 /// Behind a `ze_owned_advanced_subscriber_t` handle, in a place of its session's
 /// ([`AdvSubPlace`]).
 pub(crate) struct AdvSubState {
@@ -1191,27 +977,27 @@ impl SampleKept {
 /// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here, with the
 /// hold of the place it keeps open until the host gives it back ([`let_go_core`]).
 ///
-/// The miss listeners' set lies here too, written with the part and ended with the place
-/// ([`end_miss_set`]): the owner, the host's listener and each owned listener's handle reach it
-/// apart, and each holds the place while it does (the host's part its hold, a handle a keep), so
-/// the set needs no count of its own. So do the rooms of the anchors the names of the
-/// subscriber's entities stand on, each anchor keeping the place while it stands.
+/// The engine of the subscriber's session lies here too, written with the part and ended with the
+/// place ([`end_kept`]): its session holds the miss listeners' rows, which the host's listener
+/// and each owned listener's handle reach after the owner let go, each holding the place while it
+/// does (the host's part its hold, a handle a keep), and a place of the tokio engine's pools keeps
+/// no engine of its own. So do the rooms of the anchors the names of the subscriber's entities
+/// stand on, each anchor keeping the place while it stands.
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
-    miss: MissRooms,
+    engine: EngineHold,
     anchors: AnchorRooms,
 }
 
 impl AdvSubKept {
-    /// `sample` kept, with nothing lodged and no hold for it, written in `at`, where it stays: the
-    /// miss listeners' rooms are made there free, their lock made where it stays, and the anchors'
-    /// rooms are written there row by row ([`AnchorRooms::write_vacant`]).
+    /// `sample` kept with `engine`, with nothing lodged and no hold for it, written in `at`, where
+    /// it stays: the anchors' rooms are written there row by row ([`AnchorRooms::write_vacant`]).
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for it, and holds none.
-    unsafe fn write_in(at: NonNull<Self>, sample: SampleKept) {
+    unsafe fn write_in(at: NonNull<Self>, sample: SampleKept, engine: EngineHold) {
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // it is inside the place.
@@ -1219,7 +1005,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
-            MissRooms::write_in(NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).miss)));
+            core::ptr::addr_of_mut!((*at).engine).write(engine);
             AnchorRooms::write_vacant(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).anchors
             )));
@@ -1230,44 +1016,55 @@ impl AdvSubKept {
                 sample: _,
                 core: _,
                 core_hold: _,
-                miss: _,
+                engine: _,
                 anchors: _,
             } = kept;
         };
     }
 }
 
-// The miss listeners' set is the one part its holders reach apart, none of them knowing it goes
-// last; every other part is taken out by what holds it.
+// The engine is the one part its holders reach apart, none of them knowing it goes last; every
+// other part is taken out by what holds it.
 impl crate::object_slot::KeptPast for AdvSubKept {
-    const END: Option<unsafe fn(*mut Self)> = Some(end_miss_set);
+    const END: Option<unsafe fn(*mut Self)> = Some(end_kept);
 }
 
-/// The place of an advanced subscriber goes back: its miss listeners' set, whose rooms are all
-/// free by then (each handle gave its room back before its keep, and each background listener's
-/// closure, counted in the place, left with the owner), is dropped where it lies.
+/// The place of an advanced subscriber goes back: the engine its kept part holds is let go of
+/// where it lies, after the subscriber's listener rows all went (its undeclare retracted every row
+/// it owns, and each handle's undeclare found its row gone or retracted it).
 ///
 /// # Safety
 /// `kept` is the kept part of an advanced subscriber's place going back, which nothing reads
 /// again; called once.
-unsafe fn end_miss_set(kept: *mut AdvSubKept) {
-    // SAFETY: the caller's: the set was made with the part (`AdvSubKept::write_in`) and is dropped
-    // once, here, where it was made.
-    unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).miss)) };
+unsafe fn end_kept(kept: *mut AdvSubKept) {
+    // SAFETY: the caller's: the engine was written with the part (`AdvSubKept::write_in`) and is
+    // dropped once, here, where it was written.
+    unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).engine)) };
 }
 
-/// The miss listeners' set of the advanced subscriber whose place `state` begins: it lies in the
-/// place past the state, so it is reached after the state's owner let go, while the place stands.
+/// The listener rows of the session of the advanced subscriber whose place `state` begins, held
+/// by the engine its kept part keeps, so they are reached after the state's owner let go, while
+/// the place stands. `None` from an engine that holds none, whose session declares no listener.
 ///
 /// # Safety
 /// `state` begins an [`AdvSubPlace`], which stands for `'a`: its owner holds it, or a hold or a
 /// keep counted in it does.
-unsafe fn miss_set<'a>(state: *const AdvSubState) -> &'a MissRooms {
-    // SAFETY: the caller's: the set was made with the place's kept part and is read through a
-    // shared borrow, which it admits from any thread, until the place goes back.
-    unsafe {
-        &*core::ptr::addr_of!((*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state)).miss)
-    }
+unsafe fn listener_rows<'a>(state: *const AdvSubState) -> Option<&'a ExtListenerRows> {
+    // SAFETY: the caller's: the engine was written with the place's kept part and is let go of
+    // only as the place goes back (`end_kept`); it is read through a shared borrow.
+    let engine = unsafe {
+        &*core::ptr::addr_of!(
+            (*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state)).engine
+        )
+    };
+    wz_capi_port::SessionEngine::ext_listeners(EngineHold::as_ref(engine))
+}
+
+/// The word the listener rows name the advanced subscriber whose state is `state` by: its place's
+/// address, which no other subscriber's place has while this one stands, and a handle of one of its
+/// listeners keeps the place.
+fn owner_of(state: *const AdvSubState) -> usize {
+    state as usize
 }
 
 /// The forms of an advanced subscriber's entities, made in its state beside the subscriber, their
@@ -1360,14 +1157,17 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 }
 
 /// The miss listener the host holds from the start, lent over the subscriber's place with no
-/// count: every C miss listener declared in the place's set hears the miss.
+/// count: every C miss listener the session's rows hold for the subscriber hears the miss.
 ///
 /// # Safety
 /// `context` is an advanced subscriber's state in its place, which the host's part holds while
 /// the part keeps this listener (`let_go_core` lets the hold go after the part).
 unsafe fn fire_adv_miss(context: *mut c_void, miss: Miss) {
+    let state = context.cast::<AdvSubState>();
     // SAFETY: the caller's: the host's part holds the place.
-    fire_miss(unsafe { miss_set(context.cast::<AdvSubState>()) }, &miss);
+    if let Some(rows) = unsafe { listener_rows(state) } {
+        fire_miss(rows, owner_of(state), &miss);
+    }
 }
 
 impl AdvSubState {
@@ -1529,6 +1329,7 @@ unsafe fn declare_subscriber_state(
             AdvSubKept::write_in(
                 at,
                 SampleKept::new(closure, background.then(|| session.hold())),
+                crate::session::EngineHold::clone(engine),
             )
         }
     };
@@ -1577,8 +1378,8 @@ unsafe fn declare_subscriber_state(
     let forms = unsafe { write_forms(state, PicoSession::of(handle), base) };
     let opts = advanced_subscriber_options(options);
     // SAFETY: the context is the state in its place, which the host's part, where the registry
-    // lies, holds until after the part goes; the set is read through a shared borrow, which it
-    // admits from any thread, and nothing is let go of after the last call.
+    // lies, holds until after the part goes; the rows are read through a shared borrow, which they
+    // admit from any thread, and nothing is let go of after the last call.
     let misses = unsafe { MissHandlers::lent(fire_adv_miss, state.cast::<c_void>(), None) };
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
@@ -1613,24 +1414,28 @@ unsafe fn declare_subscriber_state(
 }
 
 /// Let go of an advanced subscriber: everything it declared is retracted, which lets the host let
-/// go of its sample callback after the last call, its background miss listeners leave the set,
-/// the release waits for those closures (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, and the place goes back with the last of the handle and the closures.
+/// go of its sample callback after the last call; every miss listener it owns, background and
+/// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
+/// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
+/// inside a callback; and the place goes back with the last of the handle, the listeners' handles
+/// and the closures.
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
 unsafe fn free_advanced_subscriber(state: *mut AdvSubState) {
     (*state).subscriber.assume_init_drop();
-    miss_set(state).leave_background();
+    if let Some(rows) = listener_rows(state) {
+        rows.retract_owner(owner_of(state), !crate::ffi::InCallback::here());
+    }
     crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
 }
 
-/// Deliver one wz [`Miss`] to every declared C miss listener.
+/// Deliver one wz [`Miss`] to every C miss listener `owner` holds in `rows`.
 ///
 /// A miss with no listener is silently dropped, which is pico's behaviour too:
 /// the listener is optional and the sample stream is unaffected by its absence.
-fn fire_miss(slot: &MissRooms, miss: &Miss) {
+fn fire_miss(rows: &ExtListenerRows, owner: usize, miss: &Miss) {
     let source = miss.source();
     let mut zid = [0u8; crate::zid::Z_ID_SIZE];
     for (to, from) in zid.iter_mut().zip(source.zid()) {
@@ -1643,21 +1448,19 @@ fn fire_miss(slot: &MissRooms, miss: &Miss) {
         },
         nb: miss.nb(),
     };
-    // Called with the set UNLOCKED (`each`), so a listener that undeclares itself from inside
-    // its own callback does not deadlock, and with nothing copied out of it.
-    slot.each(|closure| {
-        let Some(call) = closure.call else {
-            return;
-        };
-        let ctx = closure.context.0;
+    let event = core::ptr::from_ref(&value).cast::<c_void>();
+    // Called with the rows UNLOCKED (`each`), so a listener that undeclares itself from inside
+    // its own callback does not deadlock, and with nothing copied out of them.
+    rows.each(owner, &mut |listener| {
+        let (call, context) = (listener.function(), listener.context());
         let Some(_in_callback) = crate::ffi::InCallback::enter() else {
             return;
         };
         // A panic unwinding out of the C callback across this `extern "C"`
         // boundary is UB and would tear down the drive thread.
-        let _ = crate::ffi::catch(|| unsafe {
-            call(&value as *const ze_miss_t, ctx);
-        });
+        // SAFETY: the row's function is the program's miss callback over its context
+        // (`miss_listener`), handed the `ze_miss_t` it reads, which outlives the call.
+        let _ = crate::ffi::catch(|| unsafe { call(event, context) });
     });
 }
 
@@ -1776,17 +1579,17 @@ impl ze_owned_sample_miss_listener_t {
     }
 }
 
-/// The word of an owned listener's handle that names its room in its subscriber's rooms, beside
-/// the count of the rooms the handle holds: a number, never read through.
-fn room_word(index: usize) -> *mut c_void {
+/// The word of an owned listener's handle that names its row of the session's listener rows
+/// ([`ExtRow::word`]): a number, never read through.
+fn row_word(row: ExtRow) -> *mut c_void {
     core::ptr::null_mut::<u8>()
-        .wrapping_add(index)
+        .wrapping_add(row.word())
         .cast::<c_void>()
 }
 
-/// The room [`room_word`] names.
-fn room_of(word: *mut c_void) -> usize {
-    word as usize
+/// The row [`row_word`] names.
+fn row_of(word: *mut c_void) -> ExtRow {
+    ExtRow::from_word(word as usize)
 }
 
 /// Install a sample-miss listener (pico
@@ -1802,51 +1605,100 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        // Consume the moved closure FIRST. Its room is what an undeclare waits on, so it is counted
+        // Consume the moved closure FIRST. Its row is what an undeclare waits on, so it is counted
         // in nothing.
-        let cclosure = take_miss_closure(callback, CMissClosure::uncounted);
+        let parts = take_miss_listener(callback);
 
         if listener.is_null() {
             return Z_ERR_NULL;
         }
         *listener = ze_owned_sample_miss_listener_t::null_value();
-        let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
+        // The state as its place was filled, as the row and the keep are read past it.
+        let Some(state) =
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
             return Z_ERR_NULL;
         };
-        let room = match miss_set(state).insert(cclosure, false) {
-            Ok(room) => room,
-            Err(refused) => {
-                // Every room is taken: the closure runs its `drop(context)` here, unlocked, as
-                // zenoh-pico refuses what its heap cannot hold.
-                drop(refused);
-                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-            }
+        let row = match declare_miss_row(state, parts) {
+            Ok(row) => row,
+            Err(code) => return code,
         };
-        // The handle keeps the subscriber's place, where the rooms lie, in its one word, its room
-        // in the next; the subscriber's undeclare does not wait for it.
+        // The handle keeps the subscriber's place, whose kept part holds the engine of the rows, in
+        // its one word, its row's name in the next; the subscriber's undeclare does not wait for it.
         (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
             .into_place()
             .as_ptr();
-        (*listener)._pad = [room_word(room), core::ptr::null_mut()];
+        (*listener)._pad = [row_word(row), core::ptr::null_mut()];
         Z_OK
     })
 }
 
 /// Take the closure out of a moved miss closure, leaving the gravestone —
-/// the consume-on-every-path step both listener forms open with — adopted by
-/// `adopt`.
+/// the consume-on-every-path step both listener forms open with — as the
+/// callback of a listener row ([`miss_listener`]).
 ///
 /// # Safety
 /// `callback` must be non-null and point at a valid moved miss closure.
-unsafe fn take_miss_closure(
-    callback: *mut ze_moved_closure_miss_t,
-    adopt: fn(*mut c_void, ze_closure_miss_callback_t, z_closure_drop_callback_t) -> CMissClosure,
-) -> CMissClosure {
+unsafe fn take_miss_listener(callback: *mut ze_moved_closure_miss_t) -> ExtListener {
     let owned = &mut (*callback)._this;
-    let cclosure = adopt(owned.context, owned.call, owned.drop);
+    let listener = miss_listener(owned.context, owned.call, owned.drop);
     *owned = ze_owned_closure_miss_t::null_value();
-    cclosure
+    listener
+}
+
+/// A row's function for a closure that holds no function: the listener is declared and never
+/// calls the program, and its `drop(context)` runs as it goes.
+unsafe extern "C" fn no_miss_call(_event: *const c_void, _context: *mut c_void) {}
+
+/// A C miss closure as a listener row's callback: its function over a `ze_miss_t`, called with
+/// the event the walk hands it ([`fire_miss`]), its context, and its drop, run once by the row.
+fn miss_listener(
+    context: *mut c_void,
+    call: ze_closure_miss_callback_t,
+    on_drop: z_closure_drop_callback_t,
+) -> ExtListener {
+    let function: ExtCallFn = match call {
+        // SAFETY: two `extern "C"` functions whose arguments differ only in the type a raw pointer
+        // points at are called alike (pointers to sized types are ABI-compatible), and the row
+        // calls this one with the `ze_miss_t` it reads alone.
+        Some(call) => unsafe {
+            core::mem::transmute::<unsafe extern "C" fn(*const ze_miss_t, *mut c_void), ExtCallFn>(
+                call,
+            )
+        },
+        None => no_miss_call,
+    };
+    // SAFETY: the C program's contract for a closure it hands the session: the function may be
+    // called with the context from the session's threads, and the drop runs once, after the last
+    // call, which the row holds to.
+    unsafe { ExtListener::raw(function, context, on_drop) }
+}
+
+/// Declare `listener` as a row of the session's listener rows owned by the advanced subscriber
+/// whose state is `state`: its name, or the code it is refused with, its closure let go of here,
+/// unlocked, `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`
+/// or past the rows, as zenoh-pico refuses what its heap cannot hold.
+///
+/// # Safety
+/// `state` is a live advanced subscriber's state, whose owner holds its place.
+unsafe fn declare_miss_row(
+    state: *const AdvSubState,
+    listener: ExtListener,
+) -> Result<ExtRow, ZResult> {
+    // SAFETY: the caller's: the owner holds the place.
+    let Some(rows) = (unsafe { listener_rows(state) }) else {
+        drop(listener);
+        return Err(Z_ERR_GENERIC);
+    };
+    rows.insert(
+        owner_of(state),
+        listener,
+        wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS,
+    )
+    .map_err(|refused| {
+        drop(refused);
+        Z_ERR_SYSTEM_OUT_OF_MEMORY
+    })
 }
 
 /// Zero an owned sample-miss listener.
@@ -1917,14 +1769,18 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
         }
         let handle = (*listener)._this.handle;
         if !handle.is_null() {
-            let [room, _] = (*listener)._this._pad;
+            let [row, _] = (*listener)._this._pad;
             let state = handle.cast::<AdvSubState>();
             // A live listener's handle is a keep of its subscriber's place parted into its word
-            // (`KeptIn::into_place`), taken back once, here, and let go of after its own room is
-            // given back: the retraction returns when no call runs its closure and its
-            // `drop(context)` has run, so the rooms stand until then.
+            // (`KeptIn::into_place`), taken back once, here, and let go of after its row is
+            // retracted: outside a callback the retraction returns when no call runs its closure
+            // and its `drop(context)` has run, so the engine of the rows stands until then. A row
+            // its subscriber's undeclare retracted first is named by nothing now, and nothing
+            // happens.
             let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
-            miss_set(state).remove(room_of(room), false);
+            if let Some(rows) = listener_rows(state) {
+                rows.retract(row_of(row), !crate::ffi::InCallback::here());
+            }
             drop(kept);
             (*listener)._this = ze_owned_sample_miss_listener_t::null_value();
         }
@@ -2194,22 +2050,20 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        let mut cclosure = take_miss_closure(callback, CMissClosure::uncounted);
-        let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
+        let parts = take_miss_listener(callback);
+        // The state as its place was filled, as the row is read past it.
+        let Some(state) =
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
             return Z_ERR_NULL;
         };
-        // Counted in the subscriber's place, so its undeclare waits for this closure too and the
-        // place stands until it is let go of.
-        crate::object_slot::count_in_entity::<AdvSubState, AdvSubKept, _>(state, &mut cclosure);
-        // No handle exists to remove it, which is what "background" means: the subscriber's
-        // undeclare removes it.
-        if let Err(refused) = miss_set(state).insert(cclosure, true) {
-            // Every room is taken: the closure is let go of here, unlocked.
-            drop(refused);
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        // No handle exists to retract it, which is what "background" means: the subscriber's
+        // undeclare retracts every row it owns and waits for a call still running one, so the
+        // closure is counted in nothing.
+        match declare_miss_row(state, parts) {
+            Ok(_) => Z_OK,
+            Err(code) => code,
         }
-        Z_OK
     })
 }
 
@@ -2482,13 +2336,14 @@ mod tests {
     }
 
     /// An advanced subscriber on the port of a face-less tokio session, in a place whose kept part
-    /// holds the set its miss listeners join. The subscriber's callback is a Rust closure, which
+    /// holds the engine whose session's rows its miss listeners are. The subscriber's callback is a Rust closure, which
     /// holds no C context, so its state waits for nothing of its own.
     #[cfg(feature = "engine-tokio")]
     fn face_less_subscriber(
         shared: &Arc<wz_capi_core::faces::SharedSession>,
     ) -> ze_owned_advanced_subscriber_t {
         let engine = shared.as_engine();
+        let kept_engine = crate::session::EngineHold::clone(&engine);
         let subscriber = EngineSubscriber::declare(
             &engine,
             "demo/data",
@@ -2521,6 +2376,7 @@ mod tests {
                 AdvSubKept::write_in(
                     at,
                     SampleKept::new(CClosure::uncounted(std::ptr::null_mut(), None, None), None),
+                    kept_engine,
                 )
             }
         };
@@ -2550,14 +2406,15 @@ mod tests {
         }
     }
 
-    /// The listeners declared in the set of the subscriber whose place `handle` names.
+    /// The listeners the session's rows hold for the subscriber whose place `handle` names.
     ///
     /// # Safety
     /// The subscriber's handle, or a handle of one of its listeners, holds the place.
     #[cfg(feature = "engine-tokio")]
     unsafe fn declared_in(handle: *mut c_void) -> usize {
+        let state = handle.cast::<AdvSubState>();
         // SAFETY: the caller's.
-        unsafe { miss_set(handle.cast::<AdvSubState>()) }.declared()
+        unsafe { listener_rows(state) }.map_or(0, |rows| rows.declared(owner_of(state)))
     }
 
     /// The key a loaned advanced subscriber shows is read where its subscriber keeps it: the state
@@ -2601,17 +2458,16 @@ mod tests {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// An undeclare returns when the closures its callbacks run through have been released, and a
-    /// background miss listener is one of them. The set outlives the subscriber here (an owned
-    /// listener and the test both hold it), so the closure is released only because the state
-    /// removes its background entries itself; a state that left them to the set's last holder
-    /// waited for a release that never came.
+    /// A subscriber's undeclare retracts every miss listener it owns, background and handled, as
+    /// zenoh-pico clears its miss handlers at the undeclare: both closures are let go of by the
+    /// time it returns, though the handled listener's handle still keeps the place, and that
+    /// handle's undeclare after it lets go of nothing more.
     ///
-    /// Control: removing the `leave_background()` of `free_advanced_subscriber` hangs the
-    /// undeclare, which the bench run ends at its time limit.
+    /// Control: removing the `retract_owner` call of `free_advanced_subscriber` leaves both
+    /// closures standing after the subscriber's undeclare.
     #[cfg(feature = "engine-tokio")]
     #[test]
-    fn a_background_miss_listener_is_released_when_its_subscriber_is_undeclared() {
+    fn a_subscribers_undeclare_retracts_its_handled_listeners_too() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let shared = Arc::new(
             wz_capi_core::faces::SharedSession::new(
@@ -2668,12 +2524,16 @@ mod tests {
             "the background closure is released by the time the undeclare returns"
         );
         assert_eq!(
+            owned_dropped.load(Ordering::SeqCst),
+            1,
+            "and so is the handled listener's"
+        );
+        assert_eq!(
             // SAFETY: the owned listener's handle holds the place.
             unsafe { declared_in(place) },
-            1,
-            "the owned listener, which has a handle of its own, is still declared"
+            0,
+            "the subscriber owns no row now"
         );
-        assert_eq!(owned_dropped.load(Ordering::SeqCst), 0);
         // SAFETY: `listener` still holds its live handle.
         unsafe {
             ze_undeclare_sample_miss_listener(
@@ -2684,11 +2544,11 @@ mod tests {
         assert_eq!(
             owned_dropped.load(Ordering::SeqCst),
             1,
-            "its undeclare let its closure go before the keep of the place"
+            "the handle's undeclare finds its row gone and lets nothing go twice"
         );
     }
 
-    /// R2814 — both listener forms land in the subscriber's set, and a
+    /// R2814 — both listener forms land in the subscriber's rows, and a
     /// retracted owned listener removes only itself.
     ///
     /// # What it grades
@@ -2698,8 +2558,8 @@ mod tests {
     /// `Z_ERR_NULL` after consuming the closure — so it always failed and
     /// registered nothing. And the owned form "installed into" one slot, so a
     /// second listener replaced the first and retracting the first cleared the
-    /// second. The subscriber is hosted on the port of a face-less tokio session: the set
-    /// is the subject, and no face is needed to read it.
+    /// second. The subscriber is hosted on the port of a face-less tokio session: the rows
+    /// are the subject, and no face is needed to read them.
     ///
     /// # Control
     ///
@@ -2771,14 +2631,14 @@ mod tests {
         );
 
         // SAFETY: the subscriber's handle is live and consumed here; `second` still holds its
-        // handle, which keeps the place, and is retracted last.
+        // handle, which keeps the place, and is undeclared last, its row gone already.
         unsafe {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
             assert_eq!(
                 declared_in(place),
-                1,
-                "the release retracts the background one and leaves the owned one"
+                0,
+                "the release retracts the background one and the owned one"
             );
             ze_undeclare_sample_miss_listener(
                 &mut second as *mut ze_owned_sample_miss_listener_t
@@ -2800,8 +2660,8 @@ mod tests {
     }
 
     /// Declaring an owned and a background listener and retracting the owned one take no memory:
-    /// each takes a room of the subscriber's place, and the owned one's handle keeps its room and
-    /// a count of the rooms in its own words.
+    /// each takes a free row of the session's rows, and the owned one's handle keeps its row's name
+    /// and the place in its own words.
     ///
     /// # Control
     ///
@@ -2849,7 +2709,7 @@ mod tests {
             }
         });
         assert_eq!(codes, (Z_OK, Z_OK));
-        assert_eq!(taken, 0, "a listener takes a room and no memory");
+        assert_eq!(taken, 0, "a listener takes a row and no memory");
         assert_eq!(
             // SAFETY: the subscriber's handle holds the place.
             unsafe { declared_in(place) },
@@ -2868,18 +2728,17 @@ mod tests {
         );
     }
 
-    /// With every room taken a listener of either form is refused with
-    /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` and its closure let go of at once, and a retracted listener
-    /// gives its room back to the next one.
+    /// With `MAX_SAMPLE_MISS_LISTENERS` declared for one subscriber a listener of either form is
+    /// refused with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and its closure let go of at once, though the
+    /// session's rows grow, and a retracted listener makes room for the next one.
     ///
     /// # Control
     ///
-    /// An `insert` that does not hand a refused closure back (dropping it elsewhere, or keeping
-    /// it) breaks the drop counts; a `vacate` that leaves the room taken refuses the last
-    /// declaration.
+    /// A declaration that hands `insert` no bound, or a bound past the subscriber's listeners,
+    /// takes the one past them; a refused closure that is not let go of breaks the drop counts.
     #[cfg(feature = "engine-tokio")]
     #[test]
-    fn a_listener_past_the_rooms_is_refused_and_let_go() {
+    fn one_past_the_listeners_of_a_subscriber_is_refused() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let shared = Arc::new(
             wz_capi_core::faces::SharedSession::new(
@@ -2893,9 +2752,9 @@ mod tests {
         let place = owned.handle;
         let loaned = &owned as *const ze_owned_advanced_subscriber_t
             as *const ze_loaned_advanced_subscriber_t;
-        let rooms = wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
+        let bound = wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
         let dropped = AtomicUsize::new(0);
-        let mut listeners: Vec<ze_owned_sample_miss_listener_t> = (0..rooms)
+        let mut listeners: Vec<ze_owned_sample_miss_listener_t> = (0..bound)
             .map(|_| ze_owned_sample_miss_listener_t::null_value())
             .collect();
         // SAFETY: `loaned` points at a live subscriber on this frame; every listener slot is a
@@ -2912,7 +2771,7 @@ mod tests {
                     Z_OK
                 );
             }
-            assert_eq!(declared_in(place), rooms);
+            assert_eq!(declared_in(place), bound);
 
             let mut past = ze_owned_sample_miss_listener_t::null_value();
             let mut closure = counted_miss_closure(&dropped);
@@ -2940,7 +2799,7 @@ mod tests {
             );
             assert_eq!(dropped.load(Ordering::SeqCst), 2);
 
-            let first = listeners.first_mut().expect("at least one room");
+            let first = listeners.first_mut().expect("at least one listener");
             ze_undeclare_sample_miss_listener(
                 &mut *first as *mut ze_owned_sample_miss_listener_t
                     as *mut ze_moved_sample_miss_listener_t,
@@ -2950,7 +2809,7 @@ mod tests {
             assert_eq!(
                 ze_advanced_subscriber_declare_sample_miss_listener(loaned, first, &mut again),
                 Z_OK,
-                "the retracted listener's room takes the next one"
+                "the retracted listener makes room for the next one"
             );
 
             for listener in listeners.iter_mut() {
@@ -2962,64 +2821,7 @@ mod tests {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
         }
-        assert_eq!(dropped.load(Ordering::SeqCst), rooms.saturating_add(3));
-    }
-
-    /// A listener retracted from inside a call goes once no call reads it: one the calls have not
-    /// reached yet is let go of at once and not called, and the one being called is let go of by
-    /// its call, when it returns.
-    ///
-    /// # Control
-    ///
-    /// An `each` that does not skip a leaving room calls the second listener; a `remove` that
-    /// takes the closure of a room a call reads drops the first one inside its own call.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_listener_retracted_inside_a_call_goes_after_it() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let mut place = Box::<MissRooms>::new_uninit();
-        // SAFETY: the box's place is valid for one set and holds none; the box does not move it,
-        // and the set is whole once `write_in` returns.
-        let rooms = unsafe {
-            MissRooms::write_in(NonNull::from(&mut *place).cast::<MissRooms>());
-            place.assume_init()
-        };
-        let (first_dropped, second_dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let adopted = |dropped: &AtomicUsize| {
-            let moved = counted_miss_closure(dropped);
-            CMissClosure::uncounted(moved._this.context, moved._this.call, moved._this.drop)
-        };
-        let Ok(first) = rooms.insert(adopted(&first_dropped), false) else {
-            panic!("a free room for the first listener");
-        };
-        let Ok(second) = rooms.insert(adopted(&second_dropped), false) else {
-            panic!("a free room for the second listener");
-        };
-        let mut called = Vec::new();
-        rooms.each(|listener| {
-            called.push(listener.context.0);
-            // As `fire_miss` marks the thread while it calls the program.
-            let _in_callback = crate::ffi::InCallback::enter().expect("a thread is marked");
-            rooms.remove(second, false);
-            rooms.remove(first, false);
-            assert_eq!(
-                first_dropped.load(Ordering::SeqCst),
-                0,
-                "the call still reads its own closure"
-            );
-        });
-        assert_eq!(
-            called,
-            vec![&first_dropped as *const AtomicUsize as *mut c_void]
-        );
-        assert_eq!(
-            (
-                first_dropped.load(Ordering::SeqCst),
-                second_dropped.load(Ordering::SeqCst)
-            ),
-            (1, 1)
-        );
-        assert_eq!(rooms.declared(), 0);
+        assert_eq!(dropped.load(Ordering::SeqCst), bound.saturating_add(3));
     }
 
     /// R2815 — `subscriber_detection` and its metadata REACH the wz options.
