@@ -939,4 +939,63 @@ mod tests {
             "CONTROL: a session that takes another"
         );
     }
+
+    /// The sink of a step that reads nothing passes a payload over: no record of it is lent, so the
+    /// walk's counter counts none, and the walk answers the payload read whole and not stopped.
+    /// CONTROL the same payload walked into a sink of the provided walk, which counts both records.
+    /// Turned red by an `Unread::walk_lent` that walks the payload as the provided walk does.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        feature = "transport-stats",
+        feature = "reassembly",
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk, Unread};
+        let mut payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+                .expect("the subscriber builds"),
+        );
+        payload.extend(lent_wire(
+            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
+                .expect("the subscriber builds"),
+        ));
+        let counted = |sink: &mut dyn EventSink| {
+            let mut records = 0_usize;
+            let walked = {
+                let mut record = crate::network_message::new_record_buf();
+                let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
+                let walk = LentWalk::new(
+                    &payload,
+                    &mut record,
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                    false,
+                    &mut count,
+                );
+                sink.walk_lent(walk).expect("the payload walks")
+            };
+            (records, walked)
+        };
+        assert_eq!(
+            counted(&mut Unread),
+            (0, (payload.len(), false)),
+            "a step that reads nothing lends no record and passes the payload over whole"
+        );
+        assert_eq!(
+            counted(&mut |_: IterationEvent<'_, '_>| {}),
+            (2, (payload.len(), false)),
+            "CONTROL: the provided walk lends and counts both records"
+        );
+    }
 }

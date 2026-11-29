@@ -2455,9 +2455,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             core::num::NonZeroUsize::MIN,
             now_us,
         );
-        if let Some(outcome) = self
-            .place
-            .step(turn, reasm, &mut |_event: IterationEvent<'_, '_>| {})
+        // A stopped step reads nothing: its sink adds no record walk to the sink table's.
+        if let Some(outcome) =
+            self.place
+                .step(turn, reasm, &mut wz_session_core::driver_loop::Unread)
         {
             self.reads.end_with(outcome);
         }

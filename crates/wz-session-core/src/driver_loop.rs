@@ -1857,6 +1857,53 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
     }
 }
 
+/// The sink of a step that reads nothing, such as a stopped session's last step, which sends its
+/// Close and returns before any receive: every event is let go of, and a payload handed to its
+/// walk is passed over unread. A host that holds the session's sink as an object hands this one
+/// where it has no sink of its own, so the object's table adds no second record walk beside the
+/// session's sink's.
+pub struct Unread;
+
+impl EventSink for Unread {
+    fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+    // Passed over whole and not stopped: no record of it is lent, so none is counted either.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))]
+    fn walk_lent(
+        &mut self,
+        walk: LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        Ok((walk.payload.len(), false))
+    }
+}
+
 /// The sink of one datagram's read, the one type every face's receive hands its walk: what is
 /// read goes to the session's sink `sink`, and whether another record is taken is the session's
 /// to say, whichever face the datagram came by. Whether the datagram stays where it lies when the
