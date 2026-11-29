@@ -291,6 +291,27 @@ B2's owner, or after B2 has landed.
   (red if `admit_lent(hook.verdict())` in `read_interest` stops refusing), and
   `declare::lent_tests` (the lent Interest answered as the owned one, now from the view).
 
+- **RD6: a group's step past a control message by the link's one control read.** In a build with
+  the session's reader of a control message (`inbound::read_control`: `alloc` with
+  `session-unicast`), the walk of a group datagram (`multicast_rx::multicast_message_len`)
+  steps past a Close, a KeepAlive, a transport OAM, an Init and an Open by that reader
+  (`multicast_rx::control_message_len`), which it already took for an Init and an Open; the
+  second read of the first three (`inbound::control_extent`: each message's view read with no
+  hook, its chain walked again by `judge_stepped_chain` or `check_ext_chain`) is compiled only
+  in a build without that reader. The two readers answered the same extents and refusals, both
+  being the owned decode's (`parse_inbound_consuming`), which the module's tests hold. Expected:
+  twin -400 to -900 (the twin's `TransportCloseView::decode` 281 and
+  `TransportKeepAliveView::decode` 252, unhooked copies beside `read_control`'s hooked reads,
+  and the chain re-walk of each, inlined in the walk); client 0 (no group). Receive Ir: a group's
+  Close, KeepAlive and OAM read once, by the hooked view; data path 0. Tests
+  (`multicast_rx::control_extent_tests`): every case now runs through `control_message_len` in a
+  build with the reader, and `control_extent`'s own asserts only in one without;
+  `a_keep_alive_and_an_oam_whose_chain_is_cut_end_the_walk_as_their_decode_refuses_them` (new;
+  red if `control_message_len` reports an extent for a read `read_control` refused), and
+  `a_close_and_a_keep_alive_are_stepped_over_as_far_as_their_decode_reads` with
+  `a_close_with_a_byte_string_extension_is_stepped_over_as_its_decode_reads_it` (red if
+  `.map(|(_, used)| used)` gives another extent than the owned decode's).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -316,3 +337,7 @@ Listed per step with the commit, in section 5.
   already needs, and `... observer::`; clippy of `wz-session-core` with those features
   `--all-targets`, `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`,
   and the pico client and API twin images (`wz-capi-coop`), which read Interests lent.
+- RD6: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast,session-unicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile,codec-init-body,codec-open-body control_extent_tests::`
+  (8 tests: the reader's family), and `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`
+  (6 tests: the view's family, no `session-unicast`); clippy of `wz-session-core` with each of
+  those feature sets `--all-targets`, and the API twin image (`wz-capi-coop`, its group).

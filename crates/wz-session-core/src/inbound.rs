@@ -2617,7 +2617,8 @@ fn refuse_unkept_cookie(cookie: Option<&[u8]>) -> Result<(), InboundParseError> 
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 fn judge_stepped_chain<'a>(
     mid: u8,
@@ -2639,13 +2640,16 @@ fn judge_stepped_chain<'a>(
 /// document's view with the refusals [`parse_inbound_consuming`] answers for it, and none of it
 /// decoded into an owned message: the walk of a group datagram asks only how far to step past a
 /// message it has already dispatched. `None` for every other message, whose extent the caller
-/// reads itself.
+/// reads itself. A build with the session's reader of a control message (`read_control`) steps
+/// past these by that reader, the one its links read them with, and so compiles no second read of
+/// them for its groups.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseError>> {
     let mid = bytes.first().map(|header| header & 0x1F)?;
@@ -2687,7 +2691,8 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
-    feature = "storage-profile"
+    feature = "storage-profile",
+    not(all(feature = "alloc", feature = "session-unicast"))
 ))]
 fn extent_of<'a>(
     bytes: &'a [u8],
