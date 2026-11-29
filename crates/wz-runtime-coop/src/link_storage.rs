@@ -63,6 +63,21 @@ pub trait RxStore {
         false
     }
 
+    /// Whether a payload keeps bytes of the buffer beside the link: the link then must not write
+    /// below where it has read to, and leaves the buffer before it would ([`Self::leave`]). A
+    /// buffer of the link's own is never shared.
+    fn shared(&self) -> bool {
+        false
+    }
+
+    /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
+    /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
+    /// other buffer free, and the link then reads nothing until one is.
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        let _ = (from, to);
+        false
+    }
+
     /// Whether the buffer is a pool's, given back when idle: what a driver reads to leave out the
     /// bookkeeping of giving it back for a buffer of the link's own.
     const POOLED: bool = false;
@@ -126,6 +141,29 @@ impl<F: CellFlag> RxStore for PooledRx<F> {
 
     fn starved(&self) -> bool {
         self.starved && self.pool.in_use() >= self.pool.capacity()
+    }
+
+    fn shared(&self) -> bool {
+        self.held.as_ref().is_some_and(CountedBuf::is_shared)
+    }
+
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        let Some(mut next) = self.pool.claim() else {
+            self.starved = true;
+            return false;
+        };
+        if let Some(part) = self
+            .held
+            .as_ref()
+            .and_then(|held| held.as_slice().get(from..to))
+        {
+            if let Some(front) = next.as_mut_slice().get_mut(..part.len()) {
+                front.copy_from_slice(part);
+            }
+        }
+        // The shared buffer is let go of here, to its other holders.
+        self.held = Some(next);
+        true
     }
 
     const POOLED: bool = true;
@@ -662,6 +700,20 @@ impl<F: CellFlag> RxStore for RxBuffer<F> {
         match self {
             Self::Owned(_) => false,
             Self::Lent(lent) => lent.starved(),
+        }
+    }
+
+    fn shared(&self) -> bool {
+        match self {
+            Self::Owned(_) => false,
+            Self::Lent(lent) => lent.shared(),
+        }
+    }
+
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        match self {
+            Self::Owned(_) => false,
+            Self::Lent(lent) => lent.leave(from, to),
         }
     }
 
