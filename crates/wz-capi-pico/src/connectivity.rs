@@ -770,8 +770,64 @@ impl Listener {
 /// hub's hold and a dispatch in flight gives the place back (`crate::object_slot::Answering`).
 pub(crate) type ListenerPlace = Answering<ListenerState, Listener>;
 
-// The hub's retire takes the closure out of the delivery, so the place ends nothing of the part.
-impl crate::object_slot::KeptPast for Listener {}
+// The hub's retire takes the closure out of the delivery and leaves its gate, whose lock is made
+// where it lies: the place ends the part there, so a kernel's lock is destroyed as it goes back.
+impl crate::object_slot::KeptPast for Listener {
+    const END: Option<unsafe fn(*mut Self)> = Some(end_listener);
+}
+
+/// The place of a listener goes back: what its kept part still holds is dropped where it lies, the
+/// delivery's emptied gate and its lock.
+///
+/// # Safety
+/// `kept` is the kept part of a listener's place going back, which nothing reads again; called
+/// once.
+unsafe fn end_listener(kept: *mut Listener) {
+    // SAFETY: the caller's: the part was written whole with the place (`place_listener`) and is
+    // dropped once, here, where it was made.
+    unsafe { core::ptr::drop_in_place(kept) };
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    /// A listener's kept part is dropped where it lies as its place goes back: its delivery's drop
+    /// runs, which lets go of a closure still in the gate, and then the gate's lock's.
+    ///
+    /// # Control
+    ///
+    /// A `KeptPast` for `Listener` that names no `END` fails the `expect`; an `end_listener`
+    /// that forgets the part leaves the closure's drop unrun.
+    #[test]
+    fn a_listeners_kept_part_is_dropped_where_it_lies_as_its_place_goes() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn on_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let end = <Listener as crate::object_slot::KeptPast>::END
+            .expect("a listener's place ends its kept part");
+        let mut place = core::mem::MaybeUninit::<Listener>::uninit();
+        let at = place.as_mut_ptr();
+        // SAFETY: the place is valid for one listener and holds none; each field is written once
+        // through a pointer to it, the delivery's lock made where it stays, and the part is ended
+        // once, there, and not read after.
+        unsafe {
+            Delivery::write_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
+                ListenerPlane::Transports,
+                CClosure::uncounted(core::ptr::null_mut(), None, Some(on_drop)),
+            );
+            addr_of_mut!((*at).filter).write(None);
+            end(at);
+        }
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "the end dropped the delivery, and with it the closure its gate held"
+        );
+    }
+}
 
 /// A declared listener as the hub holds it: its id, the plane it is of, its object, and the hub's
 /// hold of its place, which keeps the place standing while a dispatch can reach it.

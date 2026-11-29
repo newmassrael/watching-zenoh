@@ -627,6 +627,10 @@ object-pool|files::ext_handles_across_threads::"
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_plane::no_node_clock_tests::"
+    # The advanced cache without zenoh's whole _time grammar (`advanced-time-grammar`, off in the
+    # zenoh-pico preset), on the cooperative engine: a duration's number is the C library's
+    # `strtod` read at its head, as zenoh-pico's cache reads it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_block::time_head_tests::"
     # Whether a reply of a replay reaches the receiving judge (`replay_admission`, behind `replay`):
     # its model tests on a synthetic profile, and the receiver's baseline CRC they read.
     "wz-app-frame|hook|replay|"
@@ -739,6 +743,13 @@ files::decl_watch_doors::"
     # Rust API and the advanced subscriber's host make and a C library never does: the rest is
     # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
     "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
+    # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
+    # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
+    # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
+    "wz-capi-port|hook|ext-listeners|ext_listeners::tests::"
+    # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
+    # `advanced-miss-self-retract` names): the retraction inside and outside a call.
+    "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
@@ -788,6 +799,10 @@ files::decl_watch_doors::"
     # is built only with `router-node`, which no leg named, so its six tests were compiled by
     # none. The filter is the module path, so a test added there is covered.
     "wz-capi-core|hook|router-node|drive::router_node::"
+    # The extension listener rows the tokio engine's session holds (`advanced`, which names the
+    # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
+    # engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
+    "wz-capi-core|hook|advanced|faces::ext_listener_tests::"
     # A router node taken through the port's engine (`drive::router_node::engine::port_tests`):
     # a node and a registry client in one process over one link, which a build without
     # `transport-qos` does not have, so the module is compiled only with both features. The row
@@ -1029,6 +1044,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
     # build (`arena::tests::`, compiled with `advanced-cache`).
     "wz-capi-coop|hook|advanced|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it"
+    # The extension listener rows an advanced session holds of its own (`advanced`, which names the
+    # port's `ext-listeners`): a fixed table written in place at the open, which grows by no block
+    # and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
+    "wz-capi-coop|hook|advanced|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own"
     # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
     # `declarations-synced-event`): the router's declarations told to the watches of their kind,
     # what it held told first to a watch that came after, the end of its initial declarations told

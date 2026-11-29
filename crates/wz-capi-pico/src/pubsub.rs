@@ -1603,7 +1603,10 @@ impl PublisherQos {
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
     /// itself: `declare_entity_at` with a key of its own.
+    // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
+    // this one body, and each copy inlined carried the key's declaration and the filter's.
     #[cfg(feature = "advanced")]
+    #[inline(never)]
     pub(crate) fn declare(
         session: PicoSession<'_>,
         keyexpr: &str,
@@ -1711,6 +1714,12 @@ impl PlainPublisher {
     #[cfg(feature = "advanced")]
     pub(crate) fn entity_id(&self) -> wz_session_core::wire_id::EntityId {
         self.entity.eid
+    }
+
+    /// The publisher's key, where the session's record of it keeps it.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.entity.keyexpr()
     }
 
     /// A key of its own made of the publisher's, holding the declaration the session's record of

@@ -16,7 +16,8 @@
 //! `drop(context)` once, when no further reply can arrive
 //! (`_z_query`/`_z_trigger_query_reply_final`, and `_z_drop_handler_execute`
 //! directly when `remaining_finals == 0`, `src/net/primitives.c:560-562`). Here
-//! a get lies in a place of its session's (`GetPlace`), the C closure in it, and
+//! a get lies in a place of its session's (`GetPlace`, the program's kind of the
+//! row's record, `crate::get_row::GetRecord`), the C closure in it, and
 //! the engine is handed one callback over the place, which it drops once, when the
 //! get is over (`SessionEngine::get_on_wire`): once its last leg ended and its
 //! issue returned, or within the call for a get that reached nobody or was
@@ -138,6 +139,7 @@ use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
+use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
 use crate::prelude::*;
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
@@ -1664,7 +1666,7 @@ pub(crate) fn fan_get(
     token: Option<TokenRef>,
     issue: &mut IssueGet<'_>,
 ) -> ZResult {
-    let Some(slot) = crate::object_slot::Slot::<GetPlace>::take_entity(engine, kind) else {
+    let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     // R311y575 — the cancellation is registered BEFORE the first face is
@@ -1682,21 +1684,23 @@ pub(crate) fn fan_get(
     // where it lies, so registering takes no memory. A get with no token has none: no engine is
     // handed one and no token holds one, so the place keeps nothing to let go of.
     let cancellable = token.is_some();
-    // SAFETY: the place is sized and aligned for a `GetPlace` and holds none, and a whole one is
+    // SAFETY: the place is sized and aligned for a record and holds none, and a whole one is
     // written there.
     let place = unsafe {
         slot.fill_in_place(|at| {
-            at.write(GetPlace {
-                closure,
-                gate,
-                fan: cancellable.then(CancellableFan::new),
+            at.write(GetRecord {
+                program: core::mem::ManuallyDrop::new(GetPlace {
+                    closure,
+                    gate,
+                    fan: cancellable.then(CancellableFan::new),
+                }),
             });
         })
     };
     // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
     // here; the fan read here does not move until the place is given back, which drops it, and
     // the engine reads it only while it holds the get's callback.
-    let fan = unsafe { (*place).fan.as_ref() };
+    let fan = unsafe { &(*place).program }.fan.as_ref();
     if let (Some(token), Some(fan)) = (token, fan) {
         // SAFETY: the fan lies in the place, where it stays until the place is given back, and no
         // engine has it yet.
@@ -1728,8 +1732,9 @@ pub(crate) fn fan_get(
     }
 }
 
-/// The place of one get the program issued, held by the get's one callback ([`get_callback`]),
-/// whose drop at the get's end gives it back: its C `drop(context)` runs, and the get is over.
+/// The record of one get the program issued, the program's kind of its row's
+/// (`GetRecord::program`), held by the get's one callback ([`get_callback`]), whose drop at the
+/// get's end gives the row back: its C `drop(context)` runs, and the get is over.
 ///
 /// R2949 — the DROP ORDER is the contract: fields drop in declaration order, so
 /// the C closure goes before the fan, which is the registration on its token of a get that has
@@ -1746,14 +1751,14 @@ pub(crate) struct GetPlace {
 /// place back ([`end_get`]).
 ///
 /// # Safety
-/// `place` is a filled [`GetPlace`] no callback of which was made: the one made here is what
-/// gives it back.
-unsafe fn get_callback(place: *mut GetPlace) -> ReplyCallback {
+/// `place` holds a filled record of the program's kind ([`GetPlace`]) no callback of which was
+/// made: the one made here is what gives it back.
+unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     /// # Safety
     /// `context` is a place the callback holds.
     unsafe fn call(context: *mut c_void, view: &dyn ReplyView) {
         // SAFETY: the caller's: the place stands while the callback holds it.
-        let get = unsafe { &*context.cast::<GetPlace>() };
+        let get = unsafe { &(*context.cast::<GetRecord>()).program };
         fire_reply(&get.closure, get.gate.as_ref(), view);
     }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
@@ -1762,17 +1767,24 @@ unsafe fn get_callback(place: *mut GetPlace) -> ReplyCallback {
     unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
 }
 
-/// The get's end: its place, at `context`, dropped (the C closure, then the gate and the fan) and
-/// given back. The one body that does it, for the callback's drop and for a get refused before its
-/// callback was made ([`fan_get`]), so the place's drop is compiled once; out of line, since the
-/// callback reaches it through a pointer whatever the inliner does with the other caller.
+/// The end of a program's get: its record, at `context`, dropped where it lies (the C closure
+/// first, then its registration on its token) and its row given back. The one body that does it,
+/// for the callback's drop and for a get refused before its callback was made ([`fan_get`]), so
+/// the record's drop is compiled once; out of line, since the callback reaches it through a
+/// pointer whatever the inliner does with the other caller.
 ///
 /// # Safety
-/// `context` is a filled [`GetPlace`] nothing else gives back, not read after this call.
+/// `context` holds a filled record of the program's kind ([`GetPlace`]) nothing else gives back,
+/// not read after this call.
 #[inline(never)]
 unsafe fn end_get(context: *mut c_void) {
-    // SAFETY: the caller's: the place is given back once, here.
-    unsafe { crate::object_slot::release_entity(context.cast::<GetPlace>()) };
+    let place = context.cast::<GetRecord>();
+    // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
+    // and the place given back after it.
+    unsafe {
+        core::mem::ManuallyDrop::drop(&mut (*place).program);
+        crate::object_slot::release_entity(place);
+    }
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the

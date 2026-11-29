@@ -448,9 +448,7 @@ pub mod admin_space;
 #[cfg(feature = "advanced")]
 pub mod advanced;
 #[cfg(feature = "advanced")]
-mod advanced_forms;
-#[cfg(feature = "advanced")]
-mod advanced_plane;
+mod advanced_block;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
@@ -552,6 +550,9 @@ mod door;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
+// The record a pending get keeps in its row: the program's gets and the advanced subscriber's.
+#[cfg(any(feature = "query", feature = "advanced"))]
+mod get_row;
 // A get addressed to one node by its zenoh id: a wz door (`zext.h`), refused while the build's
 // `targeted-query` policy is off.
 #[cfg(feature = "query")]

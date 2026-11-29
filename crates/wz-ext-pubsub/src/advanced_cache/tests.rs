@@ -254,7 +254,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(
         out.keyed,
@@ -272,7 +272,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.keyed, vec![("demo/k".to_string(), vec![2])]);
 
@@ -285,7 +285,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.keyed.len(), 3);
     assert_eq!(
@@ -344,7 +344,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
 
     assert_eq!(
@@ -375,7 +375,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(
         out.arms,
@@ -392,7 +392,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.arms, vec!["del", "put"], "_max counts the Del");
 }
@@ -461,7 +461,7 @@ fn recovery_reply_carries_encoding_and_attachment() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
 
     assert_eq!(out.arms, vec!["put", "put", "del"], "ring order preserved");
@@ -578,7 +578,7 @@ fn answer_from_ring_applies_time_filter() {
         &mut out,
         now,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     // threshold = 70s -> the 80s (payload 1) + 100s (payload 2) samples;
     // the 60s (payload 0) sample is dropped.
@@ -623,7 +623,7 @@ fn answer_from_ring_reads_the_time_with_the_reader_named() {
             &mut out,
             now,
             RepliesConfig::default(),
-            read,
+            &TimeGrammar(read),
         );
         out.keyed
             .into_iter()
@@ -747,7 +747,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             &mut responder,
             0,
             configured,
-            wz_session_core::time_range::core_float,
+            &TimeGrammar(wz_session_core::time_range::core_float),
         );
         // The anti-vacuity leg, staged through the SAME responder.
         responder
@@ -796,7 +796,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             &mut responder,
             0,
             custom,
-            wz_session_core::time_range::core_float,
+            &TimeGrammar(wz_session_core::time_range::core_float),
         );
     }
     for reply in replies.iter() {
@@ -1162,5 +1162,155 @@ fn a_ring_cache_takes_the_ring_once_for_an_answer_and_once_for_a_put() {
         takes.load(Ordering::SeqCst),
         1,
         "an answer counts and replies under one take"
+    );
+}
+
+/// A cache that is data of its publisher's row keeps its newest samples of its depth in the ring
+/// it is handed, answers them oldest first, refuses a record longer than the ring, and lets every
+/// record go when its publisher is retracted, with no reach of the ring of its own.
+///
+/// # Control
+///
+/// A keep that ignores the depth reds the count; an answer that walks another owner's records reds
+/// the replies; a `forget` that leaves the records reds the last count.
+#[test]
+fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
+    let ring = test_ring::HeapRing::new(1024);
+    let mut rows = None;
+    ring.with_bytes(&mut |span| {
+        rows = CacheRows::register(
+            CacheConfig {
+                max_samples: 2,
+                ..CacheConfig::default()
+            },
+            span,
+        );
+    });
+    let rows = rows.expect("the ring holds a record");
+    let body = |payload: &'static [u8]| SampleBody {
+        keyexpr: "demo/k",
+        payload,
+        kind: SampleKind::Put,
+        encoding: None,
+        attachment: None,
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    };
+    for (sn, payload) in [(0u32, b"a"), (1, b"b"), (2, b"c")] {
+        let stamp = TimestampHint::new(100 + u64::from(sn), &[1]).unwrap();
+        assert_eq!(rows.check_room(&body(&payload[..])), Ok(()));
+        ring.with_bytes(&mut |span| {
+            rows.keep(
+                span,
+                body(&payload[..]),
+                Some(SourceInfo::new(&[0x07], 9, sn)),
+                &stamp,
+            );
+        });
+    }
+    let mut live = 0;
+    ring.with_bytes(&mut |span| live = rows.live(span));
+    assert_eq!(live, 2, "the oldest went for the third");
+
+    let mut replies = Rec::default();
+    ring.with_bytes(&mut |span| {
+        rows.answer(
+            span,
+            &query(None),
+            &mut replies,
+            0,
+            &TimeGrammar(wz_session_core::time_range::core_float),
+        );
+    });
+    assert_eq!(
+        replies.keyed,
+        vec![
+            ("demo/k".to_string(), b"b".to_vec()),
+            ("demo/k".to_string(), b"c".to_vec())
+        ]
+    );
+
+    let long = [0u8; 2048];
+    assert_eq!(
+        rows.check_room(&SampleBody {
+            keyexpr: "demo/k",
+            payload: &long,
+            kind: SampleKind::Put,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "transport-shm")]
+            shared: None,
+        }),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+
+    ring.with_bytes(&mut |span| rows.forget(span));
+    ring.with_bytes(&mut |span| live = rows.live(span));
+    assert_eq!(live, 0, "the publisher's retraction let its records go");
+}
+
+/// A cache read with zenoh-pico's reader answers a `_time` range as zenoh-pico's cache does: a
+/// `now(...)` bound resolved at the query's moment holds the samples after it, and a bound zenoh's
+/// grammar reads and zenoh-pico's does not (an RFC3339 instant) filters nothing.
+///
+/// # Control
+///
+/// Answering with zenoh's grammar reads the instant and filters, which reds the last assertion.
+#[test]
+fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
+    let ring = test_ring::HeapRing::new(1024);
+    let mut rows = None;
+    ring.with_bytes(&mut |span| {
+        rows = CacheRows::register(
+            CacheConfig {
+                max_samples: 4,
+                ..CacheConfig::default()
+            },
+            span,
+        );
+    });
+    let rows = rows.expect("the ring holds a record");
+    for (sn, secs) in [(0u32, 10u64), (1, 20), (2, 30)] {
+        let stamp = TimestampHint::new(secs << 32, &[1]).unwrap();
+        ring.with_bytes(&mut |span| {
+            rows.keep(
+                span,
+                SampleBody {
+                    keyexpr: "demo/k",
+                    payload: &[sn as u8],
+                    kind: SampleKind::Put,
+                    encoding: None,
+                    attachment: None,
+                    #[cfg(feature = "transport-shm")]
+                    shared: None,
+                },
+                Some(SourceInfo::new(&[0x07], 9, sn)),
+                &stamp,
+            );
+        });
+    }
+    let answered = |params: &'static [u8]| {
+        let mut replies = Rec::default();
+        ring.with_bytes(&mut |span| {
+            rows.answer(
+                span,
+                &query(Some(params)),
+                &mut replies,
+                30u64 << 32,
+                &PicoTimeReader(crate::pico_time_range::core_head),
+            );
+        });
+        replies
+            .keyed
+            .iter()
+            .map(|(_, payload)| payload[0])
+            .collect::<Vec<u8>>()
+    };
+    assert_eq!(answered(b"_time=[now(-15s)..]"), vec![1, 2]);
+    assert_eq!(answered(b"_time=]now(-10s)..now()["), Vec::<u8>::new());
+    assert_eq!(
+        answered(b"_time=[2100-01-01T00:00:00Z..]"),
+        vec![0, 1, 2],
+        "an instant zenoh-pico's reader does not read filters nothing"
     );
 }

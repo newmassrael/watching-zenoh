@@ -126,6 +126,8 @@ default = [
     "multicast-send-hold",
     "advanced-source-retention",
     "advanced-node-clock",
+    "advanced-time-grammar",
+    "advanced-miss-self-retract",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -368,6 +370,9 @@ advanced = [
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",
+    # The subscribers' miss listeners are rows of the session's extension listener rows, which
+    # either engine's `advanced` holds.
+    "wz-capi-port/ext-listeners",
 ]
 # `clock-source`: the clock a program registers (`zext_clock_source_register`), which
 # `z_timestamp_new` reads in place of the system clock, and the report of its standing
@@ -796,6 +801,27 @@ advanced-source-retention = [
 # nothing, and the library links neither the clock nor its standing. The tokio engine holds the
 # clock with `advanced` whatever is named; `clock-source` brings its own.
 advanced-node-clock = ["wz-capi-core?/advanced-node-clock", "wz-node-time?/time-hlc"]
+# `advanced-time-grammar`: the advanced cache reads a query's `_time` range with zenoh's whole
+# grammar (RFC3339 instants, the `[t;d]` form, a duration's number read whole), which zenoh-pico's
+# cache does not (`vendor/zenoh-pico/src/utils/time_range.c` @
+# `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`: `now(...)`
+# bounds alone, the number `strtod` reads at a duration's head). On in a build that names nothing,
+# which has had it with `advanced`, and off in the zenoh-pico preset, whose cache then reads a range
+# as zenoh-pico's does and links none of the grammar. The tokio engine's cache reads the grammar
+# whatever is named.
+advanced-time-grammar = ["wz-capi-core?/advanced-time-grammar"]
+# `advanced-miss-self-retract`: a sample-miss listener may be undeclared from inside a callback,
+# its own included, which zenoh-pico's may not: zenoh-pico calls its miss handlers with its
+# subscriber's lock held and its undeclare takes that lock
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
+# nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
+# are then called with their lock held and count no call (`wz-capi-port`'s
+# `ext-listeners-reentrant`).
+advanced-miss-self-retract = [
+    "wz-capi-core?/advanced-miss-self-retract",
+    "wz-capi-port/ext-listeners-reentrant",
+]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be
