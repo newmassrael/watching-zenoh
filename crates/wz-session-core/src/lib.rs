@@ -2837,6 +2837,19 @@ pub mod multicast_join;
 ))]
 pub mod multicast_rx;
 
+/// The one step of a group's session, whatever holds it (the read that steps the group where it
+/// lies, an MCU image's task): its socket, what its holder sends and runs beside the session's
+/// messages, and its members' fragment chains are parameters of one body. Gated as
+/// [`multicast_rx`], whose walks it hands each datagram to.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub mod group_step;
+
 /// R2848 — the recording seam of a multicast transport's counts: what the
 /// shared RX dispatch ([`multicast_rx`]) and both drive loops report each
 /// datagram, transport message, network message and peer change into. `()`
