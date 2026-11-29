@@ -7095,7 +7095,10 @@ layer_c1v_cargo_test_ws() {
     # `under_a_fixed_cookie_a_flood_of_init_syns_is_bounded_by_the_pending_bound`); ungated, so
     # C1y moves by +1 too. Hosted run 44740160167 printed 20 at 581714684.
     # 20 -> 21 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
-    _runci_guarded_test C1v 21 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
+    # 21 -> 22: `accept_loop::tests::a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
+    # (abcb419db2), ungated, so C1y moves by +1 too. Hosted run 46265548567 printed 22 at
+    # 8774dd2d27.
+    _runci_guarded_test C1v 22 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
         || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings \
@@ -8913,7 +8916,11 @@ layer_c1af_cargo_test_shm() {
     # three tests of the dispatch, and `a_malformed_init_syn_is_the_one_hard_error` became
     # `a_malformed_init_syn_is_ignored`. `shm_auth_segment` 24 -> 25 and 27 -> 28: the segment
     # that cannot be mapped is refused. PRINTED by each command.
-    _runci_guarded_test C1af 40 cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet \
+    # 40 -> 41: `link_life::tests::a_look_asks_a_links_establishment_only_in_its_handshake`
+    # (07d26bbc23), which the filter selects by the `shm` inside `establishment`; ungated, so
+    # the leg below moves by +1 too. Hosted run 46109638264 printed 41 at efcd53ffe3, where
+    # 46074485333 printed 40 at ab79e5a6a8.
+    _runci_guarded_test C1af 41 cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet \
         || return 1
     # R311y894 — the establishment SHM surface WITH THE DISSECTOR ON, which no
     # lane had. `dissect` and `session-extshm` are disjoint feature sets: the
@@ -8973,7 +8980,10 @@ layer_c1af_cargo_test_shm() {
     # R3111 -- 52 -> 54, MEASURED by running this exact command: the two tests of what the Open
     # messages declare on a link that is not reliable, as the leg above counts them.
     # 56 -> 57 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1af 57 cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
+    # 57 -> 58, counted from the source: the link life's look test of 07d26bbc23, as the leg
+    # above counts it (`link_life` is compiled with `session-unicast`, which
+    # `session-extshm` brings).
+    _runci_guarded_test C1af 58 cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
         || return 1
     # Round 2037, open-debt item 330 — THE TRANSPORT-OAM BATCH WALK, which no
     # lane in this file was running.
@@ -11395,7 +11405,9 @@ layer_c1y_cargo_test_routing_peer() {
     # printed 34 at 5f5342ae1. 34 -> 35, the locator a node cannot store (as C1v). 35 -> 36, the
     # init flood under a fixed cookie (as C1v); hosted run 44740160167 printed 36 at 581714684.
     # 36 -> 37 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
-    _runci_guarded_test "C1y accept_loop" 37 \
+    # 37 -> 38: the plain face executor's reactor test of abcb419db2 (as C1v). Hosted run
+    # 46265548567 printed 38 at 8774dd2d27.
+    _runci_guarded_test "C1y accept_loop" 38 \
         cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet || return 1
     # The loop-level witness of the link admission (two `peer_loop`s that dial each other with
     # one link each, and no face of either goes up on a link that is then closed). It needs
