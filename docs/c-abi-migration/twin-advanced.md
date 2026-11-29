@@ -192,11 +192,75 @@ B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7
 - The teardown's wait (`4ee6961bd8`) holds over such a fan: `CancellationToken::cancel` waits
   for the count each registered fan's drop gives back, and the row ends after its last call; a
   teardown inside a delivery already cancels without waiting.
-- Not written: the seam puts the record's bytes in every pending-get row of the session (each
-  get of the program's own as well), `MAX_PENDING_QUERIES` rows of about 80 B on a 64-bit host,
-  against the host's sixteen slots per advanced subscriber now. Which side of that trade the
-  ruling wants is to be decided before AS8 is written; AS9 stays on section 5's condition (the
-  queryable row's wait does not cover the old handler outside a callback) and AS7 waits on AS8.
+- Main's decision: the get's continuation lives in the get's own row (the call's context), not
+  in host slots per subscriber, and no row is widened by a fixed record: the row holds one tagged
+  record whose kind says what finishes the get, sized by the largest kind the build has, so a
+  build without `advanced` pays nothing. Section 5.2 is what landed.
+
+### 5.2 AS8 as landed: the get's record in its row
+
+**Which row.** The engine's pending-get row is begun only at the get's first leg (the cooperative
+engine's `ReplyRow` moves into the tables there), while the fan must stand at one address from
+its registration, made before the first leg as upstream orders it, to its drop. The row that
+stands from before the issue to the end is the session's pending-get place (`EntityKind::PendingGet`,
+one for each get the session holds pending, laid out at the open for the layout the ABI states),
+which the program's gets already lay their record in. So the record lives there, and the
+engine's row keeps the three-word raw callback whose context is that record.
+
+**The record.** `wz_capi_pico::get_row::GetRecord`, one enum: `Program` (`GetPlace`: the C
+closure, the reply gate, the fan; `z_get`, a querier's get and a liveliness get, which finish the
+same way) under `query`, and `Recovery` (`wz_ext_pubsub::advanced_subscriber::RecoveryGet`: a
+count of the subscriber, its `Finish`, its fan, the row it lies in and a one-byte handshake)
+under `advanced`. Both pools of pending-get places (`Kind::Get`, `Kind::LivelinessGet`) are laid
+out for `GetRecord`, and `Kind::Get` is built with `query` or `advanced`, since the door's
+`advanced` does not select `query`.
+
+**The host.** The subscriber's table of `MAX_PENDING_QUERIES` `GetSlot`s goes. `GetRows` (three
+words in the subscriber's shared part) says where a get's record is laid out: `GetRows::lent`, a
+host's rows (the door's `recovery_rows`, the session's `Kind::Get` places), or `GetRows::boxed`,
+one heap block a get, for a host that lends none (the zenoh-c ABI and the Rust API, which declare
+with `EngineSubscriber::declare`). `LentCore::with_get_rows` hands a lent declaration its rows; a
+`LentCore` without them keeps boxes. A get no row is free for ends before it starts, as before.
+
+**The row's return.** The row goes back when both the get's end (its callback's drop) and its
+issue's return have come, whichever is last (`RecoveryGet::one_done`). The engine may drop the
+callback inside `get_on_wire`, while the `&CancellableFan` it was handed is still an argument of
+the call; giving the row back there would free (boxed) or hand to the next get (lent) the memory
+under that reference. The slots had the same window; the handshake closes it.
+
+**Static RAM, est.** (64-bit host, the explain report's target; from the fields, not measured:
+`CancellableFan` about 104 B, `GetPlace` about 160 to 168 B, `RecoveryGet` about 152 B, a
+`GetSlot` about 144 B; main reads the exact figures from `process_pool`'s `get` row and
+`size_of`):
+
+| build | a pending-get row before | after | rows a session | host slots removed |
+|---|---:|---:|---:|---:|
+| client (no `advanced`) | `GetPlace` | `GetRecord` of one kind, the same size (no tag) | `MAX_PENDING_QUERIES` (+ `MAX_PENDING_LIVELINESS_GETS`) | none |
+| API twin (`advanced`) | `GetPlace` | max(`GetPlace`, `RecoveryGet`) and the tag where no niche holds it: +0 to +8 B | 16 + 8 = 24: +0 to +192 B a session | 16 slots of each advanced subscriber's shared part: about 2,304 B less 24 B of `GetRows`, about 18,240 B a session at `MAX_ADVANCED_SUBSCRIBERS` = 8 |
+
+Code: the host's `GetSlot` bodies (`write_empty`, `open`, `callback`, `end`, `claim` and the
+table's write loop) go; `GetRows`, `take_boxed`, the handshake and the door's
+`take_recovery_row` come. Receive Ir 0 (the reply's call reads the record the slot's did).
+
+**AS9 after AS8.** Its condition is unchanged: AS8 touches no queryable row, and the queryable
+row's wait still does not cover the old handler outside a callback, so AS9 stays unwritten.
+AS7 is the next step (section 5's row: read the declarations against zenoh-pico's sequence now
+that AS6b and AS8 stand).
+
+**Tests** (`wz-ext-pubsub`, `advanced_subscriber::host::tests`, with a table of rows the test
+lends, `TestRows`):
+
+| test | what it holds | the line whose change turns it red |
+|---|---|---|
+| `a_get_lies_in_a_row_its_host_lends_until_it_is_over` | one row is taken while the get's leg stands; the leg's end gives it back, drops the fan from the token and lets go of the subscriber | `end_get`'s `give_back_row` |
+| `a_get_ended_inside_its_issue_gives_its_row_back_as_the_issue_returns` | a get that reached nobody ends inside `get_on_wire`, and the issue's return gives the row back, once | `issue_get`'s closing `other_done` give-back (or a second give-back: the table asserts once) |
+| `a_subscriber_whose_host_lends_no_rows_keeps_each_get_in_a_box` | the boxed form drops the record and its fan at the get's end | `give_back_boxed` |
+| `a_get_its_callback_and_its_end_take_no_memory` (rewritten) | take, registration, callback, an outside reply and the end allocate nothing over lent rows; the end leaves the row to the issue still under way | `end_get`'s `other_done` test |
+| `a_get_past_the_sessions_bound_ends_at_once` (its table full) | with no row free the get is not asked and its finish runs at once | the `Err` arm of `issue_get`'s take |
+
+The door's `a_gets_place_goes_back_with_its_callback` holds the program's kind in its new
+record. The door's recovery rows (`take_recovery_row`, `give_back_recovery_row`) have no unit
+test of their own: a `RecoveryGet` is made only inside the host.
 
 ## 6. The steps landed
 
@@ -210,8 +274,10 @@ B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7
 | AS6a, the tokio engine | `407d512971` | `SharedSession::ext_listeners`, a box made in place with `grows` true (`ExtListenerRows::boxed`), under `wz-capi-core`'s `advanced`, which names the port's feature | `faces::ext_listener_tests::the_sessions_listener_rows_grow_past_their_own` (`--features advanced`; red if the table is made fixed) |
 | a row's name, one word | `b9d5e8d4ae` | `ExtRow` is one word: the row's index in the low half (`INDEX_BITS`, half a word), and in the high half how many times the row was taken. Chosen over a `usize` declaration id beside the index because the handle then keeps its row in one of its two pad words on every target, and a stale name can only alias a later declaration once the SAME row has been taken 2^16 times again on a 32-bit target (2^32 on 64-bit), where a global 32-bit id aliases after 2^32 declarations of any row but costs a second word. A table refuses a row past what the low half names. The walk's order is a separate internal `u64` sequence | `a_rows_name_is_one_word_that_changes_each_time_the_row_is_taken` (red if the name leaves out the take count); the six of section 2 updated |
 | AS6b | `f3b01a353b` | as section 3: `MissRooms`, `MissBook`, `MissRoom`, `miss_set`, `end_miss_set` and `CMissClosure` gone; `AdvSubKept::engine` written with the part and dropped by `end_kept`; a listener is a row owned by its subscriber's state address (`owner_of`), declared with the bound `MAX_SAMPLE_MISS_LISTENERS`; `fire_adv_miss` walks the owner's rows, calling each under `InCallback` and `catch` (a C function over `ze_miss_t` called through the row's form, pointer arguments being ABI-compatible; a closure with no function is a row that calls nothing); the subscriber's undeclare retracts every row it owns, waiting outside a callback; the background declare counts nothing in the place; a handle keeps the place and its row's word in `_pad[0]` | tokio: `a_subscribers_undeclare_retracts_its_handled_listeners_too` (red without the `retract_owner` call in `free_advanced_subscriber`), `one_past_the_listeners_of_a_subscriber_is_refused` (red if the bound handed to `insert` is not the subscriber's), `miss_listeners_join_the_set_and_leave_it_one_at_a_time` and `declaring_and_retracting_miss_listeners_takes_no_memory` updated; cooperative: `a_miss_listener_keeps_its_subscribers_place_until_it_goes` kept; the inside-a-call test is the port's |
+| gate rows | `1710b0f0f5` | the non-default tests gate runs `wz-capi-coop`'s `tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own` and `wz-capi-core`'s `faces::ext_listener_tests::` with `advanced` | the two named |
+| AS8 | `7bfafc9351` | as section 5.2 | as section 5.2 |
 
-Not written by this lane yet: AS8, AS9 and AS7 (section 5). On the cooperative engine the place's
+Not written by this lane yet: AS9 (its condition does not hold, section 5.2) and AS7 (section 5). On the cooperative engine the place's
 lender already holds the engine, so `AdvSubKept::engine` is a second count there (one word and
 its drop); it is kept on both engines for one body, a trim to read once the rest stands.
 
