@@ -609,78 +609,105 @@ pub unsafe extern "C" fn z_liveliness_get(
     options: *mut z_liveliness_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        // R311y575 — the moved cancellation token is consumed BEFORE the
-        // null-callback return, which is a path it must also be freed on:
-        // upstream drops it unconditionally once the call is made
-        // (`src/api/liveliness.c:146`), so taking it later would leak one token
-        // per `z_liveliness_get(zs, ke, NULL, &opts)`.
-        let token = if options.is_null() {
-            None
-        } else {
-            (*options).take_cancellation_token()
-        };
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        // Adopt the closure FIRST and null the source (consume-on-all-paths).
-        let mut closure = crate::get::adopt_reply_closure(callback);
-
-        // A closed session issues no get and a key the gate refuses is refused; the closure
-        // adopted above runs its drop.
-        let (engine, ke) = match crate::get::asked_on_session(zs, keyexpr, &mut closure) {
-            Ok(asked) => asked,
-            Err(code) => return code,
-        };
-        // A NULL options pointer is pico's "defaults", not an error.
-        let timeout_ms = if options.is_null() {
-            0
-        } else {
-            (*options).timeout_ms
-        };
-        // wz's field is a `u32`; saturate rather than wrap, for the reason
-        // `crate::get::get_timeout_ms` records — a wrapped huge timeout becomes
-        // a tiny one and expires the snapshot immediately.
-        let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
-
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
-        // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
-        // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
-        // the session keeps its keys, and judges by the rule a query's door gate judges by.
-        let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
-            Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
-            Err(code) => return code,
-        };
-
-        // The place, the cancellation, the callback's ownership and the order they drop in are the
-        // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
-        // issued, as upstream does (`src/net/liveliness.c:341` registers it before
-        // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
-        // Interest sent.
-        crate::get::fan_get(
-            engine,
-            crate::object_slot::Kind::LivelinessGet,
-            closure,
-            ke,
-            Some(gate),
-            token.map(wz_capi_port::cancellation::TokenRef::shared),
-            &mut |asked, fan, callback| {
-                engine.liveliness_get_on_wire(
-                    wz_capi_port::LivelinessGetAsk {
-                        keyexpr: asked,
-                        wire: &WireKey::literal(),
-                        timeout_ms,
-                        // zenoh-pico's liveliness get keeps no deadline at all
-                        // (`vendor/zenoh-pico/src/net/liveliness.c` @
-                        // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
-                        // deadline wz keeps ends it with the drop alone.
-                        told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                    },
-                    fan,
-                    callback,
-                )
+        crate::get::get_door(
+            crate::get::GetFrom::Liveliness {
+                zs,
+                keyexpr,
+                options,
             },
+            core::ptr::null(),
+            0,
+            callback,
         )
     })
+}
+
+/// The cancellation token a liveliness get's options move in, taken off them: none for NULL
+/// options. R311y575 — taken before the null-callback refusal, which is a path it must also be
+/// freed on: upstream drops it unconditionally once the call is made (`src/api/liveliness.c:146`),
+/// so taking it later would leak one token per `z_liveliness_get(zs, ke, NULL, &opts)`.
+///
+/// # Safety
+/// `options` is null or valid, its token null or a moved token this crate produced.
+#[cfg(feature = "liveliness-get")]
+pub(crate) unsafe fn snapshot_token(
+    options: *mut z_liveliness_get_options_t,
+) -> Option<Strong<CancellationToken>> {
+    if options.is_null() {
+        None
+    } else {
+        (*options).take_cancellation_token()
+    }
+}
+
+/// The rest of a liveliness get once [`crate::get::get_door`] has adopted its closure: the session
+/// and the key read, the snapshot's deadline, its reply gate, and its fan.
+///
+/// # Safety
+/// `zs` and `keyexpr` are null or live loans; `options` is null or valid.
+#[cfg(feature = "liveliness-get")]
+pub(crate) unsafe fn ask_snapshot(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *mut z_liveliness_get_options_t,
+    mut closure: crate::get::CReplyClosure,
+    token: Option<Strong<CancellationToken>>,
+) -> ZResult {
+    // A closed session issues no get and a key the gate refuses is refused; the closure
+    // adopted runs its drop.
+    let (engine, ke) = match crate::get::asked_on_session(zs, keyexpr, &mut closure) {
+        Ok(asked) => asked,
+        Err(code) => return code,
+    };
+    // A NULL options pointer is pico's "defaults", not an error.
+    let timeout_ms = if options.is_null() {
+        0
+    } else {
+        (*options).timeout_ms
+    };
+    // wz's field is a `u32`; saturate rather than wrap, for the reason
+    // `crate::get::get_timeout_ms` records — a wrapped huge timeout becomes
+    // a tiny one and expires the snapshot immediately.
+    let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
+
+    // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
+    // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
+    // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
+    // the session keeps its keys, and judges by the rule a query's door gate judges by.
+    let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
+        Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
+        Err(code) => return code,
+    };
+
+    // The place, the cancellation, the callback's ownership and the order they drop in are the
+    // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
+    // issued, as upstream does (`src/net/liveliness.c:341` registers it before
+    // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
+    // Interest sent.
+    crate::get::fan_get(
+        engine,
+        crate::object_slot::Kind::LivelinessGet,
+        closure,
+        ke,
+        Some(gate),
+        token.map(wz_capi_port::cancellation::TokenRef::shared),
+        &mut |asked, fan, callback| {
+            engine.liveliness_get_on_wire(
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: asked,
+                    wire: &WireKey::literal(),
+                    timeout_ms,
+                    // zenoh-pico's liveliness get keeps no deadline at all
+                    // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                    // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
+                    // deadline wz keeps ends it with the drop alone.
+                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                },
+                fan,
+                callback,
+            )
+        },
+    )
 }
 
 /// The kind of the sample a wz liveliness event is handed as: a token appearing is a Put, one going

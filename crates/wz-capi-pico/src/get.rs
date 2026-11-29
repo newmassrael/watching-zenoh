@@ -1110,6 +1110,15 @@ impl GetMoved {
         }
     }
 
+    /// What options that move a cancellation token alone move in: `token`, taken off them.
+    #[cfg(feature = "liveliness-get")]
+    pub(crate) fn of_token(token: Option<Strong<CancellationToken>>) -> Self {
+        Self {
+            token,
+            ..Self::none()
+        }
+    }
+
     /// What the options of a session's get move in: nothing for NULL options.
     ///
     /// # Safety
@@ -1300,6 +1309,13 @@ pub(crate) enum GetFrom {
         querier: *const crate::querier::z_loaned_querier_t,
         options: *mut crate::querier::z_querier_get_options_t,
     },
+    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names.
+    #[cfg(feature = "liveliness-get")]
+    Liveliness {
+        zs: *const z_loaned_session_t,
+        keyexpr: *const z_loaned_keyexpr_t,
+        options: *mut crate::liveliness::z_liveliness_get_options_t,
+    },
 }
 
 /// What a get asks under, read where it is asked from: the session's engine, the key and its wire
@@ -1316,7 +1332,7 @@ pub(crate) struct GetSource<'a> {
 }
 
 /// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
-/// `z_querier_get`, `z_querier_get_with_parameters_substr`): the moved parts of the options taken,
+/// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`): the moved parts of the options taken,
 /// the closure adopted, what the get asks under read from where it is asked ([`GetFrom`]), the
 /// closure counted where its owner waits for it, the ask lent and issued.
 ///
@@ -1339,6 +1355,10 @@ pub(crate) unsafe fn get_door(
     let moved = match &from {
         GetFrom::Session { options, .. } => GetMoved::of_get(*options),
         GetFrom::Querier { options, .. } => crate::querier::moved_of(*options),
+        #[cfg(feature = "liveliness-get")]
+        GetFrom::Liveliness { options, .. } => {
+            GetMoved::of_token(crate::liveliness::snapshot_token(*options))
+        }
     };
     let (mut held, mut closure) = match moved.adopt(callback) {
         Ok(adopted) => adopted,
@@ -1360,6 +1380,22 @@ pub(crate) unsafe fn get_door(
         ),
         GetFrom::Querier { querier, .. } => {
             crate::querier::source_of(querier, &mut closure, &mut held.token)
+        }
+        // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of a
+        // query's values, and its own fan is the rest of the door.
+        #[cfg(feature = "liveliness-get")]
+        GetFrom::Liveliness {
+            zs,
+            keyexpr,
+            options,
+        } => {
+            return crate::liveliness::ask_snapshot(
+                zs,
+                keyexpr,
+                options,
+                closure,
+                held.token.take(),
+            )
         }
     };
     // A refusal drops the closure adopted above, so the get is reported over with nothing sent.
