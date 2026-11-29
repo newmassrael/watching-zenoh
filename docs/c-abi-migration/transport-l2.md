@@ -301,6 +301,26 @@ deleted: a step before the due compares one word. A re-arm written while the tim
 reading mark the hold must find (`begin_due_read`, `hold_due`). The group's members and beacon are the
 group lane's, on `PeerRx` (section 7).
 
+## 6.6 TR2c, TR3 (link side) and TR5 read against the code after TR2b
+
+- **TR2c.** The owned item (`MulticastTxItem`) and its standalone emit (`multicast_tx_emit`,
+  `multicast_tx_emit_lent`, `multicast_tx_emit_offer`, which mint numbers outside any transmit state)
+  are on neither measured image: the twin's explain holds no `multicast_tx_emit*` body and no
+  `MulticastTxItem` encoder of its own. Their callers are the tokio group pipeline (owned items through
+  `GroupTx` since TR2a), the MCU end-to-end harness (`crates/wz-mcu-multicast-e2e/src/lib.rs` @
+  `multicast_tx_emit_offer(offer, &mut tx_sn, &peer, &mut scratch, &mut |datagram| {`) and tests. Deleting
+  the emit is a second transmit walk gone from the tree, not from either case; it is ordered after the
+  steps that move bytes on the cases.
+- **TR3, link side.** A link's one peer row is today the session core's gates, the link's receipt
+  stamp and, on the frag-rx lane's branch (`twin-driver-1128` `504e6e1550`, not on this base), the markers
+  rule written when the Open is admitted (`rx_fragment_markers`). Holding them as one `PeerRx` edits the
+  same fields that commit adds, so it is built after that commit is on this branch.
+- **TR5.** One reassembly stage for a link's one peer is the frag-rx lane's F3 (the chain found by its
+  channel's index in a one-peer router, not by a walk) and F4 (one room test), built on its F1 and F2,
+  with the slot machine compiled (F5, SCE ADR 0168). It is the same seam; taken here it would be a second
+  writer of `fragment_in_place`. The client's reassembly row (4,157 B against zenoh-pico's 825 inside its
+  receive) is closed there.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
