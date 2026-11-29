@@ -239,6 +239,28 @@ Order the main session set after the ingress finding: step 3 (done), then step 5
 
 5. **The in-place receive.** The pump hands frames to the copying receive; the cooperative engine's in-place path (`InputTurn::datagram`, records lent where the datagram lies) is the step after, measured.
 
+**Ingress over the record view (ruling, 2026-11-29).** The ingress of a node's policy is asked of
+the one receive walk, per record (`EventSink::admit`, landed with its default answer, deliver). Of
+the two ways to answer it, the ruling (owner-delegated) takes the structural one:
+
+1. The interceptor's input is the record view. `InterceptorChain::admit`, each `Interceptor` and
+   the governed-key lookup (`InterceptorContext::full_keyexpr`) judge the record a walk lent, with
+   the same view type for a lent record and an owned one; the owned `MessageRef` input is deleted,
+   not kept beside it. A message wz builds itself (an egress put, a router's forward) reaches the
+   chain as that same view.
+2. The QoS overwrite travels on the record as its effective QoS (a field of the record view the
+   dispatch reads), not as an in-place rewrite of an owned message.
+3. `SharedSession::ingress` becomes the admit answer of a face's sink, so a face of a node with a
+   policy is pumped as one with none.
+4. Then the copying receive is deleted: `UnicastRx::dispatch_frame`, `parse_frame_payload_out_of_line`,
+   `dispatch_link_event_in` and its unit reads, every `owned_records` site, and the event adapters the
+   record fan left in each plane (the `IterationEvent::InPlace` arms that call the record methods).
+
+Each step compiles alone and carries its red-making test. The open part of step 1 is how a message
+wz builds (owned) is lent as the record view: its owned body is read where it lies (encoded once,
+as the egress already encodes it, and read by the one pull) or borrowed through a view of the owned
+form; the step states which, with its cost, before it lands.
+
 ### 4.5 The one receive walk: zenoh-pico's receive read by line, and the targets
 
 The replacement this lane carries to its end (main's scope of 2026-11-29): the copying receive (`UnicastRx::dispatch_frame`, `drive::parse_frame_payload_out_of_line`, `dispatch_link_event_in`'s decode into a `FramePayload`) deleted from every caller, the C engine's and the tokio runtime's; the about nineteen `owned_records` sites (`wz-session-core/src/driver_loop.rs` @ `pub fn owned_records(`) reading the one record view; both size cases smaller and the receive Ir not higher. Intermediate commits may grow; the judgement is at the finished replacement.
