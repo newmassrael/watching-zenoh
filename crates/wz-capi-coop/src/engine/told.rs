@@ -20,10 +20,12 @@ use wz_session_core::face_plane::{Announced, UntoldChange};
 
 /// Whether a table of `held` places, `untold` of them held beside the dial role's for departures
 /// untold, that is full for `max_faces`, would have had room without those: what makes a refusal
-/// one of the departures untold rather than of the faces that stand.
+/// one of the departures untold rather than of the faces that stand. A table with room is full for
+/// nothing, so `untold`, a count of the faces, is asked of a full table alone: an accept below
+/// `max_faces` reads no face for it.
 #[cfg(feature = "listen")]
-fn full_for_untold(held: usize, untold: usize, max_faces: usize) -> bool {
-    held > max_faces && held.saturating_sub(untold) <= max_faces
+fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize) -> bool {
+    held > max_faces && held.saturating_sub(untold()) <= max_faces
 }
 
 /// Whether the place of `face`, departed, is owed to no one: its watchers were told it went.
@@ -211,12 +213,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The dial role's place is its own and counts in neither.
     #[cfg(feature = "listen")]
     pub(super) fn full_for_untold(&self) -> bool {
-        let untold = self
-            .transport
-            .links
-            .faces()
-            .filter(|face| face.id != DIAL_FACE && face.untold.owes_departure())
-            .count();
+        let untold = || {
+            self.transport
+                .links
+                .faces()
+                .filter(|face| face.id != DIAL_FACE && face.untold.owes_departure())
+                .count()
+        };
         full_for_untold(self.transport.links.held(), untold, self.config.max_faces)
     }
 }
@@ -231,18 +234,35 @@ mod tests {
     #[test]
     fn a_table_is_full_for_its_untold_departures_only_when_they_fill_it() {
         assert!(
-            !full_for_untold(3, 1, 3),
+            !full_for_untold(3, || 1, 3),
             "a table with room refuses nothing"
         );
         assert!(
-            full_for_untold(4, 1, 3),
+            full_for_untold(4, || 1, 3),
             "one untold departure takes the last place"
         );
-        assert!(full_for_untold(4, 4, 3), "every place held for one");
+        assert!(full_for_untold(4, || 4, 3), "every place held for one");
         assert!(
-            !full_for_untold(5, 1, 3),
+            !full_for_untold(5, || 1, 3),
             "the faces that stand fill it without the departure"
         );
-        assert!(!full_for_untold(4, 0, 3), "no departure untold");
+        assert!(!full_for_untold(4, || 0, 3), "no departure untold");
+    }
+
+    /// A table with room counts no departure untold: the faces are walked for them only once the
+    /// table is full, so an accept below `max_faces` reads no face for it. CONTROL: a full table
+    /// counts them. Turned red by a rule that counts the departures before it reads whether the
+    /// table is full.
+    #[test]
+    fn a_table_with_room_counts_no_untold_departure() {
+        let counted = core::cell::Cell::new(0);
+        let untold = || {
+            counted.set(counted.get() + 1);
+            1
+        };
+        assert!(!full_for_untold(3, untold, 3), "a table with room");
+        assert_eq!(counted.get(), 0, "its departures were counted");
+        assert!(full_for_untold(4, untold, 3), "a full table");
+        assert_eq!(counted.get(), 1, "CONTROL: a full table counts them once");
     }
 }

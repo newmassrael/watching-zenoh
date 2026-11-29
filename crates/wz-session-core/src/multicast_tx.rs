@@ -1358,8 +1358,8 @@ pub fn multicast_tx_request<R>(
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
 ) -> Option<R> {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode(sink);
-    // Counted off the layout the writer writes, as a link's get is: no pass of the writer.
+    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
+    // Counted by the writer's one layout laid out into nothing, as a link's get is.
     let size = writer.encoded_len().ok().filter(|&size| size > 0)?;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::get_stats_class(writer, |_| None);
@@ -2023,9 +2023,9 @@ pub fn multicast_tx_emit_lent(
     {
         use crate::frame_encode::{write_fragment, FragmentBody, FragmentPlan};
         let encode: &crate::frame_encode::BodyEncoder<'_> = &body;
-        let body_len =
-            crate::tx_buf::try_encoded_len(encode).map_err(|_| MulticastTxRefused::Unencodable)?;
-        let mut plan = FragmentPlan::new(body_len, mtu, sn, tx_sn.mask(), ext_qos);
+        // Measured by its first fragment's write, which runs the encoder over the whole
+        // message: nothing counts it first.
+        let mut plan = FragmentPlan::measured_by_first(mtu, sn, tx_sn.mask(), ext_qos);
         let mut sent = 0usize;
         while let Some(span) = plan.next_span() {
             // The first fragment rides the frame's SN, each further one mints the
@@ -2033,18 +2033,27 @@ pub fn multicast_tx_emit_lent(
             if sent > 0 {
                 tx_sn.mint(priority, reliable);
             }
-            let len = {
+            let (len, reached) = {
                 let mut buf = SliceTxBuf::new(&mut *datagram);
-                write_fragment(
+                // A refusal that is not for room is the encoder's.
+                let reached = write_fragment(
                     &mut buf,
                     &span,
                     FragmentBody::Encoded(encode),
                     reliable,
                     ext_qos,
                 )
-                .map_err(|_| MulticastTxRefused::DatagramTooSmall)?;
-                TxBuf::len(&buf)
+                .map_err(|why| match why {
+                    sce_forge_runtime::codec::CodecError::BufferOverflow => {
+                        MulticastTxRefused::DatagramTooSmall
+                    }
+                    _ => MulticastTxRefused::Unencodable,
+                })?;
+                (TxBuf::len(&buf), reached)
             };
+            if span.first {
+                plan.measure(reached);
+            }
             send(
                 datagram
                     .get(..len)

@@ -523,6 +523,12 @@ mod querier;
 mod held_query;
 #[cfg(feature = "transport-unicast")]
 mod queryable;
+// What a row's sink keeps between a frame's plain `Put`s and its end, kept by the offering thread.
+mod frame_offer;
+// The calls a dispatch owes the session's shared subscriber callbacks, which only a unicast
+// session's declarations make.
+#[cfg(feature = "transport-unicast")]
+mod sample_round;
 mod subscriber;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
@@ -2701,6 +2707,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// drain-after-dispatch contract); calling it while holding the
     /// observer lock self-deadlocks on the first take.
     pub fn drain_deferred_fires(&self) -> usize {
+        // Nothing staged runs no callback, so the thread is not counted inside a drain for it,
+        // and the queue's count is the one word read.
+        if self.fires.is_empty() {
+            return 0;
+        }
         let _draining = Draining::enter();
         self.fires.drain(&self.observer)
     }
@@ -3023,9 +3034,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// [`Self::sweep_expired_queries`] without the drain: the fires of the
     /// entries swept are STAGED and left for the caller's own
     /// [`Self::drain_deferred_fires`]. For a caller that drains right after
-    /// anyway (the C ABI's per-event dispatch runs three sweeps and one
-    /// drain), so a frame that expires nothing does not pay a drain, with its
-    /// two lock acquisitions, per sweep.
+    /// anyway (the C ABI's deadline wake runs two sweeps and one drain), so a
+    /// wake that expires nothing does not pay a drain, with its two lock
+    /// acquisitions, per sweep.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries_staged(&self) -> usize {
         let now_ms = self.clock.now_monotonic_ms();
@@ -3257,30 +3268,19 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// (`vendor/zenoh-pico/src/net/primitives.c:213-234`). The wire emit half
     /// lives in [`Session::announce_subscriber`] (unicast only).
     ///
-    /// R311lh — the registry stores a staging sink that copies each matched
-    /// sample to the owned retention form and stages it on the deferred-fire
-    /// queue; `callback` runs at a drain site OUTSIDE the observer lock and may
-    /// re-enter any observer-locking session API (publish loopback, queries,
-    /// declares, handle Drop, even its own handle's `undeclare`).
+    /// R311lh — the registry stores a sink that never runs the callback under the observer lock:
+    /// an exclusive callback's stages each matched sample on the deferred-fire queue, and a shared
+    /// callback's owes it to the dispatch that matched it (`sample_round`). Either way
+    /// `callback` runs OUTSIDE the observer lock and may re-enter any observer-locking session
+    /// API (publish loopback, queries, declares, handle Drop, even its own handle's `undeclare`).
     fn register_subscriber_local(
         &self,
         keyexpr: &str,
         options: &SubscribeOptions,
-        mut callback: impl FnMut(&dyn SampleView) + Send + 'static,
-    ) -> Result<(SubscriptionId, SampleCell<R>), RegisterError> {
-        // `entity-timestamp-opt-in`: the one place a subscriber's samples are handed to its
-        // callback, so the one place the declaration's choice about the timestamp is applied.
-        let expose_timestamp = options.expose_timestamp_by(&self.policy);
-        let callback = move |sample: &dyn SampleView| {
-            if expose_timestamp {
-                callback(sample);
-            } else {
-                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
-                    sample,
-                ));
-            }
-        };
-        let (cell, sink) = self.deferred_sample_sink(callback);
+        callback: impl CallbackForm,
+    ) -> Result<(SubscriptionId, SubscriberCallback<R>), RegisterError> {
+        let (callback, sink) =
+            callback.install(&self.fires, options.expose_timestamp_by(&self.policy));
         // R311de — observer access via R::with_mutex_mut closure form.
         // The table admits what the quota its creator stated admits, on every backing, so a
         // refusal is the caller's to report.
@@ -3304,7 +3304,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             }
             Ok(id)
         })?;
-        Ok((id, cell))
+        Ok((id, callback))
     }
 }
 
@@ -4043,14 +4043,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         callback: impl FnMut(&dyn SampleView) + Send + 'static,
     ) -> Result<Subscriber<R>, RegisterError> {
         let keyexpr_string = keyexpr.into();
-        let (id, cell) = self.register_subscriber_local(&keyexpr_string, &options, callback)?;
+        let (id, callback) =
+            self.register_subscriber_local(&keyexpr_string, &options, ExclusiveCallback(callback))?;
         Ok(Subscriber {
             observer: self.observer.clone(),
             declaration_order: self.declaration_order.clone(),
             id,
             keyexpr: keyexpr_string,
             options,
-            cell,
+            callback,
             armed: true,
             retraction: None,
         })
@@ -4942,6 +4943,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // `declarations_synced` reports on; the registries below read the same final for their own
         // interests, so this notes it without claiming it.
         self.actions().note_declare_finals_in(event);
+        // What the dispatch owes the shared subscriber callbacks it matches is handed over when
+        // this span ends, after the locks below are let go and before what the dispatch staged on
+        // the queue runs, which is what the rows staged behind ([`sample_round`]).
+        let round = sample_round::RoundScope::enter();
         // What the dispatch owes the peer (the replies its queryables staged, the declarations
         // that answer the peer's interests) is decided under the observer and sent once the
         // observer is let go, all under the declaration order ([`SessionInner::declaration_order`]).
@@ -4949,6 +4954,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             self.dispatch_under_observer(event, under_lock, owed);
             owed.send(self.actions().as_ref());
         });
+        drop(round);
         self.drain_deferred_fires();
     }
 
@@ -7260,18 +7266,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
-        let base = self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .ok_or(SubscribeAliasError::UnknownMapping(mapping_id))?;
-        let resolved = match inline_suffix {
-            None => base,
-            Some(s) => {
-                let mut composed = base;
-                composed.push_str(s);
-                composed
-            }
-        };
+        let resolved = self.resolve_subscriber_alias(mapping_id, inline_suffix)?;
         // R311ou — ONE routed SSOT with the literal declare, and the same
         // local-registration rollback on a gate reject.
         //
@@ -7280,7 +7275,54 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // literal too, which put a declared keyexpr's full text back on the wire
         // — the one thing a declaration exists to keep off it, and not what
         // zenoh-pico sends for a subscriber on a declared key.
-        self.declare_subscriber_on_wire(resolved, mapping_id, inline_suffix, options, callback)
+        self.declare_subscriber_on_wire(
+            resolved,
+            mapping_id,
+            inline_suffix,
+            options,
+            ExclusiveCallback(callback),
+        )
+    }
+
+    /// [`Self::declare_subscriber_aliased`] for a shared callback, as
+    /// [`Self::declare_subscriber_shared`] declares one on a literal.
+    pub fn declare_subscriber_aliased_shared(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<Subscriber<R>, SubscribeAliasError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        let resolved = self.resolve_subscriber_alias(mapping_id, inline_suffix)?;
+        self.declare_subscriber_on_wire(
+            resolved,
+            mapping_id,
+            inline_suffix,
+            options,
+            SharedCallback(callback),
+        )
+    }
+
+    /// The literal `mapping_id` and `inline_suffix` name, resolved through the outbound mapping
+    /// table at declare time.
+    fn resolve_subscriber_alias(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+    ) -> Result<String, SubscribeAliasError> {
+        let mut resolved = self
+            .actions()
+            .resolve_outbound_mapping(mapping_id)
+            .ok_or(SubscribeAliasError::UnknownMapping(mapping_id))?;
+        if let Some(suffix) = inline_suffix {
+            resolved.push_str(suffix);
+        }
+        Ok(resolved)
     }
 
     /// R246 / R311ow — declare a ROUTED [`Queryable`] for `keyexpr` + `options`
@@ -7361,40 +7403,31 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             })
     }
 
-    /// The one routed queryable declare — the twin of the subscriber's: the
-    /// callback is registered on `literal`, and the peer is told
-    /// `(mapping_id, suffix)`, the literal itself when `mapping_id == 0`.
-    ///
-    /// zenoh-pico announces a queryable on the key the QUERYABLE holds, which it
-    /// has just declared as the non-wild prefix of the caller's
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`),
-    /// so its announcement is an alias with the wild tail as suffix. Which form
-    /// to announce is the declaring ABI's, so it is a parameter here.
-    fn declare_queryable_on_wire(
+    /// Register a queryable with `callback` on `keyexpr` in the application half this session
+    /// reaches, re-judging the matching listeners its coming changes; nothing is announced. The
+    /// one refusal is the queryable table's.
+    #[cfg(feature = "query-queryable")]
+    fn register_queryable_local(
         &self,
-        literal: String,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-        options: QueryableOptions,
+        keyexpr: &str,
+        options: &QueryableOptions,
         callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
-    ) -> Result<Queryable<R, T>, QueryableAliasError>
+    ) -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
-        #[cfg(feature = "query-queryable")]
-        {
-            let keyexpr_string = literal;
-            // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
-            // the unicast guarantee is structural: `actions()` is the
-            // infallible bundle borrow (a multicast session has no
-            // SessionLinkActions for the wire-reply leg, and no
-            // `declare_queryable` — a compile error, not a runtime reject).
-            // Thread the resolved bundle into the sink builder.
-            let (cell, sink) =
-                self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
-            // R311df — observer access via R::with_mutex_mut closure form.
-            let id = R::with_mutex_mut(&self.observer, |observer| {
+        // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
+        // the unicast guarantee is structural: `actions()` is the
+        // infallible bundle borrow (a multicast session has no
+        // SessionLinkActions for the wire-reply leg, and no
+        // `declare_queryable` — a compile error, not a runtime reject).
+        // Thread the resolved bundle into the sink builder.
+        let (cell, sink) =
+            self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
+        // R311df — observer access via R::with_mutex_mut closure form.
+        let id = R::with_mutex_mut(
+            &self.observer,
+            |observer| -> Result<QueryableId, RegisterError> {
                 // Full-fidelity registration through the `register_sink` SSOT:
                 // the runtime is the one caller that knows the declared
                 // completeness, so it threads `options.complete` into the LOCAL
@@ -7408,7 +7441,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // announced to no one.
                 let id = observer.with_app(|app| {
                     app.queryables.register_sink(
-                        &keyexpr_string,
+                        keyexpr,
                         options.allowed_origin,
                         options.complete,
                         crate::query_sink::BoxedQuerySink::new(sink),
@@ -7436,8 +7469,102 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     });
                 }
                 Ok(id)
-            })
-            .map_err(QueryableAliasError::Refused)?;
+            },
+        )?;
+        Ok((id, cell))
+    }
+
+    /// The row of a queryable, registered in the application half this session reaches and told
+    /// to no link: [`Self::announce_queryable_row`] tells a link of it, on this session or on
+    /// any other session over the same half. Refused by the queryable table's refusal, or as
+    /// `FeatureDisabled` on a build without `query-queryable`.
+    pub fn register_queryable_row(
+        &self,
+        keyexpr: impl Into<String>,
+        options: QueryableOptions,
+        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+    ) -> Result<QueryableRow<R>, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let keyexpr = keyexpr.into();
+            let (id, cell) = self
+                .register_queryable_local(&keyexpr, &options, callback)
+                .map_err(QueryableAliasError::Refused)?;
+            Ok(QueryableRow::new(
+                self.observer.clone(),
+                cell,
+                id,
+                keyexpr,
+                options,
+            ))
+        }
+        #[cfg(not(feature = "query-queryable"))]
+        {
+            let _ = (keyexpr, options, callback);
+            Err(QueryableAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_queryable`] announces a
+    /// queryable it registers. A refusal sends nothing and leaves the row as it was.
+    pub fn announce_queryable_row(
+        &self,
+        row: &QueryableRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<QueryableAnnouncement, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                suffix
+            };
+            let retraction =
+                self.announce_queryable(row.id(), mapping_id, suffix, row.options())?;
+            Ok(QueryableAnnouncement::new(retraction))
+        }
+        #[cfg(not(feature = "query-queryable"))]
+        {
+            let _ = (row, mapping_id, suffix);
+            Err(QueryableAliasError::FeatureDisabled)
+        }
+    }
+
+    /// The one routed queryable declare — the twin of the subscriber's: the
+    /// callback is registered on `literal`, and the peer is told
+    /// `(mapping_id, suffix)`, the literal itself when `mapping_id == 0`.
+    ///
+    /// zenoh-pico announces a queryable on the key the QUERYABLE holds, which it
+    /// has just declared as the non-wild prefix of the caller's
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`),
+    /// so its announcement is an alias with the wild tail as suffix. Which form
+    /// to announce is the declaring ABI's, so it is a parameter here.
+    fn declare_queryable_on_wire(
+        &self,
+        literal: String,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+        options: QueryableOptions,
+        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+    ) -> Result<Queryable<R, T>, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let keyexpr_string = literal;
+            let (id, cell) = self
+                .register_queryable_local(&keyexpr_string, &options, callback)
+                .map_err(QueryableAliasError::Refused)?;
             // R311ow — announce the queryable to the router iff the locality
             // allows remote (pico `_z_register_queryable`, primitives.c:348),
             // rolling the just-registered local entry back on a gate / transport
@@ -7453,29 +7580,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 Ok(retraction) => retraction,
                 Err(e) => {
                     cell.kill();
-                    R::with_mutex_mut(&self.observer, |observer| {
-                        let removed = observer.with_app(|app| app.queryables.unregister(id));
-                        // R311y797 — the rollback must undo the watch
-                        // re-evaluation the register above fired, or a
-                        // REJECTED declare leaves every querier watching
-                        // this keyexpr believing it matched. Same call as
-                        // the undeclare site, for the same reason.
-                        #[cfg(all(feature = "declare-queryable", feature = "session-matching"))]
-                        {
-                            observer.with_parts(|app, face| {
-                                let queryables = &*app.queryables;
-                                app.remote_queryables.reevaluate_matching(
-                                    &*face.remote_queryables,
-                                    &|c| {
-                                        c.locality.allows_local()
-                                            && queryables
-                                                .has_local_matching(&c.keyexpr, c.complete_required)
-                                    },
-                                );
-                            });
-                        }
-                        removed
-                    });
+                    // The rollback undoes the watch re-evaluation the register fired too
+                    // (R311y797), or a rejected declare leaves every querier watching this
+                    // keyexpr believing it matched.
+                    let _ = queryable::retire_queryable::<R>(&self.observer, id);
                     return Err(e);
                 }
             };
@@ -8357,21 +8465,89 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
-        self.declare_subscriber_on_wire(keyexpr.into(), 0, None, options, callback)
-            .map_err(|e| match e {
-                SubscribeAliasError::InvalidKeyexpr(inner) => SubscribeError::InvalidKeyexpr(inner),
-                SubscribeAliasError::ExceedsCapacity => SubscribeError::ExceedsCapacity,
-                SubscribeAliasError::FeatureDisabled => SubscribeError::FeatureDisabled,
-                SubscribeAliasError::TransportUnavailable => SubscribeError::TransportUnavailable,
-                SubscribeAliasError::FragmentChainAbandoned => {
-                    SubscribeError::FragmentChainAbandoned
-                }
-                SubscribeAliasError::Refused(refusal) => SubscribeError::Refused(refusal),
-                // A literal announce names no mapping, so none can be unknown.
-                SubscribeAliasError::UnknownMapping(id) => {
-                    unreachable!("a literal subscriber declare reported unknown mapping {id}")
-                }
-            })
+        self.declare_subscriber_on_wire(
+            keyexpr.into(),
+            0,
+            None,
+            options,
+            ExclusiveCallback(callback),
+        )
+        .map_err(literal_subscribe_error)
+    }
+
+    /// [`Self::declare_subscriber`] for a callback the session may call through a shared borrow
+    /// from any thread (`Fn + Send + Sync`), as zenoh's own subscriber callbacks are. Its row holds
+    /// the callback and the latch of its calls: a dispatch that matches it begins a call under the
+    /// observer and makes it once the observer is let go, on its own thread and in the order it
+    /// matched, with no deferred cell between the row and the call; what no dispatch owes it (a
+    /// loopback publish) is staged on the deferred queue and begun when a drainer runs it.
+    pub fn declare_subscriber_shared(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<Subscriber<R>, SubscribeError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        self.declare_subscriber_on_wire(keyexpr.into(), 0, None, options, SharedCallback(callback))
+            .map_err(literal_subscribe_error)
+    }
+
+    /// The row of a subscriber with a shared callback, registered in the application half this
+    /// session reaches and told to no link: [`Self::announce_subscriber_row`] tells a link of
+    /// it, on this session or on any other session over the same half. The one refusal is the
+    /// subscriber table's.
+    pub fn register_subscriber_row_shared(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<SubscriberRow<R>, RegisterError> {
+        let keyexpr = keyexpr.into();
+        let (id, callback) =
+            self.register_subscriber_local(&keyexpr, &options, SharedCallback(callback))?;
+        Ok(SubscriberRow::new(
+            self.observer.clone(),
+            id,
+            keyexpr,
+            options,
+            callback,
+        ))
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_subscriber_shared`]
+    /// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.
+    pub fn announce_subscriber_row(
+        &self,
+        row: &SubscriberRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<SubscriberAnnouncement<R>, SubscribeAliasError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        let suffix = if mapping_id == 0 {
+            Some(row.keyexpr())
+        } else {
+            suffix
+        };
+        let retraction = self.announce_subscriber_aggregated(
+            row.id(),
+            row.keyexpr(),
+            mapping_id,
+            suffix,
+            row.options(),
+        )?;
+        Ok(SubscriberAnnouncement::new(
+            self.declaration_order.clone(),
+            retraction,
+        ))
     }
 
     /// The one routed subscriber declare: register the callback on `literal`
@@ -8392,7 +8568,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl CallbackForm,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         <R as SessionRuntime>::LinkSink: Send + Sync,
@@ -8400,7 +8576,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         T: 'static,
     {
         let keyexpr_string = literal;
-        let (id, cell) = self
+        let (id, callback) = self
             .register_subscriber_local(&keyexpr_string, &options, callback)
             .map_err(SubscribeAliasError::Refused)?;
         let wire_suffix = if mapping_id == 0 {
@@ -8420,9 +8596,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // pico parity (`_z_register_subscriber`, primitives.c:243): roll
                 // back the just-registered local entry when the wire announce
                 // fails, so a gate-rejected keyexpr leaves no orphan local
-                // subscriber. `cell.kill()` suppresses any sample staged between
-                // the register and this rollback.
-                cell.kill();
+                // subscriber. `stop` suppresses any sample matched between the
+                // register and this rollback.
+                callback.stop();
                 R::with_mutex_mut(&self.observer, |observer| {
                     observer.unregister_subscriber(id)
                 });
@@ -8435,7 +8611,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             id,
             keyexpr: keyexpr_string,
             options,
-            cell,
+            callback,
             armed: true,
             retraction,
         })
@@ -8897,70 +9073,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // inline_suffix) instead of (0, literal). The seam's
             // `SendWireError` folds into the same `SendDeclareError` projection
             // via `From` so the error mapping is shared across the build + emit
-            // halves and unchanged from the prior `send_declare_token` path.
-            fn map_decl_err(e: SendDeclareError) -> LivelinessAliasError {
-                match e {
-                    SendDeclareError::Keyexpr(inner) => LivelinessAliasError::InvalidKeyexpr(inner),
-                    // W3 — reconstructed keyexpr over MAX_KEYEXPR_BYTES is a
-                    // reachable caller-data condition projecting to the
-                    // typed public reject. The reassembly-cap refusal joins
-                    // it: both mean "too large to send; no wire bytes
-                    // emitted, and nothing cached".
-                    SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-                        LivelinessAliasError::ExceedsCapacity
-                    }
-                    // R2238 — NOT folded in above: that group's shared claim
-                    // includes "no wire bytes emitted", which this one breaks.
-                    SendDeclareError::FragmentTxBudgetExhausted => {
-                        LivelinessAliasError::FragmentChainAbandoned
-                    }
-                    // F2 — reconnect-window reject, typed through.
-                    SendDeclareError::TransportUnavailable => {
-                        LivelinessAliasError::TransportUnavailable
-                    }
-                    // B5b-2b — multicast-session declare reject (the send seam
-                    // returns UnsupportedVariant; SendDeclareError::from maps it
-                    // to RequiresUnicast), typed through to the declare surface.
-                    // R311nf — UNREACHABLE on this method: it lives on `impl
-                    // Session<R, T, Unicast>`, so the seam takes the unicast arm
-                    // (which forwards to the actions bundle and never returns
-                    // RequiresUnicast); a multicast session is a distinct type
-                    // without this method. The exhaustive arm is kept as an
-                    // honest typed projection (not `unreachable!`) so the
-                    // `From<SendDeclareError>` mapping stays total.
-                    SendDeclareError::RequiresUnicast => LivelinessAliasError::RequiresUnicast,
-                    SendDeclareError::UnknownMappingId(id) => {
-                        // Race against a concurrent send_undeclare_kexpr
-                        // between the pre-check resolve_outbound_mapping
-                        // above and the prepare reconstruct below.
-                        LivelinessAliasError::UnknownMapping(id)
-                    }
-                    // A declaration is reliable and blocking by its QoS, so no queue
-                    // profile drops it at a held conduit.
-                    SendDeclareError::ReservedMappingIdZero
-                    | SendDeclareError::MissingKeyexpr
-                    | SendDeclareError::HeldConduit => {
-                        unreachable!(
-                            "declare_token_aliased aliased-mode prepare/seam \
-                         returned {e:?} unexpectedly"
-                        )
-                    }
-                    // R311g1 — `liveliness-token = ["declare-token", ...]`
-                    // Cargo implication: this branch is reachable only
-                    // when `liveliness-token` is ON, which forces
-                    // `declare-token` ON via the implication chain. The
-                    // signature-stability contract requires the variant
-                    // exist in the enum and be matched explicitly, but
-                    // the implication chain guarantees the runtime arm
-                    // is unreachable.
-                    SendDeclareError::FeatureDisabled => unreachable!(
-                        "declare-token feature must be ON whenever \
-                         liveliness-token is ON (Cargo implication chain); \
-                         prepare_declare_token returned FeatureDisabled despite \
-                         liveliness-token-gated caller"
-                    ),
-                }
-            }
+            // halves (`liveliness::token_declare_error`).
             // As `declare_token`: admitted before it is announced, released if the
             // announce fails.
             let place = liveliness::TokenPlace::take(self, u64::from(token_id), resolved)
@@ -8969,7 +9082,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 .with_outbound_key(mapping_id, inline_suffix, |key| {
                     actions.prepare_declare_token(token_id, key)
                 })
-                .map_err(map_decl_err)?;
+                .map_err(liveliness::token_declare_error)?;
             // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`)
             // and send through the seam, as one step.
             actions
@@ -8982,7 +9095,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         /*express=*/ false,
                     )
                 })
-                .map_err(|e| map_decl_err(SendDeclareError::from(e)))?;
+                .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
             // R311mz — new_held takes the place the RESOLVED literal holds in the
             // declarer-side LocalTokenRegistry. The prior code constructed the
             // handle WITHOUT registering, so an aliased-declared token was
@@ -8999,6 +9112,96 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         #[cfg(not(feature = "liveliness-token"))]
         {
             let _ = (mapping_id, inline_suffix, options);
+            Err(LivelinessAliasError::FeatureDisabled)
+        }
+    }
+
+    /// The row of liveliness token `token_id` on the literal `keyexpr`, held in the application half
+    /// this session reaches and told to no link: [`Self::announce_token_row`] tells a link of it,
+    /// on this session or on any other session over the same half.
+    ///
+    /// The id is the caller's and not this session's counter: the node that owns the half issues
+    /// each token id once, so that every link is told a token under the one id the half answers
+    /// interests with. It is not `0`, the id a router propagates a token under. Holding an id
+    /// held already changes nothing, as [`LocalTokenRegistry::register`] says, so the caller
+    /// issues each id once.
+    ///
+    /// The one refusal is the held-token registry's ([`LivelinessAliasError::Refused`]); a build
+    /// without `liveliness-token` refuses with [`LivelinessAliasError::FeatureDisabled`].
+    ///
+    /// [`LocalTokenRegistry::register`]: wz_session_core::declare::local_token::LocalTokenRegistry::register
+    pub fn register_token_row(
+        &self,
+        token_id: wz_session_core::wire_id::EntityId,
+        keyexpr: impl Into<String>,
+        options: LivelinessOptions,
+    ) -> Result<LivelinessTokenRow<R>, LivelinessAliasError> {
+        #[cfg(feature = "liveliness-token")]
+        {
+            let keyexpr = keyexpr.into();
+            R::with_mutex_mut(&self.observer, |observer| {
+                observer.with_app(|app| app.local_tokens.register(u64::from(token_id), &keyexpr))
+            })
+            .map_err(LivelinessAliasError::Refused)?;
+            Ok(LivelinessTokenRow::new(
+                self.observer.clone(),
+                token_id,
+                keyexpr,
+                options,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-token"))]
+        {
+            let _ = (token_id, keyexpr, options);
+            Err(LivelinessAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_token_aliased`] announces a
+    /// token it holds: recorded for the reconnect replay and sent as one step. A refusal sends
+    /// nothing and leaves the row as it was; a build without `liveliness-token` refuses with
+    /// [`LivelinessAliasError::FeatureDisabled`].
+    pub fn announce_token_row(
+        &self,
+        row: &LivelinessTokenRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<LivelinessTokenAnnouncement<R, T>, LivelinessAliasError> {
+        #[cfg(feature = "liveliness-token")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                suffix
+            };
+            let actions = self.actions();
+            let declare = actions
+                .with_outbound_key(mapping_id, suffix, |key| {
+                    actions.prepare_declare_token(row.id(), key)
+                })
+                .map_err(liveliness::token_declare_error)?;
+            actions
+                .declare_token_recorded(row.id(), mapping_id, suffix, || {
+                    self.send_network_message(
+                        wz_session_core::network_message::NetworkMessage::Declare(Box::new(
+                            declare,
+                        )),
+                        /*reliable=*/ true,
+                        /*express=*/ false,
+                    )
+                })
+                .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
+            Ok(LivelinessTokenAnnouncement::new(
+                self.downgrade(),
+                row.id(),
+                (mapping_id, suffix.unwrap_or_default().to_string()),
+                row.options().retraction_names_the_key(),
+            ))
+        }
+        #[cfg(not(feature = "liveliness-token"))]
+        {
+            let _ = (row, mapping_id, suffix);
             Err(LivelinessAliasError::FeatureDisabled)
         }
     }
@@ -9447,6 +9650,142 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             Err(LivelinessSubscriberAliasError::FeatureDisabled)
         }
     }
+    /// The row of liveliness subscriber `id` on the pattern `keyexpr`, registered in the
+    /// application half this session reaches and asked of no link:
+    /// [`Self::announce_liveliness_subscriber_row`] asks a link for it, on this session or on any
+    /// other session over the same half. The id is the caller's, issued once by the node that owns
+    /// the half; a token's news reaches the row by its key. With `history`, the row is replayed a
+    /// `Put` of each key some face's peer holds a token on (the half's presence,
+    /// `wz_session_core::slot_observer::TokenPresence`), once per key and with `token_id` `0`;
+    /// the session's own tokens are its holder's to tell, as its policy says. `callback` runs
+    /// outside the observer lock, from the session's deferred queue.
+    ///
+    /// The one refusal is the table's ([`LivelinessSubscriberAliasError::Refused`]); a build
+    /// without `liveliness-subscriber` refuses with
+    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
+    pub fn register_liveliness_subscriber_row(
+        &self,
+        id: wz_session_core::wire_id::EntityId,
+        keyexpr: impl Into<String>,
+        options: LivelinessSubscriberOptions,
+        callback: impl FnMut(LivelinessSample<'_>) + Send + 'static,
+    ) -> Result<LivelinessSubscriberRow<R>, LivelinessSubscriberAliasError> {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            let keyexpr = keyexpr.into();
+            let history = options.effective_history();
+            let (cell, sink) = self.deferred_liveliness_sample_sink(callback);
+            R::with_mutex_mut(&self.observer, |observer| {
+                observer.with_app(|app| -> Result<(), RegisterError> {
+                    let registered = app.liveliness_subscribers.register_unreplayed(
+                        u64::from(id),
+                        &keyexpr,
+                        history,
+                        sink,
+                    )?;
+                    // The keys alive in the half, whichever face's peer holds each: one face's
+                    // tokens are not the node's once the faces share the half.
+                    if registered && history {
+                        app.token_presence.replay_to(
+                            &mut *app.liveliness_subscribers,
+                            &mut (),
+                            u64::from(id),
+                        );
+                    }
+                    Ok(())
+                })
+            })
+            .map_err(LivelinessSubscriberAliasError::Refused)?;
+            Ok(LivelinessSubscriberRow::new(
+                self.observer.clone(),
+                id,
+                keyexpr,
+                options,
+                cell,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        {
+            let _ = (id, keyexpr, options, callback);
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Ask this session's link for the tokens `row` matches: an `Interest` under the row's id
+    /// (the node issues it from the space its links take their interest ids from,
+    /// `SessionLinkActions::share_node_ids`), naming the key as `(mapping_id, suffix)` (the
+    /// row's pattern when `mapping_id` is `0`), recorded for the reconnect replay and sent as one step, as
+    /// [`Self::declare_liveliness_subscriber`] asks. An aliased form is refused before anything
+    /// is sent when the mapping is unknown (`UnknownMapping`) or the session is not established
+    /// (`NotEstablished`), as [`Self::declare_liveliness_subscriber_aliased`] refuses; a refused
+    /// send leaves the row as it was. A build without `liveliness-subscriber` refuses with
+    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
+    pub fn announce_liveliness_subscriber_row(
+        &self,
+        row: &LivelinessSubscriberRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<LivelinessSubscriberAnnouncement<R, T>, LivelinessSubscriberAliasError> {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                if self
+                    .actions()
+                    .resolve_outbound_mapping(mapping_id)
+                    .is_none()
+                {
+                    return Err(LivelinessSubscriberAliasError::UnknownMapping(mapping_id));
+                }
+                if !self.actions().is_established() {
+                    return Err(LivelinessSubscriberAliasError::NotEstablished);
+                }
+                suffix
+            };
+            // The row's id, which the node issued from the space this link's own interest ids
+            // come from: a link's `DeclFinal` then names the row, whose `history_complete` it
+            // marks, and the same id is asked on every link.
+            let interest_id = u64::from(row.id());
+            let history = row.options().effective_history();
+            self.actions()
+                .declare_subscriber_interest_recorded(
+                    interest_id,
+                    history,
+                    mapping_id,
+                    suffix,
+                    || {
+                        wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                            interest_id,
+                            history,
+                            mapping_id,
+                            suffix,
+                        )
+                        .map_err(SendWireError::Codec)
+                        .and_then(|interest| {
+                            self.send_network_message(
+                                wz_session_core::network_message::NetworkMessage::Interest(
+                                    interest,
+                                ),
+                                /*reliable=*/ true,
+                                /*express=*/ false,
+                            )
+                        })
+                    },
+                )
+                .map_err(LivelinessSubscriberAliasError::from)?;
+            Ok(LivelinessSubscriberAnnouncement::new(
+                self.downgrade(),
+                interest_id,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        {
+            let _ = (row, mapping_id, suffix);
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        }
+    }
+
     /// R311y533 — the LIVELINESS-GET twin of [`Self::sweep_expired_queries`].
     ///
     /// `Session::liveliness_get` arms every snapshot with a deadline

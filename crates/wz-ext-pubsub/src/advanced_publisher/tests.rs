@@ -26,6 +26,11 @@ struct RecordingPlane {
     ring: Option<usize>,
     /// The entity whose declaration the plane refuses: `"cache"`, `"token"` or `"beacon"`.
     refuses: Option<&'static str>,
+    /// Whether the cache's queryable keeps a clone of the samples, as a queryable's row holds its
+    /// handler while a call of it runs past the retraction.
+    keeps_store: bool,
+    /// The samples the cache's queryable kept, when it keeps them.
+    kept: std::sync::Mutex<Option<CacheStore>>,
 }
 
 /// A handle that writes its own name when it is dropped.
@@ -55,6 +60,16 @@ impl RecordingPlane {
             node: NodeHlc::disabled(),
             ring: None,
             refuses: None,
+            keeps_store: false,
+            kept: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// A plane whose cache's queryable keeps a clone of the samples it answers from.
+    fn keeping_store() -> Self {
+        Self {
+            keeps_store: true,
+            ..Self::new(true)
         }
     }
 
@@ -186,9 +201,12 @@ impl AdvancedPublisherPlane for RecordingPlane {
     fn declare_cache_queryable(
         &self,
         keyexpr: &str,
-        _store: &CacheStore,
+        store: &CacheStore,
     ) -> Result<Named, AdvancedPublisherError> {
         self.events.lock().unwrap().push(format!("on {keyexpr}"));
+        if self.keeps_store {
+            *self.kept.lock().unwrap() = Some(store.clone());
+        }
         self.declared("cache")
     }
 
@@ -425,6 +443,49 @@ fn a_plane_sees_the_entities_declared_and_retracted_in_the_reference_order() {
             "drop retained key".to_string(),
         ],
         "the plane was not asked in the reference library's order"
+    );
+}
+
+/// The publisher's key a cached sample took goes once the cache is retracted, even while the
+/// queryable's handler still holds the samples (a call of it running as the queryable goes), as
+/// zenoh-pico's cache lets its samples' keys go when it is freed. Turned red by a key the samples
+/// hold (it would go only with the handler's clone), or one let go of before the cache.
+#[test]
+fn a_cached_key_goes_with_the_cache_while_its_handler_still_holds_the_samples() {
+    let plane = Arc::new(RecordingPlane::keeping_store());
+    let options = AdvancedPublisherOptions {
+        cache: Some(CacheConfig::default()),
+        ..AdvancedPublisherOptions::default()
+    };
+    let publisher = AdvancedPublisherOn::declare_on(
+        Arc::clone(&plane),
+        "demo/order",
+        options,
+        SessionZid::from([0x01]),
+    )
+    .expect("the declaration is accepted");
+    publisher.put(b"x").expect("a put is accepted");
+    drop(publisher);
+
+    let events = plane.events();
+    let at = |event: &str| events.iter().position(|e| e == event);
+    let cache_gone = at("drop cache").expect("the cache's queryable was let go of");
+    assert_eq!(
+        at("drop retained key"),
+        Some(cache_gone + 1),
+        "the key goes right after the cache: {events:?}"
+    );
+    assert_eq!(events.last().map(String::as_str), Some("drop retained key"));
+    let kept = plane
+        .kept
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the queryable kept the samples");
+    assert_eq!(
+        kept.len(),
+        1,
+        "the handler's samples stand past the publisher"
     );
 }
 

@@ -1794,6 +1794,11 @@ where
     /// `false` when the arena refuses the bytes, which it said would fit
     /// before the machine was driven: an arena whose `fits` and `append`
     /// disagree. The caller ends the chain.
+    ///
+    /// Out of line: the drive's paths for a first fragment and for a continuation part after the
+    /// machine's answer, and each would carry its own copy of the arena's append, on the
+    /// fragment path, which is the receive's cold one.
+    #[inline(never)]
     fn stage(&mut self, idx: usize, sn: u64, payload: &[u8]) -> bool {
         let Self { slots, staging, .. } = self;
         let Some(open) = slots.get_mut(idx).and_then(|slot| slot.open.as_mut()) else {

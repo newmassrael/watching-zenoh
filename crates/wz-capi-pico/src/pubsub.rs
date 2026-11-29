@@ -3658,13 +3658,14 @@ pub unsafe extern "C" fn z_declare_publisher(
         }
         // FIRST, before any early return could skip it: the moved encoding.
         let declared = PublisherQos::declared_by(options);
-        let state = match session_handle(zs) {
-            Some(s) => s,
-            None => return Z_ERR_NULL,
-        };
-        // The gate every declaration takes, before the publisher's place is taken.
-        let ke = match crate::keyexpr::outbound_keyexpr(keyexpr) {
-            Ok(key) => key,
+        // The session and the gate every declaration takes, before the publisher's place is
+        // taken; a closed session is met by the declaration.
+        let (state, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
         let session = PicoSession::of(state);
@@ -3937,12 +3938,12 @@ unsafe fn declare_subscriber_with(
     let closure = CClosure::uncounted(moved.context, moved.call, moved.drop);
     *moved = z_owned_closure_sample_t::null_value();
 
-    // A closed session takes no declaration; the closure this call consumed runs its drop.
-    let handle = crate::session::open_session_handle(zs)?;
+    // A closed session takes no declaration, and the closure this call consumed runs its drop.
     // The caller's key is read where it lies: the session copies it into its own key arena, so
     // no copy is made for the call. One the outbound gate refuses is refused before anything is
     // declared.
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
     let Some(slot) = crate::object_slot::Slot::<SubscriberState>::take_entity(
         engine,

@@ -139,6 +139,7 @@
   <sce:feature name="session-unicast-accept" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
+  <sce:feature name="shared-application-half" requires="alloc"/>
   <sce:feature name="shared-key-ids" requires="alloc"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
   <sce:feature name="storage-profile"/>

@@ -30,7 +30,7 @@ const MOST_STEPS: u64 = 1_000;
 /// A job that counts its runs and goes on.
 fn counting(runs: &Arc<AtomicUsize>) -> Tick {
     let runs = runs.clone();
-    Arc::new(move || {
+    Tick::shared(move || {
         runs.fetch_add(1, Ordering::SeqCst);
         true
     })
@@ -119,7 +119,7 @@ fn a_job_is_due_a_period_after_its_last_run_ended() {
     let id = engine
         .start_ticker(
             PERIOD_MS,
-            Arc::new(move || {
+            Tick::shared(move || {
                 log.lock().unwrap().push(clock.load(Ordering::SeqCst));
                 true
             }),
@@ -161,7 +161,7 @@ fn a_job_that_answers_false_is_ended() {
     engine
         .start_ticker(
             10,
-            Arc::new(move || {
+            Tick::shared(move || {
                 ones.fetch_add(1, Ordering::SeqCst);
                 false
             }),
@@ -229,7 +229,7 @@ fn a_job_may_publish_on_the_session_it_runs_on() {
     let id = engine
         .start_ticker(
             10,
-            Arc::new(move || {
+            Tick::shared(move || {
                 let Some(engine) = on.upgrade() else {
                     return false;
                 };
@@ -264,7 +264,7 @@ fn a_job_slower_than_its_period_runs_once_a_step() {
     let id = engine
         .start_ticker(
             2,
-            Arc::new(move || {
+            Tick::shared(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 world.advance_ms(10);
                 true
@@ -294,8 +294,51 @@ fn a_closed_session_starts_no_job() {
     let engine = sim.open(sim.config());
     SessionDrive::close(&*engine);
     assert_eq!(
-        engine.start_ticker(10, Arc::new(|| true)),
+        engine.start_ticker(10, Tick::shared(|| true)),
         Err(wz_capi_port::Refusal::Closed),
         "there is no session to step a job from"
     );
+}
+
+/// A job that stops itself from inside its run runs no more and is let go of once the run is over:
+/// the stop frees its row while its runner holds it, and the run's end hands it back to the runner,
+/// which lets it go with no lock held. Turned red by a run's end that puts the job back into the
+/// row it no longer has: it would run again, and stay held.
+#[test]
+fn a_job_that_stops_itself_inside_its_run_is_let_go_of_after_it() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let held = Arc::new(());
+    let own: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+    let (count, kept, id_of) = (runs.clone(), held.clone(), own.clone());
+    let on = EngineHold::downgrade(&engine);
+    let id = engine
+        .start_ticker(
+            5,
+            Tick::shared(move || {
+                let _ = &kept;
+                count.fetch_add(1, Ordering::SeqCst);
+                let own_id = *id_of.lock().unwrap();
+                if let (Some(engine), Some(id)) = (on.upgrade(), own_id) {
+                    engine.stop_ticker(id);
+                }
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+    *own.lock().unwrap() = Some(id);
+
+    sim.steps_with_time(&engine, 1, "the first run", || {
+        runs.load(Ordering::SeqCst) >= 1
+    });
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "the job was let go of once its run was over"
+    );
+    sim.advance_ms(50);
+    SessionDrive::read(&*engine, false).expect("the session is open");
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "a stopped job runs no more");
 }

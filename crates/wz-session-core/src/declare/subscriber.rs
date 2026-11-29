@@ -189,10 +189,12 @@ pub struct RemoteSubscriberTable<
     /// mutation, firing each watch's sink on a verdict flip. The
     /// listener form of the polling `has_matching` consult.
     ///
-    /// A watch has no session key, so a table that serves several peers
-    /// re-evaluates it against whichever peer's declaration just arrived: the
-    /// listener is a single-session facility, and no image that holds more than
-    /// one session selects `session-matching` (its sinks are heap closures).
+    /// A table that serves several peers keeps each watch's votes by peer
+    /// ([`RemoteSubscriberPeer`]'s voter): a re-evaluation records the vote of
+    /// the peer whose declaration just arrived, and the verdict is the union of
+    /// the votes and the session's own entities. A build that shares no half
+    /// (`shared-application-half` off) judges a watch by the peer re-evaluated
+    /// last.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     matching_watches: MatchingWatchList<M, PublisherCriterion>,
     /// The sink type of a build with no matching listener, which keeps none.
@@ -275,6 +277,11 @@ pub struct RemoteSubscriberPeer<P: Storage = Profile> {
     /// they always read; only the events the observers hear are one per entity.
     #[cfg(feature = "alloc")]
     aliases: crate::id_map::DeclaredAliases<P>,
+    /// The vote this peer's declarations give the matching watches of the application half it is
+    /// dispatched with: a half several faces share counts each face's peer apart. A build that
+    /// shares no half keeps none (`Self::voter`).
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    voter: crate::declare::matching::MatchingVoter,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -301,16 +308,36 @@ impl<P: Storage> Default for RemoteSubscriberPeer<P> {
             epoch: <P::Epoch as Default>::default(),
             #[cfg(feature = "alloc")]
             aliases: crate::id_map::DeclaredAliases::default(),
+            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+            voter: crate::declare::matching::MatchingVoter::next(),
             _policy: core::marker::PhantomData,
         }
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the declared keys are a `FixedIdMap` and the
-// repeated declarations a static sequence (both `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`),
-// bounds of nothing until the session states them; the key arena handle is a `LentKeys` of none;
-// every count is zero, the initial final not yet seen is `false` and the epoch is no bytes.
-unsafe impl crate::bounded::ZeroEmpty for RemoteSubscriberPeer<crate::bounded::Region> {}
+impl<P: Storage> RemoteSubscriberPeer<P> {
+    /// The vote this peer's declarations give a matching watch: its own where the build shares an
+    /// application half among several faces, and the one voter every peer shares where it does not.
+    #[cfg(feature = "session-matching")]
+    fn voter(&self) -> crate::declare::matching::MatchingVoter {
+        #[cfg(feature = "shared-application-half")]
+        {
+            self.voter
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            crate::declare::matching::MatchingVoter::SOLE
+        }
+    }
+}
+
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the declared keys are its ids table and the repeated declarations its pooled sequence (both
+// `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states
+// them; the key arena handle is its key handle of none; every count is zero, the initial final not
+// yet seen is `false`, the epoch is its epoch of zero bytes and the matching voter is
+// `MatchingVoter::SOLE`.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> RemoteSubscriberPeer<P> {
@@ -344,6 +371,8 @@ impl RemoteSubscriberPeer<Static> {
             epoch: (),
             #[cfg(feature = "alloc")]
             aliases: crate::id_map::DeclaredAliases::new_static(),
+            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+            voter: crate::declare::matching::MatchingVoter::SOLE,
             _policy: core::marker::PhantomData,
         }
     }
@@ -1101,8 +1130,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         local_matching: bool,
         sink: M,
     ) -> u64 {
-        let initial = peer.has_matching_for(&criterion) || local_matching;
-        self.matching_watches.register(criterion, initial, sink)
+        let matching_peer = peer.has_matching_for(&criterion).then_some(peer.voter());
+        self.matching_watches
+            .register(criterion, matching_peer, local_matching, sink)
     }
 
     /// R311y788 — re-evaluate every matching watch after a change this
@@ -1121,8 +1151,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
         let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-        self.matching_watches
-            .reevaluate(|c| declared_reaches(&held, c) || local_matching(c))
+        self.matching_watches.reevaluate(
+            peer.voter(),
+            |c| declared_reaches(&held, c),
+            local_matching,
+        )
     }
 
     /// R311y799 — the peer's link died: drop every declaration it had made
@@ -1165,8 +1198,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter(),
+                |c| declared_reaches(&held, c),
+                local_matching,
+            );
         }
         dropped
     }
@@ -1424,8 +1460,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter(),
+                |c| declared_reaches(&held, c),
+                local_matching,
+            );
         }
     }
 
@@ -1486,8 +1525,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter(),
+                |c| declared_reaches(&held, c),
+                local_matching,
+            );
         }
     }
 
@@ -1999,6 +2041,45 @@ mod tests {
         assert_eq!(table.matching_listener_len(), 1);
         assert!(table.undeclare_matching_listener(id));
         assert_eq!(table.matching_listener_len(), 0);
+    }
+
+    /// One table's watch over two peers matches while either declares a subscriber for it: the
+    /// first peer's withdrawal, while the second still declares one, tells the listener nothing,
+    /// and the second's tells it `false`. Red on a watch whose one verdict is re-judged against
+    /// whichever peer's declaration arrived last.
+    #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
+    #[test]
+    fn a_watch_over_two_peers_matches_while_either_declares() {
+        let mut table: RemoteSubscriberTable<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        > = RemoteSubscriberTable::default();
+        let mut first: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let mut second: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log_cb = log.clone();
+        table
+            .declare_matching_listener(
+                &first,
+                "home/temp",
+                crate::declare::matching::BoxedMatchingSink::new(move |matching| {
+                    log_cb.lock().unwrap().push(matching);
+                }),
+            )
+            .expect("a short key");
+        let declare =
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(1, 0, Some("home/temp")));
+        let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(1));
+        table.dispatch_declare(&mut first, &declare, &HashMap::new());
+        table.dispatch_declare(&mut second, &declare, &HashMap::new());
+        table.dispatch_declare(&mut first, &undeclare, &HashMap::new());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![true],
+            "the second peer still declares one"
+        );
+        table.dispatch_declare(&mut second, &undeclare, &HashMap::new());
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
     /// A criterion holds its keyexpr in place: a key of the bound is held, one byte more is

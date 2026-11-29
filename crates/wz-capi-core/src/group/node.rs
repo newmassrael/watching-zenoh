@@ -21,8 +21,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{
-    EntityRow, QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, Ticker,
-    WireKey,
+    EntityRow, QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, Tick,
+    Ticker, WireKey,
 };
 use wz_session_core::group_membership::{
     decode_member, decode_net_event, encode_member, encode_net_event, GroupNetEvent, Member,
@@ -92,17 +92,18 @@ impl NodeCopy {
             .with_timeout_ms(MEMBER_QUERY_TIMEOUT_MS)
             .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let copy = Arc::clone(self);
-        let _ = self
-            .engine
-            .get_on_wire(&key, &WireKey::literal(), &options, None, &mut || {
-                let copy = Arc::clone(&copy);
-                ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if let Ok(member) = decode_member(reply.payload()) {
-                        copy.table().insert(member.clone(), copy.engine.now_ms());
-                        copy.agg.apply(copy.via, GroupEvent::Join(member));
-                    }
-                })
-            });
+        let _ = self.engine.get_on_wire(
+            &key,
+            &WireKey::literal(),
+            &options,
+            None,
+            ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                if let Ok(member) = decode_member(reply.payload()) {
+                    copy.table().insert(member.clone(), copy.engine.now_ms());
+                    copy.agg.apply(copy.via, GroupEvent::Join(member));
+                }
+            }),
+        );
     }
 
     /// The watchdog's body: evict every member whose lease has passed.
@@ -230,7 +231,7 @@ impl NodeGroup {
                 Ticker::start(
                     engine.clone(),
                     keepalive_period_ms(member.lease, member.refresh_ratio),
-                    Arc::new(move || {
+                    Tick::shared(move || {
                         // A beacon that cannot be sent is transient: the next tick sends again,
                         // and the peers' leases have not yet run out.
                         let _ = sender.publish_on_wire_all(
@@ -249,7 +250,7 @@ impl NodeGroup {
             Ticker::start(
                 engine.clone(),
                 WATCHDOG_PERIOD_MS,
-                Arc::new(move || {
+                Tick::shared(move || {
                     copy.sweep();
                     true
                 }),

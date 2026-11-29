@@ -1523,7 +1523,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// The lend of one transport message written whole into a slot `link` lends, a frame the
-    /// batch window never keeps open (a lean frame, a fragment) or a handshake or close message:
+    /// batch window never keeps open (a lean frame) or a handshake or close message:
     /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
     /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
     /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
@@ -1534,7 +1534,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(any(
         all(
             feature = "transport-tx-lend",
-            any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+            feature = "transport-lowlatency",
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -1582,7 +1582,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         Lend::Sent
     }
 
-    /// The lend for a path that writes its own frame (a lean frame, a fragment): the link
+    /// The lend for a path that writes its own frame (a lean frame): the link
     /// `send_wire` would route to lends the slot ([`Self::send_lent_on`]). A `Frame`'s lend is
     /// `Self::write_n_msg`.
     ///
@@ -1594,7 +1594,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// path, and the slot, the routing and the single send funnel do not.
     #[cfg(all(
         feature = "transport-tx-lend",
-        any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+        feature = "transport-lowlatency",
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -1927,8 +1927,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 Ok(()) => {}
                 Err(CodecError::BufferOverflow) if whole_budget => return FrameLend::PastMtu,
                 Err(CodecError::BufferOverflow) => return FrameLend::Heap,
-                // An encoder's refusal in a window's slot takes the oversize path, which measures
-                // the message again and answers the refusal (`emit_fragments_encoded`).
+                // An encoder's refusal in a window's slot takes the oversize path, whose first
+                // fragment's write runs the encoder again and answers the refusal there
+                // (`send_fragment`).
                 Err(_) if in_window => return FrameLend::PastMtu,
                 Err(refused) => return FrameLend::Refused(refused),
             }
@@ -1980,7 +1981,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             match lent {
                 FrameLend::Sent => Ok(UnicastPush::Pushed),
                 #[cfg(feature = "transport-fragmentation")]
-                FrameLend::PastMtu => self.emit_fragments_encoded(batch, encode_body, emit),
+                FrameLend::PastMtu => self.emit_fragment_chain(
+                    batch,
+                    crate::frame_encode::FragmentBody::Encoded(encode_body),
+                    emit,
+                ),
                 #[cfg(not(feature = "transport-fragmentation"))]
                 FrameLend::PastMtu => {
                     // What only a fragment chain reads is unread here, as in
@@ -2022,7 +2027,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         match lent {
             FrameLend::Sent => return Ok(UnicastPush::Pushed),
             #[cfg(feature = "transport-fragmentation")]
-            FrameLend::PastMtu => return self.emit_fragments_encoded(batch, encode_body, emit),
+            FrameLend::PastMtu => {
+                return self.emit_fragment_chain(
+                    batch,
+                    crate::frame_encode::FragmentBody::Encoded(encode_body),
+                    emit,
+                )
+            }
             // Refused before a byte left: the SN minted for it is given back.
             FrameLend::Refused(refused) => {
                 self.tx.frame_sn.unmint(priority, emit.reliable);
@@ -2173,7 +2184,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return self.emit_fragment_chain(
                     batch,
                     crate::frame_encode::FragmentBody::Bytes(body),
-                    body.len(),
                     emit,
                 );
             }
@@ -2199,74 +2209,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         Ok(UnicastPush::Pushed)
     }
 
-    /// ARCHITECTURE section 9.1 -- the oversize message cut into a chain WITHOUT
-    /// being written out whole: `encode_body` is measured (nothing is written),
-    /// and each fragment is then encoded straight into a slot the conduit's link
-    /// lends, the encoder keeping only that fragment's range of the message
-    /// (`frame_encode::write_fragment`). A message moves once, from the
-    /// application into the slots that leave, where the heap form moved it into
-    /// a frame vector and again into a vector per fragment.
+    /// The fragment chain of a message, whichever form the message is in
+    /// ([`crate::frame_encode::FragmentBody`]): the bytes of a heap frame, or the
+    /// encoder a lent chain re-runs per fragment, each fragment encoded straight
+    /// into a slot the conduit's link lends with the encoder keeping only that
+    /// fragment's range of the message (`frame_encode::write_fragment`). One walk,
+    /// so the two forms cannot differ in anything but where the bytes are written.
     ///
-    /// The chain is the heap chain byte for byte -- the same plan, the same head
-    /// writer, the same SN walk -- and every rule of the heap chain (the cap, the
-    /// fragment budget, the room before each further fragment, the stop
-    /// fragment) is [`Self::emit_fragment_chain`]'s, shared. Reached only once a
-    /// lent slot of the whole budget has refused the frame, so `emit.sn` is
-    /// minted and the frame is known to be past `emit.mtu`.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        feature = "transport-tx-lend",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    // Cold and out of line: a message past the budget is the rare send, and inlined into each of
-    // its three callers the chain's walk would be copied into the hot frame writers with it.
-    #[cold]
-    #[inline(never)]
-    fn emit_fragments_encoded(
-        &self,
-        batch: &mut BatchTx,
-        encode_body: &dyn crate::tx_buf::WireWrite,
-        emit: FrameEmit,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
-        let encode: &crate::frame_encode::BodyEncoder<'_> = encode_body;
-        // An encoder that refuses its message (a field past its codec bound) reaches here too:
-        // the slot of an open window answers its refusal as a message past the budget. It is
-        // refused typed, before a byte leaves, with the SN the caller minted for it given back,
-        // as `emit_fragment_chain` gives it back for a message past the reassembly cap.
-        let body_len = match crate::tx_buf::try_encoded_len(encode) {
-            Ok(len) => len,
-            Err(refused) => {
-                self.tx.frame_sn.unmint(
-                    emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT),
-                    emit.reliable,
-                );
-                return Err(crate::send_wire_error::SendWireError::Codec(refused));
-            }
-        };
-        self.emit_fragment_chain(
-            batch,
-            crate::frame_encode::FragmentBody::Encoded(encode),
-            body_len,
-            emit,
-        )
-    }
-
-    /// The fragment chain of a `body_len`-byte message, whichever form the
-    /// message is in ([`crate::frame_encode::FragmentBody`]): the bytes of a
-    /// heap frame, or the encoder a lent chain re-runs per fragment. One walk,
-    /// so the two forms cannot differ in anything but where the bytes are
-    /// written.
+    /// Nothing measures the message first: the first fragment's write runs the
+    /// encoder over the whole message, the plan cuts that fragment as every message
+    /// past one chunk is cut (`FragmentPlan::measured_by_first`), and the chain is
+    /// admitted between that write and its emit. `emit.sn` was minted for the frame
+    /// the message did not fit, and every end of the chain before its first fragment
+    /// left gives it back.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(
@@ -2289,16 +2244,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         batch: &mut BatchTx,
         body: crate::frame_encode::FragmentBody<'_>,
-        body_len: usize,
         emit: FrameEmit,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
+    ) -> ChainEnd {
         let FrameEmit {
             ext_qos,
             sn,
             reliable,
             mtu,
             sn_mask,
-            max_reassembly_bytes,
             deadline,
             ..
         } = emit;
@@ -2309,29 +2262,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // so `ext_qos.unwrap_or(DEFAULT)` reconstructs the effective
         // priority exactly (no separate param — keeps the arg count sane).
         let priority = ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
-        // `body` is EXACTLY what a receiver stages: the chunks below
-        // carry it and nothing else, and the reassembler rejoins them
-        // into it. So it is the right unit to test against the slot
-        // cap — the framed `frame` would over-count by the header the
-        // fragments strip, and the caller's payload would under-count
-        // by the network-message envelope they keep.
-        //
-        // Refuse before the follow-on SN reserve and before the first
-        // `send_wire`, so NO wire bytes leave and the chain reserves
-        // none of the `count - 1` follow-on SNs.
-        //
-        // The caller minted `sn` before it could know the encoded length,
-        // and gives it back here: the conduit's lock has been held since
-        // that mint, so it is still the last one, and the next frame on
-        // the channel must carry it again. Left spent it is a 1-SN hole
-        // in the reliable ring, which the half-window check of a peer
-        // that does not tolerate it (zenoh-pico: the session closes at
-        // the next frame) turns into a lost session, while the caller
-        // was told only that this one message failed.
-        if body_len > max_reassembly_bytes {
-            self.tx.frame_sn.unmint(priority, reliable);
-            return Err(crate::send_wire_error::SendWireError::ExceedsReassemblyCap);
-        }
         // R311y215 — a QoS chain carries an ext_qos on every fragment, so
         // the count (which the follow-on SN reserve below must match) uses
         // the same qos budget the `fragment_body` chunker does.
@@ -2365,30 +2295,30 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // ARCHITECTURE section 9.1 — the PLAN walks the chain and each
         // fragment is written by `Self::send_fragment`, into a lent slot
         // where the link lends one and on the heap where it does not.
-        let mut plan = crate::frame_encode::FragmentPlan::new(body_len, mtu, sn, sn_mask, ext_qos);
-        // A sender that may not wait can send a chain only when the lane holds the whole of it
-        // at once. A chain is wire-atomic: it is not put down at the fragment the lane fills at
-        // and picked up again later, so a chain the lane cannot hold would be begun, abandoned
-        // at the same fragment and begun again, for ever, by a sender that asks for room
-        // without waiting. Every fragment but the last has to find the lane under its bound
-        // with the ones before it queued, and a fragment weighs at most `mtu`. Refused here, in
-        // the way the cap above is: before a byte leaves and before a follow-on SN is reserved,
-        // with the SN of this message given back; the sender sends it waiting. The chain that
-        // fits may still find the lane full and is abandoned and put down for later, which is
-        // what a probe does with a frame. A probe exists with `tx-probe`.
-        #[cfg(feature = "tx-probe")]
-        if deadline.is_probe() {
-            let before_last = plan
-                .remaining_fragments()
-                .saturating_sub(1)
-                .saturating_mul(mtu);
-            if before_last >= self.tx.lane_bytes(priority) {
+        let mut plan =
+            crate::frame_encode::FragmentPlan::measured_by_first(mtu, sn, sn_mask, ext_qos);
+        // A fresh plan opens with its first span.
+        let Some(first) = plan.next_span() else {
+            return Ok(UnicastPush::Pushed);
+        };
+        // The chain is admitted by its first fragment's send, between that fragment's write and
+        // its emit (`Self::admit_chain`).
+        let len = match self.send_fragment(batch, &first, body, reliable, ext_qos, Some(&emit)) {
+            Ok(len) => len,
+            // Nothing of the message left. The conduit's lock has been held since `sn` was
+            // minted, so it is still the last one, and the next frame on the channel must
+            // carry it again. Left spent it is a 1-SN hole in the reliable ring, which the
+            // half-window check of a peer that does not tolerate it (zenoh-pico: the session
+            // closes at the next frame) turns into a lost session, while the caller was told
+            // only that this one message failed.
+            Err(end) => {
                 self.tx.frame_sn.unmint(priority, reliable);
-                return Ok(UnicastPush::Chain);
+                return end;
             }
-        }
-        let mut emitted = 0usize;
+        };
+        plan.measure(len);
         let mut deadline = deadline;
+        deadline.next_fragment();
         // A chain abandoned once some of it is on the wire ends in one place: the stop fragment
         // at the SN the abandoned fragment would have had, reserved first unless the fragment
         // reserved it already, and the answer the abandon gives.
@@ -2413,7 +2343,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // ephemeral batch is outside its pool, and the message is a
             // congestion drop. A chain whose every frame's room the sender reserved asks for
             // none: that room is the sender's, and asking would count its own promise.
-            if emitted > 0 && !deadline.is_covered() {
+            if !deadline.is_covered() {
                 let answer = self.with_conduit_link(reliability, priority, |link| {
                     crate::link::BoxedLinkDriver::wait_for_room_for(
                         link.link_driver(),
@@ -2430,55 +2360,30 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     break (this_sn, true, Ok(UnicastPush::Congested));
                 }
             }
+            // Fragments are already on the wire and the peer is
+            // staging them. Tell it to stop — the marker is the
+            // abandon NOTICE, not chain payload, so it is drawn
+            // OUTSIDE the budget (upstream's ephemeral stop batch
+            // is outside its pool for the same reason). It does
+            // spend an SN, which zenoh's receive-side `SeqNum::roll`
+            // requires of every accepted transport message.
             #[cfg(feature = "tx-fragment-credit")]
             if !self.tx.take_fragment_credit() {
-                if emitted == 0 {
-                    // Nothing left this session, and nothing has left
-                    // for THIS message: there is no chain for a peer to
-                    // be holding, so no marker is due. Upstream's
-                    // equivalent arm restores the SN and writes nothing
-                    // (`common/pipeline.rs`, `ext_first.is_some()`), and
-                    // so does this: `sn` is the last mint under the
-                    // conduit's lock, as for `ExceedsReassemblyCap` above.
-                    self.tx.frame_sn.unmint(priority, reliable);
-                    return Err(crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted);
-                }
-                // Fragments are already on the wire and the peer is
-                // staging them. Tell it to stop — the marker is the
-                // abandon NOTICE, not chain payload, so it is drawn
-                // OUTSIDE the budget (upstream's ephemeral stop batch
-                // is outside its pool for the same reason). It does
-                // spend an SN, which zenoh's receive-side `SeqNum::roll`
-                // requires of every accepted transport message.
                 break (
                     this_sn,
                     true,
                     Err(crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted),
                 );
             }
-            if emitted > 0 {
-                self.tx.frame_sn.reserve_next(priority, reliable);
-            }
+            self.tx.frame_sn.reserve_next(priority, reliable);
             // Every fragment rides the frame's conduit (`priority`
             // reconstructed above == the SN-mint conduit) so the whole
             // chain pins to one link (y217 one-conduit=one-link).
-            // The heap form of a fragment cannot be refused, so this `?` is
-            // vacuous there.
-            #[cfg(not(feature = "tx-lend-only"))]
-            self.send_fragment(batch, &span, body, reliable, ext_qos)?;
-            // Fixed-memory step S4 — under `tx-lend-only` a fragment the link
-            // lends no slot for ends the chain: the fragments already on the
-            // wire are followed by the stop marker (which draws the SN this
-            // fragment would have had, reserved above), so the peer releases
-            // what it staged, and the message is refused, counted.
-            #[cfg(feature = "tx-lend-only")]
-            if let Err(refused) = self.send_fragment(batch, &span, body, reliable, ext_qos) {
-                if emitted == 0 {
-                    return Err(refused);
-                }
-                break (this_sn, false, Err(refused));
+            // A fragment that does not leave ends the chain after the ones already on the wire,
+            // as below: the stop marker on the SN reserved for it, or that SN given back.
+            if let Err(end) = self.send_fragment(batch, &span, body, reliable, ext_qos, None) {
+                break (this_sn, false, end);
             }
-            emitted = emitted.saturating_add(1);
             deadline.next_fragment();
         };
         #[cfg(feature = "tx-fragment-credit")]
@@ -2492,6 +2397,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 body,
                 reliable,
                 ext_qos,
+                None,
             );
         }
         // Without the stop fragment the chain ends where it was cut, as zenoh-pico's does when a
@@ -2512,11 +2418,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// a slot that link lends when it lends one that holds the fragment, else
     /// written on the heap and sent through the byte door. The bytes are the
     /// same either way (`frame_encode::write_fragment` writes both); where they
-    /// went is counted on the conduit ([`FragmentLendCounts`]).
+    /// went is counted on the conduit ([`FragmentLendCounts`]). Answers the length
+    /// of the message the fragment was cut from, which its write measures.
     ///
     /// The conduit is the frame's: `ext_qos` reconstructs its priority as the
     /// SN mint did, so every fragment of a chain is lent by, and sent on, the
     /// one link the conduit is routed to.
+    ///
+    /// `admit` is the frame a chain's first fragment is cut from, which the chain is admitted
+    /// by between that fragment's write and its emit, with the length the write measured
+    /// ([`Self::admit_chain`]): a refusal ends the chain with the fragment unsent (a lent slot
+    /// goes back with the lease).
     #[cfg(all(
         feature = "transport-fragmentation",
         any(
@@ -2541,50 +2453,74 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         body: crate::frame_encode::FragmentBody<'_>,
         reliable: bool,
         ext_qos: Option<crate::qos::Priority>,
-    ) -> Result<(), crate::send_wire_error::SendWireError> {
+        admit: Option<&FrameEmit>,
+    ) -> Result<usize, ChainEnd> {
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         let priority = ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
+        // The fragment in a slot the conduit's link lends: `Ok` once the slot decided it (sent,
+        // or the chain ended by `admit`), `Err(None)` when the link lent none, and
+        // `Err(Some(why))` when the write refused the slot it was lent.
+        #[cfg(feature = "transport-tx-lend")]
+        let lent = self.with_conduit_link(reliability, priority, |link| {
+            // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
+            let mut lease = self.lease_on(link, span.wire_bound(), priority);
+            let Some(slot) = lease.as_mut() else {
+                return Err(None);
+            };
+            let len = match crate::frame_encode::write_fragment(
+                slot.frame_mut(),
+                span,
+                body,
+                reliable,
+                ext_qos,
+            ) {
+                Ok(len) => len,
+                Err(why) => return Err(Some(why)),
+            };
+            if let Some(Err(end)) = admit.map(|emit| self.admit_chain(len, span, emit)) {
+                return Ok(Err(end));
+            }
+            self.tx
+                .emit_on_link(link, &[], Some(slot), reliability, priority, false);
+            Ok(Ok(len))
+        });
+        #[cfg(feature = "transport-tx-lend")]
+        let short = match lent {
+            Ok(answer) => {
+                if answer.is_ok() {
+                    let counts = &mut batch.frag_lend;
+                    counts.slot_fragments = counts.slot_fragments.wrapping_add(1);
+                }
+                return answer;
+            }
+            // A refusal that is not for room is the encoder's, which no other buffer would
+            // answer otherwise.
+            Err(Some(why)) if why != sce_forge_runtime::codec::CodecError::BufferOverflow => {
+                return Err(Err(crate::send_wire_error::SendWireError::Codec(why)));
+            }
+            Err(short) => short.is_some(),
+        };
         // Fixed-memory step S4 — under `tx-lend-only` no slot, or one the
         // fragment does not fit, is a refusal, and the fragment is not written on
         // the heap.
         #[cfg(feature = "tx-lend-only")]
         {
-            let write = lent_write(|slot| {
-                crate::frame_encode::write_fragment(slot, span, body, reliable, ext_qos)
-            });
-            match self.send_lent(reliability, priority, span.wire_bound(), &write) {
-                Lend::Sent => {
-                    let counts = &mut batch.frag_lend;
-                    counts.slot_fragments = counts.slot_fragments.wrapping_add(1);
-                    Ok(())
-                }
-                Lend::NoSlot | Lend::Refused(_) => {
-                    Err(crate::send_wire_error::SendWireError::LinkRefused(
-                        self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
-                    ))
-                }
-            }
+            let _ = short;
+            Err(Err(crate::send_wire_error::SendWireError::LinkRefused(
+                self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
+            )))
         }
         #[cfg(not(feature = "tx-lend-only"))]
         {
+            // A fragment the slot cannot hold gave the slot back (the lease's drop) and is
+            // written on the heap below.
             #[cfg(feature = "transport-tx-lend")]
             {
-                // A fragment the slot cannot hold gives the slot back (the
-                // lease's drop) and is written on the heap below.
-                let write = lent_write(|slot| {
-                    crate::frame_encode::write_fragment(slot, span, body, reliable, ext_qos)
-                });
-                let lent = self.send_lent(reliability, priority, span.wire_bound(), &write);
                 let counts = &mut batch.frag_lend;
-                match lent {
-                    Lend::Sent => {
-                        counts.slot_fragments = counts.slot_fragments.wrapping_add(1);
-                        return Ok(());
-                    }
-                    Lend::NoSlot => counts.heap_no_slot = counts.heap_no_slot.wrapping_add(1),
-                    Lend::Refused(_) => {
-                        counts.heap_short_slot = counts.heap_short_slot.wrapping_add(1)
-                    }
+                if short {
+                    counts.heap_short_slot = counts.heap_short_slot.wrapping_add(1);
+                } else {
+                    counts.heap_no_slot = counts.heap_no_slot.wrapping_add(1);
                 }
             }
             #[cfg(not(feature = "transport-tx-lend"))]
@@ -2592,12 +2528,105 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let mut wire = alloc::vec::Vec::with_capacity(span.wire_bound());
             // The vector refuses no write, but the body can refuse itself (an encoder that composes
             // its message as it writes it), as it does in a slot: refused before a byte leaves.
-            crate::frame_encode::write_fragment(&mut wire, span, body, reliable, ext_qos)?;
+            let len =
+                match crate::frame_encode::write_fragment(&mut wire, span, body, reliable, ext_qos)
+                {
+                    Ok(len) => len,
+                    Err(why) => return Err(Err(crate::send_wire_error::SendWireError::Codec(why))),
+                };
+            if let Some(Err(end)) = admit.map(|emit| self.admit_chain(len, span, emit)) {
+                return Err(end);
+            }
             self.send_wire(&wire, reliability, priority);
-            Ok(())
+            Ok(len)
         }
     }
+
+    /// Whether a chain whose first fragment measured its message at `len` bytes may begin: asked
+    /// between that fragment's write and its emit, in this order, so a refusal ends the chain
+    /// before a byte of it leaves. `first` is that fragment's span and `emit` the frame the
+    /// message did not fit.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn admit_chain(
+        &self,
+        len: usize,
+        first: &crate::frame_encode::FragmentSpan,
+        emit: &FrameEmit,
+    ) -> Result<(), ChainEnd> {
+        // `len` is EXACTLY what a receiver stages: the chunks carry it and nothing else, and
+        // the reassembler rejoins them into it. So it is the right unit to test against the
+        // slot cap — the framed message would over-count by the header the fragments strip,
+        // and the caller's payload would under-count by the network-message envelope they
+        // keep. A message past the cap spends no fragment credit.
+        if len > emit.max_reassembly_bytes {
+            return Err(Err(
+                crate::send_wire_error::SendWireError::ExceedsReassemblyCap,
+            ));
+        }
+        // A sender that may not wait can send a chain only when the lane holds the whole of it
+        // at once. A chain is wire-atomic: it is not put down at the fragment the lane fills at
+        // and picked up again later, so a chain the lane cannot hold would be begun, abandoned
+        // at the same fragment and begun again, for ever, by a sender that asks for room
+        // without waiting. Every fragment but the last has to find the lane under its bound
+        // with the ones before it queued, and a fragment weighs at most `mtu`. The sender sends
+        // it waiting. The chain that fits may still find the lane full and is abandoned and put
+        // down for later, which is what a probe does with a frame. A probe exists with
+        // `tx-probe`.
+        #[cfg(feature = "tx-probe")]
+        if emit.deadline.is_probe() {
+            let priority = emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
+            let before_last = first.fragments_after(len).saturating_mul(emit.mtu);
+            if before_last >= self.tx.lane_bytes(priority) {
+                return Err(Ok(UnicastPush::Chain));
+            }
+        }
+        #[cfg(not(feature = "tx-probe"))]
+        let _ = first;
+        // Nothing left this session, and nothing has left for THIS message: there is no chain
+        // for a peer to be holding, so no marker is due. Upstream's equivalent arm restores the
+        // SN and writes nothing (`common/pipeline.rs`, `ext_first.is_some()`), and so does
+        // this.
+        #[cfg(feature = "tx-fragment-credit")]
+        if !self.tx.take_fragment_credit() {
+            return Err(Err(
+                crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted,
+            ));
+        }
+        Ok(())
+    }
 }
+
+/// How a chain ends before its walk is done: the answer the push gives, a refusal among them.
+#[cfg(all(
+    feature = "transport-fragmentation",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+type ChainEnd = Result<UnicastPush, crate::send_wire_error::SendWireError>;
 
 /// The limits a group's frames are cut, numbered and waited for by, settled when the group is
 /// joined: a group has no handshake, so its terms are its own and every member's
@@ -3349,7 +3378,7 @@ impl FrameLendCounts {
 #[cfg(any(
     all(
         feature = "transport-tx-lend",
-        any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+        feature = "transport-lowlatency",
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -3392,7 +3421,7 @@ pub(crate) enum Lend<E> {
 #[cfg(any(
     all(
         feature = "transport-tx-lend",
-        any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+        feature = "transport-lowlatency",
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -3429,7 +3458,7 @@ pub(crate) trait LentWrite {
 #[cfg(any(
     all(
         feature = "transport-tx-lend",
-        any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+        feature = "transport-lowlatency",
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -3472,7 +3501,7 @@ where
 #[cfg(any(
     all(
         feature = "transport-tx-lend",
-        any(feature = "transport-lowlatency", feature = "transport-fragmentation"),
+        feature = "transport-lowlatency",
         any(
             feature = "codec-push",
             feature = "codec-request",

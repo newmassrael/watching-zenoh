@@ -124,7 +124,14 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
     // stack refuses to join is refused when it answers.
     for endpoint in ["udp/192.0.2.9:7447", "udp/239.9.9.9:7447#iface=lan9"] {
         match open_member(&network, 1, member_config(1, endpoint)) {
-            Err(OpenError::Group(why)) => assert!(why.endpoint.starts_with(endpoint), "{why}"),
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert_eq!(
+                    member_config(1, endpoint).endpoint_text(why.endpoint),
+                    endpoint,
+                    "the group's text is read from its row of the config"
+                );
+            }
             Err(other) => panic!("{endpoint}: refused as {other:?}"),
             Ok(_) => panic!("{endpoint}: opened"),
         }
@@ -216,9 +223,10 @@ fn a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked() {
     SessionDrive::close(&*member);
 }
 
-/// Walking the faces of a session whose group was joined by the longest endpoint its rows hold
-/// allocates nothing: the other member's row is written in place, its endpoint whole. Turned red
-/// by a walk that builds a member's snapshot, which allocates.
+/// Walking the faces of a session whose group was joined by the longest endpoint it takes
+/// allocates nothing: the other member's row is written in place and counts the endpoint the group
+/// holds, whole. Turned red by a walk that builds a member's snapshot, which allocates, or a row
+/// that copies the group's endpoint past its bound.
 #[cfg(feature = "connectivity")]
 #[test]
 fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
@@ -242,7 +250,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
     let row = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
-    assert_eq!(row.group_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert_eq!(row.group.as_deref(), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
@@ -743,17 +751,16 @@ mod asked {
         opts.timeout_ms = 3_000;
         let seen = Arc::new(Mutex::new(Seen::default()));
         let into = Arc::clone(&seen);
-        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, &mut || {
-            into.lock().unwrap().open += 1;
-            let ends = Ends(Arc::clone(&into));
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                ends.0.lock().unwrap().replies.push((
-                    view.kind(),
-                    view.keyexpr().to_owned(),
-                    view.payload().to_vec(),
-                ));
-            })
+        into.lock().unwrap().open += 1;
+        let ends = Ends(into);
+        let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ends.0.lock().unwrap().replies.push((
+                view.kind(),
+                view.keyexpr().to_owned(),
+                view.payload().to_vec(),
+            ));
         });
+        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, callback);
         (issued, seen)
     }
 
@@ -1109,7 +1116,7 @@ mod mapped {
             &WireKey::aliased(id, None),
             &opts,
             None,
-            &mut || ReplyCallback::shared(|_view: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_view: &dyn ReplyView| {}),
         );
         assert!(issued.is_ok(), "the get was asked");
         // The query is the first datagram after the clear that is not a beacon.

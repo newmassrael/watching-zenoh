@@ -26,7 +26,7 @@
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use core::mem::{ManuallyDrop, MaybeUninit};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 
 use wz_node_time::node_clock::{DataStamp, NodeHlc};
@@ -45,10 +45,6 @@ use wz_session_core::serde_codec::z_serialize;
 
 use crate::advanced_cache::{CacheConfig, CacheStore, Retained, SampleBody};
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex};
-
-/// What the lock of a publisher's unheld key panics with when a panic of its holder poisoned it.
-const KEY_POISONED: &str = "advanced publisher key mutex poisoned";
 
 /// How an advanced publisher tags its samples for downstream detection /
 /// recovery. Mirror of zenoh-ext `Sequencing` (advanced_publisher.rs:55-59).
@@ -703,12 +699,14 @@ impl<P: AdvancedPublisherPlane> DeclaredBeacon<P> {
 /// What an advanced publisher declared on its plane, handed back to the plane in the reference
 /// library's order (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
-/// publisher, then the key no cached sample took, the token, the beacon, and the cache last. One
-/// body for the composite's drop and for a declaration refused after its publisher stood, so the
-/// two cannot retract in two orders.
+/// publisher, then the key no cached sample took, the token, the beacon, the cache, and last the
+/// key a cached sample took. One body for the composite's drop and for a declaration refused after
+/// its publisher stood, so the two cannot retract in two orders.
 struct Declared<P: AdvancedPublisherPlane> {
     publisher: P::Publisher,
-    unheld_key: Option<Retained>,
+    key: Option<Retained>,
+    /// Whether the cache kept a sample, whose record then held `key` in zenoh-pico's cache.
+    key_cached: bool,
     token: Option<P::Token>,
     #[cfg(feature = "ext-pubsub-sample-miss-detection")]
     beacon: Option<DeclaredBeacon<P>>,
@@ -720,14 +718,17 @@ impl<P: AdvancedPublisherPlane> Declared<P> {
     fn retract_on(self, plane: &P) {
         let Self {
             publisher,
-            unheld_key,
+            key,
+            key_cached,
             token,
             #[cfg(feature = "ext-pubsub-sample-miss-detection")]
             beacon,
             cache,
         } = self;
+        // A key no sample took goes with the publisher, as zenoh-pico's publisher lets its key go;
+        // one a cached sample took goes once the cache is cleared, as its samples let it go there.
+        let (unheld_key, cached_key) = if key_cached { (None, key) } else { (key, None) };
         plane.retract_publisher(publisher);
-        // A key no sample took goes with the publisher, as zenoh-pico's publisher lets its key go.
         drop(unheld_key);
         if let Some(token) = token {
             plane.retract_token(token);
@@ -740,6 +741,7 @@ impl<P: AdvancedPublisherPlane> Declared<P> {
             plane.retract_queryable(queryable);
             drop(store);
         }
+        drop(cached_key);
     }
 }
 
@@ -776,12 +778,14 @@ pub struct AdvancedPublisherOn<P: AdvancedPublisherPlane> {
     ///
     /// Taken out once, by the drop, which hands it to the plane to retract.
     publisher: ManuallyDrop<P::Publisher>,
-    /// The publisher's key as its cache holds it ([`AdvancedPublisherPlane::retained_key`]),
-    /// until the cache keeps its first sample and takes it ([`CacheStore::hold_key`]). Listed
-    /// right after the publisher, so a publisher whose cache kept no sample lets its key go with
-    /// the publisher, as zenoh-pico's does, whose cache holds a reference to the key only with a
-    /// sample. Asked once at the declaration, so a put makes nothing to hold the key with.
-    unheld_key: Mutex<Option<Retained>>,
+    /// The publisher's key as its cache holds it ([`AdvancedPublisherPlane::retained_key`]), held
+    /// here and not by the cache, whose queryable's handler may hold the samples past the
+    /// publisher. Asked once at the declaration, so a put makes nothing to hold the key with.
+    key: Option<Retained>,
+    /// Whether the cache kept a sample: a publisher whose cache kept none lets its key go with the
+    /// publisher, as zenoh-pico's does, whose cache holds a reference to the key only with a
+    /// sample; one whose cache kept one lets it go after the cache ([`Declared::retract_on`]).
+    key_cached: AtomicBool,
     token: Option<P::Token>,
     /// R311y85 — the heartbeat beacon (the plane's timer plus the publisher it
     /// sends on), `Some` only when `MissDetectionConfig` set a
@@ -1038,7 +1042,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
                 Err(refused) => {
                     Declared::<P> {
                         publisher,
-                        unheld_key: None,
+                        key: None,
+                        key_cached: false,
                         token: None,
                         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
                         beacon: None,
@@ -1079,7 +1084,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
                     Err(refused) => {
                         Declared::<P> {
                             publisher,
-                            unheld_key: None,
+                            key: None,
+                            key_cached: false,
                             token,
                             beacon: None,
                             cache,
@@ -1130,10 +1136,10 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         #[cfg(not(feature = "ext-pubsub-sample-miss-detection"))]
         let _ = adv_keyexpr;
 
-        let unheld_key = Mutex::new(match &cache {
+        let key = match &cache {
             Some(_) => plane.retained_key(&publisher),
             None => None,
-        });
+        };
 
         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
         let heartbeat_sporadic = heartbeat_spawn_params(&options)
@@ -1145,7 +1151,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         // last step that can refuse, so a refused declaration leaves the place unwritten.
         unsafe {
             core::ptr::addr_of_mut!((*at).publisher).write(ManuallyDrop::new(publisher));
-            core::ptr::addr_of_mut!((*at).unheld_key).write(unheld_key);
+            core::ptr::addr_of_mut!((*at).key).write(key);
+            core::ptr::addr_of_mut!((*at).key_cached).write(AtomicBool::new(false));
             core::ptr::addr_of_mut!((*at).token).write(token);
             #[cfg(feature = "ext-pubsub-sample-miss-detection")]
             core::ptr::addr_of_mut!((*at).beacon).write(beacon);
@@ -1166,7 +1173,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         let _every_field_written = |publisher: &Self| {
             let Self {
                 publisher: _,
-                unheld_key: _,
+                key: _,
+                key_cached: _,
                 token: _,
                 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
                     beacon: _,
@@ -1350,8 +1358,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         };
 
         if let Some((store, body)) = kept {
-            self.hold_cache_key(store);
             store.retain(body, source_info, timestamp);
+            self.key_cached.store(true, Ordering::Relaxed);
         }
         Ok(written)
     }
@@ -1384,15 +1392,6 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
             AdvancedPutOptions::default(),
             SampleKind::Del,
         )
-    }
-
-    /// Hand the publisher's key to its cache with the first sample the cache keeps
-    /// ([`Self::unheld_key`]); later samples find it handed.
-    fn hold_cache_key(&self, store: &CacheStore) {
-        let key = lock_or_panic(&self.unheld_key, KEY_POISONED).take();
-        if let Some(key) = key {
-            store.hold_key(key);
-        }
     }
 
     /// The publisher's allocated entity id (test / introspection seam).
@@ -1468,15 +1467,12 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
 /// after them with the fields the drop leaves.
 impl<P: AdvancedPublisherPlane> Drop for AdvancedPublisherOn<P> {
     fn drop(&mut self) {
-        // Taken out of its lock before the retraction, which may reach the session's own locks.
-        // A poisoned lock is read too: what it guards is a key or none, which no panic leaves half
-        // changed.
-        let unheld_key = self.unheld_key.lock().take();
         // SAFETY: the publisher is taken out once, here, and no field of the drop reads it after.
         let publisher = unsafe { ManuallyDrop::take(&mut self.publisher) };
         Declared::<P> {
             publisher,
-            unheld_key,
+            key: self.key.take(),
+            key_cached: *self.key_cached.get_mut(),
             token: self.token.take(),
             #[cfg(feature = "ext-pubsub-sample-miss-detection")]
             beacon: self.beacon.take(),
