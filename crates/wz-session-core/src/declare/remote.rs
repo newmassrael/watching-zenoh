@@ -302,7 +302,7 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the declarations and the repeats are each one of its ids tables (`ZeroEmpty`); the
+// the declarations are its ids table and the repeats its pooled sequence (both `ZeroEmpty`); the
 // bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states them; the key arena
 // handle is its key handle of none; every count is zero, the initial final not yet seen is
 // `false`, the epoch is its epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
