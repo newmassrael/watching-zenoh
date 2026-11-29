@@ -207,6 +207,12 @@ impl AppHalf {
         Self::Own(SlotObserver::new())
     }
 
+    /// Whether the half is the one the faces of a node share.
+    #[cfg(feature = "interest-future")]
+    fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
     /// Run `f` over the half, held for the call where it is shared.
     fn with<R>(&mut self, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
         match self {
@@ -973,8 +979,18 @@ impl ApplicationLayerObserver {
         event: IterationEvent<'_, '_>,
         then: impl FnOnce(&mut PeerTables) -> Rt,
     ) -> Rt {
+        #[cfg(all(feature = "shared-application-half", feature = "interest-future"))]
+        let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
         let out = self.app.with(|app| {
+            // The subscriptions another face registered in a shared half since this face last
+            // looked owe its peer the FUTURE half of its interests: a registration stages them
+            // for the registering face's peer alone. A half of one face is reconciled as it is
+            // registered in.
+            #[cfg(all(feature = "shared-application-half", feature = "interest-future"))]
+            if shared {
+                peers.subscribers.reconcile(&app.tables.subscribers);
+            }
             app.dispatch_event(&mut (), &mut *peers, requesters, event);
             then(peers)
         });
@@ -3733,5 +3749,85 @@ mod shared_half_window_tests {
         assert_eq!(handed, vec![(true, 1)]);
         assert_eq!(observer.pending_final_count(), 0, "the final was taken");
         assert!(!held.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "shared-application-half",
+    feature = "interest-future",
+    feature = "declare-subscriber",
+    feature = "codec-push"
+))]
+mod shared_half_reconcile_tests {
+    use super::*;
+    use crate::driver_loop::DriverLoopOutcome;
+    use crate::pubsub::SubInterestReply;
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    struct TestHalf(Mutex<SlotObserver>);
+
+    // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+    unsafe impl HalfLock for TestHalf {
+        fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+            f(&mut self.0.lock().unwrap());
+        }
+    }
+
+    /// A subscription registered through one face of a shared half is staged, at the next
+    /// dispatch of another face, as the FUTURE answer to the interest that face's peer holds. Red
+    /// on a `fan` that does not reconcile a shared half's peer side before it dispatches.
+    #[test]
+    fn a_face_tells_its_peer_of_a_subscription_another_face_registered() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+        let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+        let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+        let current = carrier.with_parts(|app, face| {
+            face.subscribers.answer_subscriber_interest(
+                app.subscribers,
+                7,
+                Some("demo/a"),
+                false,
+                true,
+                true,
+            )
+        });
+        assert_eq!(current, 0, "nothing subscribes yet");
+        carrier.with_parts(|_app, face| {
+            let _ = face.subscribers.take_staged_sub_interest_replies();
+        });
+        let id = registrar
+            .with_app(|app| app.subscribers.register("demo/a", |_| {}))
+            .expect("a table of the build's bound has room");
+        let idle = DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: Vec::new(),
+            has_ext: false,
+            extensions: Vec::new(),
+        };
+        carrier.dispatch_event(IterationEvent::Poll(&idle));
+        let told = carrier.with_parts(|_app, face| {
+            face.subscribers
+                .take_staged_sub_interest_replies()
+                .iter()
+                .any(|item| {
+                    matches!(
+                        item,
+                        SubInterestReply::Concrete {
+                            interest_id: 7,
+                            subscription_id,
+                        } if *subscription_id == id.as_u64()
+                    )
+                })
+        });
+        assert!(
+            told,
+            "the carrier's peer is told of the registrar's subscription"
+        );
     }
 }
