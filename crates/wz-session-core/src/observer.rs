@@ -234,8 +234,12 @@ fn hold_once<R>(lock: &dyn HalfLock, f: impl FnOnce(&mut SlotObserver) -> R) -> 
             out.write(f(app));
         }
     });
-    // SAFETY: `HalfLock` is implemented only with the promise that `hold` runs the closure once
-    // before it returns, and that run took `f` and wrote `out`.
+    // SAFETY: `HalfLock` is a trait object here (`AppHalf::Shared` holds `Arc<dyn HalfLock>`), so
+    // `hold` cannot be generic over the result, and it is implemented only with the promise that
+    // it runs the closure once before it returns. Two impls exist: wz-runtime-tokio's on
+    // `PlainMutex<SlotObserver>`, whose `hold` is one call of `PlainMutex::with` (an `FnOnce`
+    // run once under the lock), and this module's test lock, whose `hold` calls `f` once on its
+    // guard. That run took `f` and wrote `out`.
     unsafe { out.assume_init() }
 }
 
