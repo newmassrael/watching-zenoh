@@ -995,21 +995,23 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         value: V,
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
-        if let Some(held) = self.rows.get_id_mut(id) {
-            return Ok(Some(core::mem::replace(held, value)));
-        }
-        if !admits(self.rows.len().saturating_add(1)) {
-            self.count_refused();
-            return Err(CapacityFull(value));
-        }
-        match self.rows.push((id, value)) {
-            Ok(()) => {
+        // A NEW id is admitted under the table's bound; a held one is rebound whatever the count.
+        // The quota is a count's alone, so it is asked before the one walk that finds the id or a
+        // row for it.
+        let bound = if admits(self.rows.len().saturating_add(1)) {
+            N
+        } else {
+            0
+        };
+        match self.rows.bind_within(id, value, bound) {
+            Ok(None) => {
                 self.high.note(self.rows.len());
                 Ok(None)
             }
-            Err(CapacityFull((_, value))) => {
+            Ok(held) => Ok(held),
+            Err(refused) => {
                 self.count_refused();
-                Err(CapacityFull(value))
+                Err(refused)
             }
         }
     }

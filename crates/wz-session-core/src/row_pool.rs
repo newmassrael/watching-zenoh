@@ -263,6 +263,51 @@ impl RawRows {
         Some(pool.row(at, shape.slot_bytes))
     }
 
+    /// The row of `id` to rebind, `true` beside it; or else a row for one more item, `false`
+    /// beside it, held by the table from now on and linked after its last; or `None` when `id` is
+    /// not held and the table holds `bound`, it is lent no pool, or its pool has no row, which the
+    /// pool counts. One walk of the table's rows for both, as a bind of a keyed table asks.
+    ///
+    /// # Safety
+    /// `space` is the table's owner's, `shape` a keyed kind's (every row starts with its id, a
+    /// `u64`), and the caller writes an item of the kind into a row handed back `false` before
+    /// anything else reaches the table.
+    #[inline(never)]
+    unsafe fn bind_place(
+        &mut self,
+        space: RawSpace,
+        shape: &RowShape,
+        bound: usize,
+        id: u64,
+    ) -> Option<(NonNull<u8>, bool)> {
+        debug_assert!(shape.keyed, "an id is read off a keyed row alone");
+        let pool = space.0?;
+        let mut last = NIL;
+        let mut at = self.first_row();
+        while at != NIL {
+            let row = pool.row(at, shape.slot_bytes);
+            // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
+            // alignment, at least an id's.
+            if unsafe { row.cast::<u64>().read() } == id {
+                return Some((row, true));
+            }
+            last = at;
+            at = next_of(pool, at);
+        }
+        if self.len() >= bound {
+            return None;
+        }
+        let taken = pool.take(shape.slot_bytes)?;
+        if last == NIL {
+            self.set_first_row(taken);
+        } else {
+            set_next_of(pool, last, taken);
+        }
+        // Below the bound, at most `MAX_POOL_ROWS`.
+        self.len = self.len.saturating_add(1);
+        Some((pool.row(taken, shape.slot_bytes), false))
+    }
+
     /// Link the row at `at`, just taken from `pool`, after the table's last.
     fn append(&mut self, pool: Pool, at: u16) {
         let mut last = self.first_row();
@@ -994,6 +1039,36 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
         }?;
         // SAFETY: as `get_id`'s, the table borrowed mutably for as long.
         Some(unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1)
+    }
+
+    /// Bind `id` to `value`: the value it held handed back, replaced in its row, or a row taken for
+    /// it when the table holds fewer than `bound` and its pool has one, or `value` back. One walk
+    /// of the table's rows (`RawRows::bind_place`).
+    #[inline]
+    pub fn bind_within(
+        &mut self,
+        id: u64,
+        value: V,
+        bound: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        // SAFETY: the space is the table's (`PooledRows::lend`'s contract), the shape a keyed
+        // kind's, and a new row is written at once, before anything else reaches the table.
+        match unsafe {
+            self.raw
+                .bind_place(self.space, <Keyed<V> as RowKind>::SHAPE, bound.min(N), id)
+        } {
+            // SAFETY: a row the table holds, holding an item, borrowed mutably with the table.
+            Some((row, true)) => Ok(Some(core::mem::replace(
+                unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1,
+                value,
+            ))),
+            Some((row, false)) => {
+                // SAFETY: a row just taken holds no item; it is written once.
+                unsafe { <Keyed<V> as RowKind>::put(row, (id, value)) };
+                Ok(None)
+            }
+            None => Err(CapacityFull(value)),
+        }
     }
 
     /// Take the row of `id` out of the table, its row given back, and hand back its value.
@@ -2165,6 +2240,44 @@ mod tests {
             [(2, 21), (3, 30)]
         );
         assert_eq!(read(&head, &space).get_id(3), Some(&30));
+    }
+
+    /// A keyed table binds an id in one walk: a held id is rebound in its row, its value handed
+    /// back, whatever the bound; a new one takes a row after the last while the table holds fewer
+    /// than the bound and the pool has one, and is handed back otherwise. Turned red by a bind that
+    /// takes a second row for a held id, or links a new row anywhere but last.
+    #[test]
+    fn a_keyed_table_binds_a_held_id_in_place_and_a_new_one_last() {
+        let pool = pool_of::<Keyed<u32>>(3);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, 4>::new();
+        let mut table = lent(&mut head, &space);
+        assert_eq!(table.bind_within(7, 70, 4).ok(), Some(None));
+        assert_eq!(table.bind_within(3, 30, 4).ok(), Some(None));
+        assert_eq!(
+            table.bind_within(7, 71, 0).ok(),
+            Some(Some(70)),
+            "a held id needs no room"
+        );
+        assert_eq!(
+            table.bind_within(9, 90, 2).err().map(|full| full.0),
+            Some(90),
+            "past the bound"
+        );
+        assert_eq!(table.bind_within(9, 90, 4).ok(), Some(None));
+        assert_eq!(
+            table.bind_within(5, 50, 4).err().map(|full| full.0),
+            Some(50),
+            "past the pool"
+        );
+        assert_eq!(
+            table
+                .iter()
+                .map(|(id, value)| (id, *value))
+                .collect::<Vec<_>>(),
+            [(7, 71), (3, 30), (9, 90)]
+        );
+        assert_eq!((pool.counts().used, pool.counts().refused), (3, 1));
     }
 
     /// The lookup by id finds the row and the place the walk over the table finds, for the first, a
