@@ -3632,6 +3632,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
+    /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
+    /// once at the open: each join holds a count of it.
+    #[cfg(feature = "group")]
+    group_pace: alloc::rc::Rc<dyn group::Pace>,
     /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
     #[cfg(wz_round)]
     links_settled: Option<LinksSettled>,
@@ -6943,18 +6947,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         >(resolve_limits(&self.config));
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
-        // itself, by the group's own write of its stage, on the same clock.
-        #[cfg(wz_round)]
-        let pace = alloc::rc::Rc::new(group::SessionPace {
-            local: self.local.clone(),
-            clock: self.clock.clone(),
-            waits: self.rooms.waits().clone(),
-        });
-        #[cfg(not(wz_round))]
-        let pace = alloc::rc::Rc::new(group::ClockPace {
-            clock: self.clock.clone(),
-            waits: self.rooms.waits().clone(),
-        });
+        // itself, by the group's own write of its stage, on the same clock: the session's one pace.
+        let pace = alloc::rc::Rc::clone(&self.group_pace);
         Ok(GroupJoining {
             face,
             join,
@@ -8276,6 +8270,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             )))
         };
         let at = core_at.as_ptr();
+        // The one pace every join of a group waits with: made once for the session, each join
+        // holding a count of it, so no join makes one of its own (`Core::group_joining`).
+        #[cfg(all(feature = "group", wz_round))]
+        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::SessionPace {
+            local: local.clone(),
+            clock: clock.clone(),
+            waits: rooms.waits().clone(),
+        });
+        #[cfg(all(feature = "group", not(wz_round)))]
+        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::ClockPace {
+            clock: clock.clone(),
+            waits: rooms.waits().clone(),
+        });
         // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
         // that stays there, and so is each of its fields, its transport's and its session's: each
         // is written once below, in the order its makers need (the config and the policy read before
@@ -8351,6 +8358,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
+            #[cfg(feature = "group")]
+            addr_of_mut!((*at).group_pace).write(group_pace);
             #[cfg(wz_round)]
             addr_of_mut!((*at).links_settled).write(None);
             #[cfg(not(wz_round))]
@@ -8447,6 +8456,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 released: _,
                 #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                     retired_groups: _,
+                #[cfg(feature = "group")]
+                    group_pace: _,
                 #[cfg(wz_round)]
                     links_settled: _,
                 #[cfg(not(wz_round))]
@@ -9050,6 +9061,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Some((at, group.at(), rests))
                 })
                 .collect()
+        })
+    }
+
+    /// Whether every group the session joined waits with the session's one pace, which the open
+    /// made, and none with one its join made.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn groups_wait_with_the_sessions_pace(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0.transport.joins_groups()
+                && core
+                    .0
+                    .transport
+                    .groups()
+                    .all(|group| group.waits_with(&core.0.group_pace))
         })
     }
 

@@ -883,6 +883,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         Some((face, parts))
     }
 
+    /// Whether this join waits with `pace`, the session's one pace.
+    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    pub(super) fn waits_with(&self, pace: &Rc<dyn Pace>) -> bool {
+        Rc::ptr_eq(&self.pace, pace)
+    }
+
     /// The face's own cells of this join.
     fn cells(&self) -> &FaceCells {
         self.shared.host()
