@@ -17,8 +17,30 @@ cost once.
 
 | reading | W | P | W/P |
 |---|---:|---:|---:|
-| SCE 0168 branch, frag 3,072 B | *main's figure* | *main's figure* | 1.21 |
-| integration tip `cbdfcef433`, by function | *to measure* | *to measure* | *to measure* |
+| SCE 0168 stage-1 branch (machines compiled), tcp 3,072 B | | | 1.21 |
+| integration tip `cbdfcef433`, tcp 3,072 B, net of idle | 11,808 | 7,513 | 1.57 |
+| integration tip `cbdfcef433`, multicast 3,500 B | | | 1.09 |
+
+The tip's exclusive costs per message (main's callgrind, 2026-11-29; the build reads with
+`ManyPeers` and `LentStaging<2, 4096>`, its sink `ReadSink<DirectSink>`):
+
+| function | Ir | row of section 3 |
+|---|---:|---|
+| `memcpy` | 395 (P 400) | B2 and B4: the one copy, the floor on both sides |
+| the statechart interpreter: `Turn::run` 267, `take_event` 165 + 135, `enter_states_from_rows` 129, `exit_active` 114, `select_transition_from_rows` 96, `EngineHost<ReassemblySlotPolicy>::store` 105 | about 1,000 | W9 and the link machine: compiled by SCE ADR 0168, not hand-optimised here |
+| `PosixWaits::wait_ready` | 298 | W14 |
+| `CoopEngine::face_turn` 249, `link_wait` 189, `read_faces` 165 + 104, `deliver` closure 112 | about 820 | W14, W15 and the bookkeeping W5 owes |
+| `fragment_in_place` | 181 + 150 | W4, W6, W7, W8, W10, W13 (inlined) |
+| `DirectSink::event` | 151 | W5 |
+| `SlotObserverOf::dispatch_event_but_samples` | 134 | W5 |
+| `UnicastRx::dispatch_datagram` | 130 | W2, W3 |
+| `StreamDriver::recv_with` | 130 | W1 |
+| `PosixClock::now_us` | 108 | W15 |
+| `InPlaceExtChain::read_folded` | 96 | W3 |
+
+pico pays about 1,000 Ir per message in `malloc` and `free` (the chain buffer, its rc, the
+sample's slices) that wz does not: with the interpreter compiled away and the rows below removed,
+wz is under pico's figure.
 
 ## 2. The bytes: every copy and every pass over the payload
 
@@ -56,12 +78,15 @@ per fragment; C: once, per chain).
 | W10 | F | the chain's room judged twice (`chain_admits` before the machine, `fits` inside `append`) and the buffer reached through three bound checks | `admit_continuation`, `LentStaging::append` | one overflow test | *to measure* | *to measure* |
 | W11 | C | a cell claimed from the session's table (a walk of the chain places, an atomic take) | `LentStaging::claim` | `malloc(4096)` | *to measure* | *to measure* |
 | W12 | C | the buffer kept and handed to the delivery, given back to its table when the delivery drops it | `finish`, `keep`, `KeptBytes` | `_z_wbuf_moved_as_zbuf` (an rc `malloc`), `_z_zbuf_clear` (two `free`) | *to measure* | *to measure* |
-| W13 | F | the ingest's outcome mapped to observer reasons (`displaced_by_last_ingest`, `from_ingest`) | `fragment_in_place` | none | *to measure* | 0 |
+| W13 | F | the ingest's outcome mapped to observer reasons (`displaced_by_last_ingest`, `from_ingest`) | `fragment_in_place` | none | in 331 | 0 |
+| W14 | F | a wait on the link between the two fragments: the stream's receive room holds one batch, so the second fragment's batch is read after a wait of its own, with the face's turn and the engine's look around it | `wait_ready`, `link_wait`, `face_turn`, `read_faces` | one `select` per batch | 298 and part of 820 | *to measure* |
+| W15 | F | a clock read per turn of the read | `PosixClock::now_us` | none per batch | 108 | 0 |
 
-Reading before the measure: W5 is the one row with no counterpart at all and the dearest by its
-body (a lock, a fan over every plane, and bookkeeping owed after it, twice per message); W6, W7
-and W9 are the rows the structure removes; W11 and W12 are where wz already pays less than pico's
-heap.
+Reading with the measure: W9 (the interpreter, about 1,000) goes with SCE ADR 0168. Of the rest,
+W5 is the one row with no counterpart at all (`DirectSink::event` 151 and the fan 134, and the
+bookkeeping its counted write owes the next turn), then W14 and W15 (406 and part of the engine's
+turn bodies), then W6, W7, W8 and W10 inside `fragment_in_place` (331). W11 and W12 are where wz
+already pays less than pico's heap.
 
 ## 4. The structure
 
@@ -96,19 +121,21 @@ reverted; no image may grow.
 
 | step | what | removes | test (the line whose change turns it red) | bytes expected | Ir expected |
 |---|---|---|---|---|---|
-| F1 | a fragment staged where its unit lies is told through `EventSink::fragment`, defaulting to the event; the engine's direct sink answers nothing | W5 | `wz-capi-coop` `a_stream_of_fragmented_messages_runs_no_bookkeeping` (red on `DirectSink::fragment` removed, which brings back the dispatch and its counted write); `wz-runtime-tokio` `session_glue` `a_fragment_staged_in_place_is_told_through_the_sinks_fragment_door` (red on `drive::fragment_in_place` calling `event` again) | both cases fall: the event's construction and the call into the sink's dispatch leave the fragment path | W5 twice per message, plus the bookkeeping the counted write owed |
+| F1 | a fragment staged where its unit lies is told through `EventSink::fragment`, defaulting to the event; the engine's direct sink answers nothing | W5 | `wz-capi-coop` `a_stream_of_fragmented_messages_runs_no_bookkeeping` (red on `DirectSink::fragment` removed, which brings back the dispatch and its counted write); `wz-runtime-tokio` `session_glue` `a_fragment_staged_in_place_is_told_through_the_sinks_fragment_door` (red on `drive::fragment_in_place` calling `event` again) | both cases fall: the event's construction and the call into the sink's dispatch leave the fragment path | `DirectSink::event` 151 and the fan 134 per message, plus the bookkeeping the counted write owed |
 | F2 | the fragment facts (markers rule, SN ring, message bound) written into the Router when the session is established and when a link's handshake moves them, not read under the facts' lock per fragment | W6, W7 | *with the step* | fall: the facts closure leaves the fragment path | W6 and W7 twice per message |
 | F3 | the chain found by its channel's index in a one-peer Router (`OnePeer`), not by a walk | W8 | *with the step* | flat or fall | W8 twice per message |
 | F4 | one room test per staged fragment | W10 | *with the step* | fall | W10 twice per message |
-| F5 | the slot machine compiled (the SCE ADR 0159 follow-up, section 3.0) | W9 | SCE's, not this lane's | fall | W9 twice per message |
+| F5 | the slot machine compiled (SCE ADR 0168) | W9 | SCE's, not this lane's | fall | about 1,000 per message |
+| F6 | the stream's receive room holds every batch the stream has queued, so a message's fragments are read by one read and handed out by one turn, the clock read once per turn | W14, W15 | *with the step* | flat | up to 298 + 108 and the second turn's bodies |
 
 The order is by the reading of section 3 until main's Ir by function says otherwise; a row the
 measure prices under its body's cost moves down.
 
 ## 6. What this document does not claim
 
-- No Ir figure here is measured; section 3's cells are main's to fill from the callgrind of the
-  integration tip.
+- The Ir figures are main's callgrind of the integration tip (section 1); the cells still marked
+  *to measure* are not read yet, and the expected Ir of a step is the rows it removes, not a
+  measure of the step.
 - The round form (`wz_round`, a build with `threads`) hands the event through `FaceDispatch`, whose
   dispatch of a stream of samples is not yet free of bookkeeping either; F1 changes the direct sink,
   which is the form of the two measured cases. The round form's sink is changed when its stream is.
