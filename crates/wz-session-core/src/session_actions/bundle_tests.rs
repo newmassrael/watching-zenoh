@@ -5300,6 +5300,141 @@ mod group_tx_tests {
         );
     }
 
+    /// A group of `limits` numbered from 7.
+    fn group_of(limits: GroupTxLimits) -> (GroupTx<PlainRuntime>, Arc<Socket>) {
+        let socket = Arc::new(Socket::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
+        (GroupTx::new(sink, 7, limits), socket)
+    }
+
+    /// On a group that runs QoS a message of another priority than the default leaves in a frame
+    /// whose `ext_qos` names its band, numbered on that band's conduit, the default conduit
+    /// untouched; on a group that does not, the same message is clamped to the one default
+    /// conduit and its frame carries no extension, byte for byte the frame a receiver without QoS
+    /// reads. Turned red by a group that frames by the message's band whatever its conduits, or
+    /// mints on another conduit than the one its frame names.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_group_frames_a_band_by_the_conduits_it_runs() {
+        use crate::inbound::{parse_inbound, InboundFrame};
+
+        let urgent = Outbound {
+            conduit: Conduit {
+                priority: Priority::RealTime,
+                ..PUT.conduit
+            },
+            ..PUT
+        };
+        let (with_qos, socket) = group_of(GroupTxLimits {
+            qos: true,
+            ..limits()
+        });
+        assert!(matches!(
+            with_qos.send(urgent, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        let sent = socket.sent();
+        let Some(Ok(InboundFrame::Frame { priority, sn, .. })) =
+            sent.first().map(|datagram| parse_inbound(datagram))
+        else {
+            panic!("one Frame");
+        };
+        assert_eq!((priority, sn), (Priority::RealTime, 7));
+        assert_eq!(with_qos.next_sn(Priority::RealTime, true), 8);
+        assert_eq!(with_qos.next_sn(Priority::DEFAULT, true), 7);
+
+        let (without, socket) = group();
+        assert!(matches!(
+            without.send(urgent, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert_eq!(socket.sent(), [vec![0x25, 0x07, 0xAA, 0xBB]]);
+        assert_eq!(without.next_sn(Priority::DEFAULT, true), 8);
+    }
+
+    /// A message past the group's frame budget leaves as a fragment chain, one number for each
+    /// fragment, consecutive on its channel's ring, so the next JOIN advertises the number after
+    /// the chain. Turned red by a group that sends a frame past its budget, or numbers a chain
+    /// with one number.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_message_past_the_budget_leaves_as_a_chain_of_numbers() {
+        let payload = [0x5a; 200];
+        let long = |sink: &mut TxSink<'_>| sink.write_bytes(&payload);
+        let (group, socket) = group_of(GroupTxLimits {
+            frame_budget: 64,
+            ..limits()
+        });
+        let message = Outbound {
+            size: payload.len(),
+            ..PUT
+        };
+        assert!(matches!(
+            group.send(message, &long),
+            Ok(PushOutcome::Pushed)
+        ));
+        let sent = socket.sent();
+        assert!(sent.len() > 2, "200 bytes at a budget of 64 is a chain");
+        assert!(sent.iter().all(|datagram| datagram.len() <= 64));
+        assert!(sent
+            .iter()
+            .all(|datagram| datagram.first().map(|header| header & 0x1f)
+                == Some(crate::wire_const::T_MID_FRAGMENT)));
+        assert_eq!(
+            group.next_sn(Priority::DEFAULT, true),
+            7 + sent.len() as crate::sn::Sn
+        );
+    }
+
+    /// A compressing group's frame is a batch: the `BatchHeader` in front, the payload
+    /// lz4-compressed when that is smaller. What the header and the payload give back is the frame
+    /// a plain group sends, on the same number; a frame that does not shrink is sent raw behind a
+    /// clear header, one byte longer. Turned red by a group that sends its frames plain whatever
+    /// it negotiated, or compresses one that does not shrink.
+    #[cfg(feature = "transport-compression")]
+    #[test]
+    fn a_compressing_group_sends_each_frame_as_a_batch() {
+        for (payload, shrinks) in [(&[0x5a; 600][..], true), (&[0x5a][..], false)] {
+            let write = |sink: &mut TxSink<'_>| sink.write_bytes(payload);
+            let message = Outbound {
+                size: payload.len(),
+                ..PUT
+            };
+            let (plain, plain_socket) = group();
+            assert!(matches!(
+                plain.send(message, &write),
+                Ok(PushOutcome::Pushed)
+            ));
+            let (squeezing, socket) = group_of(GroupTxLimits {
+                compresses: true,
+                ..limits()
+            });
+            assert!(matches!(
+                squeezing.send(message, &write),
+                Ok(PushOutcome::Pushed)
+            ));
+            let (wire, frame) = (socket.sent(), plain_socket.sent());
+            let (Some(wire), Some(frame)) = (wire.first(), frame.first()) else {
+                panic!("one datagram each");
+            };
+            assert_eq!(
+                crate::compression::decompress_batch(wire, 1_024).as_deref(),
+                Some(&frame[..])
+            );
+            let compressed = wire[0] & crate::compression::BATCH_HEADER_COMPRESSION != 0;
+            assert_eq!(compressed, shrinks, "payload of {} bytes", payload.len());
+            if shrinks {
+                assert!(wire.len() < frame.len());
+            } else {
+                assert_eq!(wire.len(), frame.len() + 1);
+            }
+            assert_eq!(
+                squeezing.next_sn(Priority::DEFAULT, true),
+                plain.next_sn(Priority::DEFAULT, true)
+            );
+        }
+    }
+
     /// A group whose socket's writer went away refuses its next send typed, as a link's closed
     /// gate does, and hands the socket nothing more. Turned red by a send that does not read the
     /// gate, or an emit that leaves it open on a writer that is gone.

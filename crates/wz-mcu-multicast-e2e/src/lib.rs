@@ -36,11 +36,11 @@
 //!    creates the §3.2 peer entry keyed by the member's `(src_addr, src_port)`.
 //! 2. **transport-fragmentation (TX)** — an oversize `z_put` queued on the
 //!    loop's `next_tx` pull-seam exceeds the (deliberately tiny, 64-byte)
-//!    `batch_size`, so the shared `multicast_tx_emit` SSOT splits it into a
+//!    `batch_size`, so the group's transmit state splits it into a
 //!    `T_MID_FRAGMENT` chain that is multicast to the group, where the member
 //!    reads more than one fragment of it.
 //! 3. **reassembly (RX) + codec-push** — the member's own oversize Put, split
-//!    by the same SSOT at the same budget, mints consecutive SNs from its
+//!    by a transmit state of its own at the same budget, mints consecutive SNs from its
 //!    JOIN's advertised `next_sn 0` so the per-peer SN gate admits the chain in
 //!    order, and the node's R311mf Fragment RX arm reassembles + re-parses it
 //!    back into the SAME single `Push` the whole-`T_MID_FRAME` path would fan.

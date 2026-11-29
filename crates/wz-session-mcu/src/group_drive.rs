@@ -50,16 +50,14 @@
 //! `run_session` loop and the AP `drive_multicast_session` loop fan, so one
 //! `ApplicationLayerObserver` routes both transports' data identically.
 //!
-//! ## TX publish seam (R311ly Push; R311lz variant-complete)
+//! ## TX publish seam
 //!
 //! The `next_tx` pull-seam drains application outbound items each iteration and
-//! frames them through the shared `multicast_tx_emit` SSOT — variant-complete as
-//! of R311lz: Push (`z_put`), the queryable reply chain (`Response` +
-//! `ResponseFinal`), and the liveliness `DeclareReply` all route through the one
-//! SSOT the AP loop calls, each gated by its TX body codec (the loop's TX gate is
-//! their union). The seam EMITS every variant; what remains is the *observer
-//! staging* that auto-PRODUCES the reply variants — an application that builds
-//! its own reply items publishes them today.
+//! sends them through the group's transmit state (`GroupTransmit`, or the stage its
+//! holder's producers share): Push (`z_put`), the queryable reply chain (`Response`
+//! + `ResponseFinal`) and the liveliness `DeclareReply` are numbered and framed by
+//! the walk a unicast session writes with, each gated by its TX body codec (the
+//! loop's TX gate is their union).
 //!
 //! ## Observer staging (R311ma liveliness; R311mb queryable; R311md shared SSOT)
 //!
@@ -88,11 +86,10 @@
 //! `FramePayload` `Poll` a whole Frame does), aborts a channel's chain on an
 //! out-of-order Frame, and aborts a departing/evicted peer's chains before its
 //! slot recycles — identical to the AP loop. Under `transport-fragmentation`
-//! (which implies `reassembly`) the TX seam fragments an oversize payload for
-//! free: the same `multicast_tx_emit` SSOT the loop already drives splits it via
-//! `multicast_frame_or_fragments`, so the `next_tx` drain emits the fragment
-//! datagrams with no loop change. Off both features, Fragment tails drop (pico's
-//! "fragmentation deactivated" behaviour) and the TX seam emits whole Frames.
+//! (which implies `reassembly`) the transmit state's walk cuts an oversize message
+//! into a fragment chain, as it does a unicast session's, so the `next_tx` drain
+//! sends the fragments with no loop change. Off both features, Fragment tails drop
+//! (pico's "fragmentation deactivated" behaviour) and the TX seam sends whole Frames.
 //!
 //! ## Stop (R2375)
 //!
@@ -352,8 +349,8 @@ pub use shared::GroupShared;
 /// [`flush_query_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_query_replies)
 /// (queryable) with that sink; the sink constructs each [`MulticastTxItem`] and
 /// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
-/// `next_tx` seam drains them back out via [`Self::pop`], framing each through
-/// the shared `multicast_tx_emit` SSOT.
+/// `next_tx` seam drains them back out via [`Self::pop`], sending each through
+/// the group's transmit state.
 ///
 /// Backed by an `Rc<RefCell<..>>` around a `VecDeque`, not the AP's tokio mpsc:
 /// the busy-poll loop is single-task, so the sink (which pushes) and `next_tx`
@@ -740,7 +737,7 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
 /// - `next_tx` — the application TX pull-seam (R311ly; variant-complete R311lz):
 ///   each iteration the loop drains pending outbound items ([`MulticastTxOffer`]
 ///   — a `z_put` Push, a queryable `Response` / `ResponseFinal`, or a liveliness
-///   `DeclareReply`) and frames each via the shared `multicast_tx_emit` SSOT
+///   `DeclareReply`) and sends each through the group's transmit state
 ///   before the pump, so the datagrams ride the same `run_until_idle` as the
 ///   JOIN beacon. The MCU mirror of the AP loop's `outbound` mpsc receiver; the
 ///   busy-poll loop pulls rather than `select!`s. Without a TX body codec the
