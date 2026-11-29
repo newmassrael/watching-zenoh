@@ -2689,6 +2689,22 @@ const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
     false
 }
 
+/// The place the take that decides a put is made at where each face's leg is sent apart
+/// (`CoopEngine::put_on_faces`), which a droppable put that finds the session held is answered by
+/// (`LinkRooms::for_held`): the groups' place (`direct::GROUPS_LEG`) on a session that joined a
+/// group, whose sends on its groups hold the session as a face's send holds its place, so a
+/// droppable put behind one is refused and told, whatever the state of the session's faces; the
+/// deciding place (`direct::DECIDING`) elsewhere, which is refused behind no send, each face's
+/// leg being dropped, if at all, on that face's own place after the take.
+#[cfg(all(wz_face_places, feature = "group"))]
+const fn put_take_place(joins_groups: bool) -> usize {
+    if joins_groups {
+        direct::GROUPS_LEG
+    } else {
+        direct::DECIDING
+    }
+}
+
 #[cfg(all(test, feature = "listen"))]
 mod probe_tests {
     use super::probes;
@@ -10559,15 +10575,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTx<'_, C, SinkOf<L>> = direct::FaceTx::deciding();
-        // A put whose faces all rest goes to the groups alone, so its take is made at the place a
-        // send on a group is marked at: one behind such a send is dropped there and told, as a
-        // face's leg behind a send on its face is (`LinkRooms::for_held`).
+        // The place the take is made at follows the put's destinations, never its faces' state
+        // (`put_take_place`).
         #[cfg(feature = "group")]
-        let leg_place = if faces_awake {
-            deciding.leg_place()
-        } else {
-            Some(direct::GROUPS_LEG)
-        };
+        let leg_place = Some(put_take_place(self.joins_groups));
         #[cfg(not(feature = "group"))]
         let leg_place = deciding.leg_place();
         let core = match self.live_to_publish(droppable, leg_place) {
@@ -15091,6 +15102,35 @@ mod leg_outcome_tests {
 mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
     use super::{Holder, SendingOn};
+
+    /// A droppable put on a session that joined a group takes the session at the groups' place,
+    /// whatever the state of its faces, since the place is read off whether a group is joined
+    /// alone: behind a send on a group it is refused and told, and behind a send on a face it
+    /// tries the session again (CONTROL). A session that joined no group takes it at the deciding
+    /// place, refused behind no send. Turned red by a take whose place follows anything but the
+    /// put's destinations (`put_take_place`), or by the deciding place on a session that joined a
+    /// group, which tries again behind a group's send.
+    #[cfg(all(feature = "group", wz_face_places))]
+    #[test]
+    fn a_droppable_put_behind_a_send_on_a_group_is_refused_whatever_its_faces() {
+        use wz_session_core::face_send::Room;
+        let group_send = Holder::Sending(super::mark_of_place(super::direct::GROUPS_LEG));
+        let face_send = Holder::Sending(super::mark_of_place(1));
+        let joined = Some(super::put_take_place(true));
+        assert!(
+            matches!(face_send.room::<()>(joined), Room::Free),
+            "CONTROL: behind a send on a face the session is tried again"
+        );
+        assert!(
+            matches!(group_send.room::<()>(joined), Room::Held(_)),
+            "behind a send on a group the put is refused"
+        );
+        let alone = Some(super::put_take_place(false));
+        assert!(
+            matches!(group_send.room::<()>(alone), Room::Free),
+            "a session of no group takes the session at the deciding place"
+        );
+    }
     use core::sync::atomic::Ordering;
     use portable_atomic::AtomicU64;
 
