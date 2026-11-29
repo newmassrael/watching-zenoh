@@ -1426,9 +1426,12 @@ const LINK_TEXTS: usize = 2;
 /// value. Its callers are statics' and consts' values, so an overflow is a build that does not
 /// compile, as the facts' own bounds are.
 const fn nested_at(outer: usize, inner: usize) -> usize {
-    match outer.checked_add(inner) {
+    let at = outer.checked_add(inner);
+    assert!(at.is_some(), "a nested field's offset fits a usize");
+    // The assert has refused the overflow, so this arm is never taken.
+    match at {
         Some(at) => at,
-        None => panic!("a nested field's offset fits a usize"),
+        None => usize::MAX,
     }
 }
 
