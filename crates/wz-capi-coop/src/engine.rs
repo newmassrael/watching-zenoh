@@ -1550,6 +1550,11 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheBytes`]).
     #[cfg(feature = "advanced-cache")]
     cache: Mutex<CacheRing>,
+    /// The listener rows the session holds for the advanced subscribers' sample-miss listeners
+    /// (`SessionEngine::ext_listeners`): the rows of the engine's place alone, as many as the
+    /// subscribers hold listeners, so a declaration past them is refused and none allocates.
+    #[cfg(feature = "advanced")]
+    ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -8161,6 +8166,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).cache)), |held| {
                     held.write(cache)
                 });
+                #[cfg(feature = "advanced")]
+                wz_capi_port::ext_listeners::ExtListenerRows::write_in(
+                    NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
+                    false,
+                );
                 #[cfg(test)]
                 addr_of_mut!((*at).takes).write(Takes::default());
                 #[cfg(any(feature = "engine-rows", test))]
@@ -8223,6 +8233,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 lodgings: _,
                 #[cfg(feature = "advanced-cache")]
                     cache: _,
+                #[cfg(feature = "advanced")]
+                    ext_listeners: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -12975,6 +12987,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "advanced-cache")]
     fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
         Some(self)
+    }
+
+    #[cfg(feature = "advanced")]
+    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+        Some(&self.ext_listeners)
     }
 
     fn declare_matching_listener(
