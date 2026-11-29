@@ -325,6 +325,33 @@ impl BlockingLink for StreamLink {
     }
 }
 
+/// The link a pumped face's thread reads, whichever its kind.
+pub enum FaceLink {
+    /// A stream (TCP).
+    Stream(StreamLink),
+    /// A datagram link (UDP).
+    Datagram(DatagramLink),
+}
+
+impl FaceLink {
+    /// What ends this link's waits from another thread.
+    pub fn waker(&self) -> LinkWaker {
+        match self {
+            Self::Stream(link) => link.waker(),
+            Self::Datagram(link) => link.waker(),
+        }
+    }
+}
+
+impl BlockingLink for FaceLink {
+    fn wait_unit(&mut self, wait_ms: Option<u64>) -> Waited {
+        match self {
+            Self::Stream(link) => link.wait_unit(wait_ms),
+            Self::Datagram(link) => link.wait_unit(wait_ms),
+        }
+    }
+}
+
 /// A datagram link a face's thread reads (UDP), its socket connected to its one peer: each unit
 /// one datagram.
 pub struct DatagramLink {

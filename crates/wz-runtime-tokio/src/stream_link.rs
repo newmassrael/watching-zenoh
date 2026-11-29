@@ -663,16 +663,17 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
     /// Give the link's read to a thread of its own (`crate::face_pump::StreamLink::with_held`):
     /// its socket, a duplicate of the descriptor, and the bytes this driver read past the last
     /// unit it handed, which a handshake's read can hold. A link this driver reads in a way that
-    /// thread's link does not is given back as it is: a lowlatency prefix, the ring, a hearing the
+    /// thread's link does not is kept here (`None`): a lowlatency prefix, the ring, a hearing the
     /// writer reads, a certificate's expiry raced against the read; so is one whose descriptor
-    /// cannot be duplicated.
+    /// cannot be duplicated. The driver is left holding the socket it read and none of the bytes
+    /// it held: it is not polled again, and is let go of with the session.
     #[cfg(unix)]
-    pub fn hand_over(self) -> Result<(std::net::TcpStream, Vec<u8>), Self> {
+    pub fn hand_over(&mut self) -> Option<(std::net::TcpStream, Vec<u8>)> {
         if self.lowlatency.load(Ordering::Acquire)
             || self.hearing.is_some()
             || self.expiry.is_some()
         {
-            return Err(self);
+            return None;
         }
         #[cfg(all(
             feature = "runtime-tokio-uring",
@@ -680,13 +681,11 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
             target_os = "linux"
         ))]
         if matches!(self.ring, RingChoice::Ring(_)) {
-            return Err(self);
+            return None;
         }
-        let Ok(stream) = self.reader.std_stream() else {
-            return Err(self);
-        };
-        let held = self.read_state.held().to_vec();
-        Ok((stream, held))
+        let stream = self.reader.std_stream().ok()?;
+        let held = core::mem::take(&mut self.read_state).held().to_vec();
+        Some((stream, held))
     }
 
     /// Give the socket to the reactor of the runtime the caller runs in

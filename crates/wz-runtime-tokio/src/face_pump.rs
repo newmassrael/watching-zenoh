@@ -30,7 +30,7 @@ use crate::session_glue::{DriverOutcome, SessionLinkActions};
 #[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
 mod link;
 #[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
-pub use link::{DatagramLink, LinkWaker, StreamLink};
+pub use link::{DatagramLink, FaceLink, LinkWaker, StreamLink};
 
 /// The session machine of a pumped face, the tokio engine's.
 pub type FaceEngine = SessionEngine<TokioRuntime, TokioTime>;
@@ -123,6 +123,11 @@ impl<R: RxReassembly> FacePump<R> {
     pub fn ring_with(&mut self, ring: std::task::Waker, revised: Option<Arc<tokio::sync::Notify>>) {
         self.ring = Some(ring);
         self.revised = revised;
+    }
+
+    /// The session's machine, the pump let go of: what the face's end drains with.
+    pub fn into_engine(self) -> FaceEngine {
+        self.engine
     }
 
     /// Whether the session is finished: its machine is in a final state.
