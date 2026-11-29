@@ -1553,7 +1553,11 @@ pub mod lent_response;
 /// once, so its count and its writes are one compiled body.
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "codec-response", feature = "codec-request")
+    any(
+        feature = "codec-response",
+        feature = "codec-request",
+        all(feature = "codec-push", feature = "alloc")
+    )
 ))]
 mod lent_layout;
 

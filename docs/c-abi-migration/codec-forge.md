@@ -413,6 +413,22 @@ B2's owner, or after B2 has landed.
   `with_envelope` drops the chain); `lent_layout::tests::a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it`
   (red if `write_vle_inner` lays out another value than it is handed).
 
+- **F5 again, the publication on the arm's entry, with W1.** `lent_push::lay_push` describes a
+  Push's envelope as `PushEnvelopeParts` (the key, the QoS and the timestamp stack on the outer
+  chain) and hands it with the body's parts to `PushWire::encode_codec_zenoh_msg_put` or
+  `encode_codec_zenoh_msg_del`, into `Layout`; `write_plain_put`, `write_publication` and
+  `PutHead::new` lay out through it, and `store_push` stores it by `lent_layout::store_tx`. The
+  hand writer (`write_push`, `Head`) is gone, as in the reverted F5; the identity body and the
+  chain helpers (`IdentityBody`, `filled`, `UNUSED_ENTRY`) are `lent_layout`'s, shared with
+  the reply; every store of `Layout` is out of line (W1). What differs from the reverted step is
+  that the writer of the arm a tag no arm names is read as (`encode_default`) is called nowhere,
+  and the Push's envelope is written by its one `write_envelope` for both arms. Expected: client
+  and twin to be measured against F2 (the reverted step measured client +3,051 and twin +1,183
+  with the whole-message writer, W1 -1,485 in the client). Tests: `lent_push::tests` (every
+  shape against the owned builders, the count against the bytes, a refused field keeping nothing),
+  `session_actions`'s lent frame tests (`WRITER_RUNS`), `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers`
+  (red if `IdentityBody::new` writes a sequence number for a responder).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

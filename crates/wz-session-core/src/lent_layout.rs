@@ -9,13 +9,24 @@
 //! A writer that lays its message out once over [`Layout`] is one compiled body for its count, its
 //! window and its sink. Laid out over an output generic in its type, the writer is a copy for each
 //! output; counted field by field, the count is a second statement of the layout that has to be
-//! kept equal to it. A store that finds its room in the window is a copy and nothing more; every
-//! other store (past the window, into the sink, or counted) is one call out of line.
+//! kept equal to it. Every store is one call out of line: a generated writer stores at every field
+//! of every arm it can write, and a store inlined there cost more at each place than the call.
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::vle::zint_len as vle_len;
 
 use crate::tx_buf::{TxBuf, TxSink};
+
+#[cfg(any(
+    feature = "codec-response",
+    all(feature = "codec-push", feature = "alloc")
+))]
+use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+#[cfg(any(
+    feature = "codec-response",
+    all(feature = "codec-push", feature = "alloc")
+))]
+use wz_codecs::ext_zint::ExtZintParts;
 
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
@@ -88,6 +99,7 @@ impl<'w> Layout<'w> {
     }
 
     /// `value` next.
+    #[inline(never)]
     pub(crate) fn byte(&mut self, value: u8) {
         match core::mem::take(&mut self.rest).split_first_mut() {
             Some((slot, rest)) => {
@@ -101,6 +113,7 @@ impl<'w> Layout<'w> {
 
     /// `value`'s bytes next. A store that does not fit what is left of the window writes nothing
     /// of it there, and the window takes no store after it.
+    #[inline(never)]
     pub(crate) fn bytes(&mut self, value: &[u8]) {
         let room = self.rest.len();
         match core::mem::take(&mut self.rest).split_at_mut_checked(value.len()) {
@@ -188,6 +201,105 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
             out.finish()
         }
         None => Err(CodecError::BufferOverflow),
+    }
+}
+
+/// An entry no extension fills: a slot of a chain of parts that is never written.
+#[cfg(any(
+    feature = "codec-response",
+    all(feature = "codec-push", feature = "alloc")
+))]
+pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
+    header: 0,
+    body: ExtEntryPartsBody::CodecZenohExtZint(&ExtZintParts { value: 0 }),
+};
+
+/// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of
+/// `chain` they fill: the extension chain of a message described in the codec's parts. The two
+/// arrays are of one length, so every wanted entry has its slot.
+#[cfg(any(
+    feature = "codec-response",
+    all(feature = "codec-push", feature = "alloc")
+))]
+pub(crate) fn filled<'c, 'e, const N: usize>(
+    chain: &'c mut [ExtEntryParts<'e>; N],
+    wanted: [Option<ExtEntryParts<'e>>; N],
+) -> &'c mut [ExtEntryParts<'e>] {
+    let mut count = 0usize;
+    for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
+        *slot = entry;
+        count = count.saturating_add(1);
+    }
+    chain.get_mut(..count).unwrap_or_default()
+}
+
+/// The bytes of an identity extension's body at its longest: the length nibble, a 16-byte zid,
+/// and two VLE `u32`s of five bytes (a responder carries only the first).
+#[cfg(any(
+    feature = "codec-response",
+    all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "pubsub-source-info"
+    )
+))]
+const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
+
+/// The body of an identity extension (`[(zid_len - 1) << 4 | zid | VLE(eid) | VLE(sn)?]`): a
+/// reply's responder and source info, and a publication's source info, laid out in an array of
+/// the writer's, whose bytes the codec's extension writer then writes as the entry's value.
+#[cfg(any(
+    feature = "codec-response",
+    all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "pubsub-source-info"
+    )
+))]
+#[derive(Clone)]
+pub(crate) struct IdentityBody {
+    bytes: [u8; IDENTITY_EXT_BODY_BYTES],
+    len: u8,
+}
+
+#[cfg(any(
+    feature = "codec-response",
+    all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "pubsub-source-info"
+    )
+))]
+impl IdentityBody {
+    /// No body: a reply that names no responder or no source.
+    #[cfg(feature = "codec-response")]
+    pub(crate) const NONE: Self = Self {
+        bytes: [0; IDENTITY_EXT_BODY_BYTES],
+        len: 0,
+    };
+
+    /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked that
+    /// `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would be
+    /// refused as `BufferOverflow`, not cut.
+    pub(crate) fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
+        let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
+        let mut out = Layout::window(&mut bytes);
+        out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
+        out.bytes(zid);
+        out.vle(u64::from(eid));
+        if let Some(sn) = sn {
+            out.vle(u64::from(sn));
+        }
+        let left = out.left().ok_or(CodecError::BufferOverflow)?;
+        // What is left is a part of the array, so the length laid out is at most its 27 bytes.
+        let len = u8::try_from(IDENTITY_EXT_BODY_BYTES.wrapping_sub(left))
+            .map_err(|_| CodecError::BufferOverflow)?;
+        Ok(Self { bytes, len })
+    }
+
+    /// The body's bytes, as the extension's value.
+    pub(crate) fn value(&self) -> &[u8] {
+        self.bytes.get(..usize::from(self.len)).unwrap_or_default()
     }
 }
 
@@ -530,6 +642,30 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 7);
+    }
+
+    /// An identity body is the length nibble, the zid and the VLEs of the entity and the sequence
+    /// number, the last only when it is given. Turned red by a nibble that is not the zid's length
+    /// less one, or a body that writes the sequence number of a responder.
+    #[cfg(any(
+        feature = "codec-response",
+        all(
+            feature = "codec-push",
+            feature = "alloc",
+            feature = "pubsub-source-info"
+        )
+    ))]
+    #[test]
+    fn an_identity_body_is_its_nibble_its_zid_and_its_numbers() {
+        let source = IdentityBody::new(&[0xa1, 0xa2, 0xa3], 0x5150, Some(9001)).expect("fits");
+        assert_eq!(
+            source.value(),
+            [0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01, 0xa9, 0x46]
+        );
+        let responder = IdentityBody::new(&[7u8; 16], u32::MAX, None).expect("fits");
+        assert_eq!(responder.value().len(), 1 + 16 + 5);
+        assert_eq!(responder.value()[0], 0xf0);
+        assert_eq!(responder.value()[17..], [0xff, 0xff, 0xff, 0xff, 0x0f]);
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.

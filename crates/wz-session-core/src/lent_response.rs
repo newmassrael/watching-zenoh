@@ -45,7 +45,7 @@ use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF, EXT_FLAG_Z};
-use crate::lent_layout::Layout;
+use crate::lent_layout::{filled, IdentityBody, Layout, UNUSED_ENTRY};
 use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use crate::sample::QosLevel;
 
@@ -70,11 +70,6 @@ const DEL_HEADER: u8 = 0x02;
 /// `zextzbuf!(0x3, false)`, ENC_ZBUF with no `M` flag.
 const RESPONDER_EXT_HEADER: u8 = ext_identity(0x03, false, EXT_ENC_ZBUF);
 
-/// The bytes of an identity extension's body at its longest: the length nibble, a
-/// 16-byte zid, and two VLE `u32`s of five bytes (the responder carries only the
-/// first).
-const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
-
 /// How a reply names its key on the wire: an id, the rest of the key after it, and whether the id
 /// is of the sender's space (the envelope's `M` bit). The literal is the id 0 and the whole key.
 #[derive(Clone, Copy)]
@@ -93,46 +88,6 @@ pub enum ResponseRefusal {
     /// The responder identity's zid is empty or longer than 16 bytes, which the wire
     /// cannot hold: the refusal of an identity, never a truncated one.
     ResponderIdentity,
-}
-
-/// The body of an identity extension (`[(zid_len - 1) << 4 | zid | VLE(eid) |
-/// VLE(sn)?]`), laid out in an array on the writer. The bytes
-/// `encode_responder_ext_body` and `encode_source_info_ext_body` make in a `Vec`.
-#[derive(Clone)]
-struct IdentityBody {
-    bytes: [u8; IDENTITY_EXT_BODY_BYTES],
-    len: u8,
-}
-
-impl IdentityBody {
-    const NONE: Self = Self {
-        bytes: [0; IDENTITY_EXT_BODY_BYTES],
-        len: 0,
-    };
-
-    /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked
-    /// that `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would
-    /// be refused as `BufferOverflow`, not cut.
-    fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
-        let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
-        let mut out = Layout::window(&mut bytes);
-        out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
-        out.bytes(zid);
-        out.vle(u64::from(eid));
-        if let Some(sn) = sn {
-            out.vle(u64::from(sn));
-        }
-        let left = out.left().ok_or(CodecError::BufferOverflow)?;
-        // What is left is a part of the array, so the length laid out is at most its 27 bytes.
-        let len = u8::try_from(IDENTITY_EXT_BODY_BYTES.wrapping_sub(left))
-            .map_err(|_| CodecError::BufferOverflow)?;
-        Ok(Self { bytes, len })
-    }
-
-    /// The body's bytes, as the extension's value.
-    fn value(&self) -> &[u8] {
-        self.bytes.get(..usize::from(self.len)).unwrap_or_default()
-    }
 }
 
 /// An Err's own encoding, when it names one: the id, and the schema's bytes when it has one.
@@ -317,29 +272,12 @@ const ENVELOPE_ENTRIES: usize = 2;
 /// attachment.
 const BODY_ENTRIES: usize = 2;
 
-/// The body of an entry no extension fills: a slot of a chain that is never written.
-static UNUSED_ENTRY_BODY: ExtZintParts = ExtZintParts { value: 0 };
-
 /// An integer-valued extension entry.
 const fn zint_entry<'a>(header: u8, body: &'a ExtZintParts) -> ExtEntryParts<'a> {
     ExtEntryParts {
         header,
         body: ExtEntryPartsBody::CodecZenohExtZint(body),
     }
-}
-
-/// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of
-/// `chain` they fill. The two arrays are of one length, so every wanted entry has its slot.
-fn filled<'c, 'e, const N: usize>(
-    chain: &'c mut [ExtEntryParts<'e>; N],
-    wanted: [Option<ExtEntryParts<'e>>; N],
-) -> &'c mut [ExtEntryParts<'e>] {
-    let mut count = 0usize;
-    for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
-        *slot = entry;
-        count = count.saturating_add(1);
-    }
-    chain.get_mut(..count).unwrap_or_default()
 }
 
 /// Set the chain-continuation `Z` bit on every entry but the last, which ends the
@@ -410,7 +348,7 @@ impl<'a> ResponseWriter<'a> {
         let responder = ExtZbufParts {
             value: crate::codec_owned::sent(self.responder.value())?,
         };
-        let mut chain = [zint_entry(0, &UNUSED_ENTRY_BODY); ENVELOPE_ENTRIES];
+        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
         let chain = filled(
             &mut chain,
             [
@@ -547,7 +485,7 @@ impl<'a> ResponseWriter<'a> {
         });
         #[cfg(not(feature = "pubsub-attachment"))]
         let attachment_entry = None;
-        let mut chain = [zint_entry(0, &UNUSED_ENTRY_BODY); BODY_ENTRIES];
+        let mut chain = [UNUSED_ENTRY; BODY_ENTRIES];
         let chain = filled(&mut chain, [source_info_entry, attachment_entry]);
         link_chain(chain);
         // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
