@@ -52,7 +52,7 @@
 use std::sync::Arc;
 
 #[cfg(all(feature = "transport-multicast", feature = "codec-push"))]
-use wz_session_core::multicast_tx::MulticastTxItem;
+use wz_session_core::owned_send::OwnedSend;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -91,8 +91,7 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
     /// (`switch (zt->_type)` over the transport tag), but resolved at
     /// compile time by the typestate rather than at runtime. The unicast
     /// impl routes to the [`SessionLinkActions`] dispatch family (+ express
-    /// batch flush); the multicast impl enqueues a [`MulticastTxItem`] onto
-    /// the drive-loop channel.
+    /// batch flush); the multicast impl pushes the owned message onto the group's pipeline.
     ///
     /// A build whose transport has no wire codec (no caller can construct a
     /// `NetworkMessage` to send) keeps an honest `Err(FeatureDisabled)` body —
@@ -130,9 +129,8 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
     /// the per-transport send body. The UNICAST impl forwards to
     /// [`SessionLinkActions::send_network_message_qos`], whose Push arm routes
     /// `priority` to the per-priority conduit (`dispatch_push`); the MULTICAST
-    /// impl stamps `priority` onto the enqueued
-    /// [`MulticastTxItem::Push`](wz_session_core::multicast_tx::MulticastTxItem)
-    /// (replacing the R311y227 hard-coded `Priority::DEFAULT` — the WHOLE-SESSION
+    /// impl stamps `priority` onto the publication it pushes
+    /// (`wz_session_core::owned_send::OwnedSend`), replacing the R311y227 hard-coded `Priority::DEFAULT` — the WHOLE-SESSION
     /// finding that a direct `Session::publish` over a QoS multicast group
     /// egressed at DEFAULT). A non-QoS session / group clamps `priority` back to
     /// DEFAULT downstream (the unicast `is_qos()` gate / the multicast
@@ -556,7 +554,7 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
 #[derive(Clone)]
 pub struct MulticastPayload {
     /// The group's producer (R2937):
-    /// [`Session::publish`](super::Session::publish) pushes a `MulticastTxItem`
+    /// [`Session::publish`](super::Session::publish) pushes an owned message
     /// through it onto the pipeline
     /// [`drive_multicast_session`](crate::multicast_glue::drive_multicast_session)
     /// attaches, on the publisher's own thread. Absent in a non-`codec-push`
@@ -695,64 +693,41 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Multicast {
         #[cfg(feature = "codec-push")]
         {
             use wz_session_core::network_message::NetworkMessage;
-            match msg {
-                // A multicast Session originates Push, (under `codec-request`) Request and
-                // (under `codec-declare`) the Declare it announces; any other variant is an
-                // honest transport-variant mismatch (the reply-plane
-                // variants Response / ResponseFinal / Oam are emitted by the
-                // drive-loop MulticastReplySink, never routed here).
-                NetworkMessage::Push(push) => {
-                    // R2937 — pushed here, on the publisher's thread: a
-                    // blocking publish waits for room within its
-                    // `wait_before_close`, a droppable one within its
-                    // `wait_before_drop`, and one that finds none is a
-                    // congestion drop the group counts. Upstream's multicast
-                    // put answers `Ok` for both, and for a group with no link;
-                    // what the queue profile dropped behind a held conduit is
-                    // told (`group_sent`).
-                    group_sent(payload.tx.push(MulticastTxItem::Push {
-                        push,
-                        reliable,
-                        // R311y232 (ACTIVATION) — the app's chosen QoS band, staged onto
-                        // the TX item. `multicast_tx_emit` clamps it via
-                        // `effective_mcast_priority(priority, params.is_qos)`: on a
-                        // NON-QoS group it forces DEFAULT (byte-identical to the pre-y227
-                        // wire), and only on a group that offered `is_qos` does a
-                        // non-DEFAULT band select the per-priority conduit + ride the
-                        // frame `ext_qos`. Replaces the R311y227 hard-coded DEFAULT (the
-                        // WHOLE-SESSION finding: a direct `Session::publish_qos` over a
-                        // QoS multicast group previously egressed at DEFAULT).
-                        priority,
-                    }))
-                }
+            // A multicast Session originates Push, (under `codec-request`) Request, (under
+            // `codec-declare`) the Declare it announces and the Interest it asks; any other variant
+            // is an honest transport-variant mismatch (the reply-plane variants Response /
+            // ResponseFinal / Oam are emitted by the drive-loop MulticastReplySink, never routed
+            // here).
+            let send = match msg {
+                // R2937 — pushed here, on the publisher's thread: a blocking publish waits for
+                // room within its `wait_before_close`, a droppable one within its
+                // `wait_before_drop`, and one that finds none is a congestion drop the group
+                // counts. Upstream's multicast put answers `Ok` for both, and for a group with no
+                // link; what the queue profile dropped behind a held conduit is told
+                // (`group_sent`). R311y232 — the app's chosen band rides the publication; a group
+                // that did not offer `is_qos` maps it to its one DEFAULT conduit.
+                NetworkMessage::Push(push) => OwnedSend {
+                    message: NetworkMessage::Push(push),
+                    reliable,
+                    priority,
+                },
                 // A query to the group: each peer answers it with its replies and one
-                // `ResponseFinal`. Pushed on the caller's thread as a Push is; its band rides in
-                // its own `ext_qos`, so `priority` is not read.
+                // `ResponseFinal`. Its band rides in its own `ext_qos`, so `priority` is not read.
                 #[cfg(feature = "codec-request")]
-                NetworkMessage::Request(request) => {
-                    group_sent(payload.tx.push(MulticastTxItem::Request { request }))
-                }
+                message @ NetworkMessage::Request(_) => OwnedSend::reliable(message),
                 // Open-debt item 913 — a declaration the session announces on the group (a
                 // subscriber, as zenoh announces one on each group it holds).
                 #[cfg(feature = "codec-declare")]
-                NetworkMessage::Declare(declare) => {
-                    group_sent(payload.tx.push(MulticastTxItem::Declare { declare }))
-                }
+                message @ NetworkMessage::Declare(_) => OwnedSend::reliable(message),
                 // Open-debt item 913 — an interest the session asks the group (zenoh-pico asks
                 // one at open and one per write filter when its multicast declarations are on).
-                NetworkMessage::Interest(interest) => {
-                    group_sent(payload.tx.push(MulticastTxItem::Interest {
-                        interest: Box::new(interest),
-                    }))
-                }
-                _ => {
-                    let _ = priority;
-                    Err(SendWireError::UnsupportedVariant)
-                }
-            }
+                message @ NetworkMessage::Interest(_) => OwnedSend::reliable(message),
+                _ => return Err(SendWireError::UnsupportedVariant),
+            };
+            group_sent(payload.tx.push(send))
         }
         // No `codec-push`: the payload has no `tx` and there is no
-        // `MulticastTxItem` to build, so a multicast Session cannot originate
+        // owned message to push, so a multicast Session cannot originate
         // any wire message. The cause is the elided `codec-push`, so this is
         // `FeatureDisabled` (build-time codec off), NOT `UnsupportedVariant`
         // (the non-Push transport-variant mismatch the codec-push arm above

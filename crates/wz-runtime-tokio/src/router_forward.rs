@@ -380,9 +380,9 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
 };
-#[cfg(feature = "router-multicast-faces")]
-use wz_session_core::multicast_tx::MulticastTxItem;
 use wz_session_core::network_message::{MessageRef, NetworkMessage};
+#[cfg(feature = "router-multicast-faces")]
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::push_build::reliteralize_push;
 use wz_session_core::push_routing_context::read_push_source;
@@ -1986,7 +1986,7 @@ impl RouterFaceState {
 /// `mcast_groups` entry (`dispatcher/tables.rs:79`) whose primitives is a
 /// `McastMux` (`mux.rs:245`). Holds the producer of a multicast drive loop's
 /// group ([`multicast_glue::drive_multicast_session`](crate::multicast_glue));
-/// the router pushes a [`MulticastTxItem::Push`] through it, which mints the
+/// the router pushes an owned publication ([`OwnedSend`]) through it, which mints the
 /// group channel SN and frames it through the `multicast_tx` SSOT onto the
 /// pipeline the (SEPARATE-task) loop attached (R2937), so this `!Send`
 /// forwarder only needs a `Send` handle (no single-task fold — that is the
@@ -9396,7 +9396,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// @ `fn egress_filter`; 1.10.0 moved it out of the router hat): a
     /// Push whose source is itself a multicast face is NOT re-broadcast to a group
     /// (`from_group` ⇒ return; mcast→mcast is the both-multicast deny). The
-    /// group sink PUSHES a [`MulticastTxItem::Push`] through the group's producer,
+    /// group sink PUSHES an owned publication ([`OwnedSend`]) through the group's producer,
     /// which mints the group channel SN on the conduit it holds and frames it (the
     /// `multicast_tx` SSOT, R2937); this forwarder mints nothing itself (a second
     /// minter would desync the group ring). The routed push
@@ -9512,15 +9512,14 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 );
                 push
             };
-            let pushed = group.tx.push(MulticastTxItem::Push {
-                push,
+            let pushed = group.tx.push(OwnedSend {
+                message: NetworkMessage::Push(push),
                 reliable,
                 // R311y227 — the received routing band (the inbound frame's decoded
                 // priority) egresses to the group on its own conduit when the group
-                // negotiated is_qos; `multicast_tx_emit` clamps it back to DEFAULT
-                // on a non-qos group (byte-identical). This closes the "mcast-egress
-                // band" residual: a QoS client's prioritized Put reaches the group
-                // at its band, not DEFAULT.
+                // negotiated is_qos, and on its one DEFAULT conduit otherwise
+                // (byte-identical). This closes the "mcast-egress band" residual: a QoS
+                // client's prioritized Put reaches the group at its band, not DEFAULT.
                 priority,
             });
             // The group's reference is kept once the frame is handed to the group; a push that
@@ -32122,7 +32121,7 @@ mod tests {
     }
 
     /// R311wt-mc slice 1 — the EGRESS-only multicast group plane: an attached
-    /// group receives a routed Put as a `MulticastTxItem::Push` (carrying the
+    /// group receives a routed Put as an owned publication (carrying the
     /// reliable flag), and the echo guard suppresses a multicast-sourced Push
     /// (zenoh's both-multicast egress deny,
     /// `zenoh/src/net/routing/dispatcher/tables.rs` @ `fn egress_filter`). The
