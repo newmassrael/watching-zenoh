@@ -3062,7 +3062,14 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// no-op the second time). Returns the number of entries swept.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries(&self) -> usize {
-        let swept = self.sweep_expired_queries_staged();
+        self.sweep_expired_queries_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries`] as of `now_ms` on this Session's monotonic scale, which is
+    /// what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_queries_staged_at(now_ms);
         // Drain OUTSIDE the observer lock (the standing drain-after-dispatch
         // contract) — a timed-out query's staged `on_final` runs here.
         self.drain_deferred_fires();
@@ -3077,7 +3084,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// acquisitions, per sweep.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_queries_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries_staged`] as of `now_ms`.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_staged_at(&self, now_ms: u64) -> usize {
         R::with_mutex_mut(&self.observer, |observer| {
             observer.face().replies.sweep_timed_out(now_ms)
         })
@@ -9898,7 +9910,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// Idempotent and cheap when nothing is expired. Returns entries swept.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets(&self) -> usize {
-        let swept = self.sweep_expired_liveliness_gets_staged();
+        self.sweep_expired_liveliness_gets_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets`] as of `now_ms` on this Session's monotonic
+    /// scale, which is what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_liveliness_gets_staged_at(now_ms);
         self.drain_deferred_fires();
         swept
     }
@@ -9908,7 +9927,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// interests still runs in the sweep's own lock window.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_liveliness_gets_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets_staged`] as of `now_ms`.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_staged_at(&self, now_ms: u64) -> usize {
         let actions = self.actions();
         R::with_mutex_mut(&self.observer, |observer| {
             let swept = observer.face().liveliness_gets.sweep_timed_out(now_ms);

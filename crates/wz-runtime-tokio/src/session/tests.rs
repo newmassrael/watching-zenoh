@@ -19743,9 +19743,10 @@ fn deadline_replies(
 }
 
 /// A query tells its deadline as its options say: zenoh's timeout reply and then its final, or its
-/// final alone, the way a zenoh-pico get ends at its deadline. Turned red by the query's deferred
-/// sink made without the options' `DeadlineTold`, or by `BoxedReplySink::on_timeout` not reading
-/// it.
+/// final alone, the way a zenoh-pico get ends at its deadline. Swept as of the deadline the session
+/// reports, on its own clock's scale, and of the instant before it, so the verdict reads no wall
+/// clock. Turned red by the query's deferred sink made without the options' `DeadlineTold`, or by
+/// `BoxedReplySink::on_timeout` not reading it.
 #[cfg(all(feature = "query-get", feature = "query-timeout"))]
 #[test]
 fn a_query_tells_its_deadline_as_its_options_say() {
@@ -19763,7 +19764,7 @@ fn a_query_tells_its_deadline_as_its_options_say() {
                 "home/temp",
                 QueryOptions::get()
                     .with_allowed_destination(Locality::Remote)
-                    .with_timeout_ms(1)
+                    .with_timeout_ms(60_000)
                     .with_deadline_told(told),
                 move |reply: &dyn ReplyView| {
                     let reply = (reply.kind(), reply.payload().to_vec());
@@ -19774,15 +19775,25 @@ fn a_query_tells_its_deadline_as_its_options_say() {
                 },
             )
             .expect("query-get feature is ON in this test build");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert_eq!(session.sweep_expired_queries(), 1, "{told:?}");
+        let due = session
+            .next_reply_deadline_ms()
+            .expect("the query waits on its deadline");
+        assert_eq!(session.sweep_expired_queries_at(due - 1), 0, "{told:?}");
+        assert!(replies.lock().unwrap().is_empty(), "{told:?}: none before");
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            0,
+            "{told:?}: no final before"
+        );
+        assert_eq!(session.sweep_expired_queries_at(due), 1, "{told:?}");
         assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
         assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
     }
 }
 
-/// A liveliness get tells its deadline as its options say, as a query does. Turned red by the
-/// snapshot's deferred sink made without the options' `deadline_told`.
+/// A liveliness get tells its deadline as its options say, as a query does, swept as of its
+/// deadline as the query is. Turned red by the snapshot's deferred sink made without the options'
+/// `deadline_told`.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
@@ -19800,7 +19811,7 @@ fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
             .liveliness_get(
                 "live/**",
                 LivelinessGetOptions::default()
-                    .with_timeout_ms(1)
+                    .with_timeout_ms(60_000)
                     .with_deadline_told(told),
                 move |reply: &dyn ReplyView| {
                     let reply = (reply.kind(), reply.payload().to_vec());
@@ -19811,8 +19822,21 @@ fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
                 },
             )
             .expect("an established session registers the get");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert_eq!(session.sweep_expired_liveliness_gets(), 1, "{told:?}");
+        let due = session
+            .next_liveliness_get_deadline_ms()
+            .expect("the snapshot waits on its deadline");
+        assert_eq!(
+            session.sweep_expired_liveliness_gets_at(due - 1),
+            0,
+            "{told:?}"
+        );
+        assert!(replies.lock().unwrap().is_empty(), "{told:?}: none before");
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            0,
+            "{told:?}: no final before"
+        );
+        assert_eq!(session.sweep_expired_liveliness_gets_at(due), 1, "{told:?}");
         assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
         assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
     }
