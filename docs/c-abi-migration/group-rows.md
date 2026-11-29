@@ -158,3 +158,59 @@ The order this sets:
   `read_awaited` becomes the row's turn's wait. The work form's group task then becomes the
   row's task as a link's is (`spawn_link`), which deletes `GroupRun` and `GroupPlace` there.
 - R3, R4 as section 5.
+
+## 7. The member table as the session's own: who reads it while a step holds it (read at `9461b40934`)
+
+`1b360d8421` deleted the face's copy of the members (`MemberRows`) and lent the face the
+dispatcher itself (`GroupShared::lend_members`). Read to the line, the two forms differ in when a
+reader meets a step:
+
+1. **Direct form (both measured cases): readers run while a step holds the table, so the lend as
+   written is unsound.** `GroupRun::step` hands `&mut` of the dispatcher to the receive walk
+   (`crates/wz-capi-coop/src/engine/group.rs` @ `stopped = dispatch_multicast_inbound_kept(`),
+   and the walk keeps it across every record it hands out. The sink hands each record out inside
+   the walk (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn hand(&mut self, event:
+   IterationEvent<'_, '_>)`) and ends with `self.engine.deliver()`, whose pass over the faces'
+   changes takes a member's change out of the table (`engine/told.rs` @
+   `First::Group(at) => Some((stamp, self.transport.group_at(at)?.take_untold())),`). A
+   subscriber's callback run there can ask the members too (`group.member_count()` in the get,
+   `group.member_zid_from(` in the peers' zids), and with `threads` the sink lets the session's
+   lock go for each record (`DirectSink::let_go`), so another thread reads them then. Each is a
+   read or a write of the dispatcher through a second path while the walk's `&mut` (a protected
+   argument) is live. `MemberRows` was a `RefCell` of the face's own cells, which is why it
+   was sound there. `1b360d8421` and `9461b40934` must not land as they are.
+2. **Work form (`wz_round`): readers never meet a step.** The group's task is run by
+   `Core::run_tasks_at` (`engine.rs` @ `fn run_tasks_at(&mut self, due_at: Option<u64>)`),
+   which holds `&mut` of the session's state, so no face of it is read while a task steps; the
+   group's events reach the registry through its lend and the callbacks run in the delivery after
+   the tasks. The lend is sound there. What differs from the direct form is the table's life: it
+   lies in the task's future (`wz_session_mcu::group_drive::multicast_session_task_seeded`), so
+   the departures it holds untold go with the task, and each join builds a new one.
+3. **The due in the work form.** No face of the work form is lent a row's due word: the links'
+   halves are made with none (`TransportState::place_actions` is handed `due: None` outside the
+   direct form), and the read waits on the tasks' own timers. The group's task publishing its due
+   (`GroupShared::publish_due`) is that form's way for every face, and moves to a lent word with
+   the links' when that form lends them one.
+
+What makes the direct form sound, three ways, each stated by its cost:
+
+- **(A) The walk lends what it holds.** At each record or event it hands out, the receive walk
+  publishes a shared reborrow of the dispatcher it holds (`&*dispatcher`) where the face reads it,
+  and withdraws it before it uses the `&mut` again; a reader then reads through the walk's own
+  borrow. One table, no copy, every reader answered as the table stands. Cost: a pointer stored and
+  cleared per record in the group's walk (`multicast_rx`, the receive-walk lane's), which the
+  receive Ir of a member's Frame measures; nothing on a link's walk.
+- **(B) The reportable facts lie outside the walk's borrow.** A column of the member rows (identity,
+  admission stamp, gone, untold), held by the dispatcher through a pointer and written by it at
+  admit, JOIN refresh, departure and release, read by the face. Sound with no walk change, but the
+  member's zid, role and address are kept twice (about 40 B a row): the copy back in another shape.
+- **(C) The lend is withdrawn while a step holds the table.** Sound and local, but a callback or
+  another thread that asks during a step finds no member: a get asked from a group's sample counts
+  no Final of the group, the peers' zids miss the members, and a member's change is told after the
+  step. A behaviour change, so not taken without a ruling.
+
+(A) is the one that keeps the replacement whole; (B) and (C) are listed so the ruling has the
+alternatives in front of it. Once ruled, the work form takes the same table: a counted cell that
+the group's face holds across its joins and lends the task, handed from the join that ended to the
+one that replaces it in `Core::upkeep_group` (the join is made before `*ended = joined`), so its
+departures outlive the task as the direct form's outlive the session.
