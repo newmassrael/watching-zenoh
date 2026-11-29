@@ -666,7 +666,7 @@ pub struct SlotObserverOf<
     pub liveliness: LivelinessRegistry<K::Declared, K::Undeclared, P>,
     /// The faces' peers holding a token on each key, for a half several faces share.
     #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-    token_holders: TokenHolders,
+    pub(crate) token_holders: TokenHolders,
 }
 
 /// The faces' peers holding a token on each key, counted by a half several faces share: a token
@@ -674,7 +674,7 @@ pub struct SlotObserverOf<
 /// its first holder and its `Delete` at its last. Each face's tables still keep their own tokens,
 /// which its link's loss retracts alone.
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-struct TokenHolders {
+pub(crate) struct TokenHolders {
     held: alloc::collections::BTreeMap<alloc::string::String, u32>,
 }
 
@@ -718,6 +718,64 @@ impl TokenHolders {
             },
             Holding::Unheld => !self.held.contains_key(keyexpr),
         }
+    }
+}
+
+/// The keys some face's peer holds a token on, read from the half the faces share: what a history
+/// subscriber registered in the half is replayed, whichever face holds each key. Keys and not
+/// tokens: a face's token id names a token only on the link it came over, and a key several faces
+/// hold is one token present to the subscribers ([`TokenHolders`]).
+#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
+#[derive(Clone, Copy)]
+pub struct TokenPresence<'a> {
+    holders: &'a TokenHolders,
+}
+
+#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
+impl<'a> TokenPresence<'a> {
+    pub(crate) const fn of(holders: &'a TokenHolders) -> Self {
+        Self { holders }
+    }
+
+    /// The keys held, in their order.
+    pub fn keys(self) -> impl Iterator<Item = &'a str> {
+        self.holders.held.keys().map(alloc::string::String::as_str)
+    }
+
+    /// Tell subscriber `interest_id` of `subs` a `Put` of each held key its pattern meets, in
+    /// key order, through `cx`: how many. Each sample's `token_id` is `0`, as no one face's id
+    /// names a key that several faces may hold.
+    pub fn replay_to<L, X>(self, subs: &mut L, cx: &mut X, interest_id: u64) -> usize
+    where
+        L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers,
+        L::Sink: crate::declare::liveliness_subscriber::LivelinessDelivered<X, L::RowId>,
+    {
+        use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+        use crate::declare::liveliness_subscriber::LivelinessDelivered;
+        let mut told = 0usize;
+        for key in self.keys() {
+            let Some(pattern) = subs.pattern_of(interest_id) else {
+                break;
+            };
+            if !crate::keyexpr_match::keyexpr_intersects(pattern, key) {
+                continue;
+            }
+            let Some((id, row)) = subs.row_of(interest_id) else {
+                break;
+            };
+            L::Sink::tell(
+                cx,
+                id,
+                row,
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: key,
+                    token_id: 0,
+                },
+            );
+            told = told.saturating_add(1);
+        }
+        told
     }
 }
 
@@ -3823,6 +3881,62 @@ mod tests {
             "a holder the count never saw"
         );
         assert!(holders.count("t/a", Holding::Gained), "present again");
+    }
+
+    /// A history subscriber registered in a half two faces share is replayed each key some face's
+    /// peer holds, once per key whatever the faces holding it, and no key its pattern misses. Red
+    /// on a `TokenPresence::replay_to` that skips its `keyexpr_intersects` test (`u/c` told), or
+    /// on a presence that keeps each face's token (`t/a` told twice).
+    #[cfg(all(
+        feature = "liveliness-subscriber",
+        feature = "alloc",
+        feature = "shared-application-half"
+    ))]
+    #[test]
+    fn a_history_is_replayed_each_key_some_face_holds_once() {
+        use crate::declare::liveliness_sample::LivelinessSampleKind;
+        use crate::session_tables::KeyForm;
+        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut faces = [PeerTables::new(), PeerTables::new()];
+        let mut requesters = Req::new();
+        let token = |id: u64, key: &str| {
+            frame(vec![NetworkMessage::Declare(Box::new(
+                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
+            ))])
+        };
+        let mut log = TokenLog::default();
+        for (face, id, key) in [(0, 5, "t/a"), (1, 9, "t/a"), (0, 6, "t/b"), (1, 7, "u/c")] {
+            let peers = &mut faces[face];
+            crate::driver_loop::deliver_frame(&token(id, key), |event| {
+                observer.dispatch_event(&mut log, &mut *peers, &mut requesters, event);
+            });
+        }
+        assert!(
+            log.0.is_empty(),
+            "no subscriber stood while the tokens came"
+        );
+        let asked = observer
+            .tables
+            .declare_liveliness_subscriber("t/*", true, KeyForm::default(), AskedRow)
+            .expect("a table of the build's bound has room");
+        let presence = TokenPresence::of(&observer.token_holders);
+        assert_eq!(
+            presence.keys().collect::<Vec<_>>(),
+            vec!["t/a", "t/b", "u/c"]
+        );
+        let (_, subscribers) = observer.tables.liveliness_mut();
+        let subscribers = subscribers.expect("the session tables keep liveliness subscribers");
+        assert_eq!(
+            presence.replay_to(subscribers, &mut log, u64::from(asked.id)),
+            2
+        );
+        assert_eq!(
+            log.0,
+            vec![
+                (asked.handle, LivelinessSampleKind::Put),
+                (asked.handle, LivelinessSampleKind::Put)
+            ]
+        );
     }
 
     /// A caller that took each peer token itself (`TakenAhead::tokens`) leaves the tokens' plane

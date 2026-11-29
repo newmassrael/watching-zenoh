@@ -345,6 +345,10 @@ pub struct ObserverApp<'a> {
         &'a mut crate::declare::liveliness_subscriber::LivelinessSubscriberTable<
             crate::declare::liveliness_sample::BoxedLivelinessSampleSink,
         >,
+    /// The keys some face's peer holds a token on, what a history subscriber registered in the
+    /// half is replayed.
+    #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
+    pub token_presence: crate::slot_observer::TokenPresence<'a>,
     /// The observers told that a peer ended its initial declarations.
     #[cfg(feature = "declarations-synced-event")]
     pub declarations_final: &'a mut crate::decl_sink::SyncedSinks,
@@ -633,6 +637,11 @@ impl ApplicationLayerObserver {
                     local_tokens: &mut app.tables.local_tokens,
                     #[cfg(feature = "liveliness-subscriber")]
                     liveliness_subscribers: &mut app.tables.liveliness_subscribers,
+                    #[cfg(all(
+                        feature = "shared-application-half",
+                        feature = "liveliness-subscriber"
+                    ))]
+                    token_presence: crate::slot_observer::TokenPresence::of(&app.token_holders),
                     #[cfg(feature = "declarations-synced-event")]
                     declarations_final,
                     #[cfg(all(
