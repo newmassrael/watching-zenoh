@@ -2125,6 +2125,14 @@ pub trait SessionRuntime: Runtime + Sized {
     /// The tokio impl is `&**sink` (dropping the `+ Send + Sync` auto traits is an allowed
     /// reference coercion); the MCU impl is the analogous `&**sink` over `Rc`.
     fn link_driver(sink: &Self::LinkSink) -> &Self::Driver;
+
+    /// The word the link written through `sink` keeps its due in, where its driver lends one from
+    /// a table that outlives the link (a face row's): what that table's one wait reads
+    /// (`crate::due_word`). The provided form lends none, and the link keeps a word of its own.
+    fn lent_due(sink: &Self::LinkSink) -> Option<crate::due_word::DueLend<Self::Word>> {
+        let _ = sink;
+        None
+    }
 }
 
 /// Outbound payload to send over a link. The R51 baseline carries
