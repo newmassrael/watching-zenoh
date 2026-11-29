@@ -16,14 +16,22 @@ use crate::EngineHold;
 use wz_capi_port::{
     FilterPlane, FilteredPut, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
+#[cfg(feature = "threads")]
+use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::CellRc;
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::Locator;
 use wz_runtime_coop::session_drive::{
     spawn_session, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
 };
+#[cfg(feature = "threads")]
+use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
 use wz_runtime_coop::session_runtime::{new_session_actions, SessionHandle};
+#[cfg(feature = "threads")]
+use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+#[cfg(feature = "threads")]
+use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket, PosixWaits};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::close_reason::CloseReason;
@@ -3077,50 +3085,292 @@ fn reads_in(engine: &Engine, span: Duration) -> u32 {
     reads
 }
 
-/// A read of a quiet session waits on its link, with nothing of the session held, for as long as
-/// the config says, and the read task wakes the moment a push arrives. The CONTROL is the count:
-/// a read that waited in the link's own loop took one millisecond, so the same span held hundreds
-/// of reads, and a read task woke a thousand times a second.
+/// A datagram socket of the host whose waits are the host's, each counted in [`WATCHED`] by what
+/// ended it ([`WatchedWaits`]): the socket a test opens a session over to tell a wait its link's
+/// input ended from one its bound ended. One test opens a session over these, so the counts are
+/// that session's alone; the router stand-in's links are the host's own.
+#[cfg(feature = "threads")]
+struct WatchedUdp(PosixUdpSocket);
+
+#[cfg(feature = "threads")]
+impl DatagramSocket for WatchedUdp {
+    type Error = PosixNetError;
+
+    fn bind(at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
+        <PosixUdpSocket as DatagramSocket>::bind(at).map(Self)
+    }
+
+    fn local(&self) -> std::net::SocketAddr {
+        <PosixUdpSocket as DatagramSocket>::local(&self.0)
+    }
+
+    fn send_to(&self, to: std::net::SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
+        <PosixUdpSocket as DatagramSocket>::send_to(&self.0, to, bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: core::ffi::c_int) {
+        <PosixUdpSocket as DatagramSocket>::wait_readable(&self.0, timeout_ms)
+    }
+
+    fn times_out(&self) -> bool {
+        <PosixUdpSocket as DatagramSocket>::times_out(&self.0)
+    }
+
+    const CAN_SET_RECEIVE_TIMEOUT: bool =
+        <PosixUdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
+
+    const NAMES_INPUT_WAIT: bool = <PosixUdpSocket as DatagramSocket>::NAMES_INPUT_WAIT;
+
+    fn set_receive_timeout(&self, ms: core::ffi::c_int) -> bool {
+        <PosixUdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
+    }
+
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+        <PosixUdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    }
+
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+        <PosixUdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    }
+
+    fn refuses_address(error: &PosixNetError) -> bool {
+        <PosixUdpSocket as DatagramSocket>::refuses_address(error)
+    }
+
+    fn address_in_use(error: &PosixNetError) -> bool {
+        <PosixUdpSocket as DatagramSocket>::address_in_use(error)
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        type Waits = WatchedWaits;
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            <PosixUdpSocket as DatagramSocket>::input_wait(&self.0)
+        }
+    }
+}
+
+/// The host's waits ([`PosixWaits`]), each counted in [`WATCHED`] by what ended it.
+#[cfg(feature = "threads")]
+#[derive(Clone, Copy, Default)]
+struct WatchedWaits;
+
+/// The most entries a plain wait of [`WatchedWaits`] is counted for: a client's one link and its
+/// session's wake fit with room to spare.
+#[cfg(feature = "threads")]
+const WATCHED_ROOM: usize = 8;
+
+#[cfg(feature = "threads")]
+impl LinkWaits for WatchedWaits {
+    // The host's plain wait tells nothing of what it found, so the same entries are waited on
+    // through the form that does, which makes the same poll.
+    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        let mut entries = [LinkWait::input(WaitOn::Socket(0)); WATCHED_ROOM];
+        match entries.get_mut(..on.len()) {
+            Some(entries) => {
+                entries.copy_from_slice(on);
+                self.wait_ready(entries, timeout_ms);
+            }
+            None => PosixWaits.wait(on, timeout_ms),
+        }
+    }
+
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+        if on.is_empty() {
+            return 0;
+        }
+        WATCHED.begin(on, timeout_ms);
+        let ready = PosixWaits.wait_ready(on, timeout_ms);
+        WATCHED.end(&on[..ready.min(on.len())]);
+        ready
+    }
+
+    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        PosixWaits.wait_room(on, timeout_us)
+    }
+
+    fn wake(&self) -> Option<StackWake> {
+        PosixWaits.wake()
+    }
+}
+
+/// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came
+/// back, by what it found ready.
+#[cfg(feature = "threads")]
+struct WaitCounts {
+    begun: AtomicUsize,
+    ended: AtomicUsize,
+    /// The waits that came back with a socket found ready: a link's input ended them.
+    by_input: AtomicUsize,
+    /// The waits that came back with nothing found ready: their bound ended them.
+    by_bound: AtomicUsize,
+    /// The bound of the last wait begun, in milliseconds.
+    bound_ms: AtomicUsize,
+    /// Whether the last wait begun named a socket.
+    on_socket: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "threads")]
+impl WaitCounts {
+    const fn new() -> Self {
+        Self {
+            begun: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            by_input: AtomicUsize::new(0),
+            by_bound: AtomicUsize::new(0),
+            bound_ms: AtomicUsize::new(0),
+            on_socket: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Note a wait on `on` for at most `timeout_ms` about to be made.
+    fn begin(&self, on: &[LinkWait], timeout_ms: u32) {
+        self.bound_ms.store(
+            usize::try_from(timeout_ms).unwrap_or(usize::MAX),
+            Ordering::Relaxed,
+        );
+        self.on_socket.store(
+            on.iter().any(|wait| matches!(wait.on, WaitOn::Socket(_))),
+            Ordering::Relaxed,
+        );
+        // Released after the notes, so a reader that acquires the count reads them.
+        self.begun.fetch_add(1, Ordering::Release);
+    }
+
+    /// Note a wait come back with `found` ready. One that found only the session's wake is
+    /// neither the input's nor the bound's.
+    fn end(&self, found: &[LinkWait]) {
+        if found
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_)))
+        {
+            self.by_input.fetch_add(1, Ordering::Relaxed);
+        } else if found.is_empty() {
+            self.by_bound.fetch_add(1, Ordering::Relaxed);
+        }
+        // Released after the count of its end, so a reader that acquires it reads that count.
+        self.ended.fetch_add(1, Ordering::Release);
+    }
+
+    /// Whether a wait is under way now.
+    fn waiting(&self) -> bool {
+        // The begun ones read first: a wait counted in them and not yet in the ended ones read
+        // after was still under way when those were read.
+        let begun = self.begun.load(Ordering::Acquire);
+        begun > self.ended.load(Ordering::Acquire)
+    }
+
+    /// The waits come back so far that the link's input ended, and those their bound ended.
+    fn ends(&self) -> (usize, usize) {
+        (
+            self.by_input.load(Ordering::Acquire),
+            self.by_bound.load(Ordering::Acquire),
+        )
+    }
+}
+
+/// The counts of every wait of [`WatchedWaits`].
+#[cfg(feature = "threads")]
+static WATCHED: WaitCounts = WaitCounts::new();
+
+/// A clock that stands still: no deadline of a session on it ever comes, so each wait the session
+/// asks is the same, and ends at its input or at that one bound of the wall's.
+#[cfg(feature = "threads")]
+#[derive(Clone)]
+struct StoppedClock;
+
+#[cfg(feature = "threads")]
+impl ClockSource for StoppedClock {
+    fn now_us(&self) -> u64 {
+        1_000_000_000_000
+    }
+}
+
+/// A quiet session's read task waits on its link, and a push wakes it, judged by what ended each
+/// wait and never by the wall clock. The session is on a clock that stands still and its own wait
+/// bound is none (`idle_wait_ms` at its most), so each wait is asked the one bound its session's
+/// deadlines give it, which no reading of that clock reaches, and every wait is counted by its end
+/// (`WatchedWaits`): at the link's input, or at its bound. CONTROL: the read task is found in a
+/// wait that names its link's socket and was asked more than a look. The push is then sent, and
+/// when its sample reaches the subscriber a wait has come back at the link's input and none at its
+/// bound since the read task was found waiting. Turned red by a read task that waits in the link's
+/// own loop or sleeps (no wait on the link's socket is found), one that polls (a wait asked a look
+/// of a millisecond or none), and a wait that leaves the link out or that its input does not end
+/// (the push waits for the wait's bound).
 // The read task's wait, which a build of one thread does not start.
 #[cfg(feature = "threads")]
 #[test]
 fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let reads = reads_in(&engine, Duration::from_millis(600));
-    assert!(
-        reads <= 8,
-        "a quiet read waits up to 100 ms; 600 ms took {reads} reads"
-    );
+    /// How long a wait for an event of the read task may take before the run is named stalled: a
+    /// guard against a hang, never a verdict.
+    const STALL: Duration = Duration::from_secs(20);
 
-    let arrived = Arc::new(Mutex::new(None));
-    let stamp = arrived.clone();
+    fn until_seen(what: &str, done: impl Fn() -> bool) {
+        let stalled = Instant::now() + STALL;
+        while !done() {
+            assert!(Instant::now() < stalled, "STALL: waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let router = Router::start(CatchAll::None);
+    let engine = CoopEngine::open(
+        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner(),
+        StoppedClock,
+        PosixEntropy,
+        CoopConfig {
+            idle_wait_ms: u32::MAX,
+            lease_ms: 60_000,
+            keep_alive: KeepAliveConf::ZENOH,
+            ..config(&router)
+        },
+    )
+    .expect("the session opens");
+    // What the waits had counted when the push reached the subscriber: on the read task's thread,
+    // after the wait the push ended came back.
+    let delivered = Arc::new(Mutex::new(None::<(usize, usize)>));
+    let noted = delivered.clone();
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let stamp = stamp.clone();
+        .declare_subscriber_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            Locality::Any,
+            None,
             SubscriberSink::shared(move |_: &dyn SampleView| {
-                stamp.lock().unwrap().get_or_insert(Instant::now());
-            })
-        })
+                noted.lock().unwrap().get_or_insert(WATCHED.ends());
+            }),
+        )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
-    // The read task's first wait is under way before the push is sent.
-    std::thread::sleep(Duration::from_millis(250));
-    let sent = Instant::now();
-    router.send(Command::Push("demo/a", b"now"));
-    let deadline = sent + Duration::from_secs(5);
-    let at = loop {
-        if let Some(at) = *arrived.lock().unwrap() {
-            break at;
-        }
-        assert!(Instant::now() < deadline, "the push never arrived");
-        std::thread::sleep(Duration::from_millis(1));
-    };
-    let took = at.duration_since(sent);
+    until_seen("CONTROL: the read task waiting", || WATCHED.waiting());
     assert!(
-        took < Duration::from_millis(60),
-        "a waiting read task wakes for the push, not at the end of its wait: {took:?}"
+        WATCHED.on_socket.load(Ordering::Relaxed),
+        "CONTROL: the read task's wait names its link's socket"
     );
+    let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
+    assert!(
+        bound_ms > 1,
+        "CONTROL: the read task's wait was asked {bound_ms} ms, a look"
+    );
+    let (by_input, by_bound) = WATCHED.ends();
+
+    router.send(Command::Push("demo/a", b"now"));
+    until_seen("the push", || delivered.lock().unwrap().is_some());
+    let (input_then, bound_then) =
+        (*delivered.lock().unwrap()).expect("the subscriber noted the counts");
+    assert_eq!(
+        bound_then, by_bound,
+        "a wait of the read task ran to its bound before the push was delivered"
+    );
+    assert!(
+        input_then > by_input,
+        "the push was delivered with no wait come back at the link's input"
+    );
+    // The router's close is input as well: it ends the wait the read task is in, and with it the
+    // session, which redials none, so the close below does not wait out that wait's bound.
+    router.send(Command::Close);
     SessionDrive::close(&*engine);
 }
 
