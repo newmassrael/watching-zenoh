@@ -491,6 +491,32 @@ pub fn timeout_reply(rid: crate::wire_id::RequestId) -> BorrowedReply<'static> {
     }
 }
 
+/// How a get tells its caller that its deadline passed before its answer did: a property of the
+/// get, chosen by the door that asks it and kept with the get until its end. Read where the
+/// deadline ends the get, in place of handing [`timeout_reply`] unconditionally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeadlineTold {
+    /// [`timeout_reply`], then the end, as zenoh and zenoh-c tell it (`api/session.rs`, the
+    /// get's timeout task calls back `Err(ReplyError::new("Timeout", Encoding::ZENOH_STRING))`).
+    #[default]
+    Reply,
+    /// The end alone, with no reply, as zenoh-pico ends a get at its deadline: the pending query
+    /// is dropped and its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
+    /// `_Z_INFO("Dropping query because of timeout");`).
+    Silent,
+}
+
+impl DeadlineTold {
+    /// The reply a get told this way is handed for the deadline of its request `rid`, before its
+    /// end: [`timeout_reply`], or none for a get that ends silently.
+    pub fn reply(self, rid: crate::wire_id::RequestId) -> Option<BorrowedReply<'static>> {
+        match self {
+            Self::Reply => Some(timeout_reply(rid)),
+            Self::Silent => None,
+        }
+    }
+}
+
 /// Heap reply-closure type backing [`BoxedReplySink`]. Factored to a
 /// `type` per `clippy::type_complexity` — the nested `&dyn ReplyView`
 /// trait object pushes the inline `Box<dyn FnMut(...)>` over the
@@ -780,6 +806,20 @@ impl ReplyHold for HeapHold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A get told by reply is handed zenoh's timeout reply for its request, one told silently is
+    /// handed none, and a get that says nothing is told by reply. Turned red by
+    /// `DeadlineTold::reply` answering the same for both, or by the default turning silent.
+    #[test]
+    fn a_deadline_is_told_by_the_timeout_reply_or_by_nothing() {
+        let told = DeadlineTold::Reply.reply(5).expect("a get told by reply");
+        assert_eq!(told.rid(), 5);
+        assert_eq!(told.kind(), ReplyKind::Err);
+        assert_eq!(told.payload(), b"Timeout");
+        assert_eq!(told.err_encoding(), timeout_reply(5).err_encoding());
+        assert!(DeadlineTold::Silent.reply(5).is_none());
+        assert_eq!(DeadlineTold::default(), DeadlineTold::Reply);
+    }
 
     /// The sink of a build that asks no query takes no byte, and neither does a value that might
     /// hold one: `None` is the only value `Option<NoReplies>` has. The CONTROL is a sink that can
