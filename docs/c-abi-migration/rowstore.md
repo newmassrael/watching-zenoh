@@ -223,7 +223,8 @@ registry's `push_rowless`.
 same relation (the owner's ruling of 2026-11-27: storage is a preset axis): on the lent policy a
 pooled table on the slot core, on the region and static policies an inline table of the face's
 bound (`FixedIdMap`), on the on-use policy a table taken at its first row, on the heap one a map.
-Every holder reaches them through the policy's type selection (`Storage::Ids`, `Storage::Pooled`)
+Every holder reaches them through the policy's type selection (`Storage::Ids`, `Storage::Pooled`, `Storage::Aliases`, which keeps a peer's repeats as
+a pooled id table where the peers' rows are pooled and as the policy's sequence elsewhere)
 and the one `IdMap` trait: no call site outside `bounded.rs` and `id_map.rs` names a backing
 (`Static::ids` makes the static policy's for a `const` holder). The region form is kept because
 moving it onto the slot core adds to the client the pool code it links none of today, which the
@@ -238,6 +239,8 @@ client 178,498):
 | `051d10419d` (RS2 to RS3b, the walk) | 605,764 (-6,878) | 178,341 (-157) |
 | `e6208eaed7` (with the scan and the repeats as ids, taken back after) | 605,439 (-7,203) | 178,763 (+265) |
 | `d60ad8a3fc` (the take-back, the single copies) | 606,576 (-6,066) | 178,300 (-198) |
+| `3b67e06e56` (the pooled single copies taken back) | 605,728 (-6,914) | 178,300 (-198) |
+| `845d2c4bf1` (the repeats as ids where rows are pooled; closing) | 605,249 (-7,393) | 178,300 (-198) |
 
 The stores' remaining share lies in the per-kind entity bodies (section 9), the entity machine
 lane's step.
