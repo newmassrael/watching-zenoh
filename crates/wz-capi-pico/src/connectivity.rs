@@ -2066,34 +2066,19 @@ macro_rules! listener_family {
             pub(crate) _this: $owned,
         }
 
-        impl $owned {
-            fn null_value() -> Self {
-                Self {
-                    handle: core::ptr::null_mut(),
-                    _pad: [core::ptr::null_mut(); 4],
-                }
-            }
-
-            fn of(handle: *mut c_void) -> Self {
-                Self {
-                    handle,
-                    _pad: [core::ptr::null_mut(); 4],
-                }
-            }
-        }
+        // A listener's drop is its undeclaration, a door of its own.
+        crate::abi::impl_type_facts!($owned, None);
 
         /// Null an owned listener.
         #[no_mangle]
         pub unsafe extern "C" fn $null(listener: *mut $owned) {
-            if !listener.is_null() {
-                *listener = $owned::null_value();
-            }
+            crate::abi::obj_null(listener.cast(), <$owned>::facts());
         }
 
         /// Whether an owned listener is declared.
         #[no_mangle]
         pub unsafe extern "C" fn $check(listener: *const $owned) -> bool {
-            !listener.is_null() && !(*listener).handle.is_null()
+            crate::abi::obj_check(listener.cast())
         }
 
         /// Borrow an owned listener.
@@ -2117,10 +2102,7 @@ macro_rules! listener_family {
         /// Take a moved listener, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(listener: *mut $owned, src: *mut $moved) {
-            if listener.is_null() || src.is_null() {
-                return;
-            }
-            *listener = core::mem::replace(&mut (*src)._this, $owned::null_value());
+            crate::abi::obj_move(listener.cast(), src.cast(), <$owned>::facts());
         }
     };
 }
@@ -2143,7 +2125,8 @@ listener_family! {
     mv: z_link_events_listener_move, take: z_link_events_listener_take,
 }
 
-/// Declare a transport listener (pico `z_declare_transport_events_listener`).
+/// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
+/// declaration body ([`crate::door::declare`]).
 ///
 /// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
 /// a NULL session is refused BEFORE the closure is taken, so the caller still
@@ -2157,35 +2140,14 @@ pub unsafe extern "C" fn z_declare_transport_events_listener(
     callback: *mut z_moved_closure_transport_event_t,
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if listener.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        *listener = z_owned_transport_events_listener_t::null_value();
-        let Some((handle, hub)) = hub_of(zs) else {
-            return Z_ERR_SESSION_CLOSED;
-        };
-        let closure = adopt(
-            callback,
-            |c| {
-                let call = erase_transport_call(c._this.call);
-                (c._this.context, call, c._this.drop)
-            },
-            |c| c._this = z_owned_closure_transport_event_t::null_value(),
-        );
-        if handle.drive.is_closed() {
-            return Z_ERR_SESSION_CLOSED;
-        }
-        let history = !options.is_null() && (*options).history;
-        let plane = ListenerPlane::Transports;
-        match Connectivity::declare(hub, engine_held(handle), plane, history, None, closure) {
-            Ok(object) => {
-                *listener = z_owned_transport_events_listener_t::of(object.cast());
-                Z_OK
-            }
-            Err(refused) => refused,
-        }
-    })
+    crate::door::declare(
+        &TRANSPORT_LISTENER,
+        zs,
+        listener.cast(),
+        core::ptr::null(),
+        callback.cast(),
+        options.cast(),
+    )
 }
 
 /// Declare a transport listener with no handle (pico
@@ -2197,45 +2159,18 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
     callback: *mut z_moved_closure_transport_event_t,
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
-    guarded(|| {
-        let mut listener = z_owned_transport_events_listener_t::null_value();
-        let rc = z_declare_transport_events_listener(zs, &mut listener, callback, options);
-        if rc != Z_OK {
-            return rc;
-        }
-        // The handle is let go of without undeclaring: the listener stays, its place held by the
-        // hub until the session's end.
-        retire_entity::<ListenerState, Listener>(listener.handle.cast::<ListenerState>());
-        Z_OK
-    })
+    crate::door::declare(
+        &BACKGROUND_TRANSPORT_LISTENER,
+        zs,
+        core::ptr::null_mut(),
+        core::ptr::null(),
+        callback.cast(),
+        options.cast(),
+    )
 }
 
-/// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_transport_events_listener(
-    listener: *mut z_moved_transport_events_listener_t,
-) -> ZResult {
-    guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let object = core::mem::replace(&mut (*listener)._this.handle, core::ptr::null_mut());
-        if !object.is_null() {
-            release_listener(object.cast::<ListenerState>());
-        }
-        Z_OK
-    })
-}
-
-/// Drop a transport listener (pico `z_transport_events_listener_drop`).
-#[no_mangle]
-pub unsafe extern "C" fn z_transport_events_listener_drop(
-    listener: *mut z_moved_transport_events_listener_t,
-) {
-    let _ = z_undeclare_transport_events_listener(listener);
-}
-
-/// Declare a link listener (pico `z_declare_link_events_listener`).
+/// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration
+/// body ([`crate::door::declare`]).
 ///
 /// The moved transport in the options is consumed on every path. A transport it
 /// holds nothing in refuses with `_Z_ERR_INVALID`, after the closure has been
@@ -2249,43 +2184,14 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
     callback: *mut z_moved_closure_link_event_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if listener.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        *listener = z_owned_link_events_listener_t::null_value();
-        let Some((handle, hub)) = hub_of(zs) else {
-            return Z_ERR_SESSION_CLOSED;
-        };
-        let closure = adopt(
-            callback,
-            |c| {
-                let call = erase_link_call(c._this.call);
-                (c._this.context, call, c._this.drop)
-            },
-            |c| c._this = z_owned_closure_link_event_t::null_value(),
-        );
-        let (history, transport) = if options.is_null() {
-            (false, core::ptr::null_mut())
-        } else {
-            ((*options).history, (*options).transport)
-        };
-        let filter = match take_filter(transport) {
-            Ok(filter) => filter,
-            Err(()) => return Z_EINVAL,
-        };
-        if handle.drive.is_closed() {
-            return Z_ERR_SESSION_CLOSED;
-        }
-        let plane = ListenerPlane::Links;
-        match Connectivity::declare(hub, engine_held(handle), plane, history, filter, closure) {
-            Ok(object) => {
-                *listener = z_owned_link_events_listener_t::of(object.cast());
-                Z_OK
-            }
-            Err(refused) => refused,
-        }
-    })
+    crate::door::declare(
+        &LINK_LISTENER,
+        zs,
+        listener.cast(),
+        core::ptr::null(),
+        callback.cast(),
+        options.cast_const().cast(),
+    )
 }
 
 /// Declare a link listener with no handle (pico
@@ -2297,16 +2203,163 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
     callback: *mut z_moved_closure_link_event_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    guarded(|| {
-        let mut listener = z_owned_link_events_listener_t::null_value();
-        let rc = z_declare_link_events_listener(zs, &mut listener, callback, options);
-        if rc != Z_OK {
-            return rc;
-        }
-        // The handle is let go of without undeclaring, as a background transport listener's.
-        retire_entity::<ListenerState, Listener>(listener.handle.cast::<ListenerState>());
-        Z_OK
-    })
+    crate::door::declare(
+        &BACKGROUND_LINK_LISTENER,
+        zs,
+        core::ptr::null_mut(),
+        core::ptr::null(),
+        callback.cast(),
+        options.cast_const().cast(),
+    )
+}
+
+/// The transport listener door's row.
+static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
+    declare: declare_transport_listener_row,
+    background: None,
+};
+
+/// The background transport listener door's row.
+static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
+    declare: declare_transport_listener_row,
+    background: Some(let_go_listener),
+};
+
+/// The link listener door's row.
+static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
+    declare: declare_link_listener_row,
+    background: None,
+};
+
+/// The background link listener door's row.
+static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
+    declare: declare_link_listener_row,
+    background: Some(let_go_listener),
+};
+
+/// Let go of the handle of a listener no handle will undeclare: the listener stays, its place
+/// held by the hub until the session's end.
+///
+/// # Safety
+/// `state` is a declared listener a listener row's kind answered, let go of once.
+unsafe fn let_go_listener(state: *mut c_void) {
+    retire_entity::<ListenerState, Listener>(state.cast::<ListenerState>());
+}
+
+/// The transport listener's kind of the declaration body: a NULL session refused before the
+/// closure is taken, as pico refuses it; the closure adopted; a closed session refused after; the
+/// listener declared on the session's hub.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for a transport event closure and options.
+unsafe fn declare_transport_listener_row(
+    zs: *const z_loaned_session_t,
+    _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    _background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let Some((handle, hub)) = hub_of(zs) else {
+        return Err(Z_ERR_SESSION_CLOSED);
+    };
+    let closure = adopt(
+        callback.cast::<z_moved_closure_transport_event_t>(),
+        |c| {
+            let call = erase_transport_call(c._this.call);
+            (c._this.context, call, c._this.drop)
+        },
+        |c| c._this = z_owned_closure_transport_event_t::null_value(),
+    );
+    if handle.drive.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let options = options.cast::<z_transport_events_listener_options_t>();
+    let history = !options.is_null() && (*options).history;
+    let plane = ListenerPlane::Transports;
+    Connectivity::declare(hub, engine_held(handle), plane, history, None, closure)
+        .map(|object| object.cast::<c_void>())
+}
+
+/// The link listener's kind of the declaration body: a NULL session refused before the closure is
+/// taken; the closure adopted; the options' moved transport taken, one that holds nothing refused;
+/// a closed session refused after; the listener declared on the session's hub.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for a link event closure and options.
+unsafe fn declare_link_listener_row(
+    zs: *const z_loaned_session_t,
+    _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    _background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let Some((handle, hub)) = hub_of(zs) else {
+        return Err(Z_ERR_SESSION_CLOSED);
+    };
+    let closure = adopt(
+        callback.cast::<z_moved_closure_link_event_t>(),
+        |c| {
+            let call = erase_link_call(c._this.call);
+            (c._this.context, call, c._this.drop)
+        },
+        |c| c._this = z_owned_closure_link_event_t::null_value(),
+    );
+    let options = options
+        .cast_mut()
+        .cast::<z_link_events_listener_options_t>();
+    let (history, transport) = if options.is_null() {
+        (false, core::ptr::null_mut())
+    } else {
+        ((*options).history, (*options).transport)
+    };
+    let filter = take_filter(transport).map_err(|()| Z_EINVAL)?;
+    if handle.drive.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let plane = ListenerPlane::Links;
+    Connectivity::declare(hub, engine_held(handle), plane, history, filter, closure)
+        .map(|object| object.cast::<c_void>())
+}
+
+/// The one body of both listeners' undeclarations: the moved listener's handle taken, the
+/// listener retracted from its hub and its place let go of. Idempotent on a null pointer or a
+/// null handle.
+///
+/// # Safety
+/// `listener` is null or a moved listener, whose first word is its handle.
+unsafe fn undeclare_listener(listener: *mut *mut c_void) -> ZResult {
+    if listener.is_null() {
+        return Z_OK;
+    }
+    let object = core::ptr::replace(listener, core::ptr::null_mut());
+    if !object.is_null() {
+        release_listener(object.cast::<ListenerState>());
+    }
+    Z_OK
+}
+
+/// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`).
+#[no_mangle]
+pub unsafe extern "C" fn z_undeclare_transport_events_listener(
+    listener: *mut z_moved_transport_events_listener_t,
+) -> ZResult {
+    undeclare_listener(listener.cast())
+}
+
+/// Drop a transport listener (pico `z_transport_events_listener_drop`).
+#[no_mangle]
+pub unsafe extern "C" fn z_transport_events_listener_drop(
+    listener: *mut z_moved_transport_events_listener_t,
+) {
+    let _ = undeclare_listener(listener.cast());
 }
 
 /// Undeclare a link listener (pico `z_undeclare_link_events_listener`).
@@ -2314,16 +2367,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 pub unsafe extern "C" fn z_undeclare_link_events_listener(
     listener: *mut z_moved_link_events_listener_t,
 ) -> ZResult {
-    guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let object = core::mem::replace(&mut (*listener)._this.handle, core::ptr::null_mut());
-        if !object.is_null() {
-            release_listener(object.cast::<ListenerState>());
-        }
-        Z_OK
-    })
+    undeclare_listener(listener.cast())
 }
 
 /// Drop a link listener (pico `z_link_events_listener_drop`).
@@ -2331,7 +2375,7 @@ pub unsafe extern "C" fn z_undeclare_link_events_listener(
 pub unsafe extern "C" fn z_link_events_listener_drop(
     listener: *mut z_moved_link_events_listener_t,
 ) {
-    let _ = z_undeclare_link_events_listener(listener);
+    let _ = undeclare_listener(listener.cast());
 }
 
 /// The hub's own behaviour, over the tokio engine's registry as the engine a listener is declared
@@ -3698,7 +3742,8 @@ mod place_tests {
         drops: &'static AtomicUsize,
     ) -> z_owned_transport_events_listener_t {
         let mut closure = counting(drops);
-        let mut listener = z_owned_transport_events_listener_t::null_value();
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
         taking_a_place(engine, || {
             // SAFETY: a live session, a local handle and a local closure, consumed by the declare.
             unsafe {
@@ -3836,7 +3881,8 @@ mod place_tests {
             declare_background(&session, &engine, &DROPS);
         }
         let mut closure = counting(&DROPS);
-        let mut listener = z_owned_transport_events_listener_t::null_value();
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live session, a local handle and a local closure, consumed by the declare.
         let refused = unsafe {
             z_declare_transport_events_listener(
@@ -3885,7 +3931,8 @@ mod place_tests {
             )
         };
         assert_eq!(made, Z_OK);
-        let mut listener = z_owned_link_events_listener_t::null_value();
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_owned_link_events_listener_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live session and a local closure, consumed by the declare.
         let declared = unsafe {
             z_declare_link_events_listener(
@@ -4083,7 +4130,8 @@ mod history_tests {
             history,
             transport: core::ptr::null_mut(),
         };
-        let mut listener = z_owned_link_events_listener_t::null_value();
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_owned_link_events_listener_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live session, a local handle, closure and options; the closure is consumed by
         // the declare.
         let declared = unsafe {
@@ -4112,7 +4160,8 @@ mod history_tests {
         let made = unsafe { z_closure_transport_event(&mut closure, Some(call), None, context) };
         assert_eq!(made, Z_OK);
         let options = z_transport_events_listener_options_t { history };
-        let mut listener = z_owned_transport_events_listener_t::null_value();
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live session of the caller's, a local handle, closure and options; the
         // closure is consumed by the declare.
         let declared = unsafe {
@@ -4423,5 +4472,82 @@ mod history_tests {
             );
         }
         world.end([dialler, session]);
+    }
+}
+
+/// The listener doors are rows of the one declaration body, keyless.
+#[cfg(test)]
+mod listener_door_tests {
+    use super::*;
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn counted_drop(_context: *mut c_void) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A NULL session refuses a listener with `_Z_ERR_SESSION_CLOSED` before its closure is taken,
+    /// as pico does: the closure is still the caller's and its drop has not run, and the owned
+    /// block is left null; a null closure is refused with `Z_ERR_NULL`. Turned red by a kind that
+    /// adopts the closure before it reads the session (the caller's closure is nulled, and its
+    /// drop runs).
+    #[test]
+    fn a_listener_on_no_session_leaves_the_closure_the_callers() {
+        let before = DROPS.load(Ordering::SeqCst);
+        let mut closure = z_moved_closure_transport_event_t {
+            _this: z_owned_closure_transport_event_t {
+                context: core::ptr::null_mut(),
+                call: None,
+                drop: Some(counted_drop),
+            },
+        };
+        // SAFETY: a listener's null value is all zero bits; it is filled with stale words.
+        let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
+        listener.handle = 0xAA as *mut c_void;
+        // SAFETY: a null session; a live block and closure of this frame.
+        let rc = unsafe {
+            z_declare_transport_events_listener(
+                core::ptr::null(),
+                &mut listener,
+                &mut closure,
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_SESSION_CLOSED);
+        assert!(listener.handle.is_null(), "the owned block is left null");
+        assert!(
+            closure._this.drop.is_some(),
+            "the closure is still the caller's"
+        );
+        assert_eq!(DROPS.load(Ordering::SeqCst), before);
+        // SAFETY: a null session and closure.
+        let rc = unsafe {
+            z_declare_background_link_events_listener(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no closure");
+    }
+
+    /// Both listeners' undeclarations are one body, idempotent on a null pointer and a null
+    /// handle. Turned red by a body that reads through a null moved listener.
+    #[test]
+    fn an_undeclared_null_listener_is_a_success() {
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: z_moved_link_events_listener_t = unsafe { core::mem::zeroed() };
+        // SAFETY: null pointers and a null listener.
+        unsafe {
+            assert_eq!(
+                z_undeclare_link_events_listener(core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(z_undeclare_link_events_listener(&mut listener), Z_OK);
+            assert_eq!(
+                z_undeclare_transport_events_listener(core::ptr::null_mut()),
+                Z_OK
+            );
+        }
     }
 }
