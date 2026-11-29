@@ -1230,7 +1230,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn member_scope(
         &mut self,
@@ -1251,7 +1255,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn hand_member_retractions<E>(&mut self, sink: &mut E)
     where
@@ -2755,6 +2763,9 @@ pub(crate) fn ingest_multicast_fragment_counted<
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
     any(
         not(feature = "alloc"),
         all(

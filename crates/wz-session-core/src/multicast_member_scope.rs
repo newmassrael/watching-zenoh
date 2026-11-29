@@ -128,6 +128,12 @@ impl MemberKeyexprs {
 
     /// Note that the member declared `id`: `false` for a new id with every row held, which is
     /// not noted. A redeclared id is held already.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn declare(&mut self, id: crate::wire_id::ExprId) -> bool {
         if self.held().contains(&id) {
             return true;
@@ -142,6 +148,12 @@ impl MemberKeyexprs {
     }
 
     /// Note that the member retracted `id`.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn undeclare(&mut self, id: crate::wire_id::ExprId) {
         let at = self.held().iter().position(|held| *held == id);
         // A held id was found, so at least one is held.
@@ -160,7 +172,11 @@ impl MemberKeyexprs {
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
+    not(feature = "multicast-ingress-gate"),
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
 ))]
 #[derive(Debug)]
 pub(crate) struct PastBound;
@@ -173,7 +189,11 @@ impl MemberDeclarations {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) const fn tag(&self) -> u64 {
         self.tag
@@ -270,7 +290,11 @@ impl MemberDeclarations {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn scope_lent<'f>(
         &mut self,
@@ -468,7 +492,11 @@ impl Retraction {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn lent(self) -> wz_codecs::lent::Declare<'static> {
         use wz_codecs::lent::DeclareVariant as V;
@@ -510,7 +538,11 @@ impl Retraction {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) const fn sender(self) -> u64 {
         self.sender
@@ -631,7 +663,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     fn lent_wire(declare: &crate::transport_profile::owned::DeclareOwned) -> Vec<u8> {
         declare
@@ -647,7 +683,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     fn keyexpr_scope(member: &mut MemberDeclarations, id: u16, declared: bool) -> &'static str {
         let owned = if declared {
@@ -677,7 +717,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     #[test]
     fn a_member_holds_its_keyexprs_to_its_rows() {
@@ -715,7 +759,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     #[test]
     fn a_departed_member_retracts_its_keyexprs_under_its_tag() {
@@ -757,6 +805,8 @@ mod tests {
     #[cfg(all(
         feature = "storage-profile",
         feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
         feature = "rx-lent-control",

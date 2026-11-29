@@ -1519,7 +1519,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn sent_by(mut self, sender: u64) -> Self {
         self.sender = sender;
@@ -1538,7 +1542,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn past_sender_bound(mut self) -> Self {
         self.past_sender_bound = true;
@@ -1946,9 +1954,15 @@ pub(crate) fn lent_in_place<'r, 'f>(
 /// `member` is the column of the member that sent the payload, its declarations where the
 /// dispatcher keeps its members apart: each Declare is scoped by the member and every record goes
 /// under the member's tag (`scope_lent_record`). `None` hands each record on as it is.
+///
+/// Built where the group's receive (`multicast_rx`) is, whose walks are its only callers, and so
+/// is what only it reads of a member's column.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile",
     any(
         all(feature = "session-slot", not(feature = "alloc")),
         all(
@@ -2063,7 +2077,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
+    not(feature = "multicast-ingress-gate"),
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
 ))]
 fn scope_lent_record<S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, '_>,
