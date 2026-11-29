@@ -788,3 +788,110 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     );
     drop(peer);
 }
+
+/// A program's read made while the read task waits leading the session's reads, holding the
+/// session's buffer of waits, waits behind it and is served by the task's next pass: woken as that
+/// pass ends, not at its bound, it gathers no wait of its own and reads nothing itself, and the put
+/// the pass took is heard by then. CONTROL: the put is heard. Turned red by a pass that ends
+/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `read_pass`), which
+/// leaves the program's read asleep for its bound (`behind_woken` unmoved), or by a read that
+/// gathers a copy of the waits beside the task's (`behind_reads` unmoved).
+#[test]
+fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_subscriber_on_wire(QUIET, WireKey::literal(), Locality::Any, None, {
+            SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
+    let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| SessionDrive::read(&*listener, false));
+        until("the program's read behind the read task", || {
+            listener.reads_waiting_behind() == 1
+        });
+        put(&peer);
+        until("the program's read served", || read.is_finished());
+        assert!(
+            read.join().expect("the program's read").is_ok(),
+            "the program's read answers the session open"
+        );
+    });
+    assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: the put heard");
+    assert_eq!(
+        listener.takes.behind_reads.load(Ordering::SeqCst) - behind,
+        1,
+        "the program's read waited behind the read task"
+    );
+    assert_eq!(
+        listener.takes.behind_woken.load(Ordering::SeqCst) - woken,
+        1,
+        "woken by the read task's pass, not by its bound"
+    );
+    drop(peer);
+}
+
+/// When the read task stops while a program's read waits behind it, the task's last pass hands
+/// the session's buffer of waits back and wakes that read, and a read after it leads: it gathers
+/// its own wait on the links, behind no read. CONTROL: the program's read waits behind the task
+/// before the stop. Turned red by a run that ends holding the buffer (`read_pass`'s hand-back
+/// once `again` is false), which leaves the read asleep for its bound (`behind_woken` unmoved)
+/// and the next read behind a reader that no longer runs.
+#[test]
+fn a_read_behind_the_read_task_leads_once_the_task_stops() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc4);
+    until("the client's face", || listener.faces_up() == 1);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| SessionDrive::read(&*listener, false));
+        until("CONTROL: the program's read behind the read task", || {
+            listener.reads_waiting_behind() == 1
+        });
+        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+        until("the program's read woken", || read.is_finished());
+        assert!(
+            read.join().expect("the program's read").is_ok(),
+            "the program's read answers the session open"
+        );
+    });
+    assert_eq!(
+        listener.takes.behind_woken.load(Ordering::SeqCst) - woken,
+        1,
+        "woken by the task's hand-back, not by its bound"
+    );
+    let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
+    let polls = listener.takes.polls.load(Ordering::SeqCst);
+    SessionDrive::step_once(&*listener, 10).expect("a step once the task stopped");
+    assert_eq!(
+        listener.takes.behind_reads.load(Ordering::SeqCst),
+        behind,
+        "the read leads: it waits behind no read"
+    );
+    assert!(
+        listener.takes.polls.load(Ordering::SeqCst) > polls,
+        "it waits on the links itself"
+    );
+    drop(peer);
+}

@@ -1634,9 +1634,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// the lock; a stale `true` costs one step that finds nothing, after which the read waits.
     #[cfg(wz_round)]
     input_held: AtomicBool,
-    /// Where a read waits for another read to hand back the session's buffer of waits. Only a
-    /// build with a read task beside the program's calls has two reads at once.
-    #[cfg(all(feature = "threads", wz_round))]
+    /// Where a read waits behind the read that holds the session's buffer of waits. Only a build
+    /// with a read task beside the program's calls has two reads at once.
+    #[cfg(feature = "threads")]
     hand_back: HandBack,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
@@ -1883,6 +1883,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
+    /// The reads made behind the read that led the session's reads, served by its passes
+    /// (`direct`'s `read_pass`, `HandBack`).
+    #[cfg(feature = "threads")]
+    pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
+    /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
+    /// bound.
+    #[cfg(feature = "threads")]
+    pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
         not(wz_round),
@@ -2014,7 +2022,7 @@ impl Takes {
         any(feature = "listen", feature = "group")
     ))]
     fn quiet_waited(&self, wait: &IdleWait) {
-        self.quiet_wait_ended(matches!(wait, IdleWait::Input { on, .. } if !on.is_empty()));
+        self.quiet_wait_ended(!wait.found().is_empty());
     }
 
     /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound.
@@ -2043,11 +2051,14 @@ impl Takes {
     }
 }
 
-/// Where a read that found another read waiting with the session's buffer of waits
-/// ([`IdleWait::Behind`]) waits for the buffer to be handed back: woken then, it steps and its
-/// next wait is on the links, so a read task behind a program's read does not sleep out its bound
-/// while what arrives after that read waits for it.
-#[cfg(all(feature = "threads", wz_round))]
+/// Where a read that found another read leading the session's reads, holding the session's buffer
+/// of waits ([`IdleWait::Behind`]), waits behind it, as a follower: for the buffer to be handed
+/// back, and, where the read steps its faces itself, for each pass the leader ends holding the
+/// buffer still, which served what the follower asked (`direct`). Woken, a read of the round steps
+/// and its next wait is on the links; a read of the faces returns, its read made by the leader's
+/// pass. So no read gathers a second copy of the waits, and a read task behind a program's read
+/// does not sleep out its bound while what arrives after that read waits for it.
+#[cfg(feature = "threads")]
 struct HandBack {
     /// The reads waiting here now: a hand-back with none takes no lock.
     behind: core::sync::atomic::AtomicUsize,
@@ -2057,7 +2068,7 @@ struct HandBack {
     back: os::Condvar,
 }
 
-#[cfg(all(feature = "threads", wz_round))]
+#[cfg(feature = "threads")]
 impl HandBack {
     /// A hand-back no read waits at, made in `at` with its lock and condition variable made where
     /// they stay: a kernel's objects are not moved once made, so neither is built by value.
@@ -2088,18 +2099,24 @@ impl HandBack {
 
     /// Wait, with nothing of the session held, for a hand-back after `seen`, for at most `ms`
     /// milliseconds. A wake that comes early ends it as well: the read steps, and looks again.
-    fn wait(&self, seen: u64, ms: u32) {
+    /// Whether a hand-back ended it, rather than its bound.
+    fn wait(&self, seen: u64, ms: u32) -> bool {
         let handed = lock(&self.handed);
         let handed = if *handed == seen {
             self.back.wait_timeout_ms(handed, u64::from(ms)).0
         } else {
             handed
         };
+        let woken = *handed != seen;
         drop(handed);
         self.behind.fetch_sub(1, Ordering::SeqCst);
+        woken
     }
 
-    /// The buffer was handed back, under the session's lock: wake every read waiting for it.
+    /// The buffer was handed back, or the read holding it ended a pass: wake every read waiting
+    /// behind it. A hand-back is made under the session's lock, which a read counts itself in under
+    /// (`Self::enter`), so none misses it; a pass's end is not, and a read counted in as a pass
+    /// ends is woken by the end of the next.
     fn handed_back(&self) {
         if self.behind.load(Ordering::SeqCst) == 0 {
             return;
@@ -8881,7 +8898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
-            #[cfg(all(feature = "threads", wz_round))]
+            #[cfg(feature = "threads")]
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
@@ -8947,7 +8964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     owed: _,
                 #[cfg(wz_round)]
                     input_held: _,
-                #[cfg(all(feature = "threads", wz_round))]
+                #[cfg(feature = "threads")]
                     hand_back: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
@@ -14747,7 +14764,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.takes.wait(&wait);
         #[cfg(feature = "threads")]
         match (&wait, seen) {
-            (IdleWait::Behind(ms), Some(seen)) => self.hand_back.wait(seen, *ms),
+            (IdleWait::Behind(ms), Some(seen)) => {
+                self.hand_back.wait(seen, *ms);
+            }
             _ => wait.wait(self.rooms.waits(), sleep_ms),
         }
         #[cfg(not(feature = "threads"))]
@@ -15019,10 +15038,7 @@ mod clock_moves_tests {
         let wake = PosixWaits.wake().expect("the host makes a wake");
         moves.watch(wake.waker.clone());
         let (most, beside) = wake_beside(5_000, true, Some(&wake));
-        let mut wait = IdleWait::Input {
-            on: beside.into_iter().collect(),
-            ms: most,
-        };
+        let mut wait = IdleWait::on(beside.into_iter().collect(), most);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             word.tell();
@@ -15170,7 +15186,7 @@ mod member_key_tests {
     }
 }
 
-#[cfg(all(test, feature = "std", feature = "threads", wz_round))]
+#[cfg(all(test, feature = "std", feature = "threads"))]
 mod hand_back_tests {
     use super::{lock, HandBack};
     use core::ptr::NonNull;
