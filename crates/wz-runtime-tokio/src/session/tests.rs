@@ -11594,6 +11594,42 @@ fn routed_queryable_drop_emits_undecl_queryable() {
     );
 }
 
+/// A queryable's row and what a link was told of it go apart, as a subscriber's do: the
+/// announcement's drop sends the retraction and leaves the row registered; the row's drop takes
+/// the queryable out of the table and sends nothing. Red on an announcement whose drop
+/// unregisters the row (`QueryableAnnouncement`'s `Drop`), or on a row whose drop sends.
+#[cfg(all(
+    feature = "query-queryable",
+    feature = "declare-queryable",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
+    let (session, driver) = build_session();
+    let registered = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.queryables.len())
+    };
+    let row = session
+        .register_queryable_row("home/temp", QueryableOptions::default(), |_q, _r| {})
+        .expect("the table has room for one queryable");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(registered(&session), 1);
+    let told = session
+        .announce_queryable_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    assert_eq!(driver.frame_count(), 1, "the link is told of the row");
+    drop(told);
+    assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
+    assert_eq!(registered(&session), 1, "the row outlives its retraction");
+    drop(row);
+    assert_eq!(registered(&session), 0, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
+}
+
 #[cfg(all(feature = "query-queryable", feature = "declare-queryable"))]
 #[test]
 fn declare_queryable_invalid_keyexpr_rejects_and_rolls_back_local_registration() {

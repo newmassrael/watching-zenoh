@@ -7403,40 +7403,31 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             })
     }
 
-    /// The one routed queryable declare — the twin of the subscriber's: the
-    /// callback is registered on `literal`, and the peer is told
-    /// `(mapping_id, suffix)`, the literal itself when `mapping_id == 0`.
-    ///
-    /// zenoh-pico announces a queryable on the key the QUERYABLE holds, which it
-    /// has just declared as the non-wild prefix of the caller's
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`),
-    /// so its announcement is an alias with the wild tail as suffix. Which form
-    /// to announce is the declaring ABI's, so it is a parameter here.
-    fn declare_queryable_on_wire(
+    /// Register a queryable with `callback` on `keyexpr` in the application half this session
+    /// reaches, re-judging the matching listeners its coming changes; nothing is announced. The
+    /// one refusal is the queryable table's.
+    #[cfg(feature = "query-queryable")]
+    fn register_queryable_local(
         &self,
-        literal: String,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-        options: QueryableOptions,
+        keyexpr: &str,
+        options: &QueryableOptions,
         callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
-    ) -> Result<Queryable<R, T>, QueryableAliasError>
+    ) -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
-        #[cfg(feature = "query-queryable")]
-        {
-            let keyexpr_string = literal;
-            // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
-            // the unicast guarantee is structural: `actions()` is the
-            // infallible bundle borrow (a multicast session has no
-            // SessionLinkActions for the wire-reply leg, and no
-            // `declare_queryable` — a compile error, not a runtime reject).
-            // Thread the resolved bundle into the sink builder.
-            let (cell, sink) =
-                self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
-            // R311df — observer access via R::with_mutex_mut closure form.
-            let id = R::with_mutex_mut(&self.observer, |observer| {
+        // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
+        // the unicast guarantee is structural: `actions()` is the
+        // infallible bundle borrow (a multicast session has no
+        // SessionLinkActions for the wire-reply leg, and no
+        // `declare_queryable` — a compile error, not a runtime reject).
+        // Thread the resolved bundle into the sink builder.
+        let (cell, sink) =
+            self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
+        // R311df — observer access via R::with_mutex_mut closure form.
+        let id = R::with_mutex_mut(
+            &self.observer,
+            |observer| -> Result<QueryableId, RegisterError> {
                 // Full-fidelity registration through the `register_sink` SSOT:
                 // the runtime is the one caller that knows the declared
                 // completeness, so it threads `options.complete` into the LOCAL
@@ -7450,7 +7441,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // announced to no one.
                 let id = observer.with_app(|app| {
                     app.queryables.register_sink(
-                        &keyexpr_string,
+                        keyexpr,
                         options.allowed_origin,
                         options.complete,
                         crate::query_sink::BoxedQuerySink::new(sink),
@@ -7478,8 +7469,102 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     });
                 }
                 Ok(id)
-            })
-            .map_err(QueryableAliasError::Refused)?;
+            },
+        )?;
+        Ok((id, cell))
+    }
+
+    /// The row of a queryable, registered in the application half this session reaches and told
+    /// to no link: [`Self::announce_queryable_row`] tells a link of it, on this session or on
+    /// any other session over the same half. Refused by the queryable table's refusal, or as
+    /// `FeatureDisabled` on a build without `query-queryable`.
+    pub fn register_queryable_row(
+        &self,
+        keyexpr: impl Into<String>,
+        options: QueryableOptions,
+        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+    ) -> Result<QueryableRow<R>, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let keyexpr = keyexpr.into();
+            let (id, cell) = self
+                .register_queryable_local(&keyexpr, &options, callback)
+                .map_err(QueryableAliasError::Refused)?;
+            Ok(QueryableRow::new(
+                self.observer.clone(),
+                cell,
+                id,
+                keyexpr,
+                options,
+            ))
+        }
+        #[cfg(not(feature = "query-queryable"))]
+        {
+            let _ = (keyexpr, options, callback);
+            Err(QueryableAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_queryable`] announces a
+    /// queryable it registers. A refusal sends nothing and leaves the row as it was.
+    pub fn announce_queryable_row(
+        &self,
+        row: &QueryableRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<QueryableAnnouncement, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                suffix
+            };
+            let retraction =
+                self.announce_queryable(row.id(), mapping_id, suffix, row.options())?;
+            Ok(QueryableAnnouncement::new(retraction))
+        }
+        #[cfg(not(feature = "query-queryable"))]
+        {
+            let _ = (row, mapping_id, suffix);
+            Err(QueryableAliasError::FeatureDisabled)
+        }
+    }
+
+    /// The one routed queryable declare — the twin of the subscriber's: the
+    /// callback is registered on `literal`, and the peer is told
+    /// `(mapping_id, suffix)`, the literal itself when `mapping_id == 0`.
+    ///
+    /// zenoh-pico announces a queryable on the key the QUERYABLE holds, which it
+    /// has just declared as the non-wild prefix of the caller's
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`),
+    /// so its announcement is an alias with the wild tail as suffix. Which form
+    /// to announce is the declaring ABI's, so it is a parameter here.
+    fn declare_queryable_on_wire(
+        &self,
+        literal: String,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+        options: QueryableOptions,
+        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+    ) -> Result<Queryable<R, T>, QueryableAliasError>
+    where
+        SessionLinkActions<R, T>: Send + Sync + 'static,
+    {
+        #[cfg(feature = "query-queryable")]
+        {
+            let keyexpr_string = literal;
+            let (id, cell) = self
+                .register_queryable_local(&keyexpr_string, &options, callback)
+                .map_err(QueryableAliasError::Refused)?;
             // R311ow — announce the queryable to the router iff the locality
             // allows remote (pico `_z_register_queryable`, primitives.c:348),
             // rolling the just-registered local entry back on a gate / transport
@@ -7495,29 +7580,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 Ok(retraction) => retraction,
                 Err(e) => {
                     cell.kill();
-                    R::with_mutex_mut(&self.observer, |observer| {
-                        let removed = observer.with_app(|app| app.queryables.unregister(id));
-                        // R311y797 — the rollback must undo the watch
-                        // re-evaluation the register above fired, or a
-                        // REJECTED declare leaves every querier watching
-                        // this keyexpr believing it matched. Same call as
-                        // the undeclare site, for the same reason.
-                        #[cfg(all(feature = "declare-queryable", feature = "session-matching"))]
-                        {
-                            observer.with_parts(|app, face| {
-                                let queryables = &*app.queryables;
-                                app.remote_queryables.reevaluate_matching(
-                                    &*face.remote_queryables,
-                                    &|c| {
-                                        c.locality.allows_local()
-                                            && queryables
-                                                .has_local_matching(&c.keyexpr, c.complete_required)
-                                    },
-                                );
-                            });
-                        }
-                        removed
-                    });
+                    // The rollback undoes the watch re-evaluation the register fired too
+                    // (R311y797), or a rejected declare leaves every querier watching this
+                    // keyexpr believing it matched.
+                    let _ = queryable::retire_queryable::<R>(&self.observer, id);
                     return Err(e);
                 }
             };
