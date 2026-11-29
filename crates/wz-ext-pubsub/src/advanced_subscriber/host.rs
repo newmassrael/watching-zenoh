@@ -353,12 +353,11 @@ pub struct GetRows<E: EngineHolder> {
     context: *const c_void,
 }
 
-/// How a host lays an advanced subscriber's get out in a row ([`GetRows::lent`]).
-pub type TakeRow<E> = unsafe fn(
-    context: *const c_void,
-    engine: &E,
-    record: RecoveryGet,
-) -> Result<TakenRow, RecoveryGet>;
+/// How a host lays an advanced subscriber's get out in a row ([`GetRows::lent`]). With no row
+/// free the record is dropped where the take holds it: it carries no finish yet, so nothing of the
+/// get is lost, and no record goes back to the issuer by value.
+pub type TakeRow<E> =
+    unsafe fn(context: *const c_void, engine: &E, record: RecoveryGet) -> Option<TakenRow>;
 
 /// How a host gives back the row of an advanced subscriber's get ([`GetRows::lent`]).
 pub type GiveBackRow = unsafe fn(context: *const c_void, row: NonNull<c_void>);
@@ -385,7 +384,7 @@ impl<E: EngineHolder> GetRows<E> {
     ///
     /// # Safety
     /// `take(context, engine, record)` writes `record` whole in a row nothing else holds and
-    /// answers where, or hands `record` back unwritten; the row stands, unmoved, until
+    /// answers where, or drops `record` when no row is free; the row stands, unmoved, until
     /// `give_back(context, row)` runs for it, once, which drops the record where it lies and
     /// frees the row. Either may run on any thread, the engine's among them with no lock of its
     /// own held, and takes no lock the engine holds then. `context` stands while any subscriber
@@ -398,8 +397,8 @@ impl<E: EngineHolder> GetRows<E> {
         }
     }
 
-    /// Lay `record` out in a row; `record` back when no row is free.
-    fn take(&self, engine: &E, record: RecoveryGet) -> Result<TakenRow, RecoveryGet> {
+    /// Lay `record` out in a row; `None`, the record dropped, when no row is free.
+    fn take(&self, engine: &E, record: RecoveryGet) -> Option<TakenRow> {
         // SAFETY: `Self::lent`'s contract, or the boxed form's own.
         unsafe { (self.take)(self.context, engine, record) }
     }
@@ -419,17 +418,14 @@ fn take_boxed<E: EngineHolder>(
     _context: *const c_void,
     _engine: &E,
     record: RecoveryGet,
-) -> Result<TakenRow, RecoveryGet> {
+) -> Option<TakenRow> {
     let layout = core::alloc::Layout::new::<RecoveryGet>();
     // SAFETY: a record has bytes: its fan's.
-    let Some(at) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<RecoveryGet>())
-    else {
-        return Err(record);
-    };
+    let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<RecoveryGet>())?;
     // SAFETY: the block is fresh, of a record's layout from the global allocator, valid for writes
     // of one.
     unsafe { at.as_ptr().write(record) };
-    Ok(TakenRow {
+    Some(TakenRow {
         record: at,
         row: at.cast::<c_void>(),
     })
@@ -1425,25 +1421,25 @@ fn issue_get<E: EngineHolder>(
     let Some(engine) = E::upgrade(&shared.engine) else {
         return;
     };
+    // The finish is written once the record lies in its row, so a session with no row left drops
+    // a record that ends nothing and the get is ended here.
     let record = RecoveryGet {
         owner: Strong::as_raw(shared),
-        finish: Some(finish),
+        finish: None,
         fan: CancellableFan::new(),
         row: core::ptr::null_mut(),
         one_done: AtomicBool::new(false),
     };
-    let taken = match shared.rows.take(&engine, record) {
-        Ok(taken) => taken,
-        Err(refused) => {
-            if let Some(finish) = refused.finish {
-                finish_get(shared, finish);
-            }
-            return;
-        }
+    let Some(taken) = shared.rows.take(&engine, record) else {
+        finish_get(shared, finish);
+        return;
     };
     let record = taken.record;
     // SAFETY: the row was taken just above for this get, and nothing else reaches it yet.
-    unsafe { (*record.as_ptr()).row = taken.row.as_ptr() };
+    unsafe {
+        (*record.as_ptr()).row = taken.row.as_ptr();
+        (*record.as_ptr()).finish = Some(finish);
+    }
     // SAFETY: the record stands until its row goes back, which this issue's own return or end
     // gates, below.
     let fan = unsafe { &(*record.as_ptr()).fan };

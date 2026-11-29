@@ -53,24 +53,22 @@ impl GetRecord {
 #[cfg(feature = "advanced")]
 pub(crate) fn recovery_rows() -> GetRows<EngineHold> {
     // SAFETY: `take_recovery_row` writes the record whole in a place of the session's that no one
-    // else holds, or hands it back unwritten; the place stands until `give_back_recovery_row`
+    // else holds, or drops it when none is free; the place stands until `give_back_recovery_row`
     // gives it back, once, which drops the record there. Neither reads the context, and neither
     // takes a lock the engine holds as it lets a callback go: a place goes back under the lender's
     // own.
     unsafe { GetRows::lent(take_recovery_row, give_back_recovery_row, core::ptr::null()) }
 }
 
-/// Lay `record` out in a row of `engine`'s session's pending gets; `record` back when none is
-/// free.
+/// Lay `record` out in a row of `engine`'s session's pending gets; `None`, the record dropped,
+/// when none is free.
 #[cfg(feature = "advanced")]
 fn take_recovery_row(
     _context: *const c_void,
     engine: &EngineHold,
     record: RecoveryGet,
-) -> Result<TakenRow, RecoveryGet> {
-    let Some(slot) = Slot::<GetRecord>::take_entity(engine, Kind::Get) else {
-        return Err(record);
-    };
+) -> Option<TakenRow> {
+    let slot = Slot::<GetRecord>::take_entity(engine, Kind::Get)?;
     // SAFETY: the place is sized and aligned for a record and holds none, and a whole one is
     // written there.
     let row = unsafe {
@@ -83,7 +81,7 @@ fn take_recovery_row(
     unsafe {
         let at = NonNull::new_unchecked(row).cast::<c_void>();
         match &mut *row {
-            GetRecord::Recovery(record) => Ok(TakenRow {
+            GetRecord::Recovery(record) => Some(TakenRow {
                 record: NonNull::from(record),
                 row: at,
             }),

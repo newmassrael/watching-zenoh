@@ -728,13 +728,10 @@ fn undeclaring(
     (delivered, part)
 }
 
-/// Whether every get of `part` is over: its fan dropped and its slot free.
+/// Whether every get of `part` is over: a get's fan stands on the token until its record is
+/// dropped with its row, so no fan on the token is no record left.
 fn no_get_stands(part: &Part) -> bool {
     part.token.active() == 0
-        && part
-            .gets
-            .iter()
-            .all(|slot| !slot.taken.load(Ordering::SeqCst))
 }
 
 /// A program that undeclares the subscriber inside a sample one of its gets recovered has its
@@ -1444,21 +1441,19 @@ fn take_test_row(
     context: *const std::ffi::c_void,
     _engine: &Arc<dyn SessionEngine>,
     record: RecoveryGet,
-) -> Result<TakenRow, RecoveryGet> {
+) -> Option<TakenRow> {
     // SAFETY: the context is a table that stands for the process (`TestRows::rows`).
     let table = unsafe { &*context.cast::<TestRows>() };
-    let Some(at) = table.taken.iter().position(|taken| {
+    let at = table.taken.iter().position(|taken| {
         taken
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
-    }) else {
-        return Err(record);
-    };
+    })?;
     let place = table.places[at].get().cast::<RecoveryGet>();
     // SAFETY: the place's flag was taken just above, so nothing else writes or reads it.
     unsafe { place.write(record) };
     let record = std::ptr::NonNull::new(place).expect("a place of the table");
-    Ok(TakenRow {
+    Some(TakenRow {
         record,
         row: record.cast(),
     })
