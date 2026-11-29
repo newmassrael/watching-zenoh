@@ -452,6 +452,20 @@ changes per call is the call's context):
   both (an enum of the two, matched at each ask, which the client's walk would pay a compare for
   unless the client's set names no group) or a parameter that keeps two instances of the wrapper
   but one of the walk below it, which is what seam 3 needs.
+  Ruled (b), the answers data of the read's context filled by a thin wrapper per read. What the
+  code shows against a value filled once per datagram: a link's `takes_input` is not a constant of
+  the read but changes as records are handed. The round's admission
+  (`crates/wz-capi-coop/src/round.rs` @ `self.has_room() && self.pump.takes_input()`) answers
+  `false` once the records it took fill the round, which is how a round stops part-way through a
+  datagram and keeps the rest; the admission gate (`crates/wz-capi-coop/src/admission_gate.rs` @
+  `!self.shut() && self.pump.takes_input()`) turns `false` when a record shuts it. A value read
+  once before the walk would hand every record of the datagram past that point. So the value
+  carries the per-record answer as data the walk reads at each record: the read's room and its
+  shut mark as words the wrapper lends (a count of the room left and a flag), with the link's own
+  `takes_input` read where the wrapper is built. Not written: it moves the round's and the gate's
+  room into words the walk reads, a seam of `wz-capi-coop`'s round and admission that this lane
+  has not read to the line; the ruling's owner decides between that and a value per datagram that
+  gives up the part-way stop.
 - Seam 3: `walk_records_in_place<R, T, F>` takes `&SessionLinkActions<R, T>`, read only for an
   owned record (a build that strips a namespace or does not lend every record) and for
   `transport-stats`' count; a group's walk has no actions. Since MC4c the group's runtime is the
