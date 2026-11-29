@@ -104,6 +104,7 @@ use crate::key_arena::{KeySpace, LentKeys};
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
 use crate::keyexpr_match::keyexpr_intersects;
+use crate::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
@@ -149,15 +150,20 @@ pub trait LocalLivelinessSubscribers {
     type RowId: Copy;
 
     /// Hand `deliver` each row whose pattern intersects `keyexpr` — of a historical token (an
-    /// answer to a CURRENT interest), only the rows that asked for history — in the table's
-    /// order: how many.
-    fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
+    /// answer to a CURRENT interest), only the rows that asked for history — and whose links
+    /// `admits` judges told, in the table's order: how many. `admits` is asked only of a row the
+    /// pattern and the history let through; rows that keep no links are judged as
+    /// [`RowLinks::ANY`].
+    fn fire_matching<A, D>(
         &mut self,
         keyexpr: &str,
         historical: bool,
+        admits: A,
         deliver: D,
     ) -> usize
     where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
         Self: Sized;
 
     /// The pattern of the subscriber whose Interest is `interest_id`.
@@ -191,6 +197,26 @@ pub enum Holding {
     /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
     /// changes no holder.
     Unheld,
+}
+
+/// Where a peer token's news comes from, as a row judges whether it is told: whether it answers a
+/// CURRENT interest, which only the rows that asked for history hear, and the link of the face it
+/// came over, which the row's links must admit ([`RowLinks::admits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewsFrom {
+    /// Whether the news answers a CURRENT interest.
+    pub historical: bool,
+    /// The link of the face the news came over.
+    pub face: FaceLink,
+}
+
+impl NewsFrom {
+    /// Live news, not an answer to a CURRENT interest, from no face: what a fan that carries no
+    /// envelope and is handed no face tells. Only a row that keeps no restriction admits it.
+    pub const LIVE_UNNAMED: Self = Self {
+        historical: false,
+        face: FaceLink::UNNAMED,
+    };
 }
 
 impl Holding {
@@ -360,8 +386,8 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
     let _ = (subs, event, claimed);
 }
 
-/// Tell every row of `subs` a token on `keyexpr` reaches, through `cx`: how many. `held` is the
-/// key of the session's key arena `keyexpr` is the whole text of, when it is one.
+/// Tell every row of `subs` a token on `keyexpr` from `from` reaches, through `cx`: how many.
+/// `held` is the key of the session's key arena `keyexpr` is the whole text of, when it is one.
 fn tell_reached<L: LocalLivelinessSubscribers, X>(
     subs: &mut L,
     cx: &mut X,
@@ -369,12 +395,14 @@ fn tell_reached<L: LocalLivelinessSubscribers, X>(
     keyexpr: &str,
     held: Option<&crate::key_arena::KeyRef>,
     token_id: u64,
-    historical: bool,
+    from: NewsFrom,
 ) -> usize
 where
     L::Sink: LivelinessDelivered<X, L::RowId>,
 {
-    subs.fire_matching(keyexpr, historical, |id, row| {
+    let face = from.face;
+    let admits = move |links: RowLinks| links.admits(face);
+    subs.fire_matching(keyexpr, from.historical, admits, |id, row| {
         L::Sink::tell_held(
             cx,
             id,
@@ -399,7 +427,7 @@ fn tell_holding<L: LocalLivelinessSubscribers, X>(
     keyexpr: &str,
     held: Option<&crate::key_arena::KeyRef>,
     token_id: u64,
-    historical: bool,
+    from: NewsFrom,
 ) -> usize
 where
     L::Sink: LivelinessDelivered<X, L::RowId>,
@@ -407,15 +435,7 @@ where
     if !subs.tells(keyexpr, holding) {
         return 0;
     }
-    tell_reached(
-        subs,
-        cx,
-        holding.kind(),
-        keyexpr,
-        held,
-        token_id,
-        historical,
-    )
+    tell_reached(subs, cx, holding.kind(), keyexpr, held, token_id, from)
 }
 
 /// Per-subscriber slot. Private to this module; consumers interact
@@ -450,6 +470,9 @@ struct LivelinessSubscriberSlot<C: LivelinessSampleSink, P: Storage = Profile> {
     /// [`Self::dispatch_messages`] (NOT an `Interest(Final)`, which the
     /// responder never sends — that was the pre-R311xx bug).
     history_complete: bool,
+    /// The links the subscriber is told a peer's token through: zero-sized, and every link,
+    /// without `shared-application-half`.
+    links: RowLinks,
 }
 
 /// Application-layer registry tracking the LOCAL liveliness
@@ -541,6 +564,10 @@ pub struct PeerTokens<P: Storage = Profile> {
     /// refusals, as one the table has no room for is.
     #[cfg(feature = "storage-profile")]
     keys: P::Keys,
+    /// The link of the face the peer's tokens come over, which a liveliness subscriber of a half
+    /// several faces share is told them through ([`Self::set_face_link`]). Zero-sized without
+    /// `shared-application-half`.
+    face: FaceLink,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -575,6 +602,7 @@ impl<P: Storage> Default for PeerTokens<P> {
             oversize: 0,
             #[cfg(feature = "storage-profile")]
             keys: Default::default(),
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -583,7 +611,7 @@ impl<P: Storage> Default for PeerTokens<P> {
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
 // the declared tokens are its ids table (`ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`),
 // bounds of nothing until the session states them; the key arena handle is its key handle of none;
-// the refused count is zero.
+// the refused count is zero; the face's link is unnamed (`FaceLink`'s zero byte).
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for PeerTokens<P> {}
 
 #[cfg(feature = "storage-profile")]
@@ -610,6 +638,7 @@ impl PeerTokens<Static> {
             oversize: 0,
             #[cfg(feature = "storage-profile")]
             keys: crate::bounded::InlineKeys,
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -641,6 +670,7 @@ impl PeerTokens<crate::bounded::Lent> {
             key_quota: self.key_quota,
             oversize: 0,
             keys: self.keys,
+            face: self.face,
             _policy: core::marker::PhantomData,
         })
     }
@@ -686,6 +716,8 @@ pub struct FaceToken<P: Storage> {
     /// The token's id, as the face's peer numbered it.
     pub id: u64,
     key: KeyText<P>,
+    /// The link of the face, which its retraction is told through.
+    link: FaceLink,
 }
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
@@ -746,13 +778,22 @@ impl<const N: usize> OwedTokens<N> {
         if held > self.rows.free_slots() || !self.rows.make_room() {
             return false;
         }
+        let link = tokens.face_link();
         let PeerTokens { table, keys, .. } = tokens;
         let mut table = PeerTokens::<crate::bounded::OnUse>::tokens_mut(table, keys);
         while let Some(id) = table.entries().map(|(id, _)| id).min() {
             let Some(key) = table.unbind(id) else {
                 break;
             };
-            let kept = self.rows.push(FaceToken { face, id, key }).is_ok();
+            let kept = self
+                .rows
+                .push(FaceToken {
+                    face,
+                    id,
+                    key,
+                    link,
+                })
+                .is_ok();
             debug_assert!(kept, "the room for every token was taken first");
         }
         true
@@ -812,7 +853,8 @@ impl<const N: usize> LostTokens for OwedTokens<N> {
                 return (flushed, false);
             }
             let row = self.rows.remove(0);
-            // Live, as a held face's retraction is: every matching row hears it.
+            // Live, as a held face's retraction is: every matching row its face's link reaches
+            // hears it.
             tell_holding(
                 subs,
                 cx,
@@ -820,7 +862,10 @@ impl<const N: usize> LostTokens for OwedTokens<N> {
                 crate::bounded::KeyBacking::as_str(&row.key),
                 crate::bounded::KeyBacking::held(&row.key),
                 row.id,
-                false,
+                NewsFrom {
+                    historical: false,
+                    face: row.link,
+                },
             );
             flushed = flushed.saturating_add(1);
         }
@@ -845,6 +890,18 @@ impl PeerTokens<Profile> {
 }
 
 impl<P: Storage> PeerTokens<P> {
+    /// Say which link this peer's face came in on: its tokens are told to the liveliness
+    /// subscribers of a half several faces share through it ([`RowLinks::admits`]).
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.face = face;
+    }
+
+    /// The link this peer's face came in on, [`FaceLink::UNNAMED`] until it is said.
+    pub const fn face_link(&self) -> FaceLink {
+        self.face
+    }
+
     /// Snapshot of how many peer-side `DeclToken` records are
     /// currently tracked. Equal to the number of `DeclToken` arrivals
     /// minus matching `UndeclToken` arrivals; bounded by the peer's
@@ -1336,7 +1393,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         history: bool,
         sink: C,
     ) -> Result<bool, RegisterError> {
-        if !self.insert_slot(interest_id, keyexpr, history, sink)? {
+        if !self.insert_slot(interest_id, keyexpr, history, RowLinks::ANY, sink)? {
             return Ok(false);
         }
         // R311y790 — a history subscriber is owed the tokens THIS session
@@ -1368,7 +1425,21 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         history: bool,
         sink: C,
     ) -> Result<bool, RegisterError> {
-        self.insert_slot(interest_id, keyexpr, history, sink)
+        self.insert_slot(interest_id, keyexpr, history, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_unreplayed`] of a subscriber told a peer's token only through the links
+    /// `links` admits: what a half several faces share keeps for a subscriber restricted to some
+    /// links.
+    pub fn register_unreplayed_linked(
+        &mut self,
+        interest_id: u64,
+        keyexpr: &str,
+        history: bool,
+        links: RowLinks,
+        sink: C,
+    ) -> Result<bool, RegisterError> {
+        self.insert_slot(interest_id, keyexpr, history, links, sink)
     }
 
     /// Hold a slot for subscriber `interest_id` on `keyexpr`: `false` for an id held already.
@@ -1377,6 +1448,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         interest_id: u64,
         keyexpr: &str,
         history: bool,
+        links: RowLinks,
         sink: C,
     ) -> Result<bool, RegisterError> {
         // Duplicate check by linear scan (the slot table is a `BoundedVec`
@@ -1402,6 +1474,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
                 sink,
                 history,
                 history_complete: false,
+                links,
             })
             .map_err(|_| RegisterError::TableFull)?;
         Ok(true)
@@ -1476,7 +1549,15 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         // The BORROWED fan is the live plane by construction: it carries no
         // envelope, so there is no `interest_id` that could make it a CURRENT
         // answer. `false` is the derived value here, not a default.
-        tell_reached(self, &mut (), kind, keyexpr, None, token_id, false)
+        tell_reached(
+            self,
+            &mut (),
+            kind,
+            keyexpr,
+            None,
+            token_id,
+            NewsFrom::LIVE_UNNAMED,
+        )
     }
 
     /// Route an inbound `Declare` envelope's inner body through the
@@ -1699,12 +1780,17 @@ impl<C: LivelinessSampleSink, P: Storage> LocalLivelinessSubscribers
     type Sink = C;
     type RowId = u64;
 
-    fn fire_matching<D: FnMut(u64, RowAccess<'_, C>)>(
+    fn fire_matching<A, D>(
         &mut self,
         keyexpr: &str,
         historical: bool,
+        mut admits: A,
         mut deliver: D,
-    ) -> usize {
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(u64, RowAccess<'_, C>),
+    {
         let mut fired: usize = 0;
         for slot in self.slots.iter_mut() {
             // R2359 — a HISTORICAL delivery (an answer to a CURRENT interest)
@@ -1721,7 +1807,7 @@ impl<C: LivelinessSampleSink, P: Storage> LocalLivelinessSubscribers
             // backing a pattern or a keyexpr deeper than
             // `MAX_KEYEXPR_CHUNKS` chunks fires nothing rather than being
             // matched truncated; the matcher applies that bound itself.
-            if keyexpr_intersects(&slot.pattern, keyexpr) {
+            if keyexpr_intersects(&slot.pattern, keyexpr) && admits(slot.links) {
                 deliver(slot.interest_id, RowAccess::Held(&mut slot.sink));
                 fired = fired.saturating_add(1);
             }
@@ -1908,11 +1994,15 @@ impl<P: Storage> PeerTokens<P> {
         let Some(id) = self.bind_declared(id, resolved) else {
             return;
         };
+        let from = NewsFrom {
+            historical,
+            face: self.face,
+        };
         // The row now holds the key, which a context that keeps the sample may hold too.
         let held = Self::tokens_ref(&self.table, &self.keys)
             .find(id)
             .and_then(crate::bounded::KeyBacking::held);
-        tell_holding(subs, cx, Holding::Gained, resolved, held, id, historical);
+        tell_holding(subs, cx, Holding::Gained, resolved, held, id, from);
     }
 
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
@@ -2030,7 +2120,10 @@ impl<P: Storage> PeerTokens<P> {
             resolved,
             removed.as_ref().and_then(crate::bounded::KeyBacking::held),
             id,
-            historical,
+            NewsFrom {
+                historical,
+                face: self.face,
+            },
         );
     }
 
@@ -2261,6 +2354,10 @@ impl<P: Storage> PeerTokens<P> {
     {
         #[cfg(feature = "storage-profile")]
         {
+            let from = NewsFrom {
+                historical: false,
+                face: self.face,
+            };
             let mut tokens = Self::tokens_mut(&mut self.table, &self.keys);
             let mut flushed = 0usize;
             while let Some(id) = tokens.entries().map(|(id, _)| id).min() {
@@ -2280,7 +2377,7 @@ impl<P: Storage> PeerTokens<P> {
                     keyexpr.as_ref(),
                     crate::bounded::KeyBacking::held(&keyexpr),
                     id,
-                    false,
+                    from,
                 );
                 flushed = flushed.saturating_add(1);
             }
@@ -4300,6 +4397,51 @@ mod tests {
         assert_eq!(got[0].0, LivelinessSampleKind::Put);
         assert_eq!(got[0].1, "live/dev/3");
         assert_eq!(got[0].2, 77);
+    }
+
+    /// A liveliness subscriber restricted to some links is told a peer's token only through a
+    /// face whose link it names: the token's `Put` and its `Delete` at the link's loss reach it
+    /// through slot 1, and through slot 2 or an unnamed face reach only the unrestricted
+    /// subscriber beside it. Red on `&& admits(slot.links)` dropped from the table's
+    /// `fire_matching` (the far and unnamed faces tell the restricted row), or on the
+    /// `face: self.face` of `apply_token_declared` read as `FaceLink::UNNAMED` (the near face
+    /// tells it no `Put`).
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_restricted_subscriber_hears_a_peers_token_only_through_a_face_its_links_name() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        let restricted: Arc<Mutex<Vec<(LivelinessSampleKind, String, u64)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let open: Arc<Mutex<Vec<(LivelinessSampleKind, String, u64)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let mut table: LivelinessSubscriberTable<BoxedLivelinessSampleSink> =
+            LivelinessSubscriberTable::with_sink_backing();
+        let links = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+        assert!(table
+            .register_unreplayed_linked(1, "t/a", false, links, make_subscriber(restricted.clone()))
+            .unwrap());
+        assert!(table
+            .register_unreplayed(2, "t/*", false, make_subscriber(open.clone()))
+            .unwrap());
+        for (face, heard) in [(near, true), (far, false), (FaceLink::UNNAMED, false)] {
+            restricted.lock().unwrap().clear();
+            open.lock().unwrap().clear();
+            let mut peer = PeerTokens::<Profile>::new();
+            peer.set_face_link(face);
+            assert_eq!(peer.face_link(), face);
+            peer.apply_token_declared(&mut table, &mut (), 5, "t/a", false);
+            let flushed = peer.flush_on_link_loss_while(&mut table, &mut (), &mut || true);
+            assert_eq!(flushed, (1, true));
+            let both = vec![
+                (LivelinessSampleKind::Put, "t/a".to_string(), 5),
+                (LivelinessSampleKind::Delete, "t/a".to_string(), 5),
+            ];
+            assert_eq!(*open.lock().unwrap(), both, "{face:?}");
+            let expected = if heard { both } else { Vec::new() };
+            assert_eq!(*restricted.lock().unwrap(), expected, "{face:?}");
+        }
     }
 
     /// R311xx — integrated responder->subscriber proof across BOTH

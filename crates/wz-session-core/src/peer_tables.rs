@@ -163,6 +163,7 @@ impl<P: Storage> PeerTables<P> {
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
+        self.tokens.set_face_link(face);
     }
 }
 

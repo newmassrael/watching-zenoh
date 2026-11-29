@@ -795,13 +795,19 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     type Sink = L::Sink;
     type RowId = L::RowId;
 
-    fn fire_matching<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
+    fn fire_matching<A, D>(
         &mut self,
         keyexpr: &str,
         historical: bool,
+        admits: A,
         deliver: D,
-    ) -> usize {
-        self.subs.fire_matching(keyexpr, historical, deliver)
+    ) -> usize
+    where
+        A: FnMut(crate::link_restriction::RowLinks) -> bool,
+        D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>),
+    {
+        self.subs
+            .fire_matching(keyexpr, historical, admits, deliver)
     }
 
     fn pattern_of(&self, interest_id: u64) -> Option<&str> {

@@ -5174,12 +5174,17 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     type Sink = T::Sink;
     type RowId = T::RowId;
 
-    fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
+    fn fire_matching<A, D>(
         &mut self,
         _keyexpr: &str,
         _historical: bool,
+        _admits: A,
         _deliver: D,
-    ) -> usize {
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
         0
     }
 
@@ -5281,14 +5286,21 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage>
     type Sink = Cb;
     type RowId = LivelinessSubscriberHandle;
 
-    fn fire_matching<D: FnMut(LivelinessSubscriberHandle, RowAccess<'_, Cb>)>(
+    fn fire_matching<A, D>(
         &mut self,
         keyexpr: &str,
         historical: bool,
+        mut admits: A,
         mut deliver: D,
-    ) -> usize {
-        let reaches =
-            |row: &LivelinessSubscriberRow<Key, Cb>| token_reaches(row, keyexpr, historical);
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(LivelinessSubscriberHandle, RowAccess<'_, Cb>),
+    {
+        // The table set's rows state no links: each is judged as one that admits every face.
+        let mut reaches = |row: &LivelinessSubscriberRow<Key, Cb>| {
+            token_reaches(row, keyexpr, historical) && admits(RowLinks::ANY)
+        };
         let mut fired: usize = 0;
         if Cb::READS_ROW_IN_PLACE {
             for (_, handle, row) in self.live_handles() {

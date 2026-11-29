@@ -4143,6 +4143,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         let fired = tables.liveliness_subscribers.fire_matching(
             "l/a",
             historical,
+            |_| true,
             |_, row: RowAccess<'_, u32>| told.push(*row.row()),
         );
         assert_eq!(fired, told.len());
