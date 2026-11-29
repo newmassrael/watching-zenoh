@@ -1340,15 +1340,34 @@ fn declare_queryable_on(
         .announce_queryable_row(&row, mapping_id, suffix)
         .ok()?;
     Some(FaceQbl {
-        _row: row,
+        _row: Some(row),
         _announced: announced,
     })
 }
 
-/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, so
-/// that it is dropped before the retraction is sent.
+/// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
+/// form, as [`announce_subscriber_on`] tells it of a subscription.
+fn announce_queryable_on(
+    session: &TokioSession,
+    row: &QueryableRow<TokioRuntime>,
+    keyexpr: &str,
+    wire: &WireKey,
+) -> Option<FaceQbl> {
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let announced = session
+        .announce_queryable_row(row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceQbl {
+        _row: None,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, unless
+/// the entry holds it, so that it is dropped before the retraction is sent.
 struct FaceQbl {
-    _row: QueryableRow<TokioRuntime>,
+    _row: Option<QueryableRow<TokioRuntime>>,
     _announced: QueryableAnnouncement,
 }
 
@@ -1852,6 +1871,8 @@ struct QblEntry {
     /// [`SubEntry::retraction`].
     retraction: Option<RetractionKey>,
     sink: QueryableSink,
+    /// The queryable's row in the plane's half; see [`SubEntry::row`].
+    row: Option<QueryableRow<TokioRuntime>>,
 }
 
 /// The callbacks the session's one table set holds for this engine (`docs/c-abi-l3-tables.md`,
@@ -8134,21 +8155,36 @@ impl SharedSession {
         // OWN session for the reason it always did: an escaped query owes its
         // deferred replies and its `ResponseFinal` to the session the query
         // arrived on, and for a local query that session is the plane's.
-        for face in guard.declaration_targets_on(links) {
+        let options = || {
+            queryable_options(complete, allowed_origin)
+                .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)))
+        };
+        for (face_id, face) in &mut guard.faces {
+            if !links.allows(link_slot_of_face(*face_id)) {
+                continue;
+            }
             let callback = sink(&TokioQueryHolder::Unicast(face.session.clone()));
-            if let Some(qbl) = declare_queryable_on(
-                &face.session,
-                &keyexpr,
-                &wire,
-                queryable_options(complete, allowed_origin).with_retraction_naming(
-                    retraction.map(|key| RetractionName::of(key, &keyexpr)),
-                ),
-                links,
-                callback,
-            ) {
+            if let Some(qbl) =
+                declare_queryable_on(&face.session, &keyexpr, &wire, options(), links, callback)
+            {
                 face.qbls.insert(id, qbl);
             }
         }
+        // The plane's row is the entry's, as a subscription's is.
+        let row = guard.local_face.as_mut().and_then(|plane| {
+            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
+            let row = plane
+                .session
+                .register_queryable_row(
+                    keyexpr.as_str(),
+                    options().with_links(RowLinks::of(links)),
+                    callback,
+                )
+                .ok()?;
+            let qbl = announce_queryable_on(&plane.session, &row, &keyexpr, &wire)?;
+            plane.qbls.insert(id, qbl);
+            Some(row)
+        });
         let local_key = Some(keyexpr.clone());
         let entry = QblEntry {
             held,
@@ -8160,6 +8196,7 @@ impl SharedSession {
             wire,
             retraction,
             sink,
+            row,
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
@@ -8216,7 +8253,9 @@ impl SharedSession {
         // A queryable the session's own gets reached is a match no more.
         let local_key = dropped_entry.as_ref().map(|entry| entry.keyexpr.clone());
         // Drop OUTSIDE the lock — see `undeclare_subscriber`: the last
-        // `Arc<CQueryClosure>` release runs the C `drop(context)`.
+        // `Arc<CQueryClosure>` release runs the C `drop(context)`. The entry's row before any
+        // link's announcement.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
         drop(dropped_groups);
@@ -13239,6 +13278,37 @@ mod plane_half_tests {
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one subscription");
         shared.undeclare_subscriber(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A C queryable is one row of the plane's half, as a subscription is. Red when the walk
+    /// registers the plane's row through `declare_queryable_on` beside the entry's, or when
+    /// `undeclare_queryable` leaves the entry's row in.
+    #[cfg(feature = "queryable")]
+    #[tokio::test]
+    async fn a_queryable_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.queryables.len())
+        };
+        let before = rows();
+        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
+            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
+        });
+        let id = shared
+            .declare_queryable("wz/plane/qbl".to_owned(), false, Locality::Any, answer)
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one queryable");
+        shared.undeclare_queryable(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }
