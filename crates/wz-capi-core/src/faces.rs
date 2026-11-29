@@ -1868,10 +1868,8 @@ struct TokenEntry {
     /// that a declaration retracted whatever held it, whose id a later one takes, is not let go of
     /// in its place.
     held: [Option<KeyexprHandle>; 2],
-    /// The declaring ABI's retraction shape, kept so a replayed token retracts
-    /// the way the first one does.
-    options: LivelinessOptions,
-    /// The token's row in the plane's half; see [`SubEntry::row`].
+    /// The token's row in the plane's half, which keeps the declaring ABI's retraction shape for
+    /// every link it is announced on; see [`SubEntry::row`].
     row: Option<LivelinessTokenRow<TokioRuntime>>,
 }
 
@@ -5928,7 +5926,7 @@ impl SharedSession {
                 .register_token_row(
                     id,
                     keyexpr.as_str(),
-                    options.clone().with_links(RowLinks::of(links)),
+                    options.with_links(RowLinks::of(links)),
                 )
                 .ok()
         });
@@ -5955,7 +5953,6 @@ impl SharedSession {
             keyexpr: keyexpr.clone(),
             links,
             wire,
-            options,
             row,
         });
         drop(guard);
