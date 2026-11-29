@@ -1506,6 +1506,10 @@ live-capture = [
 # is involved — this completes the runtime-schism resolution (the scouting
 # half landed in R311ik), so `sce-rust-lua` leaves the whole graph.
 transport-unicast = ["wz-session-core/session-unicast"]
+# The receive in place of a face its own thread reads (`face_pump`): each unit is handed to the
+# session where it lies, as the cooperative engine hands its link's datagram, each record lent and
+# none decoded into a message of its own.
+rx-in-place = ["transport-unicast", "wz-session-core/rx-in-place"]
 # Round C — multicast transport gate. Forwards to wz-session-core's
 # `session-multicast` (which codegens the engine-free §3.1 session-level +
 # §3.2 per-peer FSMs into the core) and gates this crate's `multicast_glue`
