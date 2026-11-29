@@ -1,56 +1,66 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one reader of a Push: the record as the codec's view (`wz_codecs::push::PushView`) and
-//! the verdict of the extension admission rule on its chains, read in one pass. Every walk that
-//! reads a Push reads it here: the walks that lend a record where its frame lies (`lend_push`),
-//! the owned parse (`decode_one_record`), which projects the view into its owned message, and the
-//! lane of a data stream (`crate::plain_push`), which keeps of a plain Put the places of its parts.
+//! The one reader of a Push: the record as the codec's view (`wz_codecs::push::PushView`), read
+//! by the generated read with the crate's one chain hook (`ChainAdmission`), which judges each of
+//! its chains against its own space as the read shows it, the Push's own and then its body's, and
+//! keeps the entries the delivery reads from the one decode of each. Every walk that reads a Push
+//! reads it here: the walks that lend a record where its frame lies (`lend_push`), and the owned
+//! parse (`decode_one_record`), which projects the view into its owned message.
 //!
-//! What it reads, and how it refuses what it does not, is the generated `PushView::decode`'s,
-//! error for error, and its verdict is the one the rule gives the view it reads (the Push's own
-//! chain, then its body's); the tests hold it to both over every shape a Push takes and over
-//! damaged and cut bytes. It reads the envelope here, and the key and the body by the readers a
-//! Reply's body is read with too (`super::body_read`), so a Put is read by one body of code
-//! whichever record carries it.
-//!
-//! Each entry of a chain and each slice it decodes goes to a sink (`EntrySink`) as it is decoded.
-//! A walk that lends the record keeps there the entries its delivery reads (`PushExts`), so the
-//! delivery walks no chain again; the plain lane keeps nothing (`Lending`); the owned parse
-//! builds its record's lists there (`read_push_owned`), so the record is filled from the one
-//! decode of each entry and not from a second walk of the view. A build without an allocator has
-//! no owned parse, and links the lending reading alone.
+//! The lane of a data stream (`crate::plain_push`) reads the envelope alone
+//! (`read_envelope`): what it keeps of a record's prefix ends at the body's header, where no
+//! generated read stops.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::ext_entry::ExtEntryView;
-use wz_codecs::msg_del::MsgDelView;
-use wz_codecs::msg_put::MsgPutView;
-use wz_codecs::push::{PushUnknownTag, PushView, PushViewVariant};
-use wz_codecs::zbuf_slice::ZbufSliceView;
+use wz_codecs::push::PushView;
 
 #[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::{Bounded, Chain, Entries, HoldsList, Placed, SceList};
-#[cfg(feature = "alloc")]
-use wz_codecs::ext_entry::ExtEntryOwned;
-#[cfg(any(test, feature = "alloc"))]
-use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
-#[cfg(feature = "alloc")]
-use wz_codecs::msg_put::{MsgPutExtensionsField, MsgPutIn, MsgPutSlicesField};
-#[cfg(feature = "alloc")]
-use wz_codecs::push::{PushExtensionsField, PushIn, PushVariantIn};
-#[cfg(feature = "alloc")]
-use wz_codecs::zbuf_slice::ZbufSliceOwned;
-
-use super::body_read::{self, EntrySink, Judge, FLAG_Z, TAG_DEL, TAG_PUT};
+use super::body_read::{self, EntrySink, Judge, FLAG_Z};
 use super::PushExts;
-use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::{ChainAdmission, ExtAdmission};
+#[cfg(feature = "alloc")]
+use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+#[cfg(feature = "alloc")]
+use wz_codecs::push::PushIn;
+#[cfg(feature = "alloc")]
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
+use wz_codecs::zbuf_slice::ZbufSliceView;
 
 /// The sink of a reading that keeps nothing, the view holding each list as the bytes it lies in:
 /// the plain lane's.
-#[cfg(any(test, feature = "alloc"))]
+#[cfg(feature = "alloc")]
 pub(crate) struct Lending;
 
-#[cfg(any(test, feature = "alloc"))]
+#[cfg(feature = "alloc")]
 impl<'f> EntrySink<'f> for Lending {
     #[inline(always)]
     fn push_entry(&mut self, _entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
@@ -65,18 +75,47 @@ impl<'f> EntrySink<'f> for Lending {
     #[inline(always)]
     fn put_marker(&mut self) {}
 
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "request-put-del",
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-response"
+            ),
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        )
+    ))]
     #[inline(always)]
     fn slice(&mut self, _slice: &ZbufSliceView<'f>) -> Result<(), CodecError> {
         Ok(())
     }
 }
 
-/// The sink of a walk that lends the record: of the entries it is handed, the ones the delivery
-/// of a lent Push reads, each the last of its identity, as a later entry of an identity replaces
-/// an earlier one ([`crate::ext_view::last_by_eid`]).
-impl<'f> EntrySink<'f> for PushExts<'f> {
+/// What the chain hook keeps of a Push's chains for its delivery: of the entries it is shown,
+/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// ([`crate::ext_view::last_by_eid`]).
+impl<'f> PushExts<'f> {
+    /// The next entry of the Push's own chain.
     #[inline(always)]
-    fn push_entry(&mut self, entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
+    pub(crate) fn keep_push_entry(&mut self, entry: &ExtEntryView<'f>) {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-qos")]
         if eid == crate::ext_header::network_eid::QOS {
@@ -88,54 +127,11 @@ impl<'f> EntrySink<'f> for PushExts<'f> {
         }
         #[cfg(not(any(feature = "pubsub-qos", feature = "pubsub-ts-stack")))]
         let _ = eid;
-        Ok(())
     }
 
-    #[inline(always)]
-    fn put_entry(&mut self, entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
-        self.body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT);
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn put_marker(&mut self) {}
-
-    #[inline(always)]
-    fn slice(&mut self, _slice: &ZbufSliceView<'f>) -> Result<(), CodecError> {
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn del_entry(&mut self, entry: &ExtEntryView<'f>) {
-        self.body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT);
-    }
-}
-
-impl<'f> PushExts<'f> {
     /// The next entry of the body's chain, whose attachment is of the identity `attachment`.
-    /// Read only by this sink's walk, so unread in the builds that read no Push lent, as
-    /// [`PushExts`] itself is (the same condition).
-    #[cfg_attr(
-        not(all(
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            ),
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            ),
-            feature = "storage-profile",
-            any(feature = "pubsub-put", feature = "pubsub-delete")
-        )),
-        allow(dead_code)
-    )]
     #[inline(always)]
-    fn body_entry(&mut self, entry: &ExtEntryView<'f>, attachment: u8) {
+    pub(crate) fn keep_body_entry(&mut self, entry: &ExtEntryView<'f>, attachment: u8) {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-attachment")]
         if eid == attachment {
@@ -153,21 +149,24 @@ impl<'f> PushExts<'f> {
 }
 
 /// The Push at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. Each entry of a chain and each slice goes to `sink` as it is decoded. The cursor is
-/// past the record on success; on an error neither `out` nor `sink` is to be read.
-pub(crate) fn read_push_view<'f, S: EntrySink<'f>>(
+/// body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
+/// The cursor is past the record on success; on an error neither `out` nor `exts` is to be read.
+pub(crate) fn read_push<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,
-    sink: &mut S,
+    exts: &mut PushExts<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let own = read_envelope(cursor, out, sink)?;
-    read_body(cursor, out, sink, own)
+    let mut hook = ChainAdmission::push();
+    PushView::decode_with(cursor, out, &mut hook)?;
+    *exts = hook.take_push_exts();
+    Ok(hook.verdict())
 }
 
 /// The envelope of the Push at the cursor, read into `out`: its header, its key and its own
 /// chain, and the verdict on that chain. The cursor is at the body's header after it. The plain
 /// lane reads the envelope alone: what it keeps of a record's prefix ends at that header, and the
 /// body of a plain Put is the header and the payload `body_read::read_payload` reads.
+#[cfg(feature = "alloc")]
 #[inline(always)]
 pub(crate) fn read_envelope<'f, S: EntrySink<'f>>(
     cursor: &mut SceCursor<'f>,
@@ -186,205 +185,34 @@ pub(crate) fn read_envelope<'f, S: EntrySink<'f>>(
     Ok(own.verdict)
 }
 
-/// The body of the Push whose envelope `read_envelope` read into `out` with the verdict
-/// `own`, read into `out`, and the verdict on the record's chains: `own`, then the body's.
-#[inline(always)]
-fn read_body<'f, S: EntrySink<'f>>(
-    cursor: &mut SceCursor<'f>,
-    out: &mut PushView<'f>,
-    sink: &mut S,
-    own: ExtAdmission,
-) -> Result<ExtAdmission, CodecError> {
-    let tag = cursor.peek_u8()? & 0x1f;
-    // The Put reader writes every field of a Put's body, so a binding that holds a Put's arm
-    // already (a view's default does) is read into as it is.
-    if !(tag == TAG_PUT && matches!(out.body, PushViewVariant::CodecZenohMsgPut(_))) {
-        out.body = match tag {
-            TAG_PUT => PushViewVariant::CodecZenohMsgPut(MsgPutView::default()),
-            TAG_DEL => PushViewVariant::CodecZenohMsgDel(MsgDelView::default()),
-            // A tag no arm names: the default arm, whose body is read as a Put's. Five bits that
-            // are not an arm's are always such a tag.
-            other => PushViewVariant::Default {
-                tag: PushUnknownTag::new(other).ok_or(CodecError::UndeclaredEnumValue)?,
-                body: MsgPutView::default(),
-            },
-        };
-    }
-    let body = match &mut out.body {
-        PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. } => {
-            body_read::read_put(cursor, put, sink)?
-        }
-        PushViewVariant::CodecZenohMsgDel(del) => body_read::read_del(cursor, del, sink)?,
-    };
-    Ok(crate::ext_admit::then_judge(own, || body))
-}
-
 /// The lent record at the heap's capacity, which the owned parse projects its owned message from.
 #[cfg(feature = "alloc")]
 type Kept<'f> = super::LentHeap<'f>;
 
-/// A list of `Kept`'s field `F`, of the entries `T`.
-#[cfg(feature = "alloc")]
-type KeptList<'f, F, T> = <Kept<'f> as HoldsList<F>>::List<T>;
-
 /// The Push at the cursor, read into `out`, the record the owned parse projects its owned
-/// message from, and the verdict on its chains, as `read_push_view` reads them. Each entry of the
-/// Push's chain and of its Put's, and each slice, is built into the record's lists as the reader
-/// decodes it. A Del's chain is the codec's Del reader's, and is built from the view's walk of it.
+/// message from, and the verdict on its chains, as [`read_push`] judges them: the view the one
+/// read made, built into the record.
 #[cfg(feature = "alloc")]
 pub(super) fn read_push_owned<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut PushIn<Kept<'f>>,
 ) -> Result<ExtAdmission, CodecError> {
     let mut view = PushView::default();
-    let mut kept = Owning::default();
-    let verdict = read_push_view(cursor, &mut view, &mut kept)?;
-    kept.fill(&view, out)?;
-    Ok(verdict)
-}
-
-/// The sink of the owned parse: the entries of the Push's own chain, and what its Put's body keeps.
-#[cfg(feature = "alloc")]
-#[derive(Default)]
-struct Owning<'f> {
-    push: KeptList<'f, PushExtensionsField, ExtEntryOwned<Kept<'f>>>,
-    put: PutKept<'f>,
-}
-
-/// What the owned parse keeps of a Put's body: the entries of its chain other than its first
-/// shared-memory marker, the marker's place among them, and its slices.
-#[cfg(feature = "alloc")]
-#[derive(Default)]
-struct PutKept<'f> {
-    chain: KeptList<'f, MsgPutExtensionsField, ExtEntryOwned<Kept<'f>>>,
-    marker: usize,
-    slices: KeptList<'f, MsgPutSlicesField, ZbufSliceOwned<Kept<'f>>>,
-}
-
-/// `list` with one more entry, built where it is held by `build`.
-#[cfg(feature = "alloc")]
-fn push_built<T: Default, L: SceList<T>>(
-    list: &mut L,
-    build: impl FnOnce(&mut T) -> Result<(), CodecError>,
-) -> Result<(), CodecError> {
-    list.try_push(T::default())?;
-    if let Some(slot) = list.last_mut() {
-        build(slot)?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "alloc")]
-impl<'f> EntrySink<'f> for Owning<'f> {
-    fn push_entry(&mut self, entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
-        push_built(&mut self.push, |slot: &mut ExtEntryOwned<Kept<'f>>| {
-            entry.into_builder(slot)
-        })
-    }
-
-    fn put_entry(&mut self, entry: &ExtEntryView<'f>) -> Result<(), CodecError> {
-        push_built(&mut self.put.chain, |slot: &mut ExtEntryOwned<Kept<'f>>| {
-            entry.into_builder(slot)
-        })
-    }
-
-    fn put_marker(&mut self) {
-        self.put.marker = self.put.chain.entry_count();
-    }
-
-    fn slice(&mut self, slice: &ZbufSliceView<'f>) -> Result<(), CodecError> {
-        push_built(
-            &mut self.put.slices,
-            |slot: &mut ZbufSliceOwned<Kept<'f>>| slice.into_builder(slot),
-        )
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<'f> Owning<'f> {
-    /// `out` filled with what `view`, the reading these lists were kept from, says: every field
-    /// the view holds, and each list from what was kept of it.
-    fn fill(self, view: &PushView<'f>, out: &mut PushIn<Kept<'f>>) -> Result<(), CodecError> {
-        let Self { push, put } = self;
-        out.header = view.header;
-        view.keyexpr.into_builder(&mut out.keyexpr)?;
-        out.extensions = if view.extensions.is_some() {
-            Some(Bounded::new(push).ok_or(CodecError::TooManyElements)?)
-        } else {
-            None
-        };
-        match &view.body {
-            PushViewVariant::CodecZenohMsgPut(body) => {
-                out.body = PushVariantIn::CodecZenohMsgPut(Default::default());
-                if let PushVariantIn::CodecZenohMsgPut(record) = &mut out.body {
-                    put.fill(body, record)?;
-                }
-            }
-            PushViewVariant::Default { tag, body } => {
-                out.body = PushVariantIn::Default {
-                    tag: *tag,
-                    body: Default::default(),
-                };
-                if let PushVariantIn::Default { body: record, .. } = &mut out.body {
-                    put.fill(body, record)?;
-                }
-            }
-            PushViewVariant::CodecZenohMsgDel(body) => {
-                out.body = PushVariantIn::CodecZenohMsgDel(Default::default());
-                if let PushVariantIn::CodecZenohMsgDel(record) = &mut out.body {
-                    body.into_builder(record)?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<'f> PutKept<'f> {
-    /// `out` filled with what `view`, the Put these lists were kept from, says: its arm by the
-    /// shared-memory marker, as the view's, with the chain and the slices kept of it.
-    fn fill(self, view: &MsgPutView<'f>, out: &mut MsgPutIn<Kept<'f>>) -> Result<(), CodecError> {
-        out.header = view.header;
-        match &view.timestamp {
-            Some(timestamp) => timestamp.into_builder(out.timestamp.insert(Default::default()))?,
-            None => out.timestamp = None,
-        }
-        match &view.encoding {
-            Some(encoding) => encoding.into_builder(out.encoding.insert(Default::default()))?,
-            None => out.encoding = None,
-        }
-        out.extensions_has_0x12 = match &view.extensions_has_0x12 {
-            MsgPutExtensionsHas0x12::Has0x12 { .. } => MsgPutExtensionsHas0x12::Has0x12 {
-                extensions: Placed::new(self.chain, self.marker)
-                    .ok_or(CodecError::PresentIfMismatch)?,
-                slices: Bounded::new(self.slices).ok_or(CodecError::TooManyElements)?,
-            },
-            MsgPutExtensionsHas0x12::NotHas0x12 {
-                extensions,
-                payload,
-            } => MsgPutExtensionsHas0x12::NotHas0x12 {
-                extensions: if extensions.is_some() {
-                    Some(Chain::new(self.chain).ok_or(CodecError::PresentIfMismatch)?)
-                } else {
-                    None
-                },
-                payload: *payload,
-            },
-        };
-        out.payload_len = view.payload_len;
-        out.slice_count = view.slice_count;
-        Ok(())
-    }
+    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Push));
+    PushView::decode_with(cursor, &mut view, &mut hook)?;
+    view.into_builder(out)?;
+    Ok(hook.verdict())
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::judge_put_view;
     use super::*;
-    use crate::ext_admit::ZenohBody;
+    use crate::ext_admit::{ExtCarrier, NetworkEnvelope, ZenohBody};
     use sce_forge_runtime::codec::{ListView, Without};
     use wz_codecs::ext_entry::ExtEntryWalk;
+    use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+    use wz_codecs::push::PushViewVariant;
     #[cfg(feature = "alloc")]
     use wz_codecs::wireexpr::WireexprViewVariant;
 
@@ -392,12 +220,12 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut view = PushView::default();
-        let admission = read_push_view(&mut cursor, &mut view, &mut Lending)?;
+        let admission = read_push(&mut cursor, &mut view, &mut PushExts::default())?;
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
-    /// What the owned read makes of `bytes`: the record at the heap's capacity its sink built as
-    /// the reader decoded each entry, how far it read and the verdict.
+    /// What the owned read makes of `bytes`: the record at the heap's capacity the one read's view
+    /// is built into, how far it read and the verdict.
     #[cfg(feature = "alloc")]
     fn kept(bytes: &[u8]) -> Result<(PushIn<Kept<'_>>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
@@ -676,17 +504,13 @@ mod tests {
         }
     }
 
-    /// The extensions a delivery reads of the Push `bytes` begin with, as the reader kept them and
-    /// as walks of its view's chains find them; `None` for bytes the reader refuses, and for a Del
-    /// the rule refuses, whose chain is handed over only up to the entry it refuses.
+    /// The extensions a delivery reads of the Push `bytes` begin with, as the hook kept them and as
+    /// walks of its view's chains find them; `None` for bytes the reader refuses. The hook is shown
+    /// every entry, a chain the rule refuses included, so the two agree on every record read.
     fn delivery_exts(bytes: &[u8]) -> Option<(DeliveryExts<'_>, DeliveryExts<'_>)> {
         let mut view = PushView::default();
         let mut exts = PushExts::default();
-        let verdict = read_push_view(&mut SceCursor::new(bytes), &mut view, &mut exts).ok()?;
-        if verdict.refusal().is_some() && matches!(view.body, PushViewVariant::CodecZenohMsgDel(_))
-        {
-            return None;
-        }
+        read_push(&mut SceCursor::new(bytes), &mut view, &mut exts).ok()?;
         Some((DeliveryExts::kept(&exts), DeliveryExts::walked(&view)))
     }
 
@@ -884,10 +708,18 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut view = PushView::default();
-                let read = read_push_view(&mut SceCursor::new(first), &mut view, &mut Lending);
+                let read = read_push(
+                    &mut SceCursor::new(first),
+                    &mut view,
+                    &mut PushExts::default(),
+                );
                 assert!(read.is_ok(), "{first:02x?}: {read:?}");
-                let again = read_push_view(&mut SceCursor::new(second), &mut view, &mut Lending)
-                    .map(|verdict| (view.clone(), verdict));
+                let again = read_push(
+                    &mut SceCursor::new(second),
+                    &mut view,
+                    &mut PushExts::default(),
+                )
+                .map(|verdict| (view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
@@ -953,6 +785,35 @@ mod tests {
             Some(&CodecError::LengthOutOfRange)
         );
         assert_eq!(answers[5].as_ref().err(), Some(&CodecError::InvalidUtf8));
+    }
+
+    /// Each chain of a Push is judged against its own space: every identity, in each encoding and
+    /// with and without the mandatory bit, on the Push's own chain, on a Put's and on a Del's, read
+    /// as the rule judges that chain over the codec's view. Turned red by a hook that judges a
+    /// body's chain against the Push's space (`ChainAdmission::carrier_at` naming no body site), or
+    /// lets a body's verdict replace the Push's own.
+    #[test]
+    fn every_identity_on_each_chain_is_judged_against_that_chains_space() {
+        let mut compared = 0usize;
+        for eid in 0..0x10u8 {
+            for mandatory in [0u8, 0x10] {
+                for (encoding, body) in [
+                    (0x00u8, &[][..]),
+                    (0x20, &[0x05][..]),
+                    (0x40, &[1, 0xaa][..]),
+                ] {
+                    let entry = [&[eid | mandatory | encoding][..], body].concat();
+                    let own = [&[0x9du8, 1][..], &entry[..], &[0x01, 0][..]].concat();
+                    let put = [&[0x1du8, 1, 0x81][..], &entry[..], &[0][..]].concat();
+                    let del = [&[0x1du8, 1, 0x82][..], &entry[..]].concat();
+                    for bytes in [own, put, del] {
+                        agree(&bytes, &bytes);
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 16 * 2 * 3 * 3);
     }
 
     /// The reader reports the first offence of a chain, as the rule over the codec's view does, a

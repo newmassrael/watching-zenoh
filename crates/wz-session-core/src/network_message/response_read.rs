@@ -332,10 +332,10 @@ mod tests {
                 panic!("a Reply: {reply:02x?}");
             };
             let mut view = wz_codecs::push::PushView::default();
-            super::super::push_read::read_push_view(
+            super::super::push_read::read_push(
                 &mut SceCursor::new(&push),
                 &mut view,
-                &mut super::super::push_read::Lending,
+                &mut super::super::PushExts::default(),
             )
             .expect("the Push reads");
             let (pushed, replied) = match (&view.body, replied) {

@@ -2436,17 +2436,7 @@ fn admit_lent(
             all(feature = "session-multicast", not(feature = "alloc"))
         )
     ),
-    all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
-            )
-        )
-    ),
+    all(feature = "codec-frame", feature = "codec-push", feature = "alloc"),
     all(
         feature = "codec-frame",
         feature = "codec-response",
@@ -2547,7 +2537,7 @@ fn read_push<'f>(
     // the chains as it reads them, and keeps the entries the delivery reads as it decodes them.
     let PushRead { view, exts } = push;
     *exts = PushExts::default();
-    let admission = push_read::read_push_view(cursor, view, exts)
+    let admission = push_read::read_push(cursor, view, exts)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
 }

@@ -663,18 +663,21 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
 }
 
 /// The one chain hook of this crate: what a generated read that judges a chain as it reads it
-/// (a view's `decode_with`) shows each entry to. One concrete type for every message, told apart
-/// by the data it holds (the carrier the chain is judged against), so the generated read is
+/// (a view's `decode_with`) shows each entry to, decoded, with the bytes it lies in. One concrete
+/// type for every message, told apart by the data it holds (the carrier its message's own chain is
+/// judged against) and by the site the read names each chain by, so the generated read is
 /// instantiated once for every message that reads through it; a hook type per reader is one more
 /// copy of each generated read it reaches.
 ///
 /// Every entry is admitted to the read, so the read goes to the message's end and its own refusals
-/// stay its own; the rule's verdict ([`Self::verdict`]) is made in the read's one walk, the verdict
-/// [`judge_entries`] gives the chain. A transport chain is judged by its headers, as
-/// [`judge_ext_chain`] judges one; any other is judged by the rule's one body, an entry the screen
-/// passes read past by its header and one it cannot decoded from the bytes the read shows. The
-/// hook also answers what the session takes of a handshake chain (`inbound::ChainAnswers`) and
-/// holds the first refusal of keeping an entry until the read is done ([`Self::finish`]).
+/// stay its own. Each chain is judged against the space of the message or body that carries it
+/// ([`Self::carrier_at`]), in the order the read shows them, and the first chain that is not
+/// admissible is the message's verdict ([`Self::verdict`]), as [`then_judge`] orders the chains of
+/// a held message. A transport chain is judged by its headers, as [`judge_ext_chain`] judges one;
+/// any other by the rule's one body over the entry the read decoded. The hook also answers what
+/// the session takes of a handshake chain (`inbound::ChainAnswers`), holds the first refusal of
+/// keeping an entry until the read is done ([`Self::finish`]), and keeps the entries a Push's
+/// delivery reads ([`Self::push`]).
 #[cfg(any(
     all(
         feature = "alloc",
@@ -707,15 +710,50 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
     )
 ))]
 pub(crate) struct ChainAdmission<'a> {
+    /// The carrier of the message's own chain, and of every chain whose site names no other.
     carrier: ExtCarrier,
-    /// The verdict of the first entry the rule answers for; `None` while each was read past.
+    /// The carrier of the chain the read shows now.
+    current: ExtCarrier,
+    /// The verdict of the first entry of the current chain the rule answers for; `None` while
+    /// each was read past.
     answer: Option<ExtAdmission>,
+    /// The verdict of the first chain the read left that was not admissible: the message's.
+    settled: Option<ExtAdmission>,
     /// How many entries the read showed: whether the message carried a chain, and where the last
     /// region entry stands among them.
     shown: usize,
+    /// How many entries the read had shown when the current chain began.
+    chain_at: usize,
+    /// Whether the current chain, a Put's, showed its first shared-memory marker, which the rule
+    /// judges by the marker's own header, at the place it stands, and keeps nothing of.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ))]
+    marker_seen: bool,
     #[cfg(all(
         feature = "alloc",
         feature = "codec-frame",
@@ -728,8 +766,8 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     answers: crate::inbound::ChainAnswers<'a>,
-    /// The last region entry the read showed, by its place: its bytes outlive the call that shows
-    /// it only as an entry of the view, so it is taken from the view once the read is done.
+    /// The last region entry the read showed, by its place: taken from the view once the read is
+    /// done.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-frame",
@@ -752,9 +790,92 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     refused: Option<crate::parse_error::InboundParseError>,
+    /// The entries a Push's delivery reads, kept as the read decodes them; `None` for a read
+    /// that keeps none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ))]
+    push: Option<crate::network_message::PushExts<'a>>,
     /// The frame the read's chain lies in, which a handshake's answers borrow.
     _frame: core::marker::PhantomData<&'a ()>,
 }
+
+/// The chains a Push's read shows, each by the site its generated read names it (the chain
+/// rule's constant, so a dispatch on it folds in each instance of the read).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "storage-profile",
+    any(
+        feature = "alloc",
+        all(
+            feature = "rx-push",
+            any(test, feature = "session-unicast", feature = "session-multicast")
+        )
+    )
+))]
+const PUSH_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
+    codec: "push",
+    field: "extensions",
+};
+/// The chain of a Put, and of a body of a tag no arm names, which the codec reads as a Put's.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "storage-profile",
+    any(
+        feature = "alloc",
+        all(
+            feature = "rx-push",
+            any(test, feature = "session-unicast", feature = "session-multicast")
+        )
+    )
+))]
+const PUT_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
+    codec: "msg_put",
+    field: "extensions",
+};
+/// The chain of a Del.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "storage-profile",
+    any(
+        feature = "alloc",
+        all(
+            feature = "rx-push",
+            any(test, feature = "session-unicast", feature = "session-multicast")
+        )
+    )
+))]
+const DEL_SITE: sce_forge_runtime::codec::ChainSite = sce_forge_runtime::codec::ChainSite {
+    codec: "msg_del",
+    field: "extensions",
+};
+/// The low seven bits of the shared-memory marker's header, of a Put whose payload is laid out as
+/// slices.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "storage-profile",
+    any(
+        feature = "alloc",
+        all(
+            feature = "rx-push",
+            any(test, feature = "session-unicast", feature = "session-multicast")
+        )
+    )
+))]
+const SHM_MARKER: u8 = 0x12;
 
 #[cfg(any(
     all(
@@ -788,6 +909,18 @@ pub(crate) struct ChainAdmission<'a> {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
     )
 ))]
 impl<'a> ChainAdmission<'a> {
@@ -795,8 +928,24 @@ impl<'a> ChainAdmission<'a> {
     pub(crate) fn new(carrier: ExtCarrier) -> Self {
         Self {
             carrier,
+            current: carrier,
             answer: None,
+            settled: None,
             shown: 0,
+            chain_at: 0,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
+            ))]
+            marker_seen: false,
             #[cfg(all(
                 feature = "alloc",
                 feature = "codec-frame",
@@ -830,29 +979,151 @@ impl<'a> ChainAdmission<'a> {
                 )
             ))]
             refused: None,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
+            ))]
+            push: None,
             _frame: core::marker::PhantomData,
         }
     }
 
-    /// The rule's verdict on the chain the read showed: the first verdict the rule answered, else
-    /// the end of a chain against the carrier's space, and admissible for a message with no chain.
+    /// The chains of a Push, its own and its body's, keeping the entries its delivery reads
+    /// ([`Self::take_push_exts`]).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ))]
+    pub(crate) fn push() -> Self {
+        Self {
+            push: Some(crate::network_message::PushExts::default()),
+            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Push))
+        }
+    }
+
+    /// The entries a Push's delivery reads, as the read kept them; none for a read that keeps none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ))]
+    pub(crate) fn take_push_exts(&mut self) -> crate::network_message::PushExts<'a> {
+        self.push.take().unwrap_or_default()
+    }
+
+    /// The rule's verdict on the chains the read showed: the first that is not admissible, each
+    /// the first verdict the rule answered in it, else the end of the chain against its carrier's
+    /// space; admissible for a message with no chain.
     pub(crate) fn verdict(&self) -> ExtAdmission {
+        self.settled.unwrap_or_else(|| self.chain_verdict())
+    }
+
+    /// The verdict on the chain the read shows now.
+    fn chain_verdict(&self) -> ExtAdmission {
         match self.answer {
             Some(answer) => answer,
-            None if self.shown > 0 => judge_end(self.carrier),
+            None if self.shown > self.chain_at => judge_end(self.current),
             None => ExtAdmission::Admissible,
         }
     }
 
-    /// One entry the read showed, as the bytes it occupies. Out of line: one body for every read
-    /// that shows its chain to this hook.
+    /// The carrier the chain `site` is judged against: a Push's body's own space for its Put's
+    /// and Del's chains, and the message's for every other. Inlined where the site is the read's
+    /// constant, so it folds.
+    #[inline(always)]
+    fn carrier_at(&self, site: sce_forge_runtime::codec::ChainSite) -> ExtCarrier {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ))]
+        {
+            if site == PUT_SITE {
+                return ExtCarrier::Zenoh(ZenohBody::Put);
+            }
+            if site == DEL_SITE {
+                return ExtCarrier::Zenoh(ZenohBody::Del);
+            }
+            if site == PUSH_SITE {
+                return ExtCarrier::Network(NetworkEnvelope::Push);
+            }
+        }
+        let _ = site;
+        self.carrier
+    }
+
+    /// One entry the read showed, decoded, of a chain judged against `carrier`. Out of line: one
+    /// body for every read that shows its chains to this hook.
     #[inline(never)]
-    fn show(&mut self, entry: &[u8]) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
-        let Some(&header) = entry.first() else {
-            return Ok(());
-        };
-        if self.answer.is_none() && may_refuse(header) {
-            self.answer = self.judge(header, entry)?;
+    fn show(&mut self, carrier: ExtCarrier, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
+        let header = entry.header;
+        if carrier != self.current {
+            // The chain before is whole: a refusal in it is the message's, and no later chain is
+            // judged.
+            if self.settled.is_none() {
+                let verdict = self.chain_verdict();
+                if verdict != ExtAdmission::Admissible {
+                    self.settled = Some(verdict);
+                }
+            }
+            self.current = carrier;
+            self.answer = None;
+            self.chain_at = self.shown;
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
+            ))]
+            {
+                self.marker_seen = false;
+            }
+        }
+        let marker = self.put_marker(carrier, header);
+        if self.settled.is_none() && self.answer.is_none() {
+            self.answer = if let Some(named) = marker {
+                judge_one_header(carrier, named)
+            } else if may_refuse(header) {
+                self.judge(carrier, header, entry)
+            } else {
+                None
+            };
         }
         #[cfg(all(
             feature = "alloc",
@@ -867,12 +1138,7 @@ impl<'a> ChainAdmission<'a> {
             )
         ))]
         if self.refused.is_none() && crate::ext_chain::reads_received_ext(header) {
-            let kept = wz_codecs::ext_entry::ExtEntryView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(entry),
-            )
-            .map_err(crate::parse_error::InboundParseError::Codec)
-            .and_then(|view| crate::ext_chain::received_entry(&view));
-            if let Err(refused) = kept {
+            if let Err(refused) = crate::ext_chain::received_entry(entry) {
                 self.refused = Some(refused);
             }
         }
@@ -898,22 +1164,71 @@ impl<'a> ChainAdmission<'a> {
         if ext_eid(header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
             self.region_at = Some(self.shown);
         }
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ))]
+        if let Some(kept) = self.push.as_mut() {
+            match carrier {
+                ExtCarrier::Network(NetworkEnvelope::Push) => kept.keep_push_entry(entry),
+                ExtCarrier::Zenoh(ZenohBody::Put) if marker.is_none() => {
+                    kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
+                }
+                ExtCarrier::Zenoh(ZenohBody::Del) => {
+                    kept.keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT)
+                }
+                _ => {}
+            }
+        }
         self.shown += 1;
-        Ok(())
+    }
+
+    /// The marker's own header when the entry `header` heads is the first shared-memory marker of
+    /// a Put's chain: a Put holds that marker as a place among its entries, a unit the rule judges
+    /// by the marker's header and a delivery keeps nothing of. `None` for every other entry.
+    #[inline(always)]
+    fn put_marker(&mut self, carrier: ExtCarrier, header: u8) -> Option<u8> {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ))]
+        if matches!(carrier, ExtCarrier::Zenoh(ZenohBody::Put))
+            && !self.marker_seen
+            && header & 0x7f == SHM_MARKER
+        {
+            self.marker_seen = true;
+            return Some(wz_codecs::msg_put::MsgPutExtensionsHas0x12Key::named().header);
+        }
+        let _ = (carrier, header);
+        None
     }
 
     /// The verdict on one entry the screen cannot pass: a transport chain's by its header, any
-    /// other's by the rule's one body over the entry decoded from the bytes the read shows. The read
-    /// shows only an entry it read whole, so its decode does not fail; were it to, the entry is
-    /// refused, never read past.
+    /// other's by the rule's one body over the entry the read decoded.
     #[inline(always)]
     fn judge(
         &self,
+        carrier: ExtCarrier,
         header: u8,
-        entry: &[u8],
-    ) -> Result<Option<ExtAdmission>, sce_forge_runtime::codec::EntryRefused> {
-        // A build with no reader of a network or body chain through the hook judges headers alone,
-        // and links no decode of an entry for it.
+        entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
+    ) -> Option<ExtAdmission> {
+        // A build with no reader of a network or body chain through the hook judges headers alone.
         #[cfg(any(
             all(
                 feature = "codec-frame",
@@ -935,17 +1250,25 @@ impl<'a> ChainAdmission<'a> {
                     feature = "session-unicast",
                     all(feature = "session-multicast", not(feature = "alloc"))
                 )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "codec-push",
+                feature = "storage-profile",
+                any(
+                    feature = "alloc",
+                    all(
+                        feature = "rx-push",
+                        any(test, feature = "session-unicast", feature = "session-multicast")
+                    )
+                )
             )
         ))]
-        if !matches!(self.carrier, ExtCarrier::Transport(_)) {
-            let view = wz_codecs::ext_entry::ExtEntryView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(entry),
-            )
-            .map_err(|_| sce_forge_runtime::codec::EntryRefused)?;
-            return Ok(judge_entry(self.carrier, JudgedEntry::of(&view)));
+        if !matches!(carrier, ExtCarrier::Transport(_)) {
+            return judge_entry(carrier, JudgedEntry::of(entry));
         }
         let _ = entry;
-        Ok(judge_entry(self.carrier, JudgedEntry::header(header)))
+        judge_entry(carrier, JudgedEntry::header(header))
     }
 
     /// The chain's verdict and what its readers take, or the refusal of keeping an entry: asked
@@ -1011,6 +1334,11 @@ impl<'a> ChainAdmission<'a> {
     }
 }
 
+/// The hook as the generated read shows it a chain's entries: each decoded, with the bytes it lies
+/// in for as long as the frame, at the chain's site. This impl is the one place the hook names the
+/// codec runtime's trait; the form it is written against is the one the SCE codec decision accepts
+/// (an entry shown as the walk decoded it, `&W::Entry<'f>` with `&'f [u8]`, and the site as the
+/// chain rule's constant), which the pinned runtime does not yet have.
 #[cfg(any(
     all(
         feature = "alloc",
@@ -1043,16 +1371,33 @@ impl<'a> ChainAdmission<'a> {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
     )
 ))]
-impl sce_forge_runtime::codec::ChainHook for ChainAdmission<'_> {
+impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryView<'a>>
+    for ChainAdmission<'a>
+{
     #[inline(always)]
     fn entry(
         &mut self,
-        _site: sce_forge_runtime::codec::ChainSite,
-        entry: &[u8],
+        site: sce_forge_runtime::codec::ChainSite,
+        entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
+        _bytes: &'a [u8],
     ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
-        self.show(entry)
+        let carrier = self.carrier_at(site);
+        self.show(carrier, entry);
+        Ok(())
     }
 }
 
@@ -1548,7 +1893,7 @@ mod tests {
     /// An Oam's chain is judged by the same hook against the Oam's space: what its read hands the
     /// walk, the id read and the chain's verdict the rule's over the chain's own walk, the first
     /// offender reported over a later entry. Turned red if the hook stops asking the rule
-    /// (`self.answer = self.judge(header, entry)?` in `ChainAdmission::show`): the third and fourth
+    /// (`self.judge(carrier, header, entry)` in `ChainAdmission::show`): the third and fourth
     /// chains would read as admissible.
     #[cfg(all(
         feature = "codec-frame",

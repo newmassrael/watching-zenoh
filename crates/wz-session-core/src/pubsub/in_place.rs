@@ -736,12 +736,9 @@ mod tests {
     fn view_of(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
         let PushRead { view, exts } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push_view(
-            &mut SceCursor::new(wire),
-            view,
-            exts,
-        )
-        .expect("the reader reads it");
+        let _verdict =
+            crate::network_message::push_read::read_push(&mut SceCursor::new(wire), view, exts)
+                .expect("the reader reads it");
         read
     }
 

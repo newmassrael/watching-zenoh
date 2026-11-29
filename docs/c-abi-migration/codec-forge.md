@@ -345,6 +345,38 @@ B2's owner, or after B2 has landed.
   to the owned decode, which keeps every entry (red if the slot or in-place read refuses, or
   reaches, other than that decode).
 
+- **RD4, the Push (the wz half, on `codec-forge-rd4-pin`; needs the SCE pin of the codec ADR).**
+  Written against the chain hook as the SCE codec decision accepts it, which the pinned runtime
+  does not have, so the branch does not build until the pin moves and its code is regenerated.
+  The form assumed, held in the one impl block that names the trait
+  (`impl ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a>`):
+  `trait ChainHook<'f, E> { fn entry(&mut self, site: ChainSite, entry: &E, bytes: &'f [u8])
+  -> Result<(), EntryRefused>; }`, implemented by `()` for every `E`; a view's
+  `decode_with<H: ChainHook<'a, ExtEntryView<'a>>>`; `walk_chain` showing the entry its walk
+  decoded with its bytes for the frame's lifetime, and the chain rule's constant site (`C::SITE`).
+  If the accepted spelling differs (a generic method, a site number), the impl block and the three
+  site constants are what change. What it does:
+  - `ChainAdmission` judges each chain against its own space (`carrier_at`: the Push's own chain,
+    a Put's and a Del's by their sites), in the order the read shows them, the first chain that is
+    not admissible being the message's verdict, as `then_judge` orders a held message's chains; a
+    Put's first shared-memory marker is judged by the marker's own header and kept nothing of; an
+    entry is judged from the read's decode (`JudgedEntry::of`), not decoded again, and a handshake's
+    answers read it the same way (`ChainAnswers::note_shown` takes the view).
+  - `ChainAdmission::push` keeps the entries a Push's delivery reads (`PushExts`) from that decode.
+  - `push_read::read_push` is `PushView::decode_with` with that hook; the owned parse is the same
+    read and `PushView::into_builder`. Gone: the hand reads of a Push's body (`read_push_view`,
+    `read_body`), `PushExts`' sink, the owned parse's sink (`Owning`, `PutKept`). `body_read`'s
+    Put and Del readers are the Response's and the Request's alone; the plain lane keeps the
+    envelope read (`read_envelope`), since no generated read stops at a body's header.
+  Expected (est., to measure after the pin): twin -1,500 to -3,000 (`read_push` 3,001,
+  `read_chain::<PushExts>` 1,522 and the Push's instances of the Put and Del readers, against
+  `PushView`'s, `MsgPutView`'s and `MsgDelView`'s hooked reads); client -800 to -1,800. Receive
+  Ir: a Push about as before (one decode of each entry, the site folded), to be read. Tests
+  (`push_read::tests`, as before over every shape, cut and damaged byte, now through the
+  generated read): `every_identity_on_each_chain_is_judged_against_that_chains_space` (new; red if
+  `carrier_at` names no body site, or a body's verdict replaces the Push's own), and the delivery's
+  kept entries against the walks of the view on every shape, a refused Del included.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

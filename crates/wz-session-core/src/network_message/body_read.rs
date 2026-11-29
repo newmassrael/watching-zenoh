@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The readers of the parts of a zenoh body that more than one record carries: the body of a Put
-//! or a Del, which a Push, a Reply and a Request carry alike, the key every one of them names, an
-//! extension chain judged as it is decoded, and the numbers and bytes those are made of. The
-//! readers of a Push (`super::push_read`), a Response (`super::response_read`) and a Request
-//! (`super::request_read`) read their parts here, so the program holds one reader of a Put body
-//! however many records carry one.
+//! or a Del, which a Reply and a Request carry alike, the key every one of them names, an extension
+//! chain judged as it is decoded, and the numbers and bytes those are made of. The readers of a
+//! Response (`super::response_read`) and a Request (`super::request_read`) read their parts here,
+//! and the plain lane of a data stream reads a Push's envelope and payload with them
+//! (`super::push_read::read_envelope`); a Push itself is read by the generated read.
 //!
 //! What each reads, and how it refuses what it does not, is the generated codec's, error for
 //! error: the tests of each record's reader hold it to the codec over every shape the record takes
@@ -20,16 +20,53 @@
 //! Each entry of a chain and each slice it decodes goes to a sink (`EntrySink`) as it is decoded,
 //! the record's reader saying what it keeps of them.
 
-use sce_forge_runtime::codec::{Bounded, Chain, CodecError, ListView, SceCursor, Without};
-use wz_codecs::encoding::EncodingView;
+use sce_forge_runtime::codec::{Bounded, CodecError, ListView, SceCursor};
 use wz_codecs::ext_entry::{ExtEntryView, ExtEntryWalk};
-use wz_codecs::msg_del::MsgDelView;
-use wz_codecs::msg_put::{MsgPutExtensionsHas0x12, MsgPutExtensionsHas0x12Key, MsgPutView};
-use wz_codecs::timestamp::TimestampView;
+use wz_codecs::msg_put::MsgPutExtensionsHas0x12Key;
 use wz_codecs::wireexpr::WireexprViewVariant;
-use wz_codecs::zbuf_slice::ZbufSliceView;
 
-use crate::ext_admit::{ExtAdmission, ExtCarrier, ZenohBody};
+use crate::ext_admit::{ExtAdmission, ExtCarrier};
+
+// What reads a Put's or a Del's body: the readers of a Request and a Response. A Push is read by
+// the generated read (`super::push_read`), whose plain lane reads the envelope and the payload
+// alone.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
+use {
+    crate::ext_admit::ZenohBody,
+    sce_forge_runtime::codec::{Chain, Without},
+    wz_codecs::encoding::EncodingView,
+    wz_codecs::msg_del::MsgDelView,
+    wz_codecs::msg_put::{MsgPutExtensionsHas0x12, MsgPutView},
+    wz_codecs::timestamp::TimestampView,
+    wz_codecs::zbuf_slice::ZbufSliceView,
+};
 
 /// The `N` flag of the header of a record that names a key: a key suffix follows the id.
 const FLAG_N: u8 = 0x20;
@@ -39,12 +76,124 @@ const FLAG_M: u8 = 0x40;
 /// The `Z` flag of a record's or a body's header: an extension chain follows.
 pub(super) const FLAG_Z: u8 = 0x80;
 /// The Put's `T` flag: a timestamp follows its header.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 const PUT_FLAG_T: u8 = 0x20;
 /// The Put's `E` flag: an encoding follows the timestamp.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 const PUT_FLAG_E: u8 = 0x40;
 /// The body's tag, the low five bits of its header: a Put.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 pub(super) const TAG_PUT: u8 = 0x01;
 /// The body's tag: a Del.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 pub(super) const TAG_DEL: u8 = 0x02;
 /// The low seven bits of the shared-memory marker's header: a Put whose chain carries it lays
 /// its payload out as slices.
@@ -100,9 +249,65 @@ pub(crate) trait EntrySink<'f> {
     /// it as the place it stands among the others, not as one of them.
     fn put_marker(&mut self);
     /// The next slice of a Put whose payload is laid out as slices.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "request-put-del",
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-response"
+            ),
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        )
+    ))]
     fn slice(&mut self, slice: &ZbufSliceView<'f>) -> Result<(), CodecError>;
     /// The next entry of a Del's chain, as the rule judges it: a chain the rule refuses is
     /// handed over up to the entry it refuses.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "request-put-del",
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-response"
+            ),
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        )
+    ))]
     fn del_entry(&mut self, _entry: &ExtEntryView<'f>) {}
 }
 
@@ -316,6 +521,34 @@ pub(super) fn read_key<'f>(
 /// The Put body at the cursor, read into `put`, and the verdict on its chain: the body a Push, a
 /// Reply and a Request carry alike, and the arm a body tag no arm names is read as. The entries of
 /// its chain and its slices go to `sink` as they are decoded.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 pub(super) fn read_put<'f, S: EntrySink<'f>>(
     cursor: &mut SceCursor<'f>,
     put: &mut MsgPutView<'f>,
@@ -398,6 +631,34 @@ pub(crate) fn read_payload<'f>(cursor: &mut SceCursor<'f>) -> Result<(u64, &'f [
 /// The Del body at the cursor, read into `del`, and the verdict on its chain: the body a Push, a
 /// Reply and a Request carry alike. The codec's Del reader decodes the chain; the one walk of it
 /// is the rule's, which hands each entry to `sink` as it judges it.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "request-put-del",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        any(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            feature = "rx-response"
+        ),
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 #[inline(always)]
 pub(super) fn read_del<'f, S: EntrySink<'f>>(
     cursor: &mut SceCursor<'f>,
