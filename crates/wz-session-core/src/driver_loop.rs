@@ -1783,6 +1783,31 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::Interest(_) => RecordKind::Interest,
         }
     }
+
+    /// The record as the owned message a receive that decodes whole hands: what a host that needs
+    /// one record's owned form (a policy that rewrites it, a refusal that charges it) makes of
+    /// it, once. `None` for a kind this has no owned projection of, and for a view the
+    /// projection refuses.
+    #[cfg(feature = "alloc")]
+    pub fn to_message(&self) -> Option<crate::network_message::NetworkMessage> {
+        use crate::network_message::NetworkMessage;
+        #[cfg(feature = "codec-push")]
+        if let Some(push) = self.push() {
+            let push = crate::wire::push_of_view(push).ok()?;
+            return Some(NetworkMessage::Push(alloc::boxed::Box::new(push)));
+        }
+        #[cfg(feature = "codec-request")]
+        if let Some(request) = self.request() {
+            let request = crate::wire::request_of_view(request).ok()?;
+            return Some(NetworkMessage::Request(alloc::boxed::Box::new(request)));
+        }
+        #[cfg(feature = "codec-response")]
+        if let Some(response) = self.response() {
+            let response = crate::wire::response_of_view(response).ok()?;
+            return Some(NetworkMessage::Response(alloc::boxed::Box::new(response)));
+        }
+        None
+    }
 }
 
 impl IterationEvent<'_, '_> {
@@ -3495,6 +3520,34 @@ mod record_view_tests {
         assert!(core::ptr::eq(record.push().expect("the Push"), &push.view));
         assert_eq!((record.reliable(), record.sn()), (true, 9));
         assert_eq!(record.priority(), crate::qos::Priority::DEFAULT);
+    }
+
+    /// A lent Push made into its owned message is the Push the frame carried. Turned red by a
+    /// `to_message` that answers another kind, or an owned form of anything but the view.
+    #[test]
+    fn a_lent_push_made_whole_is_the_push_its_frame_carried() {
+        let sent =
+            crate::push_build::build_push_literal("demo/whole", b"v").expect("a literal put");
+        let wire = sent.encode_to_vec();
+        let push = PushRead {
+            view: wz_codecs::push::PushView::decode(&mut sce_forge_runtime::codec::SceCursor::new(
+                &wire,
+            ))
+            .expect("the Push decodes where it lies"),
+            ..PushRead::default()
+        };
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            true,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
+        match record.to_message() {
+            Some(crate::network_message::NetworkMessage::Push(held)) => {
+                assert_eq!(held.encode_to_vec(), wire, "the Push the frame carried");
+            }
+            other => panic!("a lent Push is made a Push, not {other:?}"),
+        }
     }
 
     /// A record's kind is the kind of the view it lends. Turned red by a `kind` arm that names

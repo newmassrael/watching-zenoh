@@ -6451,11 +6451,21 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         msg: &NetworkMessage,
         reliable: bool,
     ) -> InterceptorVerdict {
+        self.admit_inbound_facts(id, || JudgedFacts::of_message(msg, reliable))
+    }
+
+    /// [`Self::admit_inbound`] over the facts `facts` reads of the message, a record lent where
+    /// its frame lies or a message held whole: read only when a chain is installed to judge them.
+    fn admit_inbound_facts<'m>(
+        &self,
+        id: FaceId,
+        facts: impl FnOnce() -> JudgedFacts<'m>,
+    ) -> InterceptorVerdict {
         let chain = self.ingress_interceptors.read();
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
-        let facts = JudgedFacts::of_message(msg, reliable);
+        let facts = facts();
         let faces = &self.tables.faces;
         let Some(face) = faces.get(&id) else {
             // an unknown face has no relay path anyway
@@ -14489,6 +14499,28 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         verdict.is_admitted()
     }
 
+    /// [`Self::admits_ingress`] of a record the receive lent: judged by the facts read where its
+    /// frame lies. Only a refused record is made whole, to be charged to its face and, for a
+    /// request, ended for whoever asked.
+    fn admits_ingress_record(&self, id: FaceId, record: &InPlaceRecord<'_, '_>) -> bool {
+        let verdict = self.admit_inbound_facts(id, || JudgedFacts::of_record(record));
+        if let Some(kind) = verdict.dropped_by() {
+            self.interceptor_dropped.bump();
+            if let Some(message) = record.to_message() {
+                if let Some(face) = self.tables.faces.get(&id) {
+                    crate::linkstate_routes::charge_interceptor_drop(
+                        &face.runtime.actions,
+                        &message,
+                        kind,
+                        InterceptorFlow::Ingress,
+                    );
+                }
+                self.end_refused_ask(id, &message);
+            }
+        }
+        verdict.is_admitted()
+    }
+
     /// A request or an interest that the ingress chain refused is ended for whoever asked, as
     /// upstream's demultiplexer ends it, so that the asker does not wait out its timeout: a
     /// request with the `ResponseFinal` that closes it, an interest with the `DeclareFinal` that
@@ -15585,6 +15617,68 @@ impl<'a> FrameRun<'a> {
             }
         }
     }
+
+    /// One record of the frame the receive lent, routed as [`Self::route`] routes a message of a
+    /// frame handed whole. A Push is routed by its view ([`RoutedPush::Lent`]) when nothing of it
+    /// needs its owned form: its chains carry nothing a router drops, and no ingress rule rewrites
+    /// a QoS. Any other record is made whole and routed as that message.
+    fn route_record(&mut self, record: &InPlaceRecord<'_, '_>) {
+        if let Some(push) = record.push() {
+            #[cfg(feature = "access-qos-overwrite")]
+            let rewrites = self.fwd.ingress_interceptors.read().overwrites_qos();
+            #[cfg(not(feature = "access-qos-overwrite"))]
+            let rewrites = false;
+            if !rewrites && wz_session_core::network_message::push_view_is_as_routed(push) {
+                self.route_lent_push(record, push);
+                return;
+            }
+        }
+        match record.to_message() {
+            Some(message) => self.route(&message),
+            None => log::debug!(
+                "router forward: DROP a {:?} record no owned form was made of",
+                record.kind()
+            ),
+        }
+    }
+
+    /// A lent Push of the frame ([`Self::route_record`]), routed under the run's read of the
+    /// tables as [`Self::route`] routes one handed whole: its ingress judged by the facts read
+    /// where it lies, and its route computed on its view.
+    fn route_lent_push(
+        &mut self,
+        record: &InPlaceRecord<'_, '_>,
+        push: &wz_codecs::push::PushView<'_>,
+    ) {
+        let fwd = self.fwd;
+        let Some((id, tier, _)) = self.face else {
+            return;
+        };
+        let (reliable, priority) = (self.reliable, self.priority);
+        // A Push reads the tables: a write the frame held is published first.
+        self.writing = None;
+        self.writes_held = 0;
+        let _demux = routing_spans::demux(fwd.own_zid, id);
+        log::debug!("router forward: face {id:?} tier {tier:?} inbound Push");
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|run| run.held == TABLE_READS_PER_GUARD)
+        {
+            self.reading = None;
+        }
+        let run = self.reading.get_or_insert_with(|| ReadRun::begin(fwd));
+        run.held += 1;
+        let (on, deliveries) = (&run.on, &run.deliveries);
+        if !on.admits_ingress_record(id, record) {
+            return;
+        }
+        fwd.data_seen.bump();
+        on.route_push(id, tier, reliable, priority, RoutedPush::Lent(push), None);
+        if deliveries.owes() {
+            self.reading = None;
+        }
+    }
 }
 
 /// The sink of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
@@ -15595,6 +15689,24 @@ struct FaceRead<'a, 'h> {
     id: FaceId,
     host: &'h mut dyn EventSink,
     run: Option<FrameRun<'a>>,
+}
+
+impl<'a> FaceRead<'a, '_> {
+    /// The run of the frame on the `reliable` channel at `sn` and `priority`: the one under way
+    /// when the record is of its frame, else a new one, begun once the last frame's run has ended
+    /// and let the tables go.
+    fn run_of(&mut self, reliable: bool, sn: u64, priority: Priority) -> &mut FrameRun<'a> {
+        if !self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.is_of(reliable, sn, priority))
+        {
+            self.run = None;
+        }
+        let (fwd, id) = (self.fwd, self.id);
+        self.run
+            .get_or_insert_with(|| FrameRun::begin(fwd, id, reliable, sn, priority))
+    }
 }
 
 impl EventSink for FaceRead<'_, '_> {
@@ -15608,21 +15720,9 @@ impl EventSink for FaceRead<'_, '_> {
                 ..
             }) => {
                 // The owned records of one frame come one batch each: they join the frame's run.
-                if !self
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| run.is_of(*reliable, *sn, *priority))
-                {
-                    // The run of the last frame ends before the next one takes the tables.
-                    self.run = None;
-                    self.run = Some(FrameRun::begin(
-                        self.fwd, self.id, *reliable, *sn, *priority,
-                    ));
-                }
-                if let Some(run) = &mut self.run {
-                    for message in messages {
-                        run.route(message);
-                    }
+                let run = self.run_of(*reliable, *sn, *priority);
+                for message in messages {
+                    run.route(message);
                 }
             }
             other => {
@@ -15632,9 +15732,11 @@ impl EventSink for FaceRead<'_, '_> {
         }
     }
 
+    /// A record lent where its frame lies joins its frame's run, as an owned batch of the same
+    /// frame does.
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-        self.run = None;
-        self.host.record(record);
+        self.run_of(record.reliable(), record.sn(), record.priority())
+            .route_record(&record);
     }
 
     fn end_records(&mut self) {

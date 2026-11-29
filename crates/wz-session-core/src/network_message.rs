@@ -1041,6 +1041,64 @@ pub fn push_as_routed(push: &PushOwned<WireStorage>) -> Option<PushOwned<WireSto
     Some(push)
 }
 
+/// Whether a Push read where its frame lies is routed as it came: none of its chains carries an
+/// entry a router drops ([`as_routed`]), so the record needs no owned form to be routed. Read
+/// in one walk of each chain, by the rule [`routing_drops_at`] applies to a held one.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub fn push_view_is_as_routed(push: &wz_codecs::push::PushView<'_>) -> bool {
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    use wz_codecs::push::PushViewVariant as B;
+    let body = match &push.body {
+        B::CodecZenohMsgPut(put) | B::Default { body: put, .. } => routing_drops_in(
+            C::Zenoh(Z::Put),
+            crate::put_payload::view_chain(put)
+                .map(|(rest, _)| sce_forge_runtime::codec::Entries::entries(rest))
+                .into_iter()
+                .flatten(),
+        ),
+        B::CodecZenohMsgDel(del) => routing_drops_in(
+            C::Zenoh(Z::Del),
+            crate::ext_view::walked(del.extensions.as_ref()),
+        ),
+    };
+    !body
+        && !routing_drops_in(
+            C::Network(N::Push),
+            crate::ext_view::walked(push.extensions.as_ref()),
+        )
+}
+
+/// [`routing_drops`] over the entries a chain yields, in one walk: an extension the carrier
+/// declares carried twice, or one it does not declare on a carrier whose readers skip it. That is
+/// whether [`routing_drops_at`] drops any entry, read without a slice to look ahead in.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+fn routing_drops_in<E: crate::ext_view::ExtEntryView>(
+    carrier: crate::ext_admit::ExtCarrier,
+    chain: impl IntoIterator<Item = E>,
+) -> bool {
+    let Some(declared) = crate::ext_admit::declared_identities(carrier) else {
+        return false;
+    };
+    // The identities met so far, one bit each.
+    let mut seen = [0u64; 4];
+    for entry in chain {
+        let eid = entry.eid();
+        if declared.contains(&eid) || wz_declared(carrier).contains(&eid) {
+            let bit = 1u64 << (eid & 63);
+            let Some(word) = seen.get_mut(usize::from(eid >> 6)) else {
+                continue;
+            };
+            if *word & bit != 0 {
+                return true;
+            }
+            *word |= bit;
+        } else if !matches!(carrier, crate::ext_admit::ExtCarrier::Zenoh(_)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether a router drops an entry of `chain`, a chain of the message `carrier` names
 /// ([`routing_drops_at`]).
 #[cfg(feature = "alloc")]
@@ -7152,6 +7210,53 @@ mod repeated_extension_tests {
             both, last,
             "{what}: a repeated extension is read by its last entry"
         );
+    }
+
+    /// A Push read where its frame lies is routed as it came exactly when the same Push held
+    /// whole is (`as_routed` answers `None`): a chain that carries each declared extension once
+    /// is; one that carries the QoS twice, or a Del whose chain carries the source info twice, is
+    /// not. Turned red by a view predicate that misses a repetition the held rule drops.
+    #[test]
+    fn a_push_read_where_it_lies_is_as_routed_exactly_when_the_held_push_is() {
+        let with_chain = |entries: Vec<ExtEntryOwned<WireStorage>>| {
+            let mut push = crate::push_build::build_push_literal("k", b"v").expect("a literal put");
+            push.extensions = Some(chain(entries));
+            crate::ext_nodeid::sync_header_z(&mut push.header, true);
+            push
+        };
+        let once = with_chain(alloc::vec![z64(QOS, 5), z64(NODE_ID, 7)]);
+        let twice = with_chain(alloc::vec![z64(QOS, 5), z64(QOS, 2)]);
+        let mut del = crate::push_build::build_push_del_literal("k").expect("a literal del");
+        match &mut del.body {
+            crate::wire::PushOwnedVariant::CodecZenohMsgDel(body) => {
+                body.extensions = Some(chain(alloc::vec![
+                    zbuf(SOURCE_INFO, &source_info(1)),
+                    zbuf(SOURCE_INFO, &source_info(2)),
+                ]));
+                crate::ext_nodeid::sync_header_z(&mut body.header, true);
+            }
+            _ => panic!("a literal del carries a Del"),
+        }
+        for (case, push, routed_as_it_came) in [
+            ("once", once, true),
+            ("twice", twice, false),
+            ("del", del, false),
+        ] {
+            let held = NetworkMessage::Push(alloc::boxed::Box::new(push.clone()));
+            assert_eq!(
+                super::as_routed(&held).is_none(),
+                routed_as_it_came,
+                "{case}: the held rule"
+            );
+            let wire = push.wire();
+            let view = wz_codecs::push::PushView::decode(&mut SceCursor::new(&wire))
+                .expect("the Push decodes where it lies");
+            assert_eq!(
+                super::push_view_is_as_routed(&view),
+                routed_as_it_came,
+                "{case}: the view reads as the held rule"
+            );
+        }
     }
 
     /// The Push (`commons/zenoh-codec/src/network/push.rs` @ `ext_qos = q;` and
