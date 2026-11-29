@@ -262,3 +262,24 @@ names (`wz-capi-coop`'s `Wire<C, D>` alias keeps its parameters).
 | step | commit | test (line that turns it red) | expected |
 |---|---|---|---|
 | L1 | (this commit) | `faces::tests::a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table`: red on a `DynLink::into_facts` of a sized link that reads anything but that link (the provided answers: nothing held, nothing owed) | client and twin each -400 to -700 B est., most of it driver; receive Ir unmoved (the step reads the link as before; the face's facts are one table entry each, as before) |
+
+## 12. L2 read again: one driver for stream and datagram does not pay
+
+Section 10 priced one driver at about 1,200 B in the client from the sum's forwarders and the
+shared entries. Read against the two drivers' fields, the shared part is the smaller one:
+`StreamDriver` keeps a receive half (`RxHalf`: the bytes held, spent and behind a batch cut across
+reads) and a send half behind a hold (`TxHalf`, with the owed write), where `UdpDriver` keeps one
+buffer, a stash and a kept length, and its `TxLender` bare
+(`crates/wz-runtime-coop/src/stream_link.rs @ pub struct StreamDriver<`,
+`crates/wz-runtime-coop/src/udp_link.rs @ pub struct UdpDriver<`). Of the sum's 23 forwarders in
+the client (740 B), the ones L1 leaves are almost all of entries whose bodies differ by kind
+(`send_blocking`, `recv_with`, `tx_slot_send`, `tx_slot_acquire`, `lost`, `owes_write`,
+`input_wait`, `room_wait`, `keep`): in one driver each keeps the same two-way branch inside it,
+so the saving is the few entries that answer alike (`link_mtu`, `link_rx_capacity`,
+`keeps_input`, `tx_slot_abort`), about 100 to 200 B. Against that the stacks that are not the IP
+stack (lwIP, serial, WebSocket, the pipe) keep the two drivers, so the source would hold three.
+
+The ruling's L0 (one closed set of concrete link types, stream and datagram apart there alone)
+is met by the IP stack's closed set once no table reaches its links (L1) and the group's socket is
+a link of the set (the group lane's MC4). L2 is not taken; the lane's next steps are D3 and the
+read and supervisor as one turn (sections 4 and 6).
