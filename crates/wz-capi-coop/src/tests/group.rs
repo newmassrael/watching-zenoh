@@ -1100,6 +1100,51 @@ mod mapped {
         open_member(network, member, config)
     }
 
+    /// A key expression held on a group told the session's keyexprs is declared on the group by
+    /// the walk that declares it to the faces, from its row, and retracted from it by the walk
+    /// that retracts it from the faces once its last hold goes: each leaves one datagram of the
+    /// member's at once, the declaration naming the key. CONTROL: the declaration's datagram.
+    /// Turned red by a fan-out that tells the faces alone: the group arm of `Core::announce_row`
+    /// (no datagram at the hold) or of `Core::retract_at` (none at the let go) left out.
+    #[test]
+    fn a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks() {
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || -> Vec<Vec<u8>> {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect()
+        };
+        let before = sent().len();
+        let held = member
+            .acquire_keyexpr("demo/mapped/held")
+            .expect("a row is free");
+        let declared = sent();
+        assert_eq!(
+            declared.len() - before,
+            1,
+            "CONTROL: the declaration left at once"
+        );
+        assert!(
+            declared.last().is_some_and(|datagram| datagram
+                .windows(b"demo/mapped/held".len())
+                .any(|at| at == b"demo/mapped/held")),
+            "the declaration names the key"
+        );
+        held.release(&*member);
+        assert_eq!(
+            sent().len() - before,
+            2,
+            "and the retraction left once the last hold went"
+        );
+        SessionDrive::close(&*member);
+    }
+
     /// Whether a datagram `member` sent carries `bytes`.
     #[cfg(feature = "query")]
     fn carried(network: &Network, member: u8, bytes: &[u8]) -> bool {

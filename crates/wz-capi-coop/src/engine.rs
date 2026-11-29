@@ -295,7 +295,7 @@ use cache_ring::CacheRing;
 mod group;
 #[cfg(feature = "group")]
 use {
-    group::{GroupEntity, GroupFace, GroupJoining, GroupPut},
+    group::{GroupFace, GroupJoining, GroupPut},
     wz_capi_port::group::GroupJoin,
 };
 
@@ -407,7 +407,6 @@ mod faces_added;
 
 mod transport;
 #[cfg(feature = "group")]
-use transport::TellGroups;
 use transport::TransportState;
 
 #[cfg(feature = "ticker")]
@@ -7168,10 +7167,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         };
         self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), tx);
-        #[cfg(feature = "group")]
-        for group in self.transport.groups() {
-            group.retract_keyexpr(mapping_id);
-        }
     }
 
     /// Ask each link, through `tx`, and each group the session joined for the tokens of the
@@ -7203,35 +7198,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 }
             }
         }
-    }
-
-    /// Tell each group the session joined of the entity `row` names, as its row states it: what it
-    /// is declared as, its key as the links are told it, and the origin of the traffic it takes. A
-    /// session that joined no group reads nothing; a row told otherwise (a liveliness subscriber,
-    /// told as its Interest) is told nothing here.
-    // Out of line: a declaration's body, inlined into the operation the faces' holds run, holds
-    // none of a group's announcement, nor its frame the announcement's key. One body for every
-    // kind: the kind is read off the row.
-    #[cfg(feature = "group")]
-    #[inline(never)]
-    fn announce_row_to_groups(&self, row: DeclaredRow) {
-        if !self.transport.joins_groups() {
-            return;
-        }
-        let tables = tables(&self.session.registry);
-        let Some(declaration) = tables.declaration_of(row) else {
-            return;
-        };
-        let wire = group::wire_key_of(tables.wire_of(declaration.key));
-        let retraction = tables.retraction_of(declaration.key);
-        self.transport.announce_to_groups(GroupEntity {
-            what: declaration.what,
-            entity: declaration.id,
-            keyexpr: declaration.key.as_str(),
-            wire: &wire,
-            retraction: retraction.as_ref(),
-            allowed_origin: declaration.origin,
-        });
     }
 
     /// Move each group on (`Self::upkeep_group`), where each group's session is a task of the
@@ -11846,8 +11812,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // that asks right after it hears the announcement finds it held.
             if !interest {
                 core.announce(row, tx);
-                #[cfg(feature = "group")]
-                core.announce_row_to_groups(row);
             }
             // Each group a write filter asks (`asks_for_filters`) is asked for its members'
             // declarations by the id the filter spent, as the tokio engine's group is.
@@ -11923,21 +11887,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let keyexpr_place = core.prefix_retraction(prefix);
                 let named_place = core.prefix_retraction(named);
                 // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them.
-                #[cfg(feature = "group")]
-                {
-                    #[cfg(feature = "liveliness")]
-                    let asked = row.table == DeclaredTable::LivelinessSubscribers;
-                    #[cfg(not(feature = "liveliness"))]
-                    let asked = false;
-                    if !asked {
-                        core.transport.retract_from_groups(id);
-                    }
-                    #[cfg(feature = "liveliness")]
-                    if asked {
-                        for group in core.transport.groups() {
-                            group.end_liveliness_ask(id);
-                        }
+                // retracted from them by the walk that retracts it from the faces
+                // (`Core::retract_at`).
+                #[cfg(all(feature = "group", feature = "liveliness"))]
+                if row.table == DeclaredTable::LivelinessSubscribers {
+                    for group in core.transport.groups() {
+                        group.end_liveliness_ask(id);
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.registry).undeclare_row(row)?;
@@ -13898,11 +13853,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 if !taken {
                     tables_mut(&mut core.session.registry).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);
-                }
-                // And each group told the session's keyexprs, as a link is.
-                #[cfg(feature = "group")]
-                for group in core.transport.groups() {
-                    group.announce_keyexpr(id, keyexpr);
                 }
             }
             #[cfg(test)]
