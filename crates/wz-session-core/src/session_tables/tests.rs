@@ -2702,7 +2702,7 @@ fn a_retraction_names_what_its_declaration_stated() {
 ///
 /// Holding no declaration for a named retraction (`Declaring::declare` without `hold(named)`)
 /// reds the first `undeclare_keyexpr` (the program's release retracts it); releasing none in
-/// `undeclare_entity` reds `named`.
+/// `undeclare_slot` reds `named`.
 #[test]
 fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let mut tables = Tables::new();
@@ -2733,6 +2733,52 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     assert_eq!(tables.keyexpr_by_id(own.id), None);
 }
 
+/// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
+/// declarations it holds, the one its key is named by and its own, retracting each it held last,
+/// and hands its callback back.
+///
+/// # Control
+///
+/// Releasing only the declaration the key is named by in `undeclare_slot` reds `named`; an
+/// `into_parts` of the liveliness subscriber's row that kept its callback reds `taken`.
+#[test]
+fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
+    let mut tables = Tables::new();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let own = tables.declare_keyexpr("demo/l").unwrap();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: Some(own.handle),
+        retraction: Retraction::ById,
+    };
+    let live = tables
+        .declare_liveliness_subscriber("demo/l", true, form, 3)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(prefix.handle),
+        None,
+        "the row holds it"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+    let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
+    assert_eq!(undeclared.id, live.id);
+    assert_eq!(undeclared.taken, Some(3));
+    assert_eq!(undeclared.keyexpr, Some(prefix.id));
+    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(tables.keyexpr_by_id(prefix.id), None);
+    assert_eq!(tables.keyexpr_by_id(own.id), None);
+    assert!(
+        tables
+            .undeclare_liveliness_subscriber(live.handle)
+            .is_none(),
+        "a stale handle is undeclared once"
+    );
+}
+
 /// A subscriber's undeclaration names its retraction off the row it removes, against the row's own
 /// key, which it hands over with it: the declaration the retraction names is named by its id,
 /// though the row was its last holder and it went with the row. One retracted by its id alone
@@ -2740,7 +2786,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole; handing the retraction no key of the row that left names nothing.
 #[test]
 fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
@@ -2819,7 +2865,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole; handing the retraction no key of the row that left (`undeclare_retracted`) names
 /// nothing.
 #[test]
@@ -2899,7 +2945,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
 ///
 /// # Control
 ///
-/// Reading the retraction in `undeclare_entity` after the row's holds are let go of names the key
+/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
 /// whole, the declaration gone; handing the retraction no key of the row that left
 /// (`undeclare_retracted`) names nothing.
 #[test]

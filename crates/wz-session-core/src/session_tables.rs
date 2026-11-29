@@ -88,7 +88,9 @@ use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::RowCallback;
 use crate::sink::RowAccess;
-use crate::slot_map::{Handle, Removal, SlotMap, SlotRows, Slots, Vacant};
+use crate::slot_map::{
+    Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
+};
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 
@@ -2225,6 +2227,17 @@ impl<Key: KeyBacking> RetractedEntity for TokenRow<Key> {
     }
 }
 
+impl<Key: KeyBacking, Cb: RowCallback> RetractedEntity for LivelinessSubscriberRow<Key, Cb> {
+    type Key = Key;
+    type Callback = Cb;
+    fn entity_key(&self) -> &EntityKey<Key> {
+        &self.key
+    }
+    fn into_parts(self) -> (Cb, Key) {
+        (self.callback, self.key.key)
+    }
+}
+
 impl<Key: KeyBacking, Cb: RowCallback> Entity for LivelinessSubscriberRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
@@ -2296,48 +2309,79 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: &Keyexprs<P>, id: ExprId) -> FoundKey
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
-/// Remove the entity `handle` names from `table`, and its holds of the declarations it names.
-/// `read` reads off the row what its retraction names, told whether the row leaves its slot now
-/// (`false` while a call of it runs, which keeps it there, retired, until the call ends). `hand`
-/// is handed that reading and the row taken out, `None` for one a call keeps, and answers what
-/// the caller drops and what the retraction names.
-// Both parts of the answer are made here, of the reading and the row, once for every caller: the
-// answer is built once and the whole row moved no further than `hand`. The retraction is read
-// before the row's holds are let go of: a declaration the row held last still names the key then.
-fn undeclare_entity<K, R: Entity, T, V, W, P: Storage, const N: usize>(
-    table: &mut SlotMap<K, R, N, P>,
+/// What the undeclaration of an entity reads off its row before the row goes, apart from the
+/// row's type: its id, the declarations it holds, whether it leaves its slot now, and what its
+/// retraction names, with the row's key held once more for a row a call keeps in its slot.
+struct RowRead<Key> {
+    id: EntityId,
+    holds: HeldKeyexprs,
+    /// No call of the row runs, retired now: it leaves its slot at once.
+    idle: bool,
+    retraction: Option<(RetractionKey, Option<Key>)>,
+}
+
+/// Read off `row` what its undeclaration needs once the row went ([`RowRead`]), retiring what it
+/// calls ([`Entity::retire`]). The retraction is read here, before the row's holds are let go of:
+/// a declaration the row held last still names the key now.
+fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
+    keyexprs: &Keyexprs<P>,
+    row: &R,
+) -> RowRead<P::Key> {
+    let idle = row.retire();
+    let key = row.entity_key();
+    RowRead {
+        id: row.entity_id(),
+        holds: key.holds(),
+        idle,
+        retraction: retraction_names(keyexprs, key)
+            .map(|names| (names, (!idle).then(|| key.key.clone()))),
+    }
+}
+
+/// What [`undeclare_slot`] did to a row's slot and to the declarations the row held.
+struct SlotUndeclared {
+    /// The place of the row, whose slot is free again, for the caller to take the row out of
+    /// once; `None` while a call of the row runs, which keeps it in its slot, retired.
+    freed: Option<core::ptr::NonNull<u8>>,
+    /// The id of the declaration the key was named by, when the row held it last.
+    keyexpr: Option<ExprId>,
+    /// The id of the declaration of the entity's own key, when the row held it last.
+    named: Option<ExprId>,
+}
+
+/// Remove the entity row `handle` names from the table whose slots are `slots`, and its holds of
+/// the declarations `holds` names: `None`, nothing removed, when it names no live row or a call of
+/// it runs (`idle` false) and its pins are at their count's end.
+// Out of line and of no row type: the one body of every kind's undeclaration, which each kind
+// reaches by its row's read and its row's taking alone.
+#[inline(never)]
+fn undeclare_slot<P: Storage>(
+    mut slots: RawSlots<'_>,
     keyexprs: &mut Keyexprs<P>,
-    handle: Handle<K>,
-    read: impl FnOnce(&Keyexprs<P>, &R, bool) -> V,
-    hand: impl FnOnce(V, Option<R>) -> (Option<T>, W),
-) -> Option<Undeclared<T, W>> {
-    let mut entry = table.entry(handle)?;
-    let (id, (prefix, named), idle) = entry
-        .get()
-        .map(|row| (row.entity_id(), row.key_holds(), row.retire()))?;
+    handle: RawHandle,
+    idle: bool,
+    (prefix, named): HeldKeyexprs,
+) -> Option<SlotUndeclared> {
     // A row a call of which runs is kept, retired, for the call that ends last to let go of
     // (`release_*`).
-    if !(idle || entry.pin()) {
+    if !(idle || slots.pin(handle)) {
         return None;
     }
-    let reading = read(&*keyexprs, entry.get()?, idle);
-    let removal = entry.remove()?;
-    let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
-    let named = named.and_then(|named| release_keyexpr(keyexprs, named));
-    let (taken, retraction) = hand(reading, removal.taken());
-    Some(Undeclared {
-        id,
-        taken,
-        keyexpr,
-        named,
-        retraction,
+    let freed = match slots.remove(handle)? {
+        RawRemoval::Freed(place) => Some(place),
+        RawRemoval::AfterCalls => None,
+    };
+    Some(SlotUndeclared {
+        freed,
+        keyexpr: prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix)),
+        named: named.and_then(|named| release_keyexpr(keyexprs, named)),
     })
 }
 
-/// Remove the entity `handle` names from `table` as [`undeclare_entity`] does, with what its
-/// retraction names read off the row it removes ([`Retracting`]). The row's key goes to the
-/// retraction: moved out of a row that leaves its slot now, held once more for one a call of which
-/// runs, which keeps its key in its slot until that call ends.
+/// Remove the entity `handle` names from `table`, and its holds of the declarations it names
+/// ([`undeclare_slot`]), with what its retraction names read off the row ([`Retracting`]). The
+/// row's key goes to the retraction: moved out of a row that leaves its slot now, held once more
+/// for one a call of which runs, which keeps its key in its slot until that call ends.
 fn undeclare_retracted<K, R, P, const N: usize>(
     table: &mut SlotMap<K, R, N, P>,
     keyexprs: &mut Keyexprs<P>,
@@ -2347,26 +2391,27 @@ where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
 {
-    undeclare_entity(
-        table,
-        keyexprs,
-        handle,
-        |keyexprs, row, leaves| {
-            let key = row.entity_key();
-            let names = retraction_names(keyexprs, key)?;
-            Some((names, (!leaves).then(|| key.key.clone())))
-        },
-        |read: Option<(RetractionKey, Option<P::Key>)>, row: Option<R>| {
-            let (taken, key) = row.map(R::into_parts).unzip();
-            let retraction = read.and_then(|(names, kept)| {
-                Some(Retracting {
-                    names,
-                    key: kept.or(key)?,
-                })
-            });
-            (taken, retraction)
-        },
-    )
+    let read = read_row(&*keyexprs, table.get(handle)?);
+    let gone = undeclare_slot(table.raw(), keyexprs, handle.erase(), read.idle, read.holds)?;
+    let row = gone.freed.and_then(|place| {
+        // SAFETY: the place of the row whose slot was just freed, which no take reached since;
+        // the row is taken out once, leaving the `None` a free slot's row holds.
+        unsafe { place.cast::<Option<R>>().as_ptr().replace(None) }
+    });
+    let (taken, key) = row.map(R::into_parts).unzip();
+    let retraction = read.retraction.and_then(|(names, kept)| {
+        Some(Retracting {
+            names,
+            key: kept.or(key)?,
+        })
+    });
+    Some(Undeclared {
+        id: read.id,
+        taken,
+        keyexpr: gone.keyexpr,
+        named: gone.named,
+        retraction,
+    })
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -3179,13 +3224,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let subscribers = <F::LivelinessPresence as Presence>::get_mut::<
             LivelinessSubscribers<F, P>,
         >(&mut self.liveliness_subscribers)?;
-        undeclare_entity(
-            subscribers,
-            &mut self.keyexprs,
-            handle,
-            |_, _, _| (),
-            |(), row| (row.map(LivelinessSubscriberRow::into_callback), ()),
-        )
+        // Its retraction is its Interest's Final, which names no key: what its row's key would
+        // name is let go of here, with the key.
+        let undeclared = undeclare_retracted(subscribers, &mut self.keyexprs, handle)?;
+        Some(Undeclared {
+            id: undeclared.id,
+            taken: undeclared.taken,
+            keyexpr: undeclared.keyexpr,
+            named: undeclared.named,
+            retraction: (),
+        })
     }
 
     /// The id of the entity `row` names and the declarations its row holds, the one its key is
