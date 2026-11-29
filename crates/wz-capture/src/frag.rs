@@ -28,7 +28,7 @@
 //! by (source, destination, protocol, identification). IPv6 drops protocol from
 //! the tuple — its identification is 32 bits and per-source — but including it
 //! is harmless there and lets one table serve both. The two families cannot
-//! collide because [`Endpoint`](crate::link::Endpoint) distinguishes them by
+//! collide because [`Endpoint`] distinguishes them by
 //! address LENGTH.
 //!
 //! ## Overlap

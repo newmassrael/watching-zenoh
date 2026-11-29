@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The pull of a frame's records on the form that lends every kind
-//! ([`RecordForm::LentControl`](super::RecordForm::LentControl)): each record's body is read
+//! ([`RecordForm::LentControl`]): each record's body is read
 //! where it lies as soon as its kind is read, and handed over.
 
 use super::*;

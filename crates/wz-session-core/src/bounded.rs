@@ -15,51 +15,51 @@
 //!
 //! # The storage policy
 //!
-//! The backing is a type parameter, a [`Storage`](crate::bounded::Storage) policy, not a feature
+//! The backing is a type parameter, a [`Storage`] policy, not a feature
 //! that selects code, so heap or no heap is the instantiation and the algorithm exists once.
 //! There are five policies, because "an allocator is linked", "the declared capacities are
 //! hard", "the capacities are known when the session opens", "the build lays the session out" and
 //! "a table takes its memory at its first value" are different facts about a build; when a table
-//! takes its memory is stated by each policy ([`Taken`](crate::bounded::Taken)):
+//! takes its memory is stated by each policy ([`Taken`]):
 //!
 //! - `Heap` (needs `alloc`) -- backed by `alloc::vec::Vec<T>` and
 //!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) never fails; the
 //!   declared capacity `N` is advisory (AP is the dynamic-opt-in side and may
 //!   exceed it).
-//! - [`Static`](crate::bounded::Static) -- backed by `heapless::Vec<T, N>` and
+//! - [`Static`] -- backed by `heapless::Vec<T, N>` and
 //!   `heapless::String<N>`. [`push`](crate::bounded::BoundedVec::push) returns
-//!   [`CapacityFull`](crate::bounded::CapacityFull) when the declared
+//!   [`CapacityFull`] when the declared
 //!   capacity `N` is full. There is no silent drop: the caller decides what to
 //!   do with the rejected value, mirroring zenoh-pico's table-full reject (and
 //!   the §2.1 build-time-enforced bounded declared-subscription table).
-//! - [`Lent`](crate::bounded::Lent) -- backed by a span of an [`Arena`](crate::bounded::Arena),
+//! - [`Lent`] -- backed by a span of an [`Arena`],
 //!   the memory a session reserved when it opened, as many rows as the limit the open resolved,
 //!   with `N` as their ceiling. [`push`](crate::bounded::BoundedVec::push) refuses past those
-//!   rows as [`Static`](crate::bounded::Static) refuses past `N`. A C library whose limits come
+//!   rows as [`Static`] refuses past `N`. A C library whose limits come
 //!   from its configuration document sizes its tables when a session opens, and allocates
 //!   nothing after (`docs/c-abi-no-heap-pools.md`, section 2).
-//! - [`Region`](crate::bounded::Region) -- [`Lent`](crate::bounded::Lent)'s rows, placed where a
-//!   struct the build lays out holds them ([`place_seqs`](crate::bounded::place_seqs)), every
-//!   table and row of it empty as the allocator's zeroed bytes ([`ZeroEmpty`](crate::bounded::ZeroEmpty)).
-//! - `OnUse` (needs `alloc`) -- [`Region`](crate::bounded::Region)'s shape,
+//! - [`Region`] -- [`Lent`]'s rows, placed where a
+//!   struct the build lays out holds them ([`place_seqs`]), every
+//!   table and row of it empty as the allocator's zeroed bytes ([`ZeroEmpty`]).
+//! - `OnUse` (needs `alloc`) -- [`Region`]'s shape,
 //!   each table's rows taken from the allocator at its first value, all of its count at once, and
 //!   never moved after (`FirstUse`); a key is an allocation of its own
 //!   counted against the session's key budget (`HeapKey`). A table never
 //!   used takes nothing.
 //!
 //! A container names its policy as its last parameter and defaults it to
-//! [`Profile`](crate::bounded::Profile), the policy this build's features choose (`alloc` on and
+//! [`Profile`], the policy this build's features choose (`alloc` on and
 //! `bounded-heapless` off selects `Heap`; `alloc` off, or
-//! `bounded-heapless` on, selects [`Static`](crate::bounded::Static)). Every existing
+//! `bounded-heapless` on, selects [`Static`]). Every existing
 //! `BoundedVec<T, N>` is therefore the
-//! build's profile and reads as before. No build's profile is [`Lent`](crate::bounded::Lent): a
+//! build's profile and reads as before. No build's profile is [`Lent`]: a
 //! lent table is made by the arena that lends it its rows, never by `Default`. A test that wants BOTH policies in one
 //! build writes the algorithm once, generic over `P: Storage`, and runs it on
 //! each (see the tests at the end of this file).
 //!
 //! `bounded-heapless` is what lets an MCU build keep `alloc` for the rest of the
 //! session machinery and still get every [`crate::caps`] limit as a hard bound.
-//! [`ENFORCES_CAPACITY`](crate::bounded::ENFORCES_CAPACITY) states which policy the profile is,
+//! [`ENFORCES_CAPACITY`] states which policy the profile is,
 //! for a consumer that must refuse to build on the wrong one.
 //!
 //! The fallible-push signature is identical on both policies, so the caller

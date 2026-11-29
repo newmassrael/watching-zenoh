@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! An [`EncodingHint`](crate::sample::EncodingHint) from an encoding label and back, under the
+//! An [`EncodingHint`] from an encoding label and back, under the
 //! rule each upstream library assigns a wire id by.
 //!
 //! ## Why it lives here

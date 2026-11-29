@@ -9,11 +9,11 @@
 //! A refusal count says a pool was too small; it does not say by how much, or whether a pool that
 //! never refused came within one entry of it. The mark that says so is the high-water mark.
 //!
-//! * [`PoolStat`](crate::pool_gauge::PoolStat) is what a pool answers: its name, its capacity,
+//! * [`PoolStat`] is what a pool answers: its name, its capacity,
 //!   the entries it holds, the most it has held, and the entries it refused.
-//! * [`PoolGauge`](crate::pool_gauge::PoolGauge) is how a pool answers. The pool does not know
+//! * [`PoolGauge`] is how a pool answers. The pool does not know
 //!   its name (a table is the same type in two places in a session), so its owner gives it.
-//! * [`HighWater`](crate::pool_gauge::HighWater) is the mark. It is the one thing a pool stores
+//! * [`HighWater`] is the mark. It is the one thing a pool stores
 //!   for this, and it stores nothing in a build without the `pool-monitor` feature: the type has
 //!   no field there, so a table that holds one is the size it was.
 //!

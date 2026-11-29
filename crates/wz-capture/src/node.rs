@@ -41,7 +41,7 @@
 //! the message does not name its receiver. It does name its SENDER, and the
 //! capture knows which end of the flow that datagram travelled from, so the
 //! census records exactly that much and no more: an
-//! [`ObservedEnd`](crate::node::ObservedEnd) says "this node sent a message that
+//! [`ObservedEnd`] says "this node sent a message that
 //! named it, from this end of this flow".
 //!
 //! The receiving end is NEVER recorded. Not the multicast group, which is no
@@ -53,7 +53,7 @@
 //! Three messages name a sender and travel on a datagram flow: a HELLO (always),
 //! a SCOUT (only when its optional zid is present) and a multicast JOIN. An INIT
 //! is not among them: it is half of a handshake, its ends are what
-//! [`ObservedLink`](crate::node::ObservedLink) exists for, and a flow that shows
+//! [`ObservedLink`] exists for, and a flow that shows
 //! only one INIT has recorded no end, as it never did.
 //!
 //! # Producers

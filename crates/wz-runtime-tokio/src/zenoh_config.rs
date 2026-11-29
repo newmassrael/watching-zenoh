@@ -63,7 +63,7 @@
 //! configuration is not one.
 //!
 //! The reader is deliberately PARTIAL and says so out loud. wz models the
-//! [`HONOURED_CONFIG_KEYS`](crate::zenoh_config::HONOURED_CONFIG_KEYS) fraction
+//! [`HONOURED_CONFIG_KEYS`] fraction
 //! of the leaf keys a real zenohd resolves, and `ZenohConfigIngest::ignored`
 //! names every key in the document that is not one of them.
 //!

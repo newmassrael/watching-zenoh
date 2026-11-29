@@ -15,13 +15,13 @@
 //! The bookkeeping of the machines (which face a dial opened, which peer each held
 //! face is held for, which retry timer is still its peer's) is written once for
 //! every profile, in [`wz_session_core::peer_planner`]. This module is what an
-//! AP face loop adds to it: what names a peer ([`PeerKey`](crate::loop_peers::PeerKey)), the configured
+//! AP face loop adds to it: what names a peer ([`PeerKey`]), the configured
 //! endpoints and how each is dialled, the loop's directory the candidates of a
 //! node come from, and the retry schedule (upstream's `connect/retry`, with an
 //! endpoint's own `#` overrides laid over it). Those are the planner's ports.
 //!
 //! It is a PLANNER, not a driver: every call returns the
-//! [`PeerAction`](crate::loop_peers::PeerAction)s the
+//! [`PeerAction`]s the
 //! loop is to take (dial this target as this face, wake me for this peer after
 //! this long, drop this face), and the loop takes them. Nothing here awaits,
 //! dials or holds a socket, so the whole of the peer lifecycle is reachable by

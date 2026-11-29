@@ -25,7 +25,7 @@
 //!
 //! ## The five subsystems
 //!
-//! [`WzRuntime`](crate::runtime_pool::WzRuntime) names them, and the env
+//! [`WzRuntime`] names them, and the env
 //! spellings match upstream's so an
 //! operator's tuning knowledge transfers verbatim: `app`, `acc`, `tx`, `rx`,
 //! `net`. So do the default worker counts — `rx` gets two workers, everything
@@ -49,7 +49,7 @@
 //! ## Choosing a runtime
 //!
 //! Every PRODUCTION task in wz names its subsystem (R2366). That is what makes
-//! [`RUNTIME_ENV`](crate::runtime_pool::RUNTIME_ENV) reach a running node:
+//! [`RUNTIME_ENV`] reach a running node:
 //! until it did, the partition was a substrate with no caller, so an operator
 //! could tune five runtimes and pace nothing. The classification is derived
 //! from zenoh's own — upstream names a subsystem at 48 sites, and each wz seam
@@ -76,7 +76,7 @@
 //! PartitionedRuntime::RX.spawn(async { /* decode loop, isolated from TX */ });
 //! ```
 //!
-//! [`PartitionedRuntime`](crate::runtime_pool::PartitionedRuntime) implements
+//! [`PartitionedRuntime`] implements
 //! the same [`wz_runtime_core::Runtime`] trait as `TokioRuntime`, so it is a drop-in
 //! wherever a generic `R: Runtime` is threaded — the MCU profile's
 //! single-executor binding is unaffected, since the partition is an AP-profile
@@ -117,7 +117,7 @@
 //!
 //! ## Tuning
 //!
-//! [`RUNTIME_ENV`](crate::runtime_pool::RUNTIME_ENV) (`WZ_RUNTIME`) overrides
+//! [`RUNTIME_ENV`] (`WZ_RUNTIME`) overrides
 //! the defaults. wz spells the
 //! configuration as `name:key=value,key=value` groups separated by `;` rather
 //! than borrowing upstream's RON, which would be a dependency for one string:

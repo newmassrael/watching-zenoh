@@ -31,9 +31,9 @@
 //! on `_id` value between peers/local" (`protocol/core.h:148-151`).
 //!
 //! **R311y739 — resolving OUR ids is now built.**
-//! [`MappingSpaces`](crate::wireexpr_resolve::MappingSpaces) carries the
+//! [`MappingSpaces`] carries the
 //! two spaces side by side exactly as zenoh's face does, and a caller that owns
-//! an [`OwnMappingSpace`](crate::wireexpr_resolve::OwnMappingSpace) hands it over
+//! an [`OwnMappingSpace`] hands it over
 //! with `MappingSpaces::with_own`; an
 //! `M=0` alias then resolves out of OUR space and never out of the peer's. A
 //! caller that genuinely has only the peer's space (a relay face, which absorbs

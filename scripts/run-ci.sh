@@ -16883,6 +16883,12 @@ layer_c1bz_docs_resolve() {
     # the four `compile_error!` refusals of its `src/lib.rs`, which `--all-features` selects
     # together. The crate now declares four consistent configurations in its manifest and the lane
     # documents each (`_c1bz_count_findings`), so the budget is empty and a missing line reads as 0.
+    # Every module is documented in its own file now (`scripts/lib/doc_merge_gate.py`), so each
+    # `//!` resolves in its module. A link that named its own module's item, or one the module
+    # imports, by a crate path for the parent's sake had a redundant explicit target there, and
+    # each is the bare name now; storage_config.rs's note on why its links were full paths went
+    # with the reason, as did the same note in two zenoh-keyexpr modules. Not counted on this
+    # lane's command when it was written: read off the source, crate by crate.
     budget="
     "
     while read -r crate; do

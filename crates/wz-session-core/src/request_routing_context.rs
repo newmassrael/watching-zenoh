@@ -28,7 +28,7 @@
 //! alongside). That is value-survival, not byte-parity against a zenoh golden
 //! vector — the golden-vector compare is a tracked gap, the same as on the Push
 //! side. The `ext_nodeid` id / flags / chain edit + `node_id` read/build live
-//! in the shared [`ext_nodeid`](crate::ext_nodeid) SSOT; this module keeps ONLY
+//! in the shared [`crate::ext_nodeid`] SSOT; this module keeps ONLY
 //! the Request-level header `Z` sync — the one field that differs from the Push
 //! / Declare twins.
 

@@ -23,7 +23,7 @@
 //! an outer `///` on this module's `pub mod` line, rustdoc merges it with this
 //! `//!` and resolves the merged text at the crate root.)
 //!
-//! The bundle reaches the driver through a [`SlotSink`](crate::session_slot::SlotSink) (the runtime's
+//! The bundle reaches the driver through a [`SlotSink`] (the runtime's
 //! `R::LinkSink`), and the session's handshake binding reaches the entropy source through
 //! the one `&'static mut` the slot hands out when it is opened, both of them references into
 //! this same slot. They are references and not owners, so the slot is the only thing that
@@ -31,7 +31,7 @@
 //!
 //! ## Where a slot lives, and who may free it
 //!
-//! A [`SessionSlots`](crate::session_slot::SessionSlots) is a `static`: a table of
+//! A [`SessionSlots`] is a `static`: a table of
 //! `N` slots the image places, the way it places its other pools
 //! (`wz-link-lwip`'s transmit pool is installed the same way).
 //! [`claim`](crate::session_slot::SessionSlots::claim) takes a free slot and moves
@@ -40,13 +40,13 @@
 //! back so the caller can close what it opened: that is the acceptor's "no slot
 //! free, answer nothing" and the dialer's "exhausted, retry later".
 //! [`open`](crate::session_slot::SlotClaim::open) then builds the bundle in place
-//! and hands out the first [`SlotRef`](crate::session_slot::SlotRef).
+//! and hands out the first [`SlotRef`].
 //!
 //! A slot is freed when the LAST handle to it is dropped, never before: every
-//! handle ([`SlotRef`](crate::session_slot::SlotRef),
-//! [`SlotSink`](crate::session_slot::SlotSink) once it is cloned out of the bundle,
-//! [`SlotDriver`](crate::session_slot::SlotDriver), an unopened
-//! [`SlotClaim`](crate::session_slot::SlotClaim)) holds a count, and the body is
+//! handle ([`SlotRef`],
+//! [`SlotSink`] once it is cloned out of the bundle,
+//! [`SlotDriver`], an unopened
+//! [`SlotClaim`]) holds a count, and the body is
 //! dropped in order (bundle, entropy source, driver) when the count reaches zero.
 //! That is what makes a handle a safe thing to hold: it cannot outlive what it
 //! points at. The bundle's own sink is the one reference that holds no count,

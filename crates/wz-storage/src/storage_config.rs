@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! §5.24 storage manager *config* — the declarative
-//! [`StorageConfig`](crate::storage_config::StorageConfig) a storage
+//! [`StorageConfig`] a storage
 //! MANAGER uses to create + drive one named storage, the wz mirror of zenoh
 //! `zenoh-backend-traits` `StorageConfig` (`plugins/zenoh-backend-traits/src/config.rs:60`)
 //! + `GarbageCollectionConfig` (`:155`). The FOUNDATIONAL data model the
@@ -59,15 +59,6 @@
 //! turns a `StorageConfig` into a live storage is storage-mgr-multi-storage-host
 //! (which will pass it to the storage plane's `Volume::create_storage`, closing
 //! that R311y55 MVP config-free divergence).
-
-// ⚠ EVERY intra-doc link in the `//!` block above is written as a FULL
-// `crate::…` path, and that is not a style choice. lib.rs carries an outer `///`
-// doc on `pub mod storage_config;`, so rustdoc MERGES the two
-// and resolves the merged text against the CRATE ROOT — where `StorageConfig` is
-// not in scope, even though it is declared in this very file. R2571 wrote two
-// bare `[`StorageConfig::…`]` links here and Layer C1bz redded at 539 against a
-// budget of 537. Item-level `///` docs further down are NOT merged and resolve
-// in module scope, which is why `[`Self::to_admin_json`]` on the field is fine.
 
 use alloc::string::String;
 use alloc::vec::Vec;

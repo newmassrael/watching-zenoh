@@ -225,7 +225,7 @@ def is_mod_rs(rel: str) -> bool:
         return True
     if parent.name == "bin" and parent.parent.name == "src":
         return True
-    return parent.name in ROOT_DIRS and "src" not in parent.parts
+    return parent.name in ROOT_DIRS and "src" not in parent.relative_to(CORPUS).parts
 
 
 def module_file(parent: str, decl: Decl, exists: Callable[[str], bool]) -> str | None:
@@ -331,11 +331,12 @@ BASE: dict[str, str] = {
     "crates/demo/src/plain.rs": "pub fn g() {}\n",
     "crates/demo/src/nested/mod.rs": "// A licence header.\n\n#![allow(dead_code)]\n//! Nested.\n",
 }
-MERGED = f"{LIB}:2: `mod inner;` carries an outer doc and crates/demo/src/inner.rs opens"
+#: The finding a merged `inner` gives: where it is declared, and what it says about the file.
+MERGED = (f"{LIB}:2: ", "carries an outer doc and crates/demo/src/inner.rs opens")
 
-#: (name, the crate root's text, the row's own files, a substring its one finding carries, or None
-#: for no finding).
-ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
+#: (name, the crate root's text, the row's own files, the substrings its one finding carries, or
+#: None for no finding).
+ROWS: list[tuple[str, str, dict[str, str], tuple[str, ...] | None]] = [
     ("a merged pair", "/// Outer.\npub mod inner;\n", {}, MERGED),
     ("an outer `//` comment", "// Outer.\npub mod inner;\n", {}, None),
     ("an inner doc alone", "pub mod inner;\n", {}, None),
@@ -359,7 +360,7 @@ ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
         '/// Outer.\n#[cfg(all(\n    feature = "a",\n    feature = "b"\n))]\n'
         "pub(crate) mod inner;\n",
         {},
-        f"{LIB}:6: `mod inner;`",
+        (f"{LIB}:6: ", "crates/demo/src/inner.rs opens"),
     ),
     ("the doc of the item before", "/// Of f.\npub fn f() {}\npub mod inner;\n", {}, None),
     (
@@ -372,7 +373,7 @@ ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
         "an inner doc past a header and an inner attribute",
         "/// Outer.\npub mod nested;\n",
         {},
-        "crates/demo/src/nested/mod.rs opens",
+        ("crates/demo/src/nested/mod.rs opens",),
     ),
     (
         "the child of a file that is not a root",
@@ -381,7 +382,7 @@ ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
             "crates/demo/src/plain.rs": "/// Outer.\nmod sub;\n",
             "crates/demo/src/plain/sub.rs": "//! Sub.\n",
         },
-        "crates/demo/src/plain/sub.rs opens",
+        ("crates/demo/src/plain/sub.rs opens",),
     ),
     (
         "a module directory named like a root's is not one",
@@ -390,7 +391,7 @@ ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
             "crates/demo/src/tests.rs": "/// Outer.\nmod case;\n",
             "crates/demo/src/tests/case.rs": "//! Case.\n",
         },
-        "crates/demo/src/tests/case.rs opens",
+        ("crates/demo/src/tests/case.rs opens",),
     ),
     (
         "a test target's module",
@@ -399,28 +400,27 @@ ROWS: list[tuple[str, str, dict[str, str], str | None]] = [
             "crates/demo/tests/it.rs": "/// Outer.\nmod support;\n",
             "crates/demo/tests/support.rs": "//! Support.\n",
         },
-        "crates/demo/tests/it.rs:2: `mod support;` carries an outer doc and "
-        "crates/demo/tests/support.rs",
+        ("crates/demo/tests/it.rs:2: ", "carries an outer doc and crates/demo/tests/support.rs"),
     ),
     (
         "inside an inline module",
         "#[cfg(test)]\nmod tests {\n    /// Outer.\n    mod case;\n}\n",
         {"crates/demo/src/tests/case.rs": "//! Case.\n"},
-        f"{LIB}:4: `mod case;` carries an outer doc and crates/demo/src/tests/case.rs",
+        (f"{LIB}:4: ", "carries an outer doc and crates/demo/src/tests/case.rs"),
     ),
     (
         "after an inline module closes",
         "mod tests {\n    fn t() {}\n}\n/// Outer.\nmod inner;\n",
         {},
-        f"{LIB}:5: `mod inner;`",
+        (f"{LIB}:5: ", "crates/demo/src/inner.rs opens"),
     ),
     (
         "a path attribute",
         '/// Outer.\n#[path = "elsewhere/named.rs"]\nmod alias;\n',
         {"crates/demo/src/elsewhere/named.rs": "//! Named.\n"},
-        "crates/demo/src/elsewhere/named.rs opens",
+        ("crates/demo/src/elsewhere/named.rs opens",),
     ),
-    ("a module found nowhere", "mod missing;\n", {}, "none of the places the compiler looks"),
+    ("a module found nowhere", "mod missing;\n", {}, ("none of the places the compiler looks",)),
 ]
 
 
@@ -433,7 +433,7 @@ def selftest() -> int:
         if want is None:
             if findings:
                 failures.append(f"{name}: want no finding, got {findings}")
-        elif len(findings) != 1 or want not in findings[0]:
+        elif len(findings) != 1 or not all(part in findings[0] for part in want):
             failures.append(f"{name}: want one finding carrying {want!r}, got {findings}")
 
     # The control: a clean tree is read, not skipped. Without it every row that wants no finding

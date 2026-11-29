@@ -29,7 +29,7 @@
 //! stock peer sends nothing, and a peer configured with south gateways may.
 //!
 //! A wz session sends it on the same rule
-//! ([`encode_remote_bound_ext`](crate::extbound::encode_remote_bound_ext)): the
+//! ([`encode_remote_bound_ext`]): the
 //! bound its node's south partition gives the peer, decided once the peer's
 //! facts are known and staged on the Open. A wz node on the `Auto` preset, which
 //! is what a configuration without `gateway/south` gives, sends none, as

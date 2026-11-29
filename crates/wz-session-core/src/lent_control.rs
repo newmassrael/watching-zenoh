@@ -41,7 +41,7 @@
 //! and holds its (fixed) extension chain inline; it is encoded with
 //! `encode(sink)` and carries `MAX_ENCODED_BYTES` like every borrowed codec. The
 //! one writer that needs a buffer of its own is the retraction that NAMES its
-//! keyexpr ([`NamedKeyexpr`](crate::lent_control::NamedKeyexpr)): the extension's
+//! keyexpr ([`NamedKeyexpr`]): the extension's
 //! body is `[inner header | VLE id |
 //! suffix]`, bytes that are not contiguous in anything the caller holds, so the
 //! caller makes the body first, in an array on its stack, and the writer borrows

@@ -5,7 +5,7 @@
 //! on the router data plane, as a session a program holds.
 //!
 //! The other roles of this crate are one session with N peers and no forwarding between them
-//! ([`SharedSession`](crate::faces::SharedSession)); a router is the forwarder of the runtime
+//! ([`SharedSession`]); a router is the forwarder of the runtime
 //! ([`RouterForwarder`]) run by its face loop ([`peer_loop_shared`]), which is what the demo's
 //! `--router-hat` runs. This module is that composition without the demo's operator surface, and
 //! it is a child of the drive module for the parts it shares with it (the bind of the listeners,

@@ -32,7 +32,7 @@
 //! when another ext follows.
 //!
 //! The `ext_nodeid` id / flags / chain edit + `node_id` read/build live in the
-//! shared [`ext_nodeid`](crate::ext_nodeid) SSOT (R311ru consolidated the prior
+//! shared [`ext_nodeid`] SSOT (R311ru consolidated the prior
 //! triplication across `push_build` / `push_routing_context` / this module).
 //! This module keeps ONLY the Declare-level header `Z` sync — the one field
 //! that differs from the Push twin.

@@ -26,9 +26,9 @@
 //!
 //! each of those in BOTH directions (`tx_` / `rx_`). wz carries the same set,
 //! and carries it as a PRODUCT of axis enums
-//! ([`StatMedium`](crate::stats::StatMedium),
-//! [`StatSpace`](crate::stats::StatSpace),
-//! [`StatMessage`](crate::stats::StatMessage)) rather than as four dozen
+//! ([`StatMedium`],
+//! [`StatSpace`],
+//! [`StatMessage`]) rather than as four dozen
 //! hand-written fields, so the counter arrays are SIZED by the axes instead of
 //! naming every product. Adding a variant to an axis changes the report with no
 //! edit to its fields, which is what keeps the population derived rather than
@@ -65,7 +65,7 @@
 //!   typed `dispatch_*` wrappers land on, and the RX twin
 //!   `inc_rx_network` driven
 //!   from the `drive` module's frame-payload walk. Each TX wrapper hands down a
-//!   [`NetworkStatsClass`](crate::stats::NetworkStatsClass)
+//!   [`NetworkStatsClass`]
 //!   derived from its OWN typed message, so the classification is a parameter
 //!   the compiler demands of every sender rather than a `match` a new sender can
 //!   fall through.
@@ -122,7 +122,7 @@
 //! The counter therefore holds upstream's QUANTITY (transport messages the
 //! transport did not put on the wire) under upstream's NAME, for a REASON
 //! upstream does not have. That divergence is recorded here and on
-//! [`StatDrop::Transport`](crate::stats::StatDrop::Transport) rather than
+//! [`StatDrop::Transport`] rather than
 //! hidden behind a matching name — the same
 //! discipline the `wz_*_batches` decision applied, reaching the opposite answer
 //! because this time the quantity does match.
@@ -143,12 +143,12 @@
 //! R311y810 — the MODULE is unconditional; only the COUNTING half
 //! (`TransportStats`, its atomics and the
 //! `inc_*` seams) carries the gate.
-//! [`TransportStatsReport`](crate::stats::TransportStatsReport) is plain
+//! [`TransportStatsReport`] is plain
 //! integers, and a consumer that holds one in
 //! a struct field must be able to name the type in every feature combination;
 //! gating the type is how a cfg-gated `pub` struct field appears, which is the
 //! composability hazard Layer C1bf audits for. The AXIS enums and
-//! [`NetworkStatsClass`](crate::stats::NetworkStatsClass) are ungated for the
+//! [`NetworkStatsClass`] are ungated for the
 //! same reason: the TX chokepoint
 //! names the class in its signature, and that signature exists under the codec
 //! union rather than under `transport-stats`.

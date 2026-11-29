@@ -16,7 +16,7 @@
 //! R2739 emitted `session_rx_pool_ap` and gave it the
 //! [`RxSlots`](wz_runtime_core::rx_slots::RxSlots) seam; R2740
 //! made the framing read take its destination from a
-//! [`FrameArena`](crate::frame_arena::FrameArena) instead of manufacturing a
+//! [`FrameArena`] instead of manufacturing a
 //! `Vec`. Between them sat nothing: the only two arenas were the allocator
 //! ([`HeapArena`](crate::frame_arena::HeapArena)) and a free list of boxes
 //! ([`RecyclingArena`](crate::frame_arena::RecyclingArena)), so a production
@@ -45,7 +45,7 @@
 //! `&'static mut [u8]` sliced out of the pinned arena
 //! (`commons/zenoh-uring/src/linux/batch_arena.rs`
 //! @ `unsafe fn index_mut_unchecked(`).
-//! [`LinkRxFrame`](crate::link_rx_arena::LinkRxFrame) is that shape with wz's nouns: a
+//! [`LinkRxFrame`] is that shape with wz's nouns: a
 //! raw pointer into one slot, the slot's own handle, and the table to give it
 //! back to. It is NOT a borrow, for the same reason
 //! [`RecycledBuf`](crate::frame_arena::RecycledBuf) is not one — a lifetime
