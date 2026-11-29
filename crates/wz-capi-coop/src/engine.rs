@@ -1890,13 +1890,6 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// Whether the read's wait now begun is a quiet pass's, set by the read before it waits.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) quiet_pass: AtomicBool,
     /// The faces a read stepped with no look (`direct`, `CoopEngine::quiet_step`).
     #[cfg(all(
         not(wz_round),
@@ -1904,6 +1897,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    /// The waits the read task made on its kept set, with nothing gathered under the session's
+    /// lock (`direct`, `CoopEngine::pass_on_kept`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -1966,37 +1967,53 @@ impl Takes {
         self.slot_waits_made.fetch_add(1, Ordering::Release);
     }
 
-    /// Note the wait a read is about to make as `wait`, when the read marked it a quiet pass's
-    /// (`quiet_pass`, taken here): its bound noted and the wait counted as begun. Whether it was.
+    /// Note the wait a quiet pass is about to make as `wait`: its bound noted and the wait counted
+    /// as begun. Always `true`, so a read notes its end (`Self::quiet_waited`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    fn quiet_wait_begins(&self, wait: &IdleWait) -> bool {
-        if !self.quiet_pass.swap(false, Ordering::Relaxed) {
-            return false;
-        }
+    fn quiet_wait_of(&self, wait: &IdleWait) -> bool {
         let ms = match wait {
             IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) | IdleWait::Behind(ms) => *ms,
             IdleWait::None => 0,
         };
+        self.quiet_wait_bound(ms);
+        true
+    }
+
+    /// Note the wait a quiet pass is about to make, for at most `ms` milliseconds.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_wait_bound(&self, ms: u32) {
         self.quiet_wait_bound_ms
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
-        true
     }
 
-    /// Note how a quiet pass's wait, begun by [`Self::quiet_wait_begins`], came back: at an entry
-    /// it found ready, or at its bound.
+    /// Note how a quiet pass's wait, begun by [`Self::quiet_wait_of`], came back: at an entry it
+    /// found ready, or at its bound.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     fn quiet_waited(&self, wait: &IdleWait) {
-        let found = matches!(wait, IdleWait::Input { on, .. } if !on.is_empty());
+        self.quiet_wait_ended(matches!(wait, IdleWait::Input { on, .. } if !on.is_empty()));
+    }
+
+    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_wait_ended(&self, found: bool) {
         let ended = if found {
             &self.quiet_ends_ready
         } else {

@@ -411,3 +411,31 @@ Expected: the twin `run_body` falls by most of the run (est. -2,500 to -3,500 B)
 so; the client unchanged (the turn's quiet parts are built with `threads` and `listen` or `group`
 only). The read task's steady receive: one wait, one take of the lock, a step, as the run's pass was,
 plus the gathering of the wait under the lock that the run kept across passes.
+
+## 17. T2 as built: the read task keeps its wait set
+
+The one turn of section 16 gathered the read's wait under the session's lock at every pass, which
+the quiet run had kept across its passes. The read task keeps it again, as a value of its read and
+not as a second drive: `CoopEngine::read_faces` loops `read_pass` while its pass was steady, and
+`KeptWaits` holds a copy of the entries the last gathered wait named (while they fit in
+`QUIET_RUN`), the entries of the faces the pass stepped with no look, and whether it turned
+anything whole. The next pass waits on the copy with nothing of the session held
+(`CoopEngine::pass_on_kept`) and takes the session's lock once for the clock and the session's own
+dues (`quiet_dues`, shared with `quiet_pass`). `wait_or_await_group` is gone: the group's await
+is the gathered wait's, in `read_pass`.
+
+A pass gathers its wait whole where anything says the set no longer serves it: a face not quiet, a
+fact owing a write or a buffer, a link not established or ended, a group's row, a face come or gone
+since the last pass (the count of the faces against the entries kept), a pass that turned a face
+whole, a stop of the read task or a close. A wait on the set that found an entry no face of the pass
+owns (a port, the session's wake) ends it too, and the gathered wait is then a look, since the wake
+the kept wait took is not there to find. The wait on the set is bounded by the faces' quiet
+deadlines and dues, counted from the last pass's reading, and by the read's own bound. A program's
+read is one pass, as zenoh-pico's `zp_read` is.
+
+Test: `a_quiet_faces_batches_are_waited_for_on_the_kept_set` (`tests/listen_host.rs`), 40 puts,
+each its own batch, waited for on the kept set at least once every two puts (`Takes::kept_waits`).
+
+Expected: the read task's steady receive is the run's again (one wait on the kept set, one take of
+the lock, a step); the twin grows by `pass_on_kept` and `KeptWaits` (est. +600 to +900 B) on the
+section 16 fall; the client unchanged.

@@ -242,6 +242,52 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     );
 }
 
+/// A listener's read task waits for its one quiet face's batches on the set it kept, gathering
+/// nothing under the session's lock for each: a run of puts, each its own batch, is waited for on
+/// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a
+/// read task that gathers its wait under the lock at every pass (`CoopEngine::pass_on_kept`
+/// answering `Gather`), or that ends its run on the kept set at its own face's input.
+#[test]
+fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
+            SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let from = heard.load(Ordering::SeqCst);
+    let (kept, takes) = (
+        listener.takes.kept_waits.load(Ordering::SeqCst),
+        listener.takes.pump_reads.load(Ordering::SeqCst),
+    );
+    for n in 1..=PUTS {
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept;
+    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
+    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    assert!(
+        kept * 2 >= PUTS,
+        "{kept} waits on the kept set for {PUTS} batches"
+    );
+}
+
 /// A connection that arrives while the listener reads its one face quietly ends that read at
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
