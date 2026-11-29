@@ -418,14 +418,15 @@ impl Block {
     /// undeclare and for a declaration refused part way.
     pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
         publisher.retract(engine);
-        let cached_key = match &mut self.cache {
-            Some(cache) if *cache.key_cached.get_mut() => cache.key.take(),
-            Some(cache) => {
-                drop(cache.key.take());
+        let cached_key = self.cache.as_mut().and_then(|cache| {
+            let key = cache.key.take();
+            if *cache.key_cached.get_mut() {
+                key
+            } else {
+                drop(key);
                 None
             }
-            None => None,
-        };
+        });
         if let Some(token) = self.token.take() {
             engine.undeclare_liveliness_token(token);
         }

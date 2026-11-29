@@ -1639,7 +1639,7 @@ fn a_get_its_callback_and_its_end_take_no_memory() {
         row: std::ptr::null_mut(),
         one_done: AtomicBool::new(false),
     };
-    let Ok(taken) = shared.rows.take(&engine, record) else {
+    let Some(taken) = shared.rows.take(&engine, record) else {
         panic!("a table with every row free takes the get");
     };
     let record = taken.record;
