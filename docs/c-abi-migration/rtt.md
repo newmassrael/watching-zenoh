@@ -144,7 +144,7 @@ moves; no case may grow, and a code step that does not shrink a case or the roun
 | C1 | each side's work for one steady round trip counted and pinned: per side and message one wait (on the kept set), one wake, one read, one write, one try of the face's read slot, no whole turn, no wait run to its bound, three takes of the session's lock, none after the callback returns | `crates/wz-capi-coop/src/tests/listen_host.rs` `a_round_trip_costs_each_side_one_wait_one_read_and_one_write` | landed (d1565db446) |
 | R3 | the pass reads the session's own due with no take of the lock: a word every hold of the lock writes as it lets go (`SessionDue`); takes per side and message 3 to 2 | `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`, and C1's `ONE_TRIP.takes` 2 | landed by the driver lane (1fe1099c8c, e825338f80) |
 | R4 | the kept set names the session's wake only while a waker can fire | none yet | withdrawn as first written (section 7.2); waits for the perfstat reading |
-| R5 | one reading of the session's own due for both passes: `quiet_dues` reads `Core::quiet_due_ms`, rounded up to the millisecond | the tests named in section 7.3 | handed to the driver lane (owns `quiet_dues`); taken back by a merge of driver-1129 |
+| R5 | one reading of the session's own due for both passes: `quiet_dues` reads `Core::quiet_due_ms`, rounded up to the millisecond | the tests named in section 7.3 | landed by the driver lane (1f44305f3d), merged here in 810c3795ac |
 
 R2 and R3 take D2, D3 and D4; D1's wake entry waits for a measurement (section 7.2). The port stays in the wait set: a connection that
 comes while the read task waits is taken at once, where zenoh-pico's accept waits for its read task's
