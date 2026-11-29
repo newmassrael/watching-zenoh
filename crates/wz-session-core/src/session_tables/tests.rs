@@ -7372,7 +7372,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
             "demo/w",
             false,
             None,
-            Some(other.handle),
+            Some(OwnDeclaration::held(other.handle)),
         )
         .unwrap();
     assert_eq!(

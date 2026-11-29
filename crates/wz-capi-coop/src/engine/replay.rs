@@ -851,11 +851,7 @@ impl Retract<'_> {
         match self {
             Self::Keyexpr(id) => group.retract_keyexpr(id),
             Self::Interest(_) => {}
-            Self::Subscriber { id, .. } => group.retract(id),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { id, .. } => group.retract(id),
-            #[cfg(feature = "liveliness")]
-            Self::Token { id, .. } => group.retract(id),
+            Self::Entity { id, .. } => group.retract(id),
         }
     }
 }
