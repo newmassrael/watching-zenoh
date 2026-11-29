@@ -2799,7 +2799,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     F: crate::driver_loop::EventSink + ?Sized,
 {
-    use crate::driver_loop::EventSink;
     let GroupFragment {
         src,
         reliable,
@@ -2836,7 +2835,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
     ))]
-    let mut scope = dispatcher.member_scope(src);
+    let scope = dispatcher.member_scope(src);
     let ingest_outcome = reasm.ingest(
         ReassemblyFragment {
             peer_key: &key,
@@ -2872,7 +2871,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
                 ))]
-                scope.as_deref_mut(),
+                scope,
                 &mut *on_event,
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |record: &crate::network_message::RecordClass<'_>| {
