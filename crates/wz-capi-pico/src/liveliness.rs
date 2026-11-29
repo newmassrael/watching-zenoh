@@ -617,16 +617,10 @@ pub unsafe extern "C" fn z_liveliness_get(
         // Adopt the closure FIRST and null the source (consume-on-all-paths).
         let mut closure = crate::get::adopt_reply_closure(callback);
 
-        // A closed session issues no get; the closure adopted above runs its drop.
-        let handle = match crate::session::open_session_handle(zs) {
-            Ok(handle) => handle,
-            Err(code) => return code,
-        };
-        // The session's close waits for this get's closure to finish and be dropped, and the place
-        // of its handle stands until then.
-        crate::session::count_in_session(zs, &mut closure);
-        let ke = match crate::keyexpr::outbound_keyexpr(keyexpr) {
-            Ok(k) => k,
+        // A closed session issues no get and a key the gate refuses is refused; the closure
+        // adopted above runs its drop.
+        let (engine, ke) = match crate::get::asked_on_session(zs, keyexpr, &mut closure) {
+            Ok(asked) => asked,
             Err(code) => return code,
         };
         // A NULL options pointer is pico's "defaults", not an error.
@@ -644,7 +638,6 @@ pub unsafe extern "C" fn z_liveliness_get(
         // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
         // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
         // the session keeps its keys, and judges by the rule a query's door gate judges by.
-        let engine = engine_held(handle);
         let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
             Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
             Err(code) => return code,
@@ -775,5 +768,41 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// A liveliness get reads its session through the one body every get on a session does: on no
+    /// session it answers `Z_ERR_NULL` after its closure is adopted, so the closure's drop runs
+    /// once and the caller's closure is left null. Turned red by a door that reads the session
+    /// before it adopts the closure (the drop count stays 0).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_liveliness_get_on_no_session_drops_its_closure_once() {
+        static GET_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted(_context: *mut c_void) {
+            GET_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut owned: crate::get::z_owned_closure_reply_t =
+            // SAFETY: a closure's null value is all zero bits.
+            unsafe { core::mem::zeroed() };
+        // SAFETY: a live closure block, then a null session and key with that closure moved in.
+        let rc = unsafe {
+            assert_eq!(
+                crate::get::z_closure_reply(&mut owned, None, Some(counted), core::ptr::null_mut()),
+                Z_OK
+            );
+            z_liveliness_get(
+                core::ptr::null(),
+                core::ptr::null(),
+                crate::get::z_closure_reply_move(&mut owned),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no session");
+        assert_eq!(
+            GET_DROPS.load(Ordering::SeqCst),
+            1,
+            "the closure dropped once"
+        );
+        assert!(owned.drop.is_none(), "the caller's closure was taken");
     }
 }

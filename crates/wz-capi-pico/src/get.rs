@@ -1383,6 +1383,26 @@ pub(crate) unsafe fn get_door(
     )
 }
 
+/// The engine and the key a get on the session `zs` names is asked under, its closure counted in
+/// the session: a closed session issues no get; the session's close waits for the get's closure
+/// to finish and be dropped, and the place of its handle stands until then; a non-canonical or
+/// pico-unsafe key is refused up front. One body for every get a session asks (a query, a
+/// liveliness snapshot), out of line, so no door holds a copy of the three reads.
+///
+/// # Safety
+/// `zs` and `keyexpr` are null or live loans.
+#[inline(never)]
+pub(crate) unsafe fn asked_on_session<'a, 'k>(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    closure: &mut CReplyClosure,
+) -> Result<(&'a EngineHold, &'k str), ZResult> {
+    let handle = crate::session::open_session_handle(zs)?;
+    crate::session::count_in_session(zs, closure);
+    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    Ok((crate::session::engine_held(handle), ke))
+}
+
 /// What a get on the session `zs` names asks under. A refused target is answered before the
 /// session is read, as the zenoh-c ABI's statement doors answer theirs; a closed session issues
 /// no get; the session's close waits for the get's closure to finish and be dropped, and the
@@ -1402,10 +1422,7 @@ unsafe fn session_source<'a>(
     token: &mut Option<Strong<CancellationToken>>,
 ) -> Result<GetSource<'a>, ZResult> {
     let target_peer = addressed?;
-    let handle = crate::session::open_session_handle(zs)?;
-    crate::session::count_in_session(zs, closure);
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
-    let engine = crate::session::engine_held(handle);
+    let (engine, ke) = asked_on_session(zs, keyexpr, closure)?;
     Ok(GetSource {
         engine,
         keyexpr: ke,
