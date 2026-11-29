@@ -164,6 +164,8 @@ impl<P: Storage> PeerTables<P> {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
         self.tokens.set_face_link(face);
+        #[cfg(feature = "liveliness-token")]
+        self.token_answers.set_face_link(face);
     }
 }
 

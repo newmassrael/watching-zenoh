@@ -1997,7 +1997,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
 /// peer's liveliness Interest is answered from, with no second table of them.
 #[cfg(feature = "liveliness-token")]
 impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for SessionTables<F, P> {
-    fn each_token(&self, each: &mut dyn FnMut(u64, &str)) {
+    // The table set's token rows state no links: every face may be told of each.
+    fn each_token(&self, _to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
         for (_, row) in self
             .kept_tokens()
             .into_iter()
