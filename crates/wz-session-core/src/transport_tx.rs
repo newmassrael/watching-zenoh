@@ -2758,6 +2758,27 @@ impl GroupTxLimits {
             tx_queue: params.tx_queue,
         }
     }
+
+    /// The conduit a message of `priority` rides: its own where the group runs QoS, the group's
+    /// one conduit otherwise, as zenoh's one pipeline maps every message by the stages its
+    /// transport was built with
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// If the queue is not QoS, it means that we only have one priority with index 0.`).
+    pub fn conduit_of(&self, priority: Priority) -> Priority {
+        #[cfg(feature = "transport-qos")]
+        {
+            if self.qos {
+                priority
+            } else {
+                Priority::DEFAULT
+            }
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            let _ = priority;
+            Priority::DEFAULT
+        }
+    }
 }
 
 /// The conduit a network message rides: its priority and whether its reliable channel. Two bytes,
@@ -2964,6 +2985,97 @@ impl Outbound {
     pub fn express(&self) -> bool {
         self.qos.is_express()
     }
+}
+
+/// What the network counters take of a message once it is pushed: the band it is counted on and
+/// its class, taken before the push, which consumes the body. The band is the message's own, before
+/// a transport maps it to its conduits, as upstream counts a sent message
+/// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`).
+/// Without `transport-stats` there is nothing to count and it holds nothing.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Clone, Copy)]
+pub struct TxCount {
+    #[cfg(feature = "transport-stats")]
+    priority: Priority,
+    #[cfg(feature = "transport-stats")]
+    class: crate::stats::NetworkStatsClass,
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl TxCount {
+    /// A message of `class` on its own band `priority`. A sender of a build without
+    /// `transport-stats` hands `NetworkStatsClass::unread`, which is not kept.
+    pub fn new(priority: Priority, class: crate::stats::NetworkStatsClass) -> Self {
+        #[cfg(feature = "transport-stats")]
+        {
+            Self { priority, class }
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        {
+            let _ = (priority, class);
+            Self {}
+        }
+    }
+
+    /// The message's own band.
+    #[cfg(feature = "transport-stats")]
+    pub fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// The message's class.
+    #[cfg(feature = "transport-stats")]
+    pub fn class(&self) -> &crate::stats::NetworkStatsClass {
+        &self.class
+    }
+}
+
+/// One network message a transport sends, lent for the call: the message before its body
+/// ([`Outbound`]), what the counters take of it once pushed ([`TxCount`]) and the encoder that
+/// writes its body where the frame is built. A message written from borrowed parts is sent as this
+/// and is never an owned message, so it costs no allocation of its own.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+#[derive(Clone, Copy)]
+pub struct OutboundMessage<'a> {
+    /// Its conduit and channel, its own QoS and the bound of its body.
+    pub outbound: Outbound,
+    /// What the counters take of it once it is pushed.
+    pub count: TxCount,
+    /// The encoder of the network message the frame carries.
+    pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
 }
 
 /// The transmit state of a multicast group: the conduits and frame numbers of a transport, over
@@ -3227,8 +3339,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
     }
 
-    /// The conduit a message of `priority` rides: its own where the group runs QoS, the group's
-    /// one conduit otherwise.
+    /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):
+    /// what a message's drop is counted against.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -3241,20 +3353,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         feature = "declare-interest",
         feature = "liveliness-token",
     ))]
-    fn conduit_of(&self, priority: Priority) -> Priority {
-        #[cfg(feature = "transport-qos")]
-        {
-            if self.limits.qos {
-                priority
-            } else {
-                Priority::DEFAULT
-            }
-        }
-        #[cfg(not(feature = "transport-qos"))]
-        {
-            let _ = priority;
-            Priority::DEFAULT
-        }
+    pub fn conduit_of(&self, priority: Priority) -> Priority {
+        self.limits.conduit_of(priority)
     }
 
     /// The one body of the group's sends: `message` written within the waits of `conf`, its
@@ -5160,5 +5260,44 @@ mod window_join_tests {
         for word in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES, WINDOW_DRAINING] {
             assert!(window_may_hold_open(word), "{word} may leave a frame open");
         }
+    }
+}
+
+#[cfg(test)]
+mod group_conduit_tests {
+    use super::{GroupTxLimits, Priority};
+
+    fn limits(qos: bool) -> GroupTxLimits {
+        GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos,
+            compresses: false,
+            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+        }
+    }
+
+    /// A group sends a message on the conduit of its own band only where it runs QoS and the build
+    /// has a conduit per priority, and on its one DEFAULT conduit otherwise: the conduit its frame
+    /// is numbered on and its drop is counted against. Turned red by a mapping that keeps the band
+    /// on a group that runs no QoS, or drops it on one that does.
+    #[test]
+    fn a_group_maps_a_band_by_the_conduits_it_runs() {
+        for band in [Priority::Control, Priority::DataHigh, Priority::DEFAULT] {
+            assert_eq!(
+                limits(false).conduit_of(band),
+                Priority::DEFAULT,
+                "{band:?}"
+            );
+        }
+        #[cfg(feature = "transport-qos")]
+        let expected = Priority::DataHigh;
+        #[cfg(not(feature = "transport-qos"))]
+        let expected = Priority::DEFAULT;
+        assert_eq!(limits(true).conduit_of(Priority::DataHigh), expected);
     }
 }

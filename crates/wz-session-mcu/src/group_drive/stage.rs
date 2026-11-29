@@ -29,12 +29,11 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
-use wz_session_core::multicast_tx::{
-    multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxItem, MulticastTxMeta,
-};
+use wz_session_core::multicast_tx::{multicast_tx_item_encoded, MulticastTxItem};
 use wz_session_core::qos::Priority;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
+use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::{
@@ -103,17 +102,17 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
 
     /// Send `message`, a message of the session lent for the call (its body written by its
     /// encoder where the frame is built), within the message's own wait for room: pushed, it is
-    /// counted as one network message of its tally's class; congested, or dropped at once behind
+    /// counted as one network message of its count's class; congested, or dropped at once behind
     /// another sender of its conduit, it is a drop of its conduit; refused by its codec, it is
     /// answered so. A send on a group whose link the session no longer holds is lost with the link
     /// and answered pushed, as a multicast transport closes nothing on one. The stage's first
     /// message leaves behind its JOIN, sent at once ahead of it; one whose JOIN cannot leave now
     /// is a drop of its conduit, answered congested.
-    pub fn push_encoded(&self, message: &MulticastTxEncoded<'_>) -> PushOutcome {
+    pub fn push_encoded(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         let inner = self.core();
-        let meta = MulticastTxMeta::of_encoded(message, &inner.params);
+        let conduit = inner.tx.conduit_of(message.outbound.conduit.priority);
         if !inner.lead() {
-            inner.count_drop(meta.conduit());
+            inner.count_drop(conduit);
             return PushOutcome::Congested;
         }
         let outcome = inner
@@ -121,8 +120,8 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
             .send(message.outbound, message.body)
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
-            PushOutcome::Pushed => inner.count_sent(&message.tally),
-            PushOutcome::Congested | PushOutcome::Held => inner.count_drop(meta.conduit()),
+            PushOutcome::Pushed => inner.count_sent(&message.count),
+            PushOutcome::Congested | PushOutcome::Held => inner.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
         outcome

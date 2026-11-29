@@ -1192,10 +1192,14 @@ mod lent_tests {
         let (mut outer, mut inner) = (Wire::default(), Wire::default());
         driver.port().lend(&mut outer, || {
             assert!(driver.port().send_wait(&[1]));
-            driver.port().lend(&mut inner, || {
+            let sent = driver.port().lend(&mut inner, || {
                 driver.send_blocking(&[2], Reliability::Reliable)
             });
-            driver.send_blocking(&[3], Reliability::Reliable);
+            assert_eq!(sent, wz_session_core::link::LinkSendOutcome::Sent);
+            assert_eq!(
+                driver.send_blocking(&[3], Reliability::Reliable),
+                wz_session_core::link::LinkSendOutcome::Sent
+            );
         });
         assert!(!driver.port().send_wait(&[4]), "nothing lent");
         assert_eq!(outer.seen, [vec![1], vec![3]]);

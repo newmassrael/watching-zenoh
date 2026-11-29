@@ -4703,10 +4703,11 @@ impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyCons
 
 // ── reassembly-pool drive (reassembly-gated; `reassembly` implies `codec-frame`,
 //    so `parse_frame_payload` above is in scope here too) ──
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-use crate::driver_loop::reassembled_chain_outcome;
 #[cfg(feature = "reassembly")]
-use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
+use crate::driver_loop::IterationEvent;
+// A drop is told only where a chain is rejoined on the heap (`report_fragment_outcome`).
+#[cfg(all(feature = "reassembly", feature = "alloc"))]
+use crate::driver_loop::{reassembled_chain_outcome, ReassemblyDropReason};
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispatcher};
 

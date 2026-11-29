@@ -821,7 +821,7 @@ impl Link {
             .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
         #[cfg(feature = "transport-stats")]
         self.count(
-            &wz_session_core::multicast_tx::MulticastTxTally::of(item),
+            &wz_session_core::multicast_tx::multicast_tx_count(item),
             outcome,
         );
         outcome
@@ -837,14 +837,14 @@ impl Link {
     #[cfg(feature = "transport-stats")]
     fn count(
         &self,
-        tally: &wz_session_core::multicast_tx::MulticastTxTally,
+        count: &wz_session_core::transport_tx::TxCount,
         outcome: wz_session_core::tx_deadline::PushOutcome,
     ) {
         use wz_session_core::multicast_stats::MulticastStatsRecorder;
         use wz_session_core::tx_deadline::PushOutcome;
         let pushed = matches!(outcome, PushOutcome::Pushed);
         if pushed {
-            self.tx.stats().network_message_sent(tally);
+            self.tx.stats().network_message_sent(count);
         }
         self.tx.partition(|metrics, slot| {
             let Some(slot) = slot else {
@@ -852,9 +852,9 @@ impl Link {
             };
             let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);
             if pushed {
-                cells.sent_network_message(tally.priority(), tally.class());
+                cells.sent_network_message(count.priority(), count.class());
             } else {
-                cells.dropped_network_message(tally.priority(), tally.class());
+                cells.dropped_network_message(count.priority(), count.class());
             }
         });
     }

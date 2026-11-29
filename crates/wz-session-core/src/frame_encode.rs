@@ -1404,7 +1404,7 @@ pub enum FragmentBody<'a> {
 
 /// The body encoder a lent chain re-runs per fragment, as a trait object so a
 /// chain over any message type is one function and not one per message type.
-/// Named in every build: a group's lent push (`multicast_tx::MulticastTxEncoded`) carries one
+/// Named in every build: a group's lent push (`transport_tx::OutboundMessage`) carries one
 /// whether or not its build lends slots or cuts chains.
 #[cfg(any(
     feature = "alloc",

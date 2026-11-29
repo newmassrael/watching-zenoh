@@ -262,6 +262,13 @@ before on one that does not.
   go.
 - TR2c: `MulticastTxItem` (the owned queue's item) and the tokio group loop's `multicast_tx_emit`, the
   last owned form.
+- TR2, group half as built: the lent message is `transport_tx::OutboundMessage { outbound, count, body }`
+  and its counters' take `transport_tx::TxCount` (band and class, empty without `transport-stats`);
+  `MulticastTxEncoded` (and its `size`, which `outbound.size` holds), `MulticastTxTally` and
+  `MulticastTxMeta` are gone, and a group maps a band to its conduit by `GroupTxLimits::conduit_of`,
+  which its send and its drop count read alike. The link half: the link's `dispatch_*` hand
+  `dispatch_network_message_at` one `OutboundMessage`, the group's per-kind constructors become the
+  session's, and the link's count rides in its `TxCount`.
 
 ## 6.4 The ruling on the lease and the merged machine (owner-delegated, 2026-11-29)
 
