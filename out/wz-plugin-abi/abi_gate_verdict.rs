@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn abi_gate_verdict(host_major: u32, plugin_major: u32, host_minor: u32, plugin_minor: u32, host_size: u32, plugin_size: u32, host_align: u32, plugin_align: u32) -> u8 {
     if plugin_major != host_major {
         return 1;

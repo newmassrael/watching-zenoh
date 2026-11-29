@@ -26,10 +26,10 @@
 //! what it costs a node to hold it is that node's own.
 
 use crate::credential_identity::{zid_from_key_text, CREDENTIAL_ZID_BYTES};
-use crate::lifecycle_monitor::{Asker, Monitor, Object, Request};
+use crate::lifecycle_monitor::{Asker, Monitor, Object, Request, ValueDigest};
 use crate::lifecycle_wire::{
-    CloseOrder, CloseVerdict, MachineReport, OpenMode, OpenOutcome, OpenVerdict, RefusedReason,
-    ResetVerdict, SessionLinks, StatusVerdict,
+    CloseOrder, CloseVerdict, ConfigureOutcome, ConfigureRefusal, ConfigureVerdict, MachineReport,
+    OpenMode, OpenOutcome, OpenVerdict, RefusedReason, ResetVerdict, SessionLinks, StatusVerdict,
 };
 use crate::text_out::TextOut;
 
@@ -52,9 +52,9 @@ pub enum Verb {
     Reset,
     /// Read what the node holds for a peer.
     Status,
-    /// Write a key of the node's own configuration through its admin space. Its object is the
-    /// node and the key written, not a peer, so no lifecycle command carries it: the admin write
-    /// asks the monitor for it directly.
+    /// Write a key of the node's own configuration. Its object is the node and the key written,
+    /// not a peer: a write that arrives as a sample asks the monitor for it directly, and a sealed
+    /// write arrives as the lifecycle command [`Command::Configure`] (decision D22).
     Configure,
 }
 
@@ -115,6 +115,14 @@ pub enum Command<'a> {
     Status {
         /// The peer, spelled as a key carries a zid.
         peer: &'a str,
+    },
+    /// Write `value` to the key `key` of the node's configuration (decision D22): a sealed write,
+    /// whose command signs the key and the SHA-256 of the value, carried as the request's payload.
+    Configure {
+        /// The key written, as the write names it.
+        key: &'a str,
+        /// The value written.
+        value: &'a [u8],
     },
 }
 
@@ -178,6 +186,14 @@ pub trait LifecycleNode {
     /// Call `read` once with every machine that holds the peer. The rows are lent for the call,
     /// so a node that keeps them in a table of fixed size lends a slice of its own stack.
     fn read_machines(&self, peer: &Zid, read: &mut dyn FnMut(&[MachineReport<'_>]));
+
+    /// Write `value` to the key `key` of the node's configuration, through the path the node
+    /// applies an admin write by. Asked only once the monitor has permitted the write. A node that
+    /// writes no configuration this way does not bind [`Verb::Configure`], so the monitor refuses
+    /// the write before this is asked; it refuses the value all the same.
+    fn configure(&self, _key: &str, _value: &[u8]) -> ConfigureOutcome {
+        ConfigureOutcome::ValueRefused
+    }
 }
 
 /// What [`lifecycle_verdict`] decided, for a caller that counts or reports it.
@@ -191,6 +207,8 @@ pub enum Verdict {
     Reset(ResetVerdict),
     /// The verdict on a status read.
     Status(StatusVerdict),
+    /// The verdict on a write of the configuration.
+    Configure(ConfigureVerdict),
 }
 
 /// Decide `command` on `node`, asked by `asker`, and write the reply document into `out`.
@@ -224,7 +242,43 @@ where
             Verdict::Reset(verdict)
         }
         Command::Status { peer } => Verdict::Status(status(node, peer, asker, out)),
+        Command::Configure { key, value } => {
+            let verdict = configure(node, key, value, asker);
+            verdict.write_json(out);
+            Verdict::Configure(verdict)
+        }
     }
+}
+
+/// Configure: the monitor judges the write by the node and the key written, and records the
+/// digest of the value (decision D22); a permitted write is applied by the node's own path.
+fn configure<N: LifecycleNode + ?Sized>(
+    node: &N,
+    key: &str,
+    value: &[u8],
+    asker: Asker<'_>,
+) -> ConfigureVerdict {
+    let digest = value_digest(value);
+    let request = Request::write(asker, key, &digest);
+    if !node
+        .monitor()
+        .decide(node.binds(Verb::Configure), &request)
+        .permits()
+    {
+        return ConfigureVerdict::Refused(ConfigureRefusal::NotPermitted);
+    }
+    ConfigureVerdict::of(node.configure(key, value))
+}
+
+/// The SHA-256 of a written value, as a sealed write signs it and the record keeps it.
+pub fn value_digest(value: &[u8]) -> ValueDigest {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(value);
+    let mut out = [0u8; 32];
+    for (into, byte) in out.iter_mut().zip(digest.iter()) {
+        *into = *byte;
+    }
+    out
 }
 
 /// Whether the node's monitor permits `verb` on `peer` (and a reset's `generation`) to `asker`:
@@ -243,6 +297,7 @@ fn permitted<N: LifecycleNode + ?Sized>(
             peer,
             generation,
             key: asker.key,
+            digest: None,
         },
         channel: asker.channel,
     };
@@ -361,7 +416,7 @@ mod tests {
     /// A node that records what it was asked, in order. Its policy grants a verb it permits to
     /// the pipe and to [`PROVEN`], and it keeps every decision its monitor makes.
     struct Recording {
-        permit: [bool; 4],
+        permit: [bool; 5],
         taken: Cell<Generation>,
         asked: RefCell<Vec<&'static str>>,
         /// Each decision of the monitor, as the verb, the commander's word and whether it permits.
@@ -395,7 +450,7 @@ mod tests {
     impl Recording {
         fn new(permit: bool) -> Self {
             Self {
-                permit: [permit; 4],
+                permit: [permit; 5],
                 taken: Cell::new(Generation::Taken),
                 asked: RefCell::new(Vec::new()),
                 decided: RefCell::new(Vec::new()),
@@ -439,6 +494,77 @@ mod tests {
             self.note("read_machines");
             read(&[]);
         }
+        fn configure(&self, key: &str, value: &[u8]) -> ConfigureOutcome {
+            self.note("configure");
+            if !key.starts_with("@/a1b2/") {
+                return ConfigureOutcome::NotThisNode;
+            }
+            if value.is_empty() {
+                ConfigureOutcome::ValueRefused
+            } else {
+                ConfigureOutcome::Written
+            }
+        }
+    }
+
+    /// A write of the configuration is decided as every verb is: the monitor first, by the key
+    /// written, then the node's write path, whose outcome is the verdict. Red if the write path
+    /// were asked before or without a permit, or its outcome were answered as another.
+    #[test]
+    fn a_write_is_judged_then_written_by_the_nodes_path() {
+        const KEY: &str = "@/a1b2/peer/config/connect/endpoints";
+        let refusing = Recording::new(false);
+        let (verdict, doc) = run(
+            &refusing,
+            Command::Configure {
+                key: KEY,
+                value: b"[]",
+            },
+        );
+        assert_eq!(
+            verdict,
+            Verdict::Configure(ConfigureVerdict::Refused(ConfigureRefusal::NotPermitted))
+        );
+        assert_eq!(
+            doc,
+            "{\"verdict\":\"refused\",\"reason\":\"this node does not permit writing that key of \
+             its configuration\"}"
+        );
+        assert!(refusing.asked.borrow().is_empty());
+        assert_eq!(
+            refusing.decided.borrow().as_slice(),
+            [(Verb::Configure, std::string::String::from("pipe"), false)]
+        );
+
+        let writing = Recording::new(true);
+        for (key, value, verdict) in [
+            (KEY, &b"[]"[..], ConfigureVerdict::Configured),
+            (
+                KEY,
+                &b""[..],
+                ConfigureVerdict::Refused(ConfigureRefusal::ValueRefused),
+            ),
+            (
+                "@/c3d4/peer/config/connect/endpoints",
+                &b"[]"[..],
+                ConfigureVerdict::Refused(ConfigureRefusal::NotThisNode),
+            ),
+        ] {
+            assert_eq!(
+                run(&writing, Command::Configure { key, value }).0,
+                Verdict::Configure(verdict),
+                "{key}"
+            );
+        }
+        assert_eq!(writing.asked.borrow().len(), 3);
+        let (_, doc) = run(
+            &writing,
+            Command::Configure {
+                key: KEY,
+                value: b"[]",
+            },
+        );
+        assert_eq!(doc, "{\"verdict\":\"configured\"}");
     }
 
     fn run(node: &Recording, command: Command<'_>) -> (Verdict, std::string::String) {

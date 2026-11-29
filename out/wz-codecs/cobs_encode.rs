@@ -12,6 +12,7 @@ use sce_portable_bytes::{SceBytes, CapacityExceeded};
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn cobs_encode(data: &[u8], out: &mut SceBytes<1516>) -> Result<(), CapacityExceeded> {
     let n: u32 = data.len() as u32;
     out.clear();
