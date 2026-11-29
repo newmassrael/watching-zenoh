@@ -45,7 +45,7 @@ use crate::session_actions::SessionLinkActions;
 /// whatever arena its chains stage into), or `()` for a receive that rejoins no fragment.
 pub trait RxReassembly {
     /// Whether a receive may take input now: a Router lent to the receive for the length of its
-    /// session's step ([`RouterLend`]) answers whether it is lent, so a receive outside the step
+    /// session's step (`RouterLend`) answers whether it is lent, so a receive outside the step
     /// takes nothing it could not stage. The provided form, a Router of the receive's own or
     /// none, always may.
     fn ready(&self) -> bool {

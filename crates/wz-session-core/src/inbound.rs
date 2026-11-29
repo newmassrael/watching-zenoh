@@ -177,7 +177,7 @@ pub enum InboundFrame {
     /// R311y839 — `session` mirrors `_Z_FLAG_T_CLOSE_S`, the SCOPE the peer asked
     /// for: `true` = tear the whole session down, `false` = drop only the link the
     /// frame arrived on. It sits here for the same reason `is_ack` sits on
-    /// [`Self::Open`] and `reliable` on [`Self::Frame`] — the parent flag is a
+    /// [`Self::Open`] and `reliable` on `Self::Frame` — the parent flag is a
     /// field of the message, and this arm was the one that dropped its flag on the
     /// floor. Without it a link-only Close and a session Close decoded to the same
     /// value, so no consumer could act on the difference zenoh's receiver branches
@@ -1337,7 +1337,7 @@ pub fn parse_inbound(bytes: &[u8]) -> Result<InboundFrame, InboundParseError> {
 /// *this decoder cannot say where that message ends* — an unrecognised MID has
 /// no length this build knows how to skip — so a caller walking a batch must
 /// stop and report the rest as unaccounted rather than guess a boundary.
-/// [`InboundFrame::Frame`] and `Fragment` legitimately return `bytes.len()`. A
+/// `InboundFrame::Frame` and `Fragment` legitimately return `bytes.len()`. A
 /// `Fragment`'s payload is the rest of its unit (upstream reads it as
 /// `reader.read_zslice(reader.remaining())`). A `Frame`'s records end where a
 /// message that is not a network one begins, which only a walk of the records

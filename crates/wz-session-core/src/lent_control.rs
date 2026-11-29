@@ -8,8 +8,8 @@
 //!
 //! # What this replaces
 //!
-//! The `build_*` families ([`crate::declare_build`], [`crate::interest_build`],
-//! [`crate::response_final_build`]) make the codec's OWNED mirror of each message:
+//! The `build_*` families (`crate::declare_build`, [`crate::interest_build`],
+//! `crate::response_final_build`) make the codec's OWNED mirror of each message:
 //! a `DeclareOwned` whose keyexpr suffix is a `String`, whose envelope extension
 //! chain is a `Vec`, which is then encoded and dropped. That is one to four
 //! allocations per control message sent, measured by
@@ -26,7 +26,7 @@
 //! A writer here and the owned builder it mirrors must put the same bytes on the
 //! wire for every input, and nothing but a test can say so, so each constant that
 //! both read is shared rather than restated: the Declare envelope header
-//! ([`crate::declare_build`]), the `Interest` and `InterestBody` header composition
+//! (`crate::declare_build`), the `Interest` and `InterestBody` header composition
 //! ([`crate::interest_build`]), the `ext_qos` entry and the declare QoS
 //! ([`crate::declare_ext_qos`]), the queryable-info packing
 //! ([`crate::queryable_info`]) and the `ext_keyexpr` inner header
@@ -116,7 +116,7 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 
 /// The body of an `ext_keyexpr` extension, made in an array on the caller's
 /// stack: `[inner header | VLE(mapping id) | suffix]`, the bytes
-/// [`crate::declare_ext_keyexpr::build_ext_wireexpr`] makes in a `Vec`. A
+/// `crate::declare_ext_keyexpr::build_ext_wireexpr` makes in a `Vec`. A
 /// retraction that NAMES the key it retracts (`undeclare_*_naming`) borrows it.
 ///
 /// The body is written through the codec's own sink (`SliceSink`), so the VLE is
@@ -427,7 +427,7 @@ const fn n_flag(suffix: Option<&str>) -> u8 {
 }
 
 /// `Declare(DeclKexpr)`: bind `mapping_id` to `suffix` in the peer's table.
-/// [`crate::declare_build::build_declare_kexpr`], written in place.
+/// `crate::declare_build::build_declare_kexpr`, written in place.
 ///
 /// The id is not zero by its type: id zero is the literal-keyexpr sentinel and a declaration of
 /// it has no table semantics, which the owned builder refuses at run time.
@@ -453,7 +453,7 @@ pub fn kexpr_declaration(
 
 /// [`kexpr_declaration`] answering the interest `interest_id`: a keyexpr the session holds, sent
 /// to a member that asked for the keyexprs held now.
-/// [`crate::declare_build::build_declare_kexpr_reply`], written in place.
+/// `crate::declare_build::build_declare_kexpr_reply`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn kexpr_reply_declaration(
     interest_id: u64,
@@ -481,7 +481,7 @@ fn kexpr_body(
 }
 
 /// `Declare(DeclSubscriber)` on `(keyexpr_mapping_id, keyexpr_suffix)`.
-/// [`crate::declare_build::build_declare_subscriber`], written in place.
+/// `crate::declare_build::build_declare_subscriber`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn declare_subscriber(
     subscriber_id: u64,
@@ -528,9 +528,9 @@ fn subscriber_body(
 
 /// `Declare(DeclQueryable)` on `(keyexpr_mapping_id, keyexpr_suffix)`, carrying
 /// `info` as the `ext_info` extension when it is not the default (the
-/// omit-on-default rule of [`crate::queryable_info::set_queryable_info`]).
-/// [`crate::declare_build::build_declare_queryable`] followed by
-/// [`crate::declare_build::set_declare_queryable_info`], written in place.
+/// omit-on-default rule of `crate::queryable_info::set_queryable_info`).
+/// `crate::declare_build::build_declare_queryable` followed by
+/// `crate::declare_build::set_declare_queryable_info`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn declare_queryable(
     queryable_id: u64,
@@ -589,7 +589,7 @@ fn queryable_body(
 }
 
 /// `Declare(DeclToken)` on `(keyexpr_mapping_id, keyexpr_suffix)`.
-/// [`crate::declare_build::build_declare_token`], written in place.
+/// `crate::declare_build::build_declare_token`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn declare_token(
     token_id: u64,
@@ -655,7 +655,7 @@ fn token_body(
 }
 
 /// `Declare(DeclSubscriber)` naming an id of the PEER's table (the `Nonlocal`
-/// arm). [`crate::declare_build::build_declare_subscriber_nonlocal`], written in
+/// arm). `crate::declare_build::build_declare_subscriber_nonlocal`, written in
 /// place; panics on a zero mapping id as the builder does.
 #[cfg(feature = "codec-declare")]
 pub fn declare_subscriber_nonlocal(
@@ -679,7 +679,7 @@ pub fn declare_subscriber_nonlocal(
 }
 
 /// `Declare(DeclQueryable)` naming an id of the peer's table.
-/// [`crate::declare_build::build_declare_queryable_nonlocal`], written in place;
+/// `crate::declare_build::build_declare_queryable_nonlocal`, written in place;
 /// panics on a zero mapping id as the builder does.
 #[cfg(feature = "codec-declare")]
 pub fn declare_queryable_nonlocal(
@@ -703,7 +703,7 @@ pub fn declare_queryable_nonlocal(
 }
 
 /// `Declare(DeclToken)` naming an id of the peer's table.
-/// [`crate::declare_build::build_declare_token_nonlocal`], written in place;
+/// `crate::declare_build::build_declare_token_nonlocal`, written in place;
 /// panics on a zero mapping id as the builder does.
 #[cfg(feature = "codec-declare")]
 pub fn declare_token_nonlocal(
@@ -727,7 +727,7 @@ pub fn declare_token_nonlocal(
 }
 
 /// `Declare(UndeclKexpr)`: drop `mapping_id` from the peer's table.
-/// [`crate::declare_build::build_undeclare_kexpr`], written in place.
+/// `crate::declare_build::build_undeclare_kexpr`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_kexpr<'a>(mapping_id: crate::wire_id::ExprId) -> Declare<'a> {
     envelope(
@@ -741,7 +741,7 @@ pub fn undeclare_kexpr<'a>(mapping_id: crate::wire_id::ExprId) -> Declare<'a> {
 }
 
 /// `Declare(UndeclSubscriber)` of `subscriber_id`.
-/// [`crate::declare_build::build_undeclare_subscriber`], written in place.
+/// `crate::declare_build::build_undeclare_subscriber`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_subscriber<'a>(subscriber_id: u64) -> Declare<'a> {
     envelope(
@@ -755,7 +755,7 @@ pub fn undeclare_subscriber<'a>(subscriber_id: u64) -> Declare<'a> {
 }
 
 /// `Declare(UndeclQueryable)` of `queryable_id`.
-/// [`crate::declare_build::build_undeclare_queryable`], written in place.
+/// `crate::declare_build::build_undeclare_queryable`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_queryable<'a>(queryable_id: u64) -> Declare<'a> {
     envelope(
@@ -769,7 +769,7 @@ pub fn undeclare_queryable<'a>(queryable_id: u64) -> Declare<'a> {
 }
 
 /// `Declare(UndeclToken)` of `token_id`.
-/// [`crate::declare_build::build_undeclare_token`], written in place.
+/// `crate::declare_build::build_undeclare_token`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_token<'a>(token_id: u64) -> Declare<'a> {
     envelope(
@@ -785,9 +785,9 @@ pub fn undeclare_token<'a>(token_id: u64) -> Declare<'a> {
 /// `Declare(UndeclSubscriber)` of `subscriber_id` that also NAMES the key it was
 /// held on, as `ext_keyexpr` (`key`). With `id == 0` and
 /// [`NamedKeyexpr::literal`] it is the sourced retraction of
-/// [`crate::declare_build::build_undeclare_subscriber_with_keyexpr`]; with a real
+/// `crate::declare_build::build_undeclare_subscriber_with_keyexpr`; with a real
 /// id and [`NamedKeyexpr::new`] it is
-/// [`crate::declare_build::build_undeclare_subscriber_on_wire`].
+/// `crate::declare_build::build_undeclare_subscriber_on_wire`.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_subscriber_naming(subscriber_id: u64, key: &NamedKeyexpr) -> Declare<'_> {
     envelope(
@@ -844,8 +844,8 @@ pub fn undeclare_kexpr_declaration<'a>(
 }
 
 /// The retraction of subscriber `subscriber_id` as a declaration of that one kind
-/// ([`DeclarationOf`]): [`crate::declare_build::build_undeclare_subscriber`] without `key`, and
-/// naming `key` [`crate::declare_build::build_undeclare_subscriber_on_wire`].
+/// ([`DeclarationOf`]): `crate::declare_build::build_undeclare_subscriber` without `key`, and
+/// naming `key` `crate::declare_build::build_undeclare_subscriber_on_wire`.
 #[cfg(feature = "codec-declare")]
 pub fn undeclare_subscriber_declaration(
     subscriber_id: u64,
@@ -915,7 +915,7 @@ pub fn undeclare_token_declaration(
 }
 
 /// `Declare(DeclFinal)`, the terminator of a declaration burst.
-/// [`crate::declare_build::build_declare_final`], written in place.
+/// `crate::declare_build::build_declare_final`, written in place.
 #[cfg(feature = "declare-final")]
 pub fn declare_final<'a>() -> Declare<'a> {
     envelope(None, DeclareVariant::CodecZenohDeclFinal(final_body()))
@@ -931,7 +931,7 @@ fn final_body<'a>() -> DeclFinal<'a> {
 }
 
 /// Stamp `declare` as the answer to the interest `interest_id`: the `I` flag and
-/// the id. [`crate::declare_build`]'s private stamp, over the borrowed form.
+/// the id. `crate::declare_build`'s private stamp, over the borrowed form.
 #[cfg(feature = "codec-declare")]
 pub fn answering(mut declare: Declare<'_>, interest_id: u64) -> Declare<'_> {
     declare.header |= wire_const::FLAG_N_DECLARE_I;
@@ -941,14 +941,14 @@ pub fn answering(mut declare: Declare<'_>, interest_id: u64) -> Declare<'_> {
 
 /// The reply to a liveliness-token interest for one held token: a `DeclToken` of
 /// id `0` on the literal `keyexpr`, answering `interest_id`.
-/// [`crate::declare_build::build_declare_token_reply`], written in place.
+/// `crate::declare_build::build_declare_token_reply`, written in place.
 #[cfg(feature = "codec-declare")]
 pub fn declare_token_reply(interest_id: u64, keyexpr: &str) -> Result<Declare<'_>, CodecError> {
     Ok(answering(declare_token(0, 0, Some(keyexpr))?, interest_id))
 }
 
 /// [`declare_token_reply`] with a non-zero token id, the id a later FUTURE push of
-/// the same keyexpr reuses. [`crate::declare_build::build_declare_token_reply_with_id`].
+/// the same keyexpr reuses. `crate::declare_build::build_declare_token_reply_with_id`.
 #[cfg(feature = "codec-declare")]
 pub fn declare_token_reply_with_id(
     interest_id: u64,
@@ -962,7 +962,7 @@ pub fn declare_token_reply_with_id(
 }
 
 /// The reply to a subscriber interest: a `DeclSubscriber` of id `0` on the literal
-/// `keyexpr`. [`crate::declare_build::build_declare_subscriber_reply`].
+/// `keyexpr`. `crate::declare_build::build_declare_subscriber_reply`.
 #[cfg(feature = "codec-declare")]
 pub fn declare_subscriber_reply(
     interest_id: u64,
@@ -975,7 +975,7 @@ pub fn declare_subscriber_reply(
 }
 
 /// [`declare_subscriber_reply`] with a non-zero id.
-/// [`crate::declare_build::build_declare_subscriber_reply_with_id`].
+/// `crate::declare_build::build_declare_subscriber_reply_with_id`.
 #[cfg(feature = "codec-declare")]
 pub fn declare_subscriber_reply_with_id(
     interest_id: u64,
@@ -1004,7 +1004,7 @@ pub fn subscriber_reply_declaration(
 
 /// The reply to a queryable interest: a `DeclQueryable` of id `0` on the literal
 /// `keyexpr`, carrying the queryable's `info`.
-/// [`crate::declare_build::build_declare_queryable_reply`].
+/// `crate::declare_build::build_declare_queryable_reply`.
 #[cfg(feature = "codec-declare")]
 pub fn declare_queryable_reply(
     interest_id: u64,
@@ -1018,7 +1018,7 @@ pub fn declare_queryable_reply(
 }
 
 /// [`declare_queryable_reply`] with a non-zero id.
-/// [`crate::declare_build::build_declare_queryable_reply_with_id`].
+/// `crate::declare_build::build_declare_queryable_reply_with_id`.
 #[cfg(feature = "codec-declare")]
 pub fn declare_queryable_reply_with_id(
     interest_id: u64,
@@ -1047,7 +1047,7 @@ pub fn queryable_reply_declaration(
 }
 
 /// The terminator of an interest response: a `DeclFinal` answering `interest_id`.
-/// [`crate::declare_build::build_declare_final_reply`], written in place.
+/// `crate::declare_build::build_declare_final_reply`, written in place.
 #[cfg(feature = "declare-final")]
 pub fn declare_final_reply<'a>(interest_id: u64) -> Declare<'a> {
     answering(declare_final(), interest_id)
@@ -1063,7 +1063,7 @@ pub fn final_reply_declaration<'a>(interest_id: u64) -> DeclarationOf<'a, DeclFi
 
 /// An `Interest` asking for `kinds` on `(keyexpr_mapping_id, keyexpr_suffix)`,
 /// CURRENT and/or FUTURE, optionally aggregated.
-/// [`crate::interest_build::build_interest_kinds_with_aggregate`], written in
+/// `crate::interest_build::build_interest_kinds_with_aggregate`, written in
 /// place; with the three flags it is every `build_interest_*` that asks a keyexpr
 /// (`subscribers`, `queryables`, the liveliness `get` and `subscriber`, `kinds`).
 pub fn interest<'a>(
@@ -1100,7 +1100,7 @@ pub fn interest<'a>(
 
 /// An `Interest` with no keyexpr: every declaration of `kinds` is asked for
 /// (`R`, `N` and `M` clear).
-/// [`crate::interest_build::build_interest_propagated`] without a keyexpr, but
+/// `crate::interest_build::build_interest_propagated` without a keyexpr, but
 /// with no `ext_qos` (see [`interest_propagated`]).
 pub fn interest_unrestricted<'a>(
     interest_id: u64,
@@ -1131,8 +1131,8 @@ pub fn interest_unrestricted<'a>(
 /// An `Interest` carrying the declare `ext_qos` ([`QOS_DECLARE`]), the shape the
 /// liveliness SUBSCRIBER and every propagated interest send: `interest` with the
 /// extension attached and the header's `Z` set.
-/// [`crate::interest_build::build_interest_liveliness_subscriber`] and
-/// [`crate::interest_build::build_interest_propagated`], written in place.
+/// `crate::interest_build::build_interest_liveliness_subscriber` and
+/// `crate::interest_build::build_interest_propagated`, written in place.
 pub fn interest_propagated(mut interest: Interest<'_>) -> Interest<'_> {
     interest.header = with_z(interest.header);
     interest.extensions = Some(chain_of(qos_entry(QOS_DECLARE)));
@@ -1140,7 +1140,7 @@ pub fn interest_propagated(mut interest: Interest<'_>) -> Interest<'_> {
 }
 
 /// An `Interest` asking for `kinds` exactly (`K` only when they name it) on the keyexpr `keyexpr`
-/// names, or on every key without one. [`crate::interest_build::build_interest_exact`], written in
+/// names, or on every key without one. `crate::interest_build::build_interest_exact`, written in
 /// place: `LengthOutOfRange` for a suffix past its `u16` length, and `PresentIfMismatch` for neither
 /// CURRENT nor FUTURE, a Final, which holds no body.
 pub fn interest_exact<'a>(
@@ -1168,7 +1168,7 @@ pub fn interest_exact<'a>(
 }
 
 /// The `Interest` that cancels `interest_id` (no body).
-/// [`crate::interest_build::build_interest_final`], written in place.
+/// `crate::interest_build::build_interest_final`, written in place.
 pub fn interest_final<'a>(interest_id: u64) -> Interest<'a> {
     Interest {
         header: interest_header(false, false),
@@ -1179,7 +1179,7 @@ pub fn interest_final<'a>(interest_id: u64) -> Interest<'a> {
 }
 
 /// [`interest_final`] carrying the declare `ext_qos`: the cancel a propagating
-/// broker sends. [`crate::interest_build::build_interest_final_propagated`].
+/// broker sends. `crate::interest_build::build_interest_final_propagated`.
 pub fn interest_final_propagated<'a>(interest_id: u64) -> Interest<'a> {
     interest_propagated(interest_final(interest_id))
 }
@@ -1198,8 +1198,8 @@ pub fn response_final_len(request_id: crate::wire_id::RequestId, qos: QosLevel) 
 
 /// A `ResponseFinal` closing the reply stream of `request_id`, carrying `qos` as
 /// `ext_qos` unless it is the default (the omit-on-default rule of
-/// [`crate::declare_ext_qos::set_response_final_qos`]).
-/// [`crate::response_final_build::build_response_final`], written in place.
+/// `crate::declare_ext_qos::set_response_final_qos`).
+/// `crate::response_final_build::build_response_final`, written in place.
 #[cfg(feature = "codec-response-final")]
 pub fn response_final<'a>(
     request_id: crate::wire_id::RequestId,

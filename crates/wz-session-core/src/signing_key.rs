@@ -19,7 +19,7 @@
 //! backend (thumbv6m-none-eabi et al.), so it cannot live in this
 //! MCU-cross-compiled crate. It is demoted to a free function
 //! `signing_key_from_os_entropy()` in `wz-runtime-tokio::session_glue`
-//! that builds a `SigningKey` via the public [`SigningKey::new`]
+//! that builds a `SigningKey` via the public `SigningKey::new`
 //! constructor; the MCU sibling sources entropy via
 //! `sce_intrinsics_runtime::rng` per the §5.I intrinsics tier. This
 //! split is why the redesign demotes the inherent method to a free fn
@@ -234,7 +234,7 @@ impl SigningKey {
     /// Construct a key from a borrowed slice, which is copied into the key.
     /// The constructor a caller with no `Vec` uses: it allocates nothing under
     /// `session-slot`. A slice shorter than 32 bytes is refused as
-    /// [`Self::new`] refuses it.
+    /// `Self::new` refuses it.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, SigningKeyTooShort> {
         if bytes.len() < SIGNING_KEY_BYTES {
             return Err(SigningKeyTooShort(0));
@@ -372,7 +372,7 @@ pub fn generate_cookie_hmac_sha256(
 /// the MAC it needs instead of the key. Widening `as_slice` to the crate
 /// would have been the smaller edit and the weaker type.
 ///
-/// The truncation matches [`generate_cookie_hmac_sha256`]'s rather than
+/// The truncation matches `generate_cookie_hmac_sha256`'s rather than
 /// introducing a second width; see `accept_cookie::COOKIE_TAG_BYTES`.
 pub fn cookie_payload_tag(key: &SigningKey, payload: &[u8]) -> [u8; 16] {
     let full = compute_hmac_sha256_full(key.as_slice(), payload);

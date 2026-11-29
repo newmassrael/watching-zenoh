@@ -48,7 +48,7 @@
 //! packed `sn_res` byte and `batch_size`). The patch level is not in the
 //! body — it rides the ext chain, which the body decoder never sees. The
 //! split follows the existing establishment-ext modules
-//! ([`crate::extlowlatency`] `0x5`, [`crate::extcompression`] `0x6`):
+//! (`crate::extlowlatency` `0x5`, `crate::extcompression` `0x6`):
 //! one module per id, each owning its encode + its projector, with the
 //! per-session state and the merge living in
 //! [`crate::session_actions`] / [`crate::drive`].

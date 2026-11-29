@@ -21,7 +21,7 @@
 //! |                                  | declared keyexpr pattern        |                             |
 //!
 //! Both registries receive the same inbound dispatch (an
-//! [`crate::observer::ApplicationLayerObserver::dispatch_event`] call
+//! `crate::observer::ApplicationLayerObserver::dispatch_event` call
 //! fans the `IterationEvent` into each). They are not chained —
 //! installing a subscriber here does NOT install an
 //! `on_token_declared` on the sibling `LivelinessRegistry`.
@@ -1007,7 +1007,7 @@ impl<C: LivelinessSampleSink> LivelinessSubscriberRegistry<C, Profile> {
     ///
     /// R311gb-3d — the generic constructor (no-`alloc` / MCU entry point,
     /// paired with [`register`](Self::register) taking an explicit sink).
-    /// AP callers use the inferring [`new`](LivelinessSubscriberRegistry::new)
+    /// AP callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedLivelinessSampleSink`. Defined for the
     /// profile alone, so it names its storage policy by itself.
     pub fn with_sink_backing() -> Self {
@@ -1246,13 +1246,13 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// records the subscriber's request for CURRENT replay (the C
     /// bit on the outbound Interest); the flag is consumed by
     /// [`Self::history_complete`] queries and by the R311xx
-    /// `Declare(DeclFinal)` arm of [`Self::dispatch_messages`].
+    /// `Declare(DeclFinal)` arm of `Self::dispatch_messages`.
     ///
     /// R311gb-3d — takes an explicit [`LivelinessSampleSink`] (the DIP
     /// seam; `C = BoxedLivelinessSampleSink` on AP, a consumer-supplied
     /// closed `enum` on MCU). The `Session::declare_liveliness_subscriber`
     /// surface keeps its `impl FnMut(LivelinessSample)` closure shape and
-    /// wraps it in a [`BoxedLivelinessSampleSink`] before calling here.
+    /// wraps it in a `BoxedLivelinessSampleSink` before calling here.
     ///
     /// R311gb (Track 2) — takes the keyexpr by `&str` (stored as the slot's key,
     /// [`Storage::Key`]) and is fallible on the no-alloc backing:
@@ -1401,7 +1401,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// matches `keyexpr`, delivering the `LivelinessSample` view to each
     /// matching sink. Borrow-driven (the caller supplies the resolved
     /// keyexpr), so it is the MCU no-heap fan-out; the `alloc` wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) resolves the keyexpr
+    /// (`dispatch_declare`) resolves the keyexpr
     /// through the peer table + `peer_token_table` and funnels through
     /// the same fan. Returns the count of slots fired.
     pub fn dispatch_sample_borrowed(
@@ -1603,7 +1603,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
 
     /// [`IterationEvent`] adapter; mirror of the other
     /// application-layer registries. Routes `FramePayload` events
-    /// through [`Self::dispatch_messages`]; other variants are
+    /// through `Self::dispatch_messages`; other variants are
     /// no-ops here (the liveliness signal path lives entirely in the
     /// `Declare` / `Interest` MIDs).
     #[cfg(feature = "storage-profile")]
@@ -1767,7 +1767,7 @@ impl<P: Storage> PeerTokens<P> {
         }
     }
 
-    /// [`LivelinessSubscriberTable::dispatch_declare_historical`] for a `Declare` the in-place receive
+    /// `LivelinessSubscriberTable::dispatch_declare_historical` for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms over the
     /// declaration as it is decoded where its frame lies. Only the reading differs
     /// (the keyexpr by [`resolve_wireexpr_view`], the retraction's extension chain by
@@ -2500,7 +2500,7 @@ impl<P: Storage> PeerTokens<P> {
     }
 
     /// [`LivelinessSubscriberTable::dispatch_iteration_event`] with the claim filter of
-    /// [`LivelinessSubscriberTable::dispatch_messages_unclaimed`].
+    /// `LivelinessSubscriberTable::dispatch_messages_unclaimed`.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]

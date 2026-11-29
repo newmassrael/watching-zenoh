@@ -78,7 +78,7 @@ use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
 /// to reach. The watch key of the subscriber-side
 /// `MatchingWatchList` (a code span, not a link: that type lives behind
 /// `session-matching` and this one does not) and the argument of
-/// [`RemoteSubscriberRegistry::has_matching_for`]; the pub-side sibling of
+/// `RemoteSubscriberRegistry::has_matching_for`; the pub-side sibling of
 /// [`QuerierCriterion`](crate::declare::queryable::QuerierCriterion),
 /// which additionally carries the query target.
 ///
@@ -557,7 +557,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
         declared_reaches(&Self::declared_ref(&self.declared, &self.keys), criterion)
     }
 
-    /// [`Self::has_matching_for`] over the publisher's own two knobs, the keyexpr borrowed: a
+    /// `Self::has_matching_for` over the publisher's own two knobs, the keyexpr borrowed: a
     /// poll asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(&self, keyexpr: &str, locality: crate::locality::Locality) -> bool {
@@ -726,7 +726,7 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberRegistry<D, U, Profile> {
     /// R311gb-3d — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`on_subscriber_declared_sink`](RemoteSubscriberTable::on_subscriber_declared_sink)
     /// / [`on_subscriber_undeclared_sink`](RemoteSubscriberTable::on_subscriber_undeclared_sink)).
-    /// AP callers use the inferring [`new`](RemoteSubscriberRegistry::new)
+    /// AP callers use the inferring `new`
     /// shorthand, which fixes `D = BoxedDeclSink` / `U = BoxedUndeclSink`. Defined for
     /// the profile alone, so it names its storage policy by itself; code generic over a
     /// policy builds a registry with `Default`.
@@ -1003,9 +1003,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
 
     /// R311gb-3d — install an explicit [`DeclSink`] observer (the
     /// seam-native entry point; works on every profile). The `alloc`-only
-    /// [`on_subscriber_declared`](RemoteSubscriberTable::on_subscriber_declared)
+    /// `on_subscriber_declared`
     /// convenience wrapper funnels through here after wrapping a closure
-    /// in a [`BoxedDeclSink`]. Duplicate sinks are explicitly allowed;
+    /// in a `BoxedDeclSink`. Duplicate sinks are explicitly allowed;
     /// dispatch fires them in registration order. R311lb — returns the
     /// registry-local observer id for
     /// [`remove_subscriber_declared_sink`](Self::remove_subscriber_declared_sink).
@@ -1015,7 +1015,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
 
     /// R311gb-3d — install an explicit [`UndeclSink`] observer. The
     /// `alloc`-only
-    /// [`on_subscriber_undeclared`](RemoteSubscriberTable::on_subscriber_undeclared)
+    /// `on_subscriber_undeclared`
     /// convenience wrapper funnels through here. R311lb — returns the
     /// registry-local observer id for
     /// [`remove_subscriber_undeclared_sink`](Self::remove_subscriber_undeclared_sink).
@@ -1140,7 +1140,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// `peer` key to do it: the `peer` side passed in is ONE session's, and what
     /// it holds is `{declaration id -> keyexpr}` for the one peer on that link.
     /// (Until S9a this registry sat on an
-    /// [`ApplicationLayerObserver`](crate::observer) whose single alias table
+    /// `ApplicationLayerObserver` whose single alias table
     /// two peers' id spaces would have collided in, so the observer was
     /// single-peer by construction; each session now has a side of its own, and
     /// the flush is of the side whose link just died.) pico keys its targets by
@@ -1188,7 +1188,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// R311gb (Track 2) — no-heap declaration fire: hand each installed
     /// `on_decl` observer the borrowed [`DeclView`]. Borrow-driven (the
     /// caller owns the view), so it is the MCU no-heap fan-out; the wire
-    /// path ([`dispatch_declare`](Self::dispatch_declare)) builds a
+    /// path (`dispatch_declare`) builds a
     /// [`BorrowedDecl`] from the resolved keyexpr and funnels through here
     /// after updating the `declared` membership table. Returns the count
     /// of observers fired.
@@ -1290,7 +1290,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         }
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms, the same
     /// refusals and the same fan-out, over the declaration as it is decoded where
     /// its frame lies. Only the reading differs (the keyexpr is resolved by
@@ -1535,7 +1535,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
 
     /// Convenience adapter that pulls the `FramePayload.messages` out
     /// of an `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// and forwards to [`Self::dispatch_messages`]. Mirror of the
+    /// and forwards to `Self::dispatch_messages`. Mirror of the
     /// sibling registries. Other `IterationEvent` variants (`Lease`,
     /// non-FramePayload `Poll` outcomes) are no-ops.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -1550,7 +1550,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
 
     /// R311y788 — [`Self::dispatch_iteration_event`] carrying the
     /// session-local half of the matching verdict; see
-    /// [`Self::dispatch_declare_with_local`]. This is the entry point the
+    /// `Self::dispatch_declare_with_local`. This is the entry point the
     /// production observer fan uses, so both runtime profiles get the
     /// local half without either of them mirroring the local table.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)

@@ -11,7 +11,7 @@
 //! `encoding` / `qos` / `attachment` / `source_info` / `reliability`).
 //!
 //! The struct stays `#[non_exhaustive]` so external crates construct via
-//! [`Sample::new_put`] / [`Sample::new_del`] plus optional `with_*`
+//! `Sample::new_put` / `Sample::new_del` plus optional `with_*`
 //! setters. Intra-crate code (`dispatch_push` in `pubsub`) uses the
 //! struct-literal form directly, which is unaffected by `non_exhaustive`.
 //!
@@ -19,13 +19,13 @@
 //!
 //! * `timestamp` — body-level T flag inline (zenoh-pico `_Z_FLAG_Z_P_T` /
 //!   `_Z_FLAG_Z_D_T`). The codec-side `MsgPut` / `MsgDel` struct already
-//!   decodes this; the dispatcher projects through [`TimestampHint`]
+//!   decodes this; the dispatcher projects through `TimestampHint`
 //!   (a wz-owned wrap of the codec struct so `Sample` carries
 //!   `Clone`/`Debug`/`PartialEq` derives the codec layer omits).
 //! * `encoding` — body-level E flag inline on Put only (zenoh-pico
 //!   `_Z_FLAG_Z_P_E`). `MsgPut` decodes this; Del has no wire-level
 //!   encoding so `Sample::encoding` stays `None` for Del kinds.
-//!   Projected through [`EncodingHint`] for the same wrap rationale
+//!   Projected through `EncodingHint` for the same wrap rationale
 //!   as `TimestampHint`.
 //! * `qos` — Push outer extension `_Z_MSG_EXT_ENC_ZINT | 0x01` (zenoh-pico
 //!   `src/protocol/codec/network.c` 70-93 `_z_push_decode_ext_cb`).
@@ -396,13 +396,13 @@ impl EncodingHint {
 }
 
 /// An encoding read where its bytes lie: the packed wire word and the schema, borrowed from what
-/// holds them (an [`EncodingHint`], a [`BoundedEncoding`], an object of a C ABI). A publish
+/// holds them (an `EncodingHint`, a [`BoundedEncoding`], an object of a C ABI). A publish
 /// carries one of these, so the encoding it sends is copied nowhere on the way to the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EncodingRef<'a> {
-    /// The packed wire word, as [`EncodingHint::packed_id`].
+    /// The packed wire word, as `EncodingHint::packed_id`.
     pub packed_id: u32,
-    /// The schema's bytes, as [`EncodingHint::schema`].
+    /// The schema's bytes, as `EncodingHint::schema`.
     pub schema: Option<&'a [u8]>,
 }
 
@@ -661,7 +661,7 @@ impl QosLevel {
     /// (`congestion == Block`) at bit 3, `express` at bit 4. zenoh
     /// `QoSType::new` packs the identical layout
     /// (`commons/zenoh-protocol/src/network/mod.rs`).
-    /// [`crate::request_build::RequestQueryBuilder::request_qos_typed`]
+    /// `crate::request_build::RequestQueryBuilder::request_qos_typed`
     /// delegates here so the layout lives once (no drift between the
     /// Push-side and Request-side QoS setters).
     ///

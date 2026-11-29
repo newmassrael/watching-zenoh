@@ -22,7 +22,7 @@
 //! "a table takes its memory at its first value" are different facts about a build; when a table
 //! takes its memory is stated by each policy ([`Taken`](crate::bounded::Taken)):
 //!
-//! - [`Heap`](crate::bounded::Heap) (needs `alloc`) -- backed by `alloc::vec::Vec<T>` and
+//! - `Heap` (needs `alloc`) -- backed by `alloc::vec::Vec<T>` and
 //!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) never fails; the
 //!   declared capacity `N` is advisory (AP is the dynamic-opt-in side and may
 //!   exceed it).
@@ -41,15 +41,15 @@
 //! - [`Region`](crate::bounded::Region) -- [`Lent`](crate::bounded::Lent)'s rows, placed where a
 //!   struct the build lays out holds them ([`place_seqs`](crate::bounded::place_seqs)), every
 //!   table and row of it empty as the allocator's zeroed bytes ([`ZeroEmpty`](crate::bounded::ZeroEmpty)).
-//! - [`OnUse`](crate::bounded::OnUse) (needs `alloc`) -- [`Region`](crate::bounded::Region)'s shape,
+//! - `OnUse` (needs `alloc`) -- [`Region`](crate::bounded::Region)'s shape,
 //!   each table's rows taken from the allocator at its first value, all of its count at once, and
-//!   never moved after ([`FirstUse`](crate::on_use::FirstUse)); a key is an allocation of its own
-//!   counted against the session's key budget ([`HeapKey`](crate::on_use::HeapKey)). A table never
+//!   never moved after (`FirstUse`); a key is an allocation of its own
+//!   counted against the session's key budget (`HeapKey`). A table never
 //!   used takes nothing.
 //!
 //! A container names its policy as its last parameter and defaults it to
 //! [`Profile`](crate::bounded::Profile), the policy this build's features choose (`alloc` on and
-//! `bounded-heapless` off selects [`Heap`](crate::bounded::Heap); `alloc` off, or
+//! `bounded-heapless` off selects `Heap`; `alloc` off, or
 //! `bounded-heapless` on, selects [`Static`](crate::bounded::Static)). Every existing
 //! `BoundedVec<T, N>` is therefore the
 //! build's profile and reads as before. No build's profile is [`Lent`](crate::bounded::Lent): a
@@ -63,7 +63,7 @@
 //! for a consumer that must refuse to build on the wrong one.
 //!
 //! The fallible-push signature is identical on both policies, so the caller
-//! writes one capacity-aware code path; the [`Heap`](crate::bounded::Heap) build's `Ok(())` arm
+//! writes one capacity-aware code path; the `Heap` build's `Ok(())` arm
 //! is simply never taken on the failure side. `N` is the deploy-declared capacity.
 
 use core::cell::Cell;
@@ -80,7 +80,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
-/// the declared capacity `N` is refused. `false` means the [`Heap`] policy, on
+/// the declared capacity `N` is refused. `false` means the `Heap` policy, on
 /// which `N` is advisory and no push fails.
 ///
 /// For a consumer whose code relies on one of the two: an AP crate whose tables
@@ -144,7 +144,7 @@ impl KeyLength for u32 {
 }
 
 /// How a container holds its elements: the storage policy, a type parameter of
-/// the session shell rather than a feature. Implemented by [`Heap`] and
+/// the session shell rather than a feature. Implemented by `Heap` and
 /// [`Static`]; a container is generic over it and the algorithm around the
 /// container is written once.
 ///
@@ -182,7 +182,7 @@ pub trait Storage: 'static {
     /// The column a [`SlotMap`](crate::slot_map::SlotMap) of this policy keeps its rows in, in
     /// which a row stays where it was put while it stands: the policy's own sequence where it
     /// never moves an element to make room, and on the growable policy chunks that are only ever
-    /// added ([`Chunked`](crate::slot_map::Chunked)).
+    /// added (`Chunked`).
     type Rows<T, const N: usize>: crate::slot_map::RowColumn<T>;
 
     /// The UTF-8 text of a [`BoundedString<N, Self>`].
@@ -557,7 +557,7 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     fn free_slots(&self) -> usize;
 
     /// Whether the next push is taken, its room made now where the sequence takes its memory at
-    /// its first value ([`FirstUse`](crate::on_use::FirstUse)): what a caller that grows two
+    /// its first value (`FirstUse`): what a caller that grows two
     /// sequences as one asks of each before it pushes to either, so a refusal of the second leaves
     /// the first as it was. A sequence whose rows are there already answers [`Self::free_slots`].
     fn make_room(&mut self) -> bool {
@@ -676,7 +676,7 @@ pub trait KeyMaker<K>: Clone + Default + fmt::Debug {
     }
 }
 
-/// The keys of the policies whose key is its own text ([`Heap`], [`Static`]): nothing to hand a
+/// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
 /// table, and a key refused only when a row cannot hold it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InlineKeys;
@@ -1187,7 +1187,7 @@ impl<const N: usize> TextBacking for heapless::String<N> {
 }
 
 /// Capacity-generic owned sequence. See the [module docs](self) for the
-/// [`Heap`] vs [`Static`] policy contract.
+/// `Heap` vs [`Static`] policy contract.
 // Transparent, so a region's layout finds a table's sequence where it finds the table.
 #[repr(transparent)]
 pub struct BoundedVec<T, const N: usize, P: Storage = Profile> {
@@ -1333,7 +1333,7 @@ impl<T, const N: usize> BoundedVec<T, N, Profile> {
 }
 
 impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
-    /// The declared logical capacity `N`. Advisory on [`Heap`] (AP may exceed
+    /// The declared logical capacity `N`. Advisory on `Heap` (AP may exceed
     /// it); the hard limit `push` enforces on [`Static`]; on [`Lent`] the ceiling of the rows the
     /// table was lent, which `push` enforces.
     pub const fn capacity(&self) -> usize {
@@ -1341,7 +1341,7 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
     }
 
     /// How many more pushes are guaranteed to succeed: `N - len` on [`Static`],
-    /// the rows lent less `len` on [`Lent`], and `usize::MAX` on [`Heap`], where no push fails.
+    /// the rows lent less `len` on [`Lent`], and `usize::MAX` on `Heap`, where no push fails.
     ///
     /// For a caller that stages a group of entries which is only correct
     /// WHOLE (a reply chain and its terminating `Final`): checking room for
@@ -1368,7 +1368,7 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         self.inner.as_lent_ref()
     }
 
-    /// Append `value`. On [`Heap`] this always returns `Ok(())`. On [`Static`]
+    /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
     /// it returns `Err(CapacityFull(value))` once `N` entries are present.
     pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         self.inner.push(value)
@@ -1476,7 +1476,7 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// that makes the heap backing cheap. The cost here is `want`.
     ///
     /// The two policies differ the same way [`Self::push`] documents: `N` is
-    /// advisory on [`Heap`] (AP may exceed it) and a hard limit on [`Static`],
+    /// advisory on `Heap` (AP may exceed it) and a hard limit on [`Static`],
     /// where passing it returns `CapacityFull` rather than growing.
     pub fn grow_for_fill(&mut self, want: usize) -> Result<&mut [u8], CapacityFull<()>> {
         let start = self.inner.as_slice().len();
@@ -1497,7 +1497,7 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// instructions a subscriber executed for a 64 KiB message, about ten per byte.
     ///
     /// All or nothing on [`Static`]: `src` is refused whole when it does not fit,
-    /// where a push loop would have staged a prefix first. [`Heap`] always
+    /// where a push loop would have staged a prefix first. `Heap` always
     /// succeeds, `N` being advisory there.
     pub fn extend_from_slice(&mut self, src: &[u8]) -> Result<(), CapacityFull<()>> {
         self.inner.extend_from_slice(src)
@@ -3041,7 +3041,7 @@ impl CellSpans {
 /// keyexprs, locator addresses, diagnostic chunks). Same policy contract as
 /// [`BoundedVec`]:
 ///
-/// - **[`Heap`]** -- backed by `alloc::string::String`;
+/// - **`Heap`** -- backed by `alloc::string::String`;
 ///   [`push_str`](BoundedString::push_str) never fails, `N` is advisory.
 /// - **[`Static`]** -- backed by `heapless::String<N>`;
 ///   [`push_str`](BoundedString::push_str) returns [`CapacityFull`]
@@ -3094,13 +3094,13 @@ impl<const N: usize> BoundedString<N, Profile> {
 }
 
 impl<const N: usize, P: Storage> BoundedString<N, P> {
-    /// The declared logical byte capacity `N`. Advisory on [`Heap`]; the hard
+    /// The declared logical byte capacity `N`. Advisory on `Heap`; the hard
     /// byte limit `push_str` / `push` enforce on [`Static`].
     pub const fn capacity(&self) -> usize {
         N
     }
 
-    /// Append a string slice. `Ok(())` always on [`Heap`];
+    /// Append a string slice. `Ok(())` always on `Heap`;
     /// `Err(CapacityFull(()))` on [`Static`] when the append would exceed `N`
     /// bytes (buffer left unchanged).
     pub fn push_str(&mut self, s: &str) -> Result<(), CapacityFull<()>> {

@@ -16,7 +16,7 @@
 //! pair, so one registry implementation backs both profiles
 //! (ARCHITECTURE.md §2.4 static-first, dynamic-opt-in):
 //!
-//! - **AP / `alloc` on** — [`BoxedDeclSink`] / [`BoxedUndeclSink`] wrap
+//! - **AP / `alloc` on** — `BoxedDeclSink` / `BoxedUndeclSink` wrap
 //!   heap closures; the registry stores homogeneous observer lists,
 //!   type-erasing arbitrary capturing closures via the heap (the
 //!   dynamic-opt-in side).
@@ -106,7 +106,7 @@ impl DeclView for BorrowedDecl<'_> {
 
 /// Declaration sink: the Dependency-Inversion seam a remote-declaration
 /// registry fans inbound `Declare(DeclX)` records to. See the [module
-/// docs](self) for the AP ([`BoxedDeclSink`]) vs MCU (consumer-supplied
+/// docs](self) for the AP (`BoxedDeclSink`) vs MCU (consumer-supplied
 /// closed `enum`) backing contract.
 ///
 /// R311kj — RE-ENTRANCY: the production dispatch invokes this while the

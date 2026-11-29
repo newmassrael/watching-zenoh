@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The column and the keys of the on-use policy ([`OnUse`](crate::bounded::OnUse)): memory a
+//! The column and the keys of the on-use policy (`OnUse`): memory a
 //! table takes from the allocator at its first value, all of it at once, and never moves after.
 //!
 //! # The column

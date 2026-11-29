@@ -19,8 +19,8 @@
 //! complete @ bit 0 (zenoh `queryable::ext::flag::C`), distance @ bits 8-23. The
 //! DEFAULT `{ complete: false, distance: 0 }` packs to `0` and is OMITTED (no
 //! ext, body header `Z` clear) — zenoh's omit-on-DEFAULT. Read / build route
-//! through the shared [`read_z64_ext`](crate::ext_nodeid::read_z64_ext) /
-//! [`set_z64_ext`](crate::ext_nodeid::set_z64_ext) chain SSOT, exactly like
+//! through the shared `read_z64_ext` /
+//! `set_z64_ext` chain SSOT, exactly like
 //! [`ext_nodeid`](crate::ext_nodeid)'s `read_source` / `set_source`.
 
 #[cfg(feature = "alloc")]
@@ -129,7 +129,7 @@ pub fn read_queryable_info(exts: Option<&Vec<ExtEntryOwned>>) -> QueryableInfo {
     read_z64_ext(exts, QUERYABLE_INFO_EXT_HEADER).map_or(QueryableInfo::DEFAULT, unpack)
 }
 
-/// [`read_queryable_info`] over any chain a reader can ask
+/// `read_queryable_info` over any chain a reader can ask
 /// ([`ExtEntryView`](crate::ext_view::ExtEntryView)): the owned one, or the chain
 /// of a declaration read where its frame lies. The same projection of
 /// [`read_z64_in`](crate::ext_nodeid::read_z64_in), so the two forms cannot read

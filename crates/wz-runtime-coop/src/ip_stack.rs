@@ -5,7 +5,7 @@
 //! datagram link (`udp_link`), a dial to `tcp/...` the stream link (`stream_link`), a dial to
 //! `tls/...` the stream link over the secure channel the stack was given (`with_tls`; without one
 //! it is unsupported). On the slot profile each is an [`IpDriver`], so a session slot holds one type
-//! for all; on the heap profile each is a variant of one [`IpLink`](crate::ip_link::IpLink) in its
+//! for all; on the heap profile each is a variant of one `IpLink` in its
 //! cell, read as that type where nothing adds to the stack's links (`IpLinks::closed`) and behind
 //! its variant's table where a stack wrapping this one does (`HeapLink`).
 //!

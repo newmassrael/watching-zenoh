@@ -16,7 +16,7 @@
 //!
 //! The newtype is a *construction / conversion* helper, not a pervasive field
 //! type: the raw `u64` word still flows on the wire and seeds newer-wins
-//! through [`crate::sample::TimestampHint::time`]; a site wraps the word with
+//! through `crate::sample::TimestampHint::time`; a site wraps the word with
 //! [`Ntp64::from_word`] when it needs the typed view and unwraps with
 //! [`Ntp64::as_word`] at the boundary.
 
@@ -26,7 +26,7 @@
 ///
 /// A thin newtype over the raw word so the `2^32` magnitude and the
 /// construction / extraction / conversion invariants live in one place. The raw
-/// word still travels on the wire ([`crate::sample::TimestampHint::time`]); this
+/// word still travels on the wire (`crate::sample::TimestampHint::time`); this
 /// is the typed lens over it, not a replacement for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ntp64(u64);
@@ -44,7 +44,7 @@ impl Ntp64 {
     const FRAC_MASK: u64 = Self::FRAC_PER_SEC - 1;
 
     /// Wrap a raw NTP64 word — e.g. a
-    /// [`TimestampHint::time`](crate::sample::TimestampHint) read off the wire.
+    /// `TimestampHint::time` read off the wire.
     pub const fn from_word(word: u64) -> Self {
         Self(word)
     }

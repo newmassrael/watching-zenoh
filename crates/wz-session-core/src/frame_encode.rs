@@ -1268,7 +1268,7 @@ impl Iterator for FragmentChain<'_> {
 /// ARCHITECTURE section 9.1 -- WHERE each fragment of a chain lies in the
 /// message it is cut from, and which SN it carries, without the bytes.
 ///
-/// [`FragmentChain`] walks a body that already exists as bytes and builds each
+/// `FragmentChain` walks a body that already exists as bytes and builds each
 /// fragment as a vector. A sender that encodes each fragment straight into a
 /// slot its link lends has no such body: the message is encoded once per
 /// fragment, and only the part of it inside that fragment's window is written
@@ -1376,7 +1376,7 @@ impl FragmentPlan {
     }
 
     /// The SN the next transport message on this conduit carries (see
-    /// [`FragmentChain::next_sn`]).
+    /// `FragmentChain::next_sn`).
     pub fn next_sn(&self) -> crate::sn::Sn {
         self.sn
     }
@@ -1702,7 +1702,7 @@ pub fn build_fragment_wire(
 /// header's document (`sources/codecs/transport_fragment_header.scxml`): the
 /// header byte (R / M, and Z derived from the chain), `VLE(sn)`, and the
 /// extension chain in id-ascending order (`0x1` QoS, `0x2` First, `0x3` Drop).
-/// [`build_fragment_wire`] appends the payload to it on the heap; a lent chain
+/// `build_fragment_wire` appends the payload to it on the heap; a lent chain
 /// writes the same head into a slot and the payload after it, so the head has
 /// one producer.
 ///

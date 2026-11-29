@@ -910,7 +910,7 @@ pub const CLOCK_MAX_FORWARD_STEP_MS: usize = generated::CLOCK_MAX_FORWARD_STEP_M
 pub const DECLARATION_SYNC_BURST_MESSAGES: usize = generated::DECLARATION_SYNC_BURST_MESSAGES;
 
 /// How long, in milliseconds, a node waits for the peer's answer to an interest it sent before it
-/// counts the interest as unanswered and goes on ([`crate::declaration_sync::DeclarationSync`]).
+/// counts the interest as unanswered and goes on (`crate::declaration_sync::DeclarationSync`).
 /// It bounds `declarations_synced` and `wait_declarations_stable`, and is read whether or not the
 /// `declaration-sync-pacing` policy is on. Must be at least `1`. A time and not a table size: it
 /// sizes no memory.

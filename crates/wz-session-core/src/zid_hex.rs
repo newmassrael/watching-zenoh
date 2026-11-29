@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 /// Normalise a (length-trimmed) `zid` to the full 16-byte little-endian array
 /// uhlc's `ID` canonically holds (`[u8; 16]`, `uhlc-0.8.1/src/id.rs:58-59`;
 /// `ID::to_le_bytes` returns the full `[u8; 16]`, id.rs:84). wz's wire /
-/// [`crate::sample::TimestampHint`] `zid` is those LE bytes with trailing zero
+/// `crate::sample::TimestampHint` `zid` is those LE bytes with trailing zero
 /// high bytes dropped (zenoh-pico `_z_id_len`); zero-padding back to 16
 /// reproduces the canonical id exactly. The SSOT zid encoding shared by the
 /// newer-wins ordering key, the replication event fingerprint, and the
@@ -38,9 +38,9 @@ pub fn zid_to_le_array(zid: &[u8]) -> [u8; 16] {
 
 /// The canonical, length-trimmed form of a zid, written once in
 /// [`crate::credential_identity`], which every profile builds, and named here
-/// beside the rendering that relies on it: [`zid_to_zenoh_hex`] zero-pads to 16
+/// beside the rendering that relies on it: `zid_to_zenoh_hex` zero-pads to 16
 /// bytes and so prints `[0x01]` and `[0x01, 0x00]` as the same `1`, and
-/// [`zenoh_hex_to_zid`] returns the trimmed form.
+/// `zenoh_hex_to_zid` returns the trimmed form.
 pub use crate::credential_identity::canonical_zid;
 
 /// Whether two byte strings name one zid.
@@ -78,7 +78,7 @@ pub fn zid_to_zenoh_hex(zid: &[u8]) -> String {
     hex
 }
 
-/// [`zid_to_zenoh_hex`] written into `out`, with no allocation of its own (fixed-memory
+/// `zid_to_zenoh_hex` written into `out`, with no allocation of its own (fixed-memory
 /// step S9c): the same string, for a node that renders a peer's zid into fixed text
 /// (an admin `sessions[]` row) and has no `String` to build it in.
 ///

@@ -8,7 +8,7 @@
 //! as a row and a byte arena, and [`ReplyStage::parts`](crate::reply_stage::ReplyStage::parts)
 //! describes it with every field borrowed
 //! ([`ReplyParts`](crate::reply_stage::ReplyParts)). Sending it the way the heap
-//! profile does means building a [`QueryReply`](crate::query::QueryReply) (a `String`,
+//! profile does means building a `QueryReply` (a `String`,
 //! and a `Vec` per field), then the owned `ResponseOwned` out of that (a second copy of
 //! all of it), then encoding that: two heap objects whose only job is to be encoded and
 //! dropped. [`ResponseWriter`](crate::lent_response::ResponseWriter) takes the
@@ -18,7 +18,7 @@
 //! extensions) in arrays of its own.
 //!
 //! What it mirrors, and where each choice is: the envelope is
-//! [`crate::response_build::build_response_reply`] /
+//! `crate::response_build::build_response_reply` /
 //! `build_response_err` of a literal key (the keyexpr inline, the `N` flag), the extensions on
 //! it are `stamp_envelope_extensions` (the QoS entry unless it is the default, then the
 //! responder, the chain bits set on every entry but the last), the Reply body is

@@ -9,7 +9,7 @@
 //! The generated owned types are generic over a storage profile and default to
 //! the SCE one: `PushOwned` is `PushOwned<DefaultStorage>`. The messages a
 //! receive path hands up are not the default any more on an AP build (they are
-//! [`RxShared`](crate::rx_profile::RxShared), whose byte fields are ranges of the
+//! `RxShared`, whose byte fields are ranges of the
 //! frame), so a function that takes "a received Push" has to name that profile or
 //! it silently names the wrong type. Naming it at every site would put a generic
 //! argument on a few hundred lines; naming it once, here, under the short names

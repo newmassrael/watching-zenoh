@@ -278,7 +278,7 @@ fn note_rx_transport_message<R: SessionRuntime, T: TimeSource>(actions: &Session
 }
 
 /// The link under a session is gone (`cause` says how): the FSM is told, and
-/// the outcome names the cause. What [`dispatch_link_event`] does with a
+/// the outcome names the cause. What `dispatch_link_event` does with a
 /// `LinkEvent::Lost`, and what a loop with no allocator does with a link that
 /// reports itself lost: such a build has no `LinkEvent` (its `Rx` arm holds an
 /// owned frame), and a stream link can still be closed under it.
@@ -1887,7 +1887,7 @@ pub enum DatagramPath {
     LowLatencyInPlace,
     /// The unit was not read as a `Frame`, for the reason given: read where it lies as one
     /// transport message, or (a compressed batch, a Fragment with no Router) copied and
-    /// dispatched by [`dispatch_link_event`].
+    /// dispatched by `dispatch_link_event`.
     Copied(CopyReason),
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -2041,8 +2041,8 @@ const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
 /// every event to `on_event` as it happens.
 ///
-/// The receive path of the fixed-memory MCU profile. [`dispatch_link_event`]
-/// takes the datagram as an owned [`RxFrame`](crate::link::RxFrame), so a link
+/// The receive path of the fixed-memory MCU profile. `dispatch_link_event`
+/// takes the datagram as an owned `RxFrame`, so a link
 /// that holds it in its own buffer copies it onto the heap first; the `Frame`
 /// arm then copies the payload out of that copy (an owned unit's sub-range is
 /// a copy) and decodes every record of it into a list whose length the peer
@@ -2060,7 +2060,7 @@ const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 ///   reply;
 /// - any other record is decoded into its owned message in the `reader`'s
 ///   one-record buffer, which the caller keeps across datagrams, and reported as a
-///   [`DriverLoopOutcome::FramePayload`] of that one message; a build that lends its
+///   `DriverLoopOutcome::FramePayload` of that one message; a build that lends its
 ///   control records (`rx-lent-control`) lends a Declare, an Interest and a
 ///   ResponseFinal as the data kinds are, and decodes no record into an owned message.
 ///

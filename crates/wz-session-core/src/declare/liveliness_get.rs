@@ -59,8 +59,8 @@
 //!    `Copy` scalars + a borrowed keyexpr, so they compile + run on the
 //!    MCU no-alloc profile.
 //! 2. **Owned inbound parse (alloc)** —
-//!    [`LivelinessGetRegistry::dispatch_declare`] /
-//!    [`LivelinessGetRegistry::dispatch_messages`] consume an owned
+//!    `LivelinessGetRegistry::dispatch_declare` /
+//!    `LivelinessGetRegistry::dispatch_messages` consume an owned
 //!    [`wz_codecs::declare::DeclareOwned`] + resolve its keyexpr through
 //!    the shared peer table, then funnel through the no-heap SSOT.
 
@@ -116,7 +116,7 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
     }
 }
 
-/// [`snapshot_final`] for a `Declare` the in-place receive path lends.
+/// `snapshot_final` for a `Declare` the in-place receive path lends.
 #[cfg(all(
     feature = "storage-profile",
     feature = "codec-declare",
@@ -153,7 +153,7 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
     claim_into(interest_id, &resolved, room, oversize)
 }
 
-/// [`claim_answering_token`] for a `Declare` the in-place receive path lends, its key composed
+/// `claim_answering_token` for a `Declare` the in-place receive path lends, its key composed
 /// where its frame lies, so the claim takes no heap.
 #[cfg(all(
     feature = "storage-profile",
@@ -305,7 +305,7 @@ impl<C: ReplySink> LivelinessGetRegistry<C, Profile> {
     /// New empty registry over an explicit sink backing `C` (the
     /// no-`alloc` / MCU entry point, paired with
     /// [`register`](Self::register)). AP callers use the inferring
-    /// [`new`](LivelinessGetRegistry::new) shorthand, which fixes
+    /// `new` shorthand, which fixes
     /// `C = BoxedReplySink`.
     pub fn with_sink_backing() -> Self {
         Self::default()
@@ -554,7 +554,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// ([`Self::dispatch_final`]) or a timeout ([`Self::sweep_timed_out`])
     /// removes it. Borrow-driven (the caller supplies the resolved
     /// keyexpr), so it is the MCU no-heap reply path; the `alloc` wire
-    /// path ([`dispatch_declare`](Self::dispatch_declare)) resolves the
+    /// path (`dispatch_declare`) resolves the
     /// keyexpr through the peer table and funnels through here. Returns
     /// the count of sinks fired (0 if no get matches, else 1).
     pub fn dispatch_reply_borrowed(&mut self, interest_id: u64, keyexpr: &str) -> usize {
@@ -789,7 +789,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         )
     }
 
-    /// [`Self::claim_token`] for a `Declare` the in-place receive path lends, its key resolved as
+    /// `Self::claim_token` for a `Declare` the in-place receive path lends, its key resolved as
     /// [`Self::dispatch_declare_view`] resolves it.
     #[cfg(all(
         feature = "storage-profile",
@@ -814,7 +814,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
 
     /// [`Self::dispatch_iteration_event`] to the `DeclFinal`s of a frame the copying receive
     /// decoded alone, for a caller that took each alive token of it answering a pending get
-    /// itself ([`Self::claim_token`]), in their order, before this: a `DeclFinal` then ends its
+    /// itself (`Self::claim_token`), in their order, before this: a `DeclFinal` then ends its
     /// get after every token the frame carried. Any other event is a no-op.
     #[cfg(feature = "storage-profile")]
     pub fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>) {
@@ -834,7 +834,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         let _ = event;
     }
 
-    /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies. The keyexpr is resolved by
     /// [`resolve_wireexpr_view`](crate::wireexpr_resolve::resolve_wireexpr_view)
@@ -902,7 +902,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     }
 
     /// [`IterationEvent`] adapter; mirror of the sibling registries.
-    /// Routes `FramePayload` events through [`Self::dispatch_messages`];
+    /// Routes `FramePayload` events through `Self::dispatch_messages`;
     /// other variants (Lease branch, non-poll outcomes) are no-ops.
     /// `alloc`-gated (consumes owned messages).
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)

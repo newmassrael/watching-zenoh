@@ -182,9 +182,9 @@ pub mod bounded;
 /// Unconditional, like [`bounded`].
 pub mod key_arena;
 
-/// The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
-/// from the allocator at its first value, all at once, and a key an allocation of its own counted
-/// against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
+// The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
+// from the allocator at its first value, all at once, and a key an allocation of its own counted
+// against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
 #[cfg(feature = "alloc")]
 pub mod on_use;
 
@@ -217,9 +217,9 @@ pub mod slot_map;
 /// links it.
 pub mod session_tables;
 
-/// The session's state as its layer holds it, apart from the links and the engine that drives
-/// them: the tables of what it declared and asked, in the engine's own types where its parts are
-/// the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
+// The session's state as its layer holds it, apart from the links and the engine that drives
+// them: the tables of what it declared and asked, in the engine's own types where its parts are
+// the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
 pub mod session_state;
 
 /// One value placed in a span of a session's arena, owned by one owner and reached by handles that
@@ -639,7 +639,7 @@ pub mod scout_params;
 
 /// Round C — per-deploy multicast-transport JOIN parameters
 /// (`MulticastParams`: version / whatami / zid / lease / join cadence).
-/// Pure owned value type; alloc-gated (Vec zid), like [`scout_params`]. The
+/// Pure owned value type; alloc-gated (Vec zid), like `scout_params`. The
 /// inputs the AP multicast drive loop (`wz-runtime-tokio::multicast_glue`)
 /// packs into each periodic JOIN beacon (session-fsm §3.1/§3.2). The `zid` is
 /// [`session_init_params::SessionBytes`]: a `Vec` on the heap profile and an array
@@ -761,8 +761,8 @@ pub mod handshake_stray;
 /// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 /// the fixed-memory profile keeps the same value in the session's storage.
 pub mod session_zid;
-/// The zid a node derives from its address and listener ports under the `zid-derivation`
-/// policy's `address-ports` value. Ungated: pure arithmetic on values, no allocation.
+// The zid a node derives from its address and listener ports under the `zid-derivation`
+// policy's `address-ports` value. Ungated: pure arithmetic on values, no allocation.
 pub mod zid_derivation;
 
 /// The rule an identity's two files are provisioned by (make both, keep both, refuse half), and
@@ -818,9 +818,9 @@ pub mod plane_lock;
 /// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
 pub mod pending_get;
 
-/// The legs of the gets pending on one face: which of its peer's answers names which get of the
-/// session's tables, and how a Response of that peer is read. Unconditional: its rows are a
-/// bounded table.
+// The legs of the gets pending on one face: which of its peer's answers names which get of the
+// session's tables, and how a Response of that peer is read. Unconditional: its rows are a
+// bounded table.
 pub mod get_legs;
 
 /// The session's round of deliveries: what the session hands its callbacks under its lock, held
@@ -1076,15 +1076,15 @@ pub mod sample;
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
-/// What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
-/// plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,
-/// so a C ABI over the cooperative engine describes a publish without that engine.
+// What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
+// plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,
+// so a C ABI over the cooperative engine describes a publish without that engine.
 #[cfg(feature = "alloc")]
 pub mod publish_options;
 
-/// The droppable publishes a session that holds its faces under one lock keeps for the faces they
-/// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
-/// it keeps are.
+// The droppable publishes a session that holds its faces under one lock keeps for the faces they
+// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
+// it keeps are.
 #[cfg(feature = "alloc")]
 pub mod handed;
 
@@ -1376,7 +1376,7 @@ pub mod encoded_push;
 
 /// A literal-keyexpr `Put` as the codec's BORROWED `Push` over the caller's own text
 /// and bytes: what a send with no allocator encodes where the heap profile builds
-/// [`push_build::build_push_literal`]'s owned message. One composition for the unicast
+/// `push_build::build_push_literal`'s owned message. One composition for the unicast
 /// lend-only send and the multicast no-allocator TX. `codec-push` gated.
 #[cfg(feature = "codec-push")]
 pub mod lent_push;
@@ -1480,7 +1480,7 @@ pub mod declare_build;
 /// c3c-3 atom3a): `read_declare_source` / `set_declare_source` over the
 /// Declare `ext_nodeid` extension — the control-plane forward seam naming the
 /// spanning-tree root a linkstate-peer floods a SOURCED subscription
-/// declaration along (the Declare twin of [`push_routing_context`]).
+/// declaration along (the Declare twin of `push_routing_context`).
 /// `codec-declare` gated (the declaration carrier the routing context rides)
 /// and owned `Vec` output (alloc-gated).
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
@@ -1938,8 +1938,8 @@ pub mod request_build;
 /// 2a): `read_request_source` / `set_request_source` over the Request
 /// `ext_nodeid` extension — the seam naming the spanning-tree root a
 /// linkstate-peer relays a ROUTED Query (`Request`) along, toward the matching
-/// queryables (the Request twin of [`push_routing_context`] /
-/// [`declare_routing_context`]). `codec-request` gated (the Query carrier the
+/// queryables (the Request twin of `push_routing_context` /
+/// `declare_routing_context`). `codec-request` gated (the Query carrier the
 /// routing context rides); the functions over the owned Request are alloc-gated, the
 /// borrowed read of the target is not.
 #[cfg(all(feature = "storage-profile", feature = "codec-request"))]
@@ -1975,8 +1975,8 @@ pub mod query;
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 
-/// A reply handed on as its queryable makes it, held to the session's payload bound and to no
-/// count of rows: what a callback that runs with no lock of the session held answers through.
+// A reply handed on as its queryable makes it, held to the session's payload bound and to no
+// count of rows: what a callback that runs with no lock of the session held answers through.
 #[cfg(feature = "storage-profile")]
 pub mod reply_pass;
 
@@ -2250,9 +2250,9 @@ pub mod session_timeouts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod session_actions;
 
-/// What one transport transmits with, held apart from the session around it so that a unicast
-/// session and a multicast group hold the same state: the conduits, the frame numbers and what
-/// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
+// What one transport transmits with, held apart from the session around it so that a unicast
+// session and a multicast group hold the same state: the conduits, the frame numbers and what
+// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "session-unicast", feature = "session-multicast")
@@ -2359,9 +2359,9 @@ pub mod reset_generations;
 #[cfg(feature = "lifecycle-contract")]
 pub mod lifecycle_contract;
 
-/// The session lifecycle as a QUERY: close a session and be answered with a
-/// verdict, and ask a node which lifecycle verbs it has. The verb is the one
-/// [`drive::SessionLifecycleInjector`] takes as a Push, with a reply path.
+// The session lifecycle as a QUERY: close a session and be answered with a
+// verdict, and ask a node which lifecycle verbs it has. The verb is the one
+// [`drive::SessionLifecycleInjector`] takes as a Push, with a reply path.
 #[cfg(all(
     feature = "storage-profile",
     feature = "session-unicast",
@@ -2697,14 +2697,14 @@ pub mod unicast_link {
     ));
 }
 
-/// The one link of a session that holds one face as a value with no I/O, with its
-/// [`unicast_link`] machine. Gated as the machine is.
+// The one link of a session that holds one face as a value with no I/O, with its
+// [`unicast_link`] machine. Gated as the machine is.
 #[cfg(feature = "session-unicast")]
 pub mod link_life;
 
-/// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
-/// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
-/// link's life is, the transport's other value a driver carries out.
+// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
+// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
+// link's life is, the transport's other value a driver carries out.
 #[cfg(feature = "session-unicast")]
 pub mod face_send;
 

@@ -42,10 +42,10 @@
 //! [`crate::query_sink::ReplyError::StagingFull`], counted, like a reply the table has
 //! no row for. On the growable policy the arena and the rows grow with the allocator
 //! and are reused across drains, where the stage used to build an owned
-//! [`crate::query::QueryReply`] at every staging.
+//! `crate::query::QueryReply` at every staging.
 //!
 //! What this does NOT take off the heap is the DRAIN: handing a staged reply to the
-//! wire builds the owned [`crate::query::QueryReply`] from its row, and that owned
+//! wire builds the owned `crate::query::QueryReply` from its row, and that owned
 //! record and the owned `Response` made from it are the codec's owned mirrors, not
 //! the stage's. The allocation has moved from the moment the handler replies to the
 //! moment the session sends, which is where the codec mirrors are replaced.
@@ -449,7 +449,7 @@ struct Row<P: Storage> {
 /// On a policy that enforces its capacity ([`Static`]) the
 /// stage holds [`caps::MAX_PENDING_REPLIES`] rows and [`caps::REPLY_STAGE_BYTES`] of
 /// bytes, no more: a full stage refuses and counts, and does not grow. On one that
-/// does not ([`Heap`](crate::bounded::Heap)) the same rows and the same arena grow
+/// does not (`Heap`) the same rows and the same arena grow
 /// with the allocator, and the storage refuses nothing. One algorithm for both: the
 /// row table and the arena are [`BoundedVec`]s of the policy, the room check asks
 /// them how many pushes are still guaranteed, and the heap policy answers
@@ -1000,7 +1000,7 @@ impl<P: Storage> ReplyStaging for ReplyStage<P> {
 /// [`caps::MAX_PENDING_FINALS`] rows on a policy that enforces the capacity
 /// ([`Static`]), where a full table refuses the REQUEST that
 /// would have needed one ([`Self::refusals`] counts them) and does not grow; and as
-/// many as are owed on one that does not ([`Heap`](crate::bounded::Heap)), whose
+/// many as are owed on one that does not (`Heap`), whose
 /// storage refuses nothing. On both, a request that would leave more `Final`s owed than
 /// the quota its creator stated ([`Self::limit_to`]) is refused and counted as a full
 /// table's is.

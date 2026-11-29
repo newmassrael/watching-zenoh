@@ -91,7 +91,7 @@ use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
 /// answered from, and whether its target demands COMPLETE responders. The
 /// watch key of the queryable-side `MatchingWatchList` (a code span, not a
 /// link: that type lives behind `session-matching` and this one does not),
-/// and the argument of [`RemoteQueryableRegistry::has_matching_for`].
+/// and the argument of `RemoteQueryableRegistry::has_matching_for`.
 ///
 /// It is a struct rather than three arguments because the watch has to
 /// STORE it: a matching listener must keep re-evaluating under the
@@ -690,7 +690,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// answer for the peer-declared domain.
     /// R311y797 — `has_matching` is the ordinary-target consult; a
     /// querier whose target demands COMPLETE responders must ask through
-    /// [`Self::has_matching_for`], which reads the completeness this
+    /// `Self::has_matching_for`, which reads the completeness this
     /// registry now stores.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, query_keyexpr: &str) -> bool {
@@ -722,7 +722,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         declared_answers(&Self::declared_ref(&self.declared, &self.keys), criterion)
     }
 
-    /// [`Self::has_matching_for`] over the querier's own knobs, the keyexpr borrowed: a poll
+    /// `Self::has_matching_for` over the querier's own knobs, the keyexpr borrowed: a poll
     /// asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(
@@ -895,7 +895,7 @@ impl<D: DeclSink, U: UndeclSink> RemoteQueryableRegistry<D, U, Profile> {
     ///
     /// R311gb-3d — the generic constructor (no-`alloc` / MCU entry point,
     /// paired with the `*_sink` installers). AP callers use the inferring
-    /// [`new`](RemoteQueryableRegistry::new) shorthand, which fixes
+    /// `new` shorthand, which fixes
     /// `D = BoxedDeclSink` / `U = BoxedUndeclSink`. Defined for the profile alone, so
     /// it names its storage policy by itself.
     pub fn with_sink_backing() -> Self {
@@ -1174,7 +1174,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// R311gb-3d — install an explicit [`DeclSink`] observer (the
     /// seam-native entry point; works on every profile). The `alloc`-only
-    /// [`on_queryable_declared`](RemoteQueryableTable::on_queryable_declared)
+    /// `on_queryable_declared`
     /// convenience wrapper funnels through here. Duplicate sinks allowed;
     /// dispatch fires them in registration order. R311lb — returns the
     /// registry-local observer id for
@@ -1185,7 +1185,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// R311gb-3d — install an explicit [`UndeclSink`] observer. The
     /// `alloc`-only
-    /// [`on_queryable_undeclared`](RemoteQueryableTable::on_queryable_undeclared)
+    /// `on_queryable_undeclared`
     /// convenience wrapper funnels through here. R311lb — returns the
     /// registry-local observer id for
     /// [`remove_queryable_undeclared_sink`](Self::remove_queryable_undeclared_sink).
@@ -1326,14 +1326,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// Route an inbound `Declare` envelope's inner body through the
     /// remote-queryable callbacks. Same scope rules as
-    /// [`crate::declare::subscriber::RemoteSubscriberRegistry::dispatch_declare`]:
+    /// `crate::declare::subscriber::RemoteSubscriberRegistry::dispatch_declare`:
     /// only `DeclQueryable` / `UndeclQueryable` arms route here,
     /// others (Subscriber, Token, Kexpr, Final) are no-ops at this
     /// layer.
     /// R311gb (Track 2) — no-heap declaration fire: hand each installed
     /// `on_decl` observer the borrowed [`DeclView`]. The MCU no-heap
     /// fan-out SSOT; the wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) funnels through here
+    /// (`dispatch_declare`) funnels through here
     /// after updating the `declared` table. Returns the count fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
         self.observers.fire_declared(view)
@@ -1423,7 +1423,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         }
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms, refusals and
     /// fan-out over the declaration as it is decoded where its frame lies. The
     /// keyexpr is resolved by [`resolve_wireexpr_view`] and the completeness is

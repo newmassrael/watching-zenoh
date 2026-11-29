@@ -77,7 +77,7 @@ const ANYKE_BARE: &[u8] = ANYKE_PARAM.as_bytes();
 const ANYKE_SEPARATED: &[u8] = b";_anyke";
 
 /// What follows `parameters` when a get appends [`ANYKE_PARAM`] to them: the bare flag after an
-/// empty list, the separator and the flag after any other, the bytes [`anyke_params`] and zenoh's
+/// empty list, the separator and the flag after any other, the bytes `anyke_params` and zenoh's
 /// `set_reply_key_expr_any` write. The list and this are written one after the other where the
 /// list is sent, so appending the flag copies nothing.
 pub const fn anyke_suffix(parameters: &[u8]) -> &'static [u8] {

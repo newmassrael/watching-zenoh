@@ -1578,7 +1578,7 @@ fn absorb_unknown(cursor: &mut SceCursor<'_>, out: &mut impl RecordOut) -> Resul
 }
 
 /// The one-record buffer of the record-at-a-time walk
-/// ([`try_for_each_record`], the receive path `drive::dispatch_datagram`): each
+/// (`try_for_each_record`, the receive path `drive::dispatch_datagram`): each
 /// record is decoded into it, handed over, and cleared before the next.
 ///
 /// A `Vec` on every build but `bounded-heapless`, where it is a `heapless::Vec`

@@ -78,7 +78,7 @@
 //! qos at construction and `declare_routing_context`
 //! appends `ext_nodeid` afterwards, so the production order is `[qos, nodeid]`
 //! by construction. `set_declare_qos` re-appends (the shared
-//! [`ext_nodeid::set_z64_ext`] chain edit is retain-then-push), so calling it on
+//! `ext_nodeid::set_z64_ext` chain edit is retain-then-push), so calling it on
 //! a Declare that already carries an `ext_nodeid` reorders the chain; that
 //! costs nothing to either decoder — both scan the chain by id — but it does
 //! cost byte-parity, which is why the builders and not this setter are the
@@ -110,7 +110,7 @@ pub const QOS_EXT_ID: u8 = 0x01;
 /// `id (0x01) | ENC_Z64 (0x20)` = `0x21`. NO `M` flag — upstream declares the
 /// extension non-mandatory (`zextz64!(0x1, false)`), unlike `ext_nodeid`'s
 /// `zextz64!(0x3, true)`. The chain-continuation `FLAG_Z` (0x80) is layered on
-/// by [`ext_nodeid::apply_chain_z_bits`] when the entry is not last.
+/// by `ext_nodeid::apply_chain_z_bits` when the entry is not last.
 pub const QOS_EXT_HEADER: u8 = QOS_EXT_ID | EXT_ENC_Z64;
 
 /// zenoh `QoSType::DECLARE` projected onto wz's own packed-byte type:
@@ -136,7 +136,7 @@ pub(crate) const DECLARE_ENVELOPE_HEADER: u8 =
     wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z;
 
 /// Build the `ext_qos` extension entry carrying `qos`. Terminal header (the
-/// caller's chain normalisation via [`ext_nodeid::apply_chain_z_bits`] sets the
+/// caller's chain normalisation via `ext_nodeid::apply_chain_z_bits` sets the
 /// continuation bit if another entry follows).
 pub fn qos_ext<S: ExtEntryStorage>(qos: QosLevel) -> ExtEntryOwned<S> {
     ExtEntryOwned {

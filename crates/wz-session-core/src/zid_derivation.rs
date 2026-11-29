@@ -19,7 +19,7 @@
 //! states none takes the address of the first of its listeners that binds one. A node with no
 //! listener of a protocol writes `0` for that port. The address must be one a peer can name the
 //! node by: the unspecified address, a multicast group and the limited broadcast address are
-//! refused ([`ZidDerivationError`](crate::zid_derivation::ZidDerivationError)), since a zid built
+//! refused ([`ZidDerivationError`]), since a zid built
 //! on one of them would say nothing of the node. The random half keeps two nodes on one address and
 //! ports (a restart, or two processes behind one listener) apart.
 //!

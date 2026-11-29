@@ -8,7 +8,7 @@
 //! next-sn), plus the periodic-emit cadence. Pure owned value type; the `zid` is
 //! a [`crate::session_zid::SessionZid`], held by value on every profile. The
 //! multicast sibling of
-//! [`crate::scout_params::ScoutParams`] (active scouting) and
+//! `crate::scout_params::ScoutParams` (active scouting) and
 //! [`crate::session_init_params::SessionInitParams`] (unicast handshake) —
 //! kept separate so the handshake-free multicast transport does not couple
 //! to either the scouting bundle or the unicast handshake bundle.
@@ -73,7 +73,7 @@ pub struct MulticastParams {
     /// [`crate::session_init_params::SessionInitParams::whatami`] is now
     /// the same type, so the two no longer disagree on form). A multicast
     /// peer advertises what it IS (typically Peer), not what it is looking
-    /// for (contrast [`crate::scout_params::ScoutParams::what`], a search
+    /// for (contrast `crate::scout_params::ScoutParams::what`, a search
     /// mask).
     pub whatami: WhatAmI,
     /// This peer's own zenoh id. The drive loop packs
@@ -117,7 +117,7 @@ pub struct MulticastParams {
     /// R311ko — the group-wide outbound frame budget in bytes (zenoh-pico
     /// `Z_BATCH_MULTICAST_SIZE`, CMake default 2048): a data emission whose
     /// encoded `T_MID_FRAME` exceeds this re-frames as a `T_MID_FRAGMENT`
-    /// chain ([`crate::frame_encode::multicast_frame_or_fragments`]).
+    /// chain (`crate::frame_encode::multicast_frame_or_fragments`).
     /// Group-agreed like `seq_num_res` — multicast has no negotiation, so
     /// a JOIN advertising a DIFFERENT batch size is dropped (zenoh-pico
     /// `_z_multicast_handle_join_inner` incompatible-config refuse), and a

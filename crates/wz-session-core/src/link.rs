@@ -40,7 +40,7 @@ use wz_runtime_core::TimeSource;
 /// mirror of zenoh's `InterceptorLink` (`zenoh-config/src/lib.rs:317-327`), and
 /// the vocabulary of the §5.16 `link_protocols` subject axis.
 ///
-/// Deliberately NOT [`crate::locator::Proto`], which was the first thing tried
+/// Deliberately NOT `crate::locator::Proto`, which was the first thing tried
 /// and does not fit: `Proto` is the IP-locator scheme set, because serial,
 /// unixsock, unixpipe and vsock locators are not `SocketAddr`-based and carry
 /// their own parsed types.
@@ -166,7 +166,7 @@ impl InterceptorLink {
 /// upstream does not have, or give a link the wrong answers for itself -- and
 /// wz had done the first.
 ///
-/// A link STORES its kind (see [`LinkSubject`]) and DERIVES its protocol
+/// A link STORES its kind (see `LinkSubject`) and DERIVES its protocol
 /// through [`Self::interceptor_protocol`], so there is one fact and the two
 /// answers cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +337,7 @@ impl LinkKind {
     }
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
-    /// [`Self::locator_for`] and [`LinkEnds`] write every locator with. Wildcard-free, so a
+    /// `Self::locator_for` and [`LinkEnds`] write every locator with. Wildcard-free, so a
     /// new kind states its scheme.
     pub const fn scheme(self) -> &'static str {
         match self {
@@ -606,7 +606,7 @@ pub enum RoomWait {
 /// is the bound the writer kept before the key was read.
 pub const BATCHING_TIME_LIMIT_US: u64 = 200;
 
-/// What the flush a link's writer runs at idle found ([`BoxedLinkDriver::set_idle_flush`]):
+/// What the flush a link's writer runs at idle found (`BoxedLinkDriver::set_idle_flush`):
 /// whether every open batch frame was taken, or a producer held one and it was left open.
 ///
 /// The second answer is what upstream's writer reads off the batch's lock: it pulls the open
@@ -1271,8 +1271,8 @@ pub trait BoxedLinkDriver {
     /// The one read [`crate::session_actions::SessionLinkActions::peer_identity_verified`]
     /// makes, on every profile: a value, not a reference, so a driver that
     /// holds its link behind a lock (the reconnect seams) can hand it on, and
-    /// the slot profile, which has no [`LinkSubject`], can answer it too. The
-    /// default reads the subject's [`LinkSubject::cert_credential_zid`] where
+    /// the slot profile, which has no `LinkSubject`, can answer it too. The
+    /// default reads the subject's `LinkSubject::cert_credential_zid` where
     /// there is one; a stack of the slot profile answers it from its channel.
     fn peer_credential_zid(
         &self,
