@@ -2783,6 +2783,12 @@ pub mod session_slot_pool_mcu {
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
 
+/// One peer's receive row, a link's peer's and a group member's alike: its identity, its inbound
+/// gates, its marker rule and its lease (zenoh-pico's `_z_transport_peer_common_t`). The group's
+/// member table keeps its members in it; a link's one peer is the transport lane's to move into it.
+#[cfg(feature = "session-multicast")]
+pub mod peer_rx;
+
 /// The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
 /// host lets the table grow. Crate-private; the dispatcher's own storage.
 #[cfg(feature = "session-multicast")]
