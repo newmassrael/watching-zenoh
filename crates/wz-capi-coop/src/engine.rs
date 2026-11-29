@@ -3265,15 +3265,10 @@ fn retraction_of(
     id: EntityId,
     names: Option<(ExprId, &str)>,
 ) -> Option<Retract<'_>> {
-    match table {
-        DeclaredTable::Subscribers => Some(Retract::Subscriber { id, names }),
-        #[cfg(feature = "queryable")]
-        DeclaredTable::Queryables => Some(Retract::Queryable { id, names }),
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::Tokens => Some(Retract::Token { id, names }),
-        DeclaredTable::LivelinessSubscribers => Some(Retract::Interest(u64::from(id))),
-        _ => None,
+    if table == DeclaredTable::LivelinessSubscribers {
+        return Some(Retract::Interest(u64::from(id)));
     }
+    replay::entity_kind(table).map(|kind| Retract::Entity { kind, id, names })
 }
 
 /// Whether an entity of `table` is one a matching listener may count as the session's own: a
@@ -4295,34 +4290,6 @@ impl SubscriberRow {
     /// the call's to say (`SubscriberCall`).
     fn hand(&self, sample: &SampleRef<'_>) {
         self.sink.call_ref(sample, self.shown);
-    }
-
-    /// Declare subscriber `id`, the id its row in the tables holds, on `key`, over `actions`:
-    /// whether the link took it.
-    fn declare<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: SubId,
-        key: NamedKey<'_>,
-        actions: &LinkActions<C, D>,
-    ) -> bool {
-        actions
-            .send_declare_subscriber(id, key_on_link(actions, key))
-            .is_ok()
-    }
-
-    /// Retract subscriber `id` over `actions`, naming its key as `names` says (the declaration's
-    /// id and the rest of the key) when its declaration asked to. Read off the row before it is
-    /// undeclared: a row a call of which runs is kept out of every lookup until the call ends.
-    fn retract<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: SubId,
-        names: Option<(ExprId, &str)>,
-        actions: &LinkActions<C, D>,
-    ) {
-        match names {
-            Some((mapping, suffix)) => {
-                actions.send_undeclare_subscriber_naming(u64::from(id), mapping, suffix)
-            }
-            None => actions.send_undeclare_subscriber(u64::from(id)),
-        }
     }
 }
 

@@ -64,6 +64,7 @@ use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 // The trait of the one send that reads it, the initial interest's Final.
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::response_sink::DeclareReplySink;
+use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
@@ -642,61 +643,78 @@ fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// [`tell`], `None` when `declared` names no row. A key the tables name no more is refused.
+/// Every entity's row is told through the session's one send of an entity's declaration, its kind
+/// read off the table ([`entity_kind`]).
 fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
     tables: &super::CoopTables,
     actions: &LinkActions<C, D>,
     declared: DeclaredRow,
 ) -> Option<bool> {
     let bits = declared.row;
-    Some(match declared.table {
+    let (id, key, complete) = match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
-            actions.send_declare_keyexpr(row.id(), row.key()).is_ok()
+            return Some(actions.send_declare_keyexpr(row.id(), row.key()).is_ok());
         }
         DeclaredTable::Subscribers => {
             let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
-            tables
-                .named(row.key())
-                .is_some_and(|key| super::SubscriberRow::declare(row.id(), key, actions))
+            (row.id(), row.key(), false)
         }
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
             let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
-            super::send_interest(row.interest()?, actions)
+            return Some(super::send_interest(row.interest()?, actions));
         }
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => {
             let row = tables.queryables().get(Handle::from_bits(bits)?)?;
-            tables.named(row.key()).is_some_and(|key| {
-                super::QueryableRow::declare(row.id(), key, row.complete(), actions)
-            })
+            (row.id(), row.key(), row.complete())
         }
         #[cfg(feature = "liveliness")]
         DeclaredTable::Tokens => {
             let row = tables.tokens().get(Handle::from_bits(bits)?)?;
-            tables
-                .named(row.key())
-                .is_some_and(|key| super::liveliness::declare_token(actions, row.id(), key))
+            (row.id(), row.key(), false)
         }
         #[cfg(feature = "liveliness")]
         DeclaredTable::LivelinessSubscribers => {
             let row = tables
                 .liveliness_subscribers()
                 .get(Handle::from_bits(bits)?)?;
-            super::liveliness::ask(
+            return Some(super::liveliness::ask(
                 actions,
                 row.id(),
                 row.key().as_str(),
                 tables.wire_of(row.key()),
                 row.history(),
-            )
+            ));
         }
         // A kind the build keeps no table of holds no row.
         #[cfg(not(feature = "queryable"))]
         DeclaredTable::Queryables => return None,
         #[cfg(not(feature = "liveliness"))]
         DeclaredTable::Tokens | DeclaredTable::LivelinessSubscribers => return None,
-    })
+    };
+    let kind = entity_kind(declared.table)?;
+    Some(tables.named(key).is_some_and(|key| {
+        actions
+            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
+            .is_ok()
+    }))
+}
+
+/// The kind of entity the rows of `table` hold, as the session's one send of an entity's
+/// declaration and retraction names it: `None` for a table whose rows are not entities a link
+/// is told by kind (the key expressions, the write filters' and the liveliness subscribers'
+/// Interests) and for one the build keeps no rows of.
+pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
+    match table {
+        DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
+        #[cfg(feature = "queryable")]
+        DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
+        #[cfg(feature = "liveliness")]
+        DeclaredTable::Tokens => Some(DeclaredKind::Token),
+        _ => None,
+    }
 }
 
 /// A retraction as a link is told it: the id of what went and, for an entity whose declaration
@@ -709,36 +727,26 @@ pub(super) enum Retract<'a> {
     Keyexpr(ExprId),
     /// The Interest of this id ends.
     Interest(u64),
-    Subscriber {
-        id: super::SubId,
-        names: Option<(ExprId, &'a str)>,
-    },
-    #[cfg(feature = "queryable")]
-    Queryable {
-        id: wz_capi_port::QblId,
-        names: Option<(ExprId, &'a str)>,
-    },
-    #[cfg(feature = "liveliness")]
-    Token {
-        id: wz_capi_port::TokenId,
+    /// A subscriber, a queryable or a token, its kind as data.
+    Entity {
+        kind: DeclaredKind,
+        id: EntityId,
         names: Option<(ExprId, &'a str)>,
     },
 }
 
 impl Retract<'_> {
     /// Tell it over `actions`.
-    // Out of line: a retraction and an announce undone each tell one, and each kind's message is
-    // built in this one body.
+    // Out of line: a retraction and an announce undone each tell one, and every kind's message is
+    // built by the session's one send of an entity's retraction.
     #[inline(never)]
     fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(self, actions: &LinkActions<C, D>) {
         match self {
             Self::Keyexpr(id) => actions.send_undeclare_kexpr(id),
             Self::Interest(id) => actions.send_interest_final(id),
-            Self::Subscriber { id, names } => super::SubscriberRow::retract(id, names, actions),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { id, names } => super::QueryableRow::retract(id, names, actions),
-            #[cfg(feature = "liveliness")]
-            Self::Token { id, names } => super::liveliness::retract_token(actions, id, names),
+            Self::Entity { kind, id, names } => {
+                actions.send_undeclare_entity(kind, u64::from(id), names)
+            }
         }
     }
 }
@@ -845,6 +853,60 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each table of entities names the kind its rows are told and retracted as, through the
+    /// session's one send of an entity's declaration and retraction, and a table whose rows are
+    /// key expressions or Interests names none; a retraction carries the kind, the id and the key
+    /// it names, and a liveliness subscriber's is its Interest's Final. The CONTROL is the
+    /// subscribers' table, which every build keeps. Turned red by an arm of `entity_kind` that
+    /// names another kind or names one for a table of no entities, and by `retraction_of`
+    /// dropping the kind or the names.
+    #[test]
+    fn each_table_of_entities_is_told_and_retracted_by_its_kind_alone() {
+        assert_eq!(
+            entity_kind(DeclaredTable::Subscribers),
+            Some(DeclaredKind::Subscriber),
+            "CONTROL: a subscriber's row is told as a subscriber"
+        );
+        #[cfg(feature = "queryable")]
+        assert_eq!(
+            entity_kind(DeclaredTable::Queryables),
+            Some(DeclaredKind::Queryable)
+        );
+        #[cfg(not(feature = "queryable"))]
+        assert_eq!(entity_kind(DeclaredTable::Queryables), None);
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            entity_kind(DeclaredTable::Tokens),
+            Some(DeclaredKind::Token)
+        );
+        #[cfg(not(feature = "liveliness"))]
+        assert_eq!(entity_kind(DeclaredTable::Tokens), None);
+        for table in [
+            DeclaredTable::Keyexprs,
+            DeclaredTable::Interests,
+            DeclaredTable::LivelinessSubscribers,
+        ] {
+            assert_eq!(
+                entity_kind(table),
+                None,
+                "{table:?} holds no entity told by kind"
+            );
+        }
+        assert!(matches!(
+            super::super::retraction_of(DeclaredTable::Subscribers, 7, Some((3, "x"))),
+            Some(Retract::Entity {
+                kind: DeclaredKind::Subscriber,
+                id: 7,
+                names: Some((3, "x")),
+            })
+        ));
+        assert!(matches!(
+            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, None),
+            Some(Retract::Interest(9))
+        ));
+        assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
+    }
 
     /// The cursor a turn of `burst` leaves when the link refuses its first send.
     fn refused_at_once(replay: &Replay, burst: usize) -> ReplayCursor {

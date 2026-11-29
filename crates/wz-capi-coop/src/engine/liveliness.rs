@@ -20,42 +20,14 @@
 
 use super::DynSink;
 use super::LinkActions;
-use wz_capi_port::{LivelinessSink, SubId, TokenId, WireKey};
+use wz_capi_port::{LivelinessSink, SubId, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
-use wz_session_core::named_key::NamedKey;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::WireForm;
-use wz_session_core::wire_id::ExprId;
 
 #[allow(unused_imports)]
 use crate::prelude::*;
-
-/// Announce the token `id` the session holds on `key` over `actions`, its key named as the
-/// session's tables name it or as the link's key-wire form says: whether the link took it.
-pub(super) fn declare_token<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    id: TokenId,
-    key: NamedKey<'_>,
-) -> bool {
-    actions
-        .send_declare_token(id, super::key_on_link(actions, key))
-        .is_ok()
-}
-
-/// Retract the token `id` over `actions`, naming its key as `names` says (the declaration's id
-/// and the rest of the key) when its declaration asked to.
-pub(super) fn retract_token<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    id: TokenId,
-    names: Option<(ExprId, &str)>,
-) {
-    let id = u64::from(id);
-    match names {
-        Some((mapping, suffix)) => actions.send_undeclare_token_naming(id, mapping, suffix),
-        None => actions.send_undeclare_token(id),
-    }
-}
 
 /// One of the session's own liveliness subscribers, as a row of the session's tables holds it: the
 /// row keeps the key it hears, the declaration its Interest names the key by, which it holds, and
