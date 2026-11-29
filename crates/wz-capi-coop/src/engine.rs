@@ -3064,6 +3064,13 @@ fn entity_row(row: DeclaredRow) -> EntityRow {
     EntityRow::from_bits(row.to_bits())
 }
 
+/// The id [`row_id`] makes of the handle of the row `row` names: the low half of the row's word,
+/// where [`DeclaredRow::to_bits`] puts the handle's bits. Read off a row whose table the caller
+/// knows, so its kind's handle is [`row_of`] the id.
+fn row_id_of(row: EntityRow) -> u64 {
+    row.bits() & u64::from(u32::MAX)
+}
+
 /// What the links are told when the entity `id` of a row of `table` is undeclared, its key named
 /// as `names` says: its kind's retraction, a liveliness subscriber's being its Interest's Final.
 /// Nothing for a table that keeps no entity.
@@ -3131,6 +3138,20 @@ enum EntityOrder<'w> {
 }
 
 impl EntityOrder<'_> {
+    /// The table the row of the entity is kept in.
+    fn table(&self) -> DeclaredTable {
+        match self {
+            Self::Subscriber { .. } => DeclaredTable::Subscribers,
+            #[cfg(feature = "queryable")]
+            Self::Queryable { .. } => DeclaredTable::Queryables,
+            #[cfg(feature = "liveliness")]
+            Self::Token { .. } => DeclaredTable::Tokens,
+            #[cfg(feature = "liveliness")]
+            Self::LivelinessSubscriber { .. } => DeclaredTable::LivelinessSubscribers,
+            Self::WriteFilter { .. } => DeclaredTable::Interests,
+        }
+    }
+
     /// The key as the wire names it.
     fn wire(&self) -> &WireKey {
         match self {
@@ -11140,7 +11161,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         keyexpr: &str,
         retraction: Retraction,
         order: EntityOrder<'_>,
-    ) -> Result<(Declared<EntityRow>, DeclaredRow), Declined> {
+    ) -> Result<Declared<EntityRow>, Declined> {
+        // Read before the order is taken: a declaration a listener counts delivers after the lock.
+        let counted = counted_locally(order.table());
         // Taken by the declaration into the row it offers the tables. What the tables refuse, and
         // a token's key, which its row does not keep, are let go of after the lock.
         let mut unmade = Some(order);
@@ -11316,13 +11339,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if counted_locally(row.table) {
                 self.read_matching(core);
             }
-            Ok((
-                Declared {
-                    id: entity_row(row),
-                    key: lent,
-                },
-                row,
-            ))
+            Ok(Declared {
+                id: entity_row(row),
+                key: lent,
+            })
         });
         drop(unmade);
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
@@ -11334,7 +11354,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Some(Err(why)) => return Err(why),
             None => return Err(Declined::Closed),
         };
-        if counted_locally(declared.1.table) {
+        if counted {
             self.deliver();
         }
         Ok(declared)
@@ -13253,7 +13273,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 sink,
             },
         )
-        .map(|(declared, _)| declared)
     }
 
     fn undeclare_subscriber(&self, row: EntityRow) {
@@ -13443,7 +13462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return Err(Declined::NotBuilt);
         }
         // Its Interest's end names no key: its id alone does.
-        let (declared, row) = self.declare_entity_on_wire(
+        let declared = self.declare_entity_on_wire(
             keyexpr,
             Retraction::ById,
             EntityOrder::WriteFilter {
@@ -13453,9 +13472,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 count_local,
             },
         )?;
-        let handle: WriteFilterHandle = row.handle().ok_or(Declined::Closed)?;
+        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
         Ok(Declared {
-            id: row_id(handle),
+            id: row_id_of(declared.id),
             key: declared.key,
         })
     }
@@ -13593,7 +13612,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 sink,
             },
         )
-        .map(|(declared, _)| declared)
     }
 
     #[cfg(feature = "query")]
@@ -13663,7 +13681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             Retraction::ById
         };
         self.declare_entity_on_wire(keyexpr, named, EntityOrder::Token { wire })
-            .map(|(declared, _)| declared.id)
+            .map(|declared| declared.id)
     }
 
     #[cfg(feature = "liveliness")]
@@ -13680,7 +13698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         sink: LivelinessSink,
     ) -> Result<Declared<EntityRow>, Declined> {
         // Its Interest names no key when it ends: its id alone does.
-        let (declared, row) = self.declare_entity_on_wire(
+        let declared = self.declare_entity_on_wire(
             keyexpr,
             Retraction::ById,
             EntityOrder::LivelinessSubscriber {
@@ -13689,7 +13707,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 sink,
             },
         )?;
-        let handle: LivelinessSubscriberHandle = row.handle().ok_or(Declined::Closed)?;
+        // The row is a liveliness subscriber's, named by its handle's bits.
+        let handle: LivelinessSubscriberHandle =
+            row_of(row_id_of(declared.id)).ok_or(Declined::Closed)?;
         // With `history`, the subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
@@ -14419,10 +14439,10 @@ mod clock_moves_tests {
 #[cfg(test)]
 mod row_id_tests {
     //! How the port's ids of write filters and matching listeners name their rows.
-    use super::{counts_own, plane_of, row_id, row_of};
+    use super::{counts_own, entity_row, plane_of, row_id, row_id_of, row_of};
     use core::num::NonZeroU32;
     use wz_capi_port::FilterPlane;
-    use wz_session_core::session_tables::{kind, Plane, WriteFilterHandle};
+    use wz_session_core::session_tables::{kind, DeclaredRow, Plane, WriteFilterHandle};
 
     /// A row's id is its handle's bits and names that handle back; an id no handle is made of
     /// names none: zero, and one past a handle's width, whose low bits alone would name a row.
@@ -14437,6 +14457,18 @@ mod row_id_tests {
         assert_eq!(row_of::<kind::WriteFilter>(id + (1 << 32)), None);
         // The same slot at another generation is another row.
         assert_ne!(row_of::<kind::WriteFilter>(0x0004_0005), Some(handle));
+    }
+
+    /// The word a declaration answers for a filter's row carries its table above the handle's
+    /// bits; the filter's id is those bits alone, and names the handle back.
+    #[test]
+    fn a_filters_row_word_names_it_by_its_handles_id() {
+        let bits = NonZeroU32::new(0x0003_0005).expect("not zero");
+        let handle = WriteFilterHandle::from_bits(bits).expect("an index");
+        let word = entity_row(DeclaredRow::of(handle));
+        assert_ne!(word.bits(), row_id(handle));
+        assert_eq!(row_id_of(word), row_id(handle));
+        assert_eq!(row_of::<kind::WriteFilter>(row_id_of(word)), Some(handle));
     }
 
     /// A plane of the port is the tables' plane of the same kind, a querier's need of complete
