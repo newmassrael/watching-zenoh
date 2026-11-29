@@ -179,3 +179,9 @@ change `get.rs` too: L4-2 moves the bodies they diet into one, so their next ste
 
 | step | commit | tests added |
 |---|---|---|
+| L4-1 | `b2b5c197d4` `refactor(capi-pico): Declare an entity through one door body and rows` | `door::tests`: `a_declaration_refused_before_its_session_drops_the_closure_once`, `a_null_out_parameter_keeps_the_closure`, `on_a_session::an_owned_declaration_writes_its_handle_and_zeroes_the_rest`, `on_a_session::a_background_declaration_lets_its_place_go` |
+| L4-2 | `2fff82f4af` `refactor(capi-pico): Ask every get through one door body` | `get::tests::a_get_from_a_querier_and_from_a_session_adopt_alike` |
+| L4-3 | `42eaec9189` `refactor(capi-pico): Write an endpoint's text through one body` | none new: `endpoint::tests` read `text_len` and the kept text through the sink's two arms |
+
+Nothing of the three was built or run by this lane; main compiles each SHA. Each is a coherent
+measurement point.
