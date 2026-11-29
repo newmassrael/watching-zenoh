@@ -3525,7 +3525,9 @@ impl<
     /// found ready, and tell each link its owner waits on whether it found input in its stack
     /// (`FaceSession::input_seen`, with `listen` or `group`). What a read that keeps the session's
     /// buffer across its passes tells as each pass's wait ends, the buffer handed back later
-    /// ([`Self::waited`]); telling it again then tells the same.
+    /// ([`Self::waited`]); telling it again then tells the same. Out of line: one body for the
+    /// hand-back and for the read that keeps the buffer.
+    #[inline(never)]
     pub fn seen(&mut self, wait: &IdleWait) {
         #[cfg(any(feature = "listen", feature = "group"))]
         let found = wait.found();

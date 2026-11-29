@@ -586,7 +586,11 @@ under the lock (`HandBack::enter`), it waits on `HandBack` and is woken by the n
 the end of the leader's next pass, which made its read, and returns reading nothing itself. The
 leader's end of a steady pass wakes followers with one atomic load where none waits. A pass on the
 kept set reads the session's own due before it waits (section 21's word, rounded down): owed now, it
-gathers; else the due bounds its wait as the faces' dues do.
+ends the read (`KeptPass::End`): the buffer goes back, and the next read's whole turn serves
+the look with no wait, so what the session owes is served by a read of its own and not inside the
+run that found it owed; else the due bounds its wait as the faces' dues do. A stop of the read task
+wakes it through the session's wake, so its run ends at once and a read behind it is handed the
+buffer, not left to its bound.
 
 Tests: `tests::listen_host::a_program_read_behind_the_read_task_is_served_by_its_next_pass`,
 `tests::listen_host::a_read_behind_the_read_task_leads_once_the_task_stops`,
