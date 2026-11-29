@@ -10217,6 +10217,79 @@ fn the_links_of_one_node_take_their_ids_from_one_space() {
     assert_eq!(alone.actions().alloc_next_token_id(), Some(1));
 }
 
+/// A liveliness subscriber row with history is replayed the keys alive in the half its session
+/// reaches, one `Put` per key with `token_id` `0`, through the deferred queue; a row without
+/// history is replayed nothing. The peer holds two tokens on one key, so a replay of the peer's
+/// tokens would tell that key twice under their ids. Red on a `register_liveliness_subscriber_row`
+/// that replays `face.tokens` in place of `app.token_presence.replay_to`, or that replays a row
+/// registered without history.
+#[cfg(all(
+    feature = "liveliness-subscriber",
+    feature = "liveliness-token",
+    feature = "liveliness-history"
+))]
+#[test]
+fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
+    use crate::declare::LivelinessSampleKind;
+    use std::sync::Mutex;
+
+    let (session, _driver) = build_session();
+    for (id, key) in [(9, "live/held/a"), (10, "live/held/a"), (11, "live/held/b")] {
+        let declare = wz_codecs::declare::DeclareOwned {
+            header: 0,
+            interest_id: None,
+            extensions: None,
+            body: make_decl_token(id, key),
+        };
+        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+            priority: wz_session_core::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
+                Box::new(declare),
+            )],
+            has_ext: false,
+            extensions: Vec::new(),
+        };
+        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    }
+    type SampleLog = Arc<Mutex<Vec<(LivelinessSampleKind, String, u64)>>>;
+    let row_with = |id: u32, history: bool, log: &SampleLog| {
+        let log = log.clone();
+        session
+            .register_liveliness_subscriber_row(
+                id,
+                "live/held/**",
+                LivelinessSubscriberOptions::default().with_history(history),
+                move |sample| {
+                    log.lock().unwrap().push((
+                        sample.kind,
+                        sample.keyexpr.to_string(),
+                        sample.token_id,
+                    ));
+                },
+            )
+            .expect("the table has room")
+    };
+    let told: SampleLog = Arc::new(Mutex::new(Vec::new()));
+    let unasked: SampleLog = Arc::new(Mutex::new(Vec::new()));
+    let _with_history = row_with(30, true, &told);
+    let _without = row_with(31, false, &unasked);
+    session.drain_deferred_fires();
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![
+            (LivelinessSampleKind::Put, "live/held/a".to_string(), 0),
+            (LivelinessSampleKind::Put, "live/held/b".to_string(), 0)
+        ],
+        "one Put per key alive, under no face's token id"
+    );
+    assert!(
+        unasked.lock().unwrap().is_empty(),
+        "a row without history is replayed nothing"
+    );
+}
+
 /// A link that refuses the `Interest` leaves the row registered and holds no announcement.
 /// Red on an announce that takes the row with its refusal.
 #[cfg(feature = "liveliness-subscriber")]

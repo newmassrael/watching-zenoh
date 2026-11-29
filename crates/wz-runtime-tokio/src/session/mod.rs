@@ -9654,9 +9654,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// application half this session reaches and asked of no link:
     /// [`Self::announce_liveliness_subscriber_row`] asks a link for it, on this session or on any
     /// other session over the same half. The id is the caller's, issued once by the node that owns
-    /// the half; a token's news reaches the row by its key. With `history`, the row is replayed
-    /// the tokens this session's peer holds, as [`Self::declare_liveliness_subscriber`] replays
-    /// them. `callback` runs outside the observer lock, from the session's deferred queue.
+    /// the half; a token's news reaches the row by its key. With `history`, the row is replayed a
+    /// `Put` of each key some face's peer holds a token on (the half's presence,
+    /// `wz_session_core::slot_observer::TokenPresence`), once per key and with `token_id` `0`;
+    /// the session's own tokens are its holder's to tell, as its policy says. `callback` runs
+    /// outside the observer lock, from the session's deferred queue.
     ///
     /// The one refusal is the table's ([`LivelinessSubscriberAliasError::Refused`]); a build
     /// without `liveliness-subscriber` refuses with
@@ -9674,14 +9676,23 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let history = options.effective_history();
             let (cell, sink) = self.deferred_liveliness_sample_sink(callback);
             R::with_mutex_mut(&self.observer, |observer| {
-                observer.with_parts(|app, face| {
-                    app.liveliness_subscribers.register(
-                        &*face.tokens,
+                observer.with_app(|app| -> Result<(), RegisterError> {
+                    let registered = app.liveliness_subscribers.register_unreplayed(
                         u64::from(id),
                         &keyexpr,
                         history,
                         sink,
-                    )
+                    )?;
+                    // The keys alive in the half, whichever face's peer holds each: one face's
+                    // tokens are not the node's once the faces share the half.
+                    if registered && history {
+                        app.token_presence.replay_to(
+                            &mut *app.liveliness_subscribers,
+                            &mut (),
+                            u64::from(id),
+                        );
+                    }
+                    Ok(())
                 })
             })
             .map_err(LivelinessSubscriberAliasError::Refused)?;
