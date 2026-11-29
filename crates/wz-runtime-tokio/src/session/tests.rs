@@ -10253,6 +10253,237 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert!(!first.has_pending_fires(), "the one queue was drained");
 }
 
+/// A registration through one face of a node over a shared half runs, before it returns, the fire
+/// its own registration staged and not the one another face's dispatch staged on the half's queue
+/// before it, which that face's drain runs. Red on a `stage` that keeps no job for the open
+/// registration (`DeferredFireQueue::stage`), or on a registration drain that takes the whole
+/// queue (`Session::drain_registration_fires` over a shared half).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_registration_over_a_shared_half_runs_its_own_fires_and_no_faces() {
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (registrar, _registrar_driver) = face(&half);
+    let (carrier, _carrier_driver) = face(&half);
+    let _subscriber = carrier
+        .register_subscriber_row_shared("demo/own/half", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    carrier.drain_deferred_fires();
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let staged_by_face = Arc::clone(&told);
+    half.fires().stage(Box::new(move || {
+        staged_by_face.lock().unwrap().push("the face's sample");
+    }));
+    let heard = Arc::clone(&told);
+    let _row = registrar
+        .declare_publisher("demo/own/half", PublishOptions::put())
+        .register_matching_row(move |status| {
+            heard.lock().unwrap().push(if status.matching {
+                "matching"
+            } else {
+                "not matching"
+            });
+        })
+        .expect("the half has room for the watch");
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["matching"],
+        "the registration told its own listener and ran no face's fire"
+    );
+    assert!(
+        carrier.has_pending_fires(),
+        "the face's fire waits for a face's drain"
+    );
+    assert_eq!(carrier.drain_deferred_fires(), 1);
+    assert_eq!(*told.lock().unwrap(), vec!["matching", "the face's sample"]);
+}
+
+/// A registration's staging dropped unfinished, as on a registration's early return, runs what the
+/// thread staged while it was open, and a job staged after it closed is any face's again. Red on a
+/// `RegistrationStaging` whose drop leaves its jobs on the queue, or one that does not put the
+/// thread's staging back when it closes.
+#[test]
+fn a_registration_staging_dropped_unfinished_runs_its_own_fires() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let (actions, _driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::sharing(half.lock(), &limits),
+    ));
+    let face =
+        TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(&half);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let staging = face.registration_staging();
+    let own = Arc::clone(&ran);
+    half.fires().stage(Box::new(move || {
+        own.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "nothing runs while the registration stages"
+    );
+    drop(staging);
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the dropped staging ran its own fire"
+    );
+    assert!(!face.has_pending_fires());
+    let later = Arc::clone(&ran);
+    half.fires().stage(Box::new(move || {
+        later.fetch_add(10, Ordering::SeqCst);
+    }));
+    let other = face.registration_staging();
+    assert_eq!(
+        face.drain_registration_fires(other),
+        0,
+        "a job staged before the staging opened is not its own"
+    );
+    assert_eq!(face.drain_deferred_fires(), 1);
+    assert_eq!(ran.load(Ordering::SeqCst), 11);
+}
+
+/// A matching row one face of a node registers hears a subscriber another face registers in the
+/// half they share, and its going: the registering face's row path re-judges the half's watches.
+/// A row that counts as zenoh's session does also hears a subscriber that hears peers alone, which
+/// the pico rule leaves out. Red on `register_subscriber_local` or `Subscriber::retire` without
+/// its `reevaluate_matching` call, or on a local half that ignores `local_any_origin`
+/// (`PublisherCriterion::matches_local`).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_hears_a_subscriber_another_face_registers_in_the_half() {
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (watcher, _watcher_driver) = face(&half);
+    let (registrar, _registrar_driver) = face(&half);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let row = |any_origin: bool, name: &'static str| {
+        let told = Arc::clone(&told);
+        watcher
+            .declare_publisher("demo/m/half", PublishOptions::put())
+            .register_matching_row_counting(any_origin, move |status| {
+                told.lock().unwrap().push((name, status.matching));
+            })
+            .expect("the half has room for the watch")
+    };
+    let _pico = row(false, "pico");
+    let _upstream = row(true, "upstream");
+    assert!(told.lock().unwrap().is_empty(), "nothing matches yet");
+
+    let heard = registrar
+        .register_subscriber_row_shared("demo/m/half", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![("pico", true), ("upstream", true)],
+        "another face's subscriber in the half flips both rows"
+    );
+    drop(heard);
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        told.lock().unwrap()[2..],
+        [("pico", false), ("upstream", false)],
+        "its going flips them back"
+    );
+
+    let _peers_alone = registrar
+        .register_subscriber_row_shared(
+            "demo/m/half",
+            SubscribeOptions::default().with_allowed_origin(Locality::Remote),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        told.lock().unwrap()[4..],
+        [("upstream", true)],
+        "a subscriber that hears peers alone counts by zenoh's rule alone"
+    );
+}
+
+/// A queryable row registered through one face of a node whose faces share a half answers a query
+/// another face's link carried on that face's link, and its handler runs with that face as the one
+/// the query arrived on. Red on a deferred query sink that keeps the registering session's route
+/// (the reply would leave on the registrar's link), or a dispatch that opens no arrival span
+/// (`Session::arriving`).
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (registrar, registrar_driver) = face(&half);
+    let (carrier, carrier_driver) = face(&half);
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&arrived);
+    let _row = registrar
+        .register_queryable_row(
+            "home/**",
+            QueryableOptions::default(),
+            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                if TokioQueryHolder::arrived().is_some() {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                out.reply(b"22.5");
+            },
+        )
+        .expect("query-queryable on in this lane");
+    let registrar_base = registrar_driver.frame_count();
+    let carrier_base = carrier_driver.frame_count();
+    let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
+    carrier.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    assert_eq!(
+        arrived.load(Ordering::SeqCst),
+        1,
+        "the handler ran with the carrier as the face the query arrived on"
+    );
+    assert_eq!(
+        registrar_driver.frame_count(),
+        registrar_base,
+        "nothing left on the registrar's link"
+    );
+    assert_eq!(
+        carrier_driver.frame_count() - carrier_base,
+        2,
+        "the Response and its ResponseFinal left on the carrier's link"
+    );
+    assert!(carrier_driver
+        .frame_bytes(carrier_base)
+        .windows(4)
+        .any(|w| w == b"22.5"));
+}
+
 /// A liveliness subscriber row with history is replayed the keys alive in the half its session
 /// reaches, one `Put` per key with `token_id` `0`, through the deferred queue; a row without
 /// history is replayed nothing. The peer holds two tokens on one key, so a replay of the peer's
@@ -10324,6 +10555,100 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
         unasked.lock().unwrap().is_empty(),
         "a row without history is replayed nothing"
     );
+}
+
+/// A session told the link of its face tells a liveliness subscriber row a peer's token only when
+/// the row's links admit that face: the row limited to the face's slot and the row limited to no
+/// slot are told the token's `Put`, the row limited to another slot nothing. Red on a
+/// `register_liveliness_subscriber_row` that registers without `options.links()` (the other
+/// slot's row told), or on a `Session::set_face_link` that does not reach the peer's token table
+/// (the face's own row told nothing).
+#[cfg(all(feature = "liveliness-subscriber", feature = "liveliness-token"))]
+#[test]
+fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_it() {
+    use crate::declare::LivelinessSampleKind;
+    use std::sync::Mutex;
+    use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+
+    let (session, _driver) = build_session();
+    session.set_face_link(FaceLink::of(LinkSlot::new(2)));
+    let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+    type Told = Arc<Mutex<Vec<LivelinessSampleKind>>>;
+    let row = |id: u32, links: RowLinks, told: &Told| {
+        let told = told.clone();
+        session
+            .register_liveliness_subscriber_row(
+                id,
+                "live/x/**",
+                LivelinessSubscriberOptions::default().with_links(links),
+                move |sample| told.lock().unwrap().push(sample.kind),
+            )
+            .expect("the table has room")
+    };
+    let (near, far, open): (Told, Told, Told) = Default::default();
+    let _near = row(40, only(2), &near);
+    let _far = row(41, only(1), &far);
+    let _open = row(42, RowLinks::ANY, &open);
+    let declare = wz_codecs::declare::DeclareOwned {
+        header: 0,
+        interest_id: None,
+        extensions: None,
+        body: make_decl_token(9, "live/x/a"),
+    };
+    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        priority: wz_session_core::qos::Priority::DEFAULT,
+        reliable: true,
+        sn: 0,
+        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
+            Box::new(declare),
+        )],
+        has_ext: false,
+        extensions: Vec::new(),
+    };
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    session.drain_deferred_fires();
+    assert_eq!(*near.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+    assert!(far.lock().unwrap().is_empty(), "another slot's row");
+    assert_eq!(*open.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+}
+
+/// A session told the link of its face delivers a peer's sample to a subscriber row only when the
+/// row's links admit that face: of three rows on the key, the one limited to the face's slot and
+/// the one limited to no slot are called, the one limited to another slot is not. Red on a
+/// `register_subscriber_local` that registers without `options.links()` (the other slot's row
+/// called).
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_session_told_its_face_link_delivers_a_restricted_subscriber_row_only_through_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+
+    let (session, _driver) = build_session();
+    session.set_face_link(FaceLink::of(LinkSlot::new(2)));
+    let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+    let row = |links: RowLinks| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let row = session
+            .register_subscriber_row_shared(
+                "home/**",
+                SubscribeOptions::default().with_links(links),
+                move |_sample| {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the table has room");
+        (row, calls)
+    };
+    let (_near_row, near) = row(only(2));
+    let (_far_row, far) = row(only(1));
+    let (_open_row, open) = row(RowLinks::ANY);
+    let outcome = plain_puts_frame(&[(0, Some("home/a"), b"1")]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    session.drain_deferred_fires();
+    assert_eq!(near.load(Ordering::SeqCst), 1, "the face's own slot");
+    assert_eq!(far.load(Ordering::SeqCst), 0, "another slot's row");
+    assert_eq!(open.load(Ordering::SeqCst), 1, "a row limited to no slot");
 }
 
 /// A link that refuses the `Interest` leaves the row registered and holds no announcement.

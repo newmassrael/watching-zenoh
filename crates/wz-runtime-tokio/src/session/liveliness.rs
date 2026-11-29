@@ -37,12 +37,27 @@ use super::*;
 pub struct LivelinessOptions {
     /// Whether the retraction names the key the token was declared on.
     retraction_names_the_key: bool,
+    /// The links the entity is limited to: see [`Self::with_links`].
+    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl LivelinessOptions {
     /// Default options — the retraction is id-only.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Limit the token to the links `links` admits: a session that several faces open over one
+    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
+    /// ([`crate::session::Session::set_face_link`]). Every link by default.
+    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// The links the token is limited to ([`Self::with_links`]).
+    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
+        self.links
     }
 
     /// Make the token's `UndeclareToken` carry the key it was declared on, in
@@ -938,6 +953,8 @@ pub struct LivelinessSubscriberOptions {
     /// `true` to request a current-state replay from the peer at
     /// declare time, `false` to subscribe only to future events.
     pub history: bool,
+    /// The links the entity is limited to: see [`Self::with_links`].
+    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl LivelinessSubscriberOptions {
@@ -945,6 +962,19 @@ impl LivelinessSubscriberOptions {
     /// `z_liveliness_subscriber_options_default`.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Limit the liveliness subscriber to the links `links` admits: a session that several faces open over one
+    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
+    /// ([`crate::session::Session::set_face_link`]). Every link by default.
+    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// The links the liveliness subscriber is limited to ([`Self::with_links`]).
+    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
+        self.links
     }
 
     /// Builder — set the `history` flag explicitly.

@@ -84,6 +84,12 @@ pub struct PublisherCriterion {
     /// The publisher's `allowed_destination`: which halves of the verdict
     /// it admits at all.
     pub locality: crate::locality::Locality,
+    /// Whether the session's own subscribers count whatever origin each accepts, as zenoh's
+    /// session counts them (`zenoh/src/api/session.rs` @ `fn matching_status_local`), and
+    /// not only those that hear the session itself, as zenoh-pico does. Kept only where a half
+    /// is shared: the engine of the C sessions answers both ABIs over one half.
+    #[cfg(feature = "shared-application-half")]
+    pub local_any_origin: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -99,7 +105,32 @@ impl PublisherCriterion {
         Ok(Self {
             keyexpr: super::criterion_key(keyexpr)?,
             locality,
+            #[cfg(feature = "shared-application-half")]
+            local_any_origin: false,
         })
+    }
+
+    /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
+    #[cfg(feature = "shared-application-half")]
+    pub fn with_local_any_origin(mut self, any_origin: bool) -> Self {
+        self.local_any_origin = any_origin;
+        self
+    }
+
+    /// The local half of the verdict: whether the publisher admits a local destination and one
+    /// of the session's own subscriptions in `tables` intersects its key, counted by the rule
+    /// the criterion names. Every re-evaluation reads it, so the seed, the declarations of the
+    /// session and those of its peers judge alike.
+    #[inline]
+    pub fn matches_local<T: crate::pubsub::LocalSubscribers>(&self, tables: &T) -> bool {
+        if !self.locality.allows_local() {
+            return false;
+        }
+        #[cfg(feature = "shared-application-half")]
+        if self.local_any_origin {
+            return tables.has_local_matching_any_origin(self.keyexpr.as_str());
+        }
+        tables.has_local_matching(self.keyexpr.as_str())
     }
 
     /// The plain criterion a locality-blind caller means: any origin

@@ -707,6 +707,7 @@ fn delivered_marked(
         tables,
         key,
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         mark,
         |_, row| seen.push(*row.row()),
     );
@@ -824,11 +825,18 @@ fn latched_marked(
     mark: &mut crate::match_set::MatchEntry,
 ) -> Vec<u32> {
     let mut calls = Vec::new();
-    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(tables, key, None, mark, |_, row| {
-        if let Some(call) = row.row().begin() {
-            calls.push(call);
-        }
-    });
+    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(
+        tables,
+        key,
+        None,
+        crate::link_restriction::FaceLink::UNNAMED,
+        mark,
+        |_, row| {
+            if let Some(call) = row.row().begin() {
+                calls.push(call);
+            }
+        },
+    );
     calls
         .into_iter()
         .map(|call| {
@@ -860,6 +868,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
         &mut tables,
         "k",
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         &mut mark,
         |_, row| running.extend(row.row().begin()),
     );
@@ -954,6 +963,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     &mut held.0,
                     "k",
                     None,
+                    crate::link_restriction::FaceLink::UNNAMED,
                     &mut mark,
                     |_, row| calls.extend(row.row().begin()),
                 );
@@ -3625,9 +3635,10 @@ fn the_tables_read_as_the_sessions_local_subscribers() {
     assert_eq!(tables.pattern_of(u64::from(remote.id)), Some("a/b"));
     assert_eq!(tables.pattern_of(99), None);
     let mut seen = std::vec::Vec::new();
-    tables.for_each_subscription(&mut |id, pattern, origin| {
-        seen.push((id, std::string::String::from(pattern), origin))
-    });
+    tables.for_each_subscription(
+        crate::link_restriction::FaceLink::UNNAMED,
+        &mut |id, pattern, origin| seen.push((id, std::string::String::from(pattern), origin)),
+    );
     assert_eq!(
         seen,
         std::vec![
@@ -4417,7 +4428,10 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let fired = tables.queryables.fire_matching_queryables(
             "q/a",
             KeyFacts::of("q/a"),
-            remote,
+            crate::pubsub::HeardFrom::remote_through(
+                remote,
+                crate::link_restriction::FaceLink::UNNAMED,
+            ),
             target,
             |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
         );
@@ -4456,6 +4470,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         let fired = tables.liveliness_subscribers.fire_matching(
             "l/a",
             historical,
+            |_| true,
             |_, row: RowAccess<'_, u32>| told.push(*row.row()),
         );
         assert_eq!(fired, told.len());

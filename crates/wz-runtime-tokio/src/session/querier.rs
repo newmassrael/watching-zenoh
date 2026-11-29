@@ -812,7 +812,8 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
-            let (id, cell) = self.register_matching_watch(callback)?;
+            let staging = self.session.registration_staging();
+            let (id, cell) = self.register_matching_watch(callback, false)?;
             // R311y771 — the QUERYABLE-plane twin of the emit in
             // `Publisher::declare_matching_listener`; read its comment for
             // the register-first ordering, the rollback, and the recorded
@@ -883,7 +884,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             // registering thread; see `Publisher::declare_matching_listener`
             // for the pico contract this mirrors and why the drain is
             // unconditional and placed after the handle exists.
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
@@ -901,6 +902,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     fn register_matching_watch(
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
+        local_any_origin: bool,
     ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
     {
         use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
@@ -919,7 +921,8 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             complete_required,
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
-        .with_remote_inclusion(self.options.remote_inclusion());
+        .with_remote_inclusion(self.options.remote_inclusion())
+        .with_local_any_origin(local_any_origin);
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
             wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -931,11 +934,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         });
         let id = R::with_mutex_mut(&self.session.observer, |obs| {
             #[cfg(feature = "query-queryable")]
-            let local = locality.allows_local()
-                && obs.read_app(|app| {
-                    app.queryables
-                        .has_local_matching(&self.keyexpr, complete_required)
-                });
+            let local = obs.read_app(|app| criterion.matches_local(app.queryables));
             #[cfg(not(feature = "query-queryable"))]
             let local = false;
             // Refused at MAX_MATCHING_LISTENERS as the publisher's listener is.
@@ -965,10 +964,22 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
     ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
+        self.register_matching_row_counting(false, callback)
+    }
+
+    /// [`Self::register_matching_row`], the session's own queryables counted whatever origin
+    /// each accepts when `local_any_origin` is set, as zenoh's session counts them, and not only
+    /// those that answer the session itself (the pico rule, and the default).
+    pub fn register_matching_row_counting(
+        &self,
+        local_any_origin: bool,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
             let (callback, let_go) = super::matching_listener::latched(callback);
-            let (watch, cell) = self.register_matching_watch(callback)?;
+            let staging = self.session.registration_staging();
+            let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
             let row = MatchingListenerRow::new(
                 self.session.observer.clone(),
                 watch,
@@ -977,12 +988,12 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                 cell,
                 let_go,
             );
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
         {
-            let _ = callback;
+            let _ = (local_any_origin, callback);
             Err(MatchingListenerError::FeatureDisabled)
         }
     }
