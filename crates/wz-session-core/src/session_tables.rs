@@ -3689,7 +3689,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// leg, owed a Final by each of its `legs`, ending unanswered at `deadline` (`u64::MAX` for
     /// never): its row and the request id every leg's query carries. A caller that issues the legs
     /// one at a time begins it with one, its own, which it ends once it has issued them
-    /// ([`Self::add_leg`]).
+    /// ([`Self::add_legs`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
@@ -3774,18 +3774,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some((handle, row))
     }
 
-    /// Whether the get `handle` names stands: begun, neither ended nor retired. What a caller reads
-    /// before it hands one of the get's legs the count it holds itself, where [`Self::add_leg`]
-    /// would count the leg beside it.
-    pub fn get_stands(&self, handle: PendingGetHandle) -> bool {
-        self.kept_pending_gets()
-            .and_then(|gets| gets.get(handle))
-            .is_some_and(|row| row.end == GetEnd::Standing)
-    }
-
-    /// One more leg of the standing get `handle` names, owing its Final: whether it was counted.
-    /// An ended get takes no leg, and a get counts at most `u16::MAX` at once.
-    pub fn add_leg(&mut self, handle: PendingGetHandle) -> bool {
+    /// `legs` more legs of the standing get `handle` names, each owing its Final: whether the get
+    /// stands and they were counted. An ended or retired get takes none, and a get counts at most
+    /// `u16::MAX` at once. None more is the look a caller makes before it hands one of the get's
+    /// legs the count it holds itself: one body for both, at one look at the row.
+    pub fn add_legs(&mut self, handle: PendingGetHandle, legs: u16) -> bool {
         let Some(row) = self
             .kept_pending_gets_mut()
             .and_then(|gets| gets.get_mut(handle))
@@ -3795,7 +3788,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.end != GetEnd::Standing {
             return false;
         }
-        let Some(legs) = row.legs.checked_add(1) else {
+        let Some(legs) = row.legs.checked_add(legs) else {
             return false;
         };
         row.legs = legs;

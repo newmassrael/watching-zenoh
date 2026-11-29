@@ -1520,7 +1520,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         None,
         "an ended get has no leg"
     );
-    assert!(!tables.add_leg(first.handle), "nor takes one");
+    assert!(!tables.add_legs(first.handle, 1), "nor takes one");
     let mut ends = Vec::new();
     let mut cursor = 0;
     while let Some(end) = tables.next_ended_get(&mut cursor) {
@@ -1556,8 +1556,8 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
         None,
         "a get with no deadline is never due"
     );
-    assert!(tables.add_leg(get.handle));
-    assert!(tables.add_leg(get.handle));
+    assert!(tables.add_legs(get.handle, 1));
+    assert!(tables.add_legs(get.handle, 1));
     assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Owed(2)));
     assert_eq!(
         tables.end_leg(get.handle),
@@ -1573,8 +1573,9 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
 
 /// A get stands from its beginning until it ends, answered or timed out, and a retired one stands
 /// no more, so a leg handed its asker's count of a get begun in an earlier hold is held only while
-/// the get stands. Turned red by `get_stands` reading an ended row as standing, or the slot of a
-/// retired get.
+/// the get stands, a look that counts no leg. Turned red by `add_legs` reading an ended row as
+/// standing, or the slot of a retired get, or counting a leg when asked for none (the answered
+/// get's one Final then leaves it owed).
 #[test]
 fn a_get_stands_until_it_ends_or_is_retired() {
     let mut tables = Tables::new();
@@ -1598,17 +1599,21 @@ fn a_get_stands_until_it_ends_or_is_retired() {
             2,
         )
         .unwrap();
-    assert!(tables.get_stands(answered.handle), "a begun get stands");
-    assert!(tables.get_stands(timed.handle));
-    assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
+    assert!(tables.add_legs(answered.handle, 0), "a begun get stands");
+    assert!(tables.add_legs(timed.handle, 0));
+    assert_eq!(
+        tables.end_leg(answered.handle),
+        Some(LegEnded::Over),
+        "and the look counted no leg"
+    );
     assert!(
-        !tables.get_stands(answered.handle),
+        !tables.add_legs(answered.handle, 0),
         "an answered get stands no more"
     );
     assert!(tables.time_out_get(timed.handle));
-    assert!(!tables.get_stands(timed.handle), "nor one that timed out");
+    assert!(!tables.add_legs(timed.handle, 0), "nor one that timed out");
     assert!(tables.retire_get(answered.handle).is_some());
-    assert!(!tables.get_stands(answered.handle), "nor a retired one");
+    assert!(!tables.add_legs(answered.handle, 0), "nor a retired one");
 }
 
 /// A get's gate admits a Put or a Del on a key it intersects and every Err; a get that takes any
@@ -2436,7 +2441,7 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         .handle;
     let interest_id: u64 = 9;
     let mut face: crate::get_legs::GetLegs<PendingGetHandle> = Default::default();
-    assert!(tables.add_leg(snapshot), "the face's leg is counted");
+    assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
     assert!(
         face.hold(crate::wire_id::interest_id_as_read(interest_id), snapshot),
         "and held under its Interest's id"

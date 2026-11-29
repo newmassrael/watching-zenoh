@@ -11455,7 +11455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 // A snapshot that ended while its legs were issued (cancelled, or timed out) is
                 // asked of no face more.
-                if !tables_mut(registry).add_leg(snapshot) {
+                if !tables_mut(registry).add_legs(snapshot, 1) {
                     return LegTurn::Done;
                 }
                 // One DeclFinal: the face's peer's. Held before the Interest goes out, so no
@@ -11583,12 +11583,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
         };
-        // A get that ended while its legs were issued (cancelled, or timed out) takes no leg.
-        let counted = if last {
-            begun || tables(registry).get_stands(get)
-        } else {
-            tables_mut(registry).add_leg(get)
-        };
+        // A get that ended while its legs were issued (cancelled, or timed out) takes no leg. A
+        // last leg takes the asker's count and adds none, so a row begun in an earlier hold is only
+        // looked at, by the body that counts the other legs.
+        let counted = (last && begun) || tables_mut(registry).add_legs(get, u16::from(!last));
         if !counted {
             return LegHeld::NoRoom;
         }
