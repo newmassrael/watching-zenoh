@@ -1792,6 +1792,56 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
     }
 }
 
+/// The sink of one datagram's read, the one type every face's receive hands its walk: what is
+/// read goes to the session's sink `sink`, and whether another record is taken is the session's
+/// to say, whichever face the datagram came by. Whether the datagram stays where it lies when the
+/// read stops (`holds`) is the receive half's, read once for the datagram, since only the
+/// receive knows whether it lends the same bytes again.
+#[cfg(feature = "rx-in-place")]
+pub struct ReadSink<'a, F: ?Sized> {
+    holds: bool,
+    sink: &'a mut F,
+}
+
+#[cfg(feature = "rx-in-place")]
+impl<'a, F: EventSink + ?Sized> ReadSink<'a, F> {
+    /// The read of a datagram its receive keeps (`holds`) or not, into `sink`.
+    pub fn new(holds: bool, sink: &'a mut F) -> Self {
+        Self { holds, sink }
+    }
+}
+
+#[cfg(feature = "rx-in-place")]
+impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        self.sink.event(event)
+    }
+
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        self.sink.record(record)
+    }
+
+    fn takes_another(&mut self) -> bool {
+        self.sink.takes_another()
+    }
+
+    fn end_records(&mut self) {
+        self.sink.end_records()
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.holds
+    }
+
+    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
+        self.sink.lend_rejoined(message)
+    }
+
+    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
+        self.sink.end_rejoined(message)
+    }
+}
+
 /// Hand one record a walk LENT ([`crate::network_message::try_for_each_record`]) to
 /// `sink` as the record it carries ([`EventSink::record`]), with the carrying frame's
 /// own reliability, SN and priority, as `lent_in_place` makes it. The one place a lent record
