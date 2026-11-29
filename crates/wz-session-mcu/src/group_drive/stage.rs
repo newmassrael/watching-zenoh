@@ -381,7 +381,7 @@ mod tests {
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::link::BoxedLinkDriver;
-    use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
+    use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher, TableRef};
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
@@ -764,8 +764,8 @@ mod tests {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut nothing = || None;
-        let mut pump = MulticastPump::new_shared(
-            &mut dispatcher,
+        let mut pump = MulticastPump::over_shared(
+            TableRef::of(&mut dispatcher),
             MulticastDriveConfig {
                 params: &params,
                 tick_ms: 5,
@@ -802,8 +802,8 @@ mod tests {
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pulled = Some(put("first"));
         let mut seam = || pulled.take();
-        let mut pump = MulticastPump::new_shared(
-            &mut dispatcher,
+        let mut pump = MulticastPump::over_shared(
+            TableRef::of(&mut dispatcher),
             MulticastDriveConfig {
                 params: &params,
                 tick_ms: 5,

@@ -44,35 +44,3 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     type Router = ();
     type Policy = crate::StatePolicy;
 }
-
-/// What the session tells the groups it joined of its entities (`group`): this engine's, since
-/// an entity is told in the words of its declarations.
-#[cfg(feature = "group")]
-pub(super) trait TellGroups {
-    /// Tell each group the session joined of an entity it declared, as each group's declarations
-    /// say (`group`).
-    fn announce_to_groups(&self, entity: GroupEntity<'_>);
-
-    /// Tell each group the session joined that the entity `entity` it was told of is retracted
-    /// (`group`).
-    fn retract_from_groups(&self, entity: EntityId);
-}
-
-#[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static> TellGroups for TransportState<L, C> {
-    // Out of line, as each is below: every declaration's group leg is this one call, not the
-    // walk of the groups and each group's message inlined into each operation's body.
-    #[inline(never)]
-    fn announce_to_groups(&self, entity: GroupEntity<'_>) {
-        for group in &self.groups {
-            group.announce(entity);
-        }
-    }
-
-    #[inline(never)]
-    fn retract_from_groups(&self, entity: EntityId) {
-        for group in &self.groups {
-            group.retract(entity);
-        }
-    }
-}

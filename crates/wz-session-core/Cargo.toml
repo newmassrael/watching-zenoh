@@ -209,9 +209,9 @@ publish-statements = []
 
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
-# the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
-# rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
-# members those rows turn away. Without it no departure is held, as in a build with no watcher of
+# the departure is told (`link_life::LinkIo::departure`), and a group's member table keeps a gone
+# member's row until its changes are told (`multicast_dispatch::MemberWatch`), counts it at each
+# admission and counts apart the members those rows turn away. Without it no departure is held, as in a build with no watcher of
 # its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
 # `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
 # admits by the members that stand alone. Off by default, so a build that watches no face pays
