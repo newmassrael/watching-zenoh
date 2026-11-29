@@ -49,8 +49,8 @@ uncontended take of a mutex (no syscall), a contended one being a futex wait and
 
 | hop | wz (read task, quiet read) | zenoh-pico (executor thread, read task) |
 |---|---|---|
-| wait | `poll` over the face's socket, the listener's port and the session's wake (`crates/wz-runtime-posix/src/net.rs` @ `unsafe { libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, timeout) } >= 0;`; the set is `LinkSupervisor::run_waits`, kept for the run): 1 syscall, 1 wake, 3 entries | `select` over the peers' sockets (`vendor/zenoh-pico/src/system/unix/network.c` @ `int result = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);`, from `vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`): 1 syscall, 1 wake, 1 entry |
-| pass bookkeeping | the session's lock, the clock, the ledger's, the jobs', the ports' and the groups' dues, the bookkeeping's next due (`CoopEngine::read_quiet` @ `let Some(held) = self.live() else {`): 1 lock | the executor's own pass (`vendor/zenoh-pico/src/runtime/background_executor.c` @ `_z_executor_status_t res = _z_executor_spin(&be->_executor);`, its mutex held across the spin): 0 locks taken per message |
+| wait | `poll` over the face's socket, the listener's port and the session's wake (`crates/wz-runtime-posix/src/net.rs` @ `unsafe { libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, timeout) } >= 0;`; the set is the one the read task keeps across its passes, `KeptWaits`, waited on by `CoopEngine::pass_on_kept` @ `let found = self.rooms.waits().wait_ready(&mut kept.set, left_ms);`): 1 syscall, 1 wake, 3 entries | `select` over the peers' sockets (`vendor/zenoh-pico/src/system/unix/network.c` @ `int result = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);`, from `vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`): 1 syscall, 1 wake, 1 entry |
+| pass bookkeeping | the session's lock, the clock, the ledger's, the jobs', the ports' and the retractions' dues (`crates/wz-capi-coop/src/engine/direct.rs` @ `KeptPass::Pass(self.quiet_dues(&held.0)`): 1 lock | the executor's own pass (`vendor/zenoh-pico/src/runtime/background_executor.c` @ `_z_executor_status_t res = _z_executor_spin(&be->_executor);`, its mutex held across the spin): 0 locks taken per message |
 | slot | a try of the face's read slot (`try_lock(&face.slot)`): 1 lock | the peer mutex, held across the whole read and processing (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _zp_unicast_process_peer_event(`): 1 lock |
 | read | one `recv` with `MSG_DONTWAIT` into the link's buffer (`crates/wz-runtime-posix/src/stream.rs` @ `libc::MSG_DONTWAIT,`, from `StreamLink::receive`), the batch whole in it: 1 syscall; the next front reads `Behind::Part` with no second `recv` | one `recv` into the zbuf (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `ssize_t rb = recv(sock._fd, ptr, len, 0);`): 1 syscall |
 | dispatch | the Push lent where its frame lies, its subscribers pinned under the session's lock and the lock let go (`crates/wz-capi-coop/src/engine/pinned.rs` @ `let push = held.0.session.registry.lend_push(face, record, &mut room);`): 1 lock | the subscriptions the key reaches taken under the session mutex (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos`): 1 lock |
@@ -58,11 +58,11 @@ uncontended take of a mutex (no syscall), a contended one being a futex wait and
 | put: decide | the session's lock for the put's decision and leg (`CoopEngine::publish_through` and `decide_put`): 1 lock | the peer mutex again, recursive (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_peer_mutex_lock(ztc);`): 1 lock |
 | put: send place | the face's send place (`CoopEngine::wait_leg` @ `let mut send = unsafe { face.site.hold_send() }?;`): 1 lock | the transmit mutex (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`): 1 lock |
 | put: write | one `send` with `MSG_DONTWAIT`, length and batch in it (`crates/wz-runtime-posix/src/stream.rs` @ `unsafe { libc::send(self.fd, bytes.as_ptr().cast(), bytes.len(), SEND_FLAGS) };`, from `StreamDriver::write_whole`): 1 syscall | one `send` (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`): 1 syscall |
-| after the callback | the run's drain under the session's lock (`DirectSink::drain_pushes` @ `let Some(mut held) = self.engine.live() else {`, `Registry::settle`): 1 lock; the pump's facts told, the face's due noted, a delivery entered (`CoopEngine::deliver`) | the zbuf reset, the peer mutex let go |
-| back to the wait | the faces' facts read, the next `poll` | the executor's next spin, the next `select` |
+| after the callback | the run's drain, which takes the session's lock only where a declaration owed the face a settle since its last (`DirectSink::drain_pushes` @ `if let Some(owed) = self.engine.settle_owed_since(*self.records.settled) {`, R2): 0 locks in the steady state; the pump's facts told, the face's due noted, a delivery entered (`CoopEngine::deliver`), which takes no lock while nothing is owed | the zbuf reset, the peer mutex let go |
+| back to the wait | the faces' facts and due words read, the next `poll` on the kept set | the executor's next spin, the next `select` |
 
-Totals per message on pong: wz 3 syscalls, 1 wake, 0 context switches, 6 locks (four of them the
-session's) and a delivery entered;
+Totals per message on pong: wz 3 syscalls, 1 wake, 0 context switches, 5 locks (three of them the
+session's: the pass's dues, the dispatch, the put's decision) and a delivery entered;
 zenoh-pico 3 syscalls, 1 wake, 0 context switches, 4 locks (two of them the one recursive mutex).
 
 ### 2.2 Ping: the put, then the answer reaches the spinning main thread
@@ -73,24 +73,24 @@ zenoh-pico 3 syscalls, 1 wake, 0 context switches, 4 locks (two of them the one 
 | read task wait | as pong's wait: 1 `poll` (3 entries), 1 wake | 1 `select` (1 entry), 1 wake |
 | read and dispatch | as pong's: 1 `recv`, 3 locks (pass, slot, dispatch) | 1 `recv`, 2 locks (peer, session) |
 | callback | an atomic store; the main thread's spin sees it | the same |
-| after the callback | the drain under the session's lock, the facts, the delivery | the zbuf reset, the peer mutex let go |
+| after the callback | no lock (R2); the facts, the delivery | the zbuf reset, the peer mutex let go |
 | the next put | the main thread takes the session's lock at once | the main thread takes the peer mutex at once |
 
 The main thread's next put starts while the read task finishes the message that ended the spin. In
 zenoh-pico it meets the peer mutex, which the read task lets go of a few stores after the callback
-returns. In wz it meets the session's lock in the read task's drain (taken after the callback returns)
-and the read task's next pass; a put that finds the lock held waits on the futex and the read task's let
-go wakes it: 2 syscalls and a context switch on the main thread's core, paid only on the round trips
-where the two meet. That is the one hop of the path where the reading finds a handoff between threads
-that zenoh-pico has a shorter window for, and it falls on the side whose extra CPU (about 4 to 5 us more
-than pong's difference) and whose tail (p99 57 to 71 us against 34 to 42) are the largest.
+returns. In wz, since R2, the read task takes no lock after the callback returns; the put meets the
+session's lock only where it falls on the take of the read task's next pass for the session's dues,
+made after that pass's wait returns. A put that finds the lock held waits on the futex and the read
+task's let go wakes it: 2 syscalls and a context switch on the main thread's core, paid only on the
+round trips where the two meet. R3 (section 7) removes that take, and with it the last window.
 
 ## 3. What the reading finds
 
 The same in both:
-- One wait, one read and one write per message on each side; no timer re-armed per message (wz's quiet
-  read keeps its wait set and its deadline for the run, `run_waits`; zenoh-pico's `select` takes its
-  timeout constant).
+- One wait, one read and one write per message on each side; no timer re-armed per message (wz's read
+  task keeps its wait set across its passes, `KeptWaits`; zenoh-pico's `select` takes its timeout
+  constant). Pinned by `crates/wz-capi-coop/src/tests/listen_host.rs`
+  `a_round_trip_costs_each_side_one_wait_one_read_and_one_write` (section 5).
 - The callback runs on the thread that read the message, in the wake that read it, with no lock of the
   session held in wz (`pinned.rs`) and the peer mutex held in zenoh-pico.
 - A put from the callback writes the socket in the put's call: wz holds the face's send place and
@@ -102,14 +102,16 @@ Different:
 - D1, the wait set: wz polls three entries (the face's socket, the listener's port, the session's wake),
   zenoh-pico selects one (its listener is read by its accept task, between the read task's waits). Each
   entry is a wait-queue add and remove in the kernel for every wait, on both sides of the round trip.
-- D2, the session's lock taken per message: wz takes it three times on the read side (the pass's
-  bookkeeping, the dispatch, the run's drain) and once more in a put; zenoh-pico takes its session mutex
+- D2, the session's lock taken per message: wz takes it twice on the read side (the pass's dues, the
+  dispatch; the run's drain no longer, R2) and once more in a put; zenoh-pico takes its session mutex
   once (the subscriptions) beside the peer mutex it holds across the read.
-- D3, the handoff on the ping side: the drain and the next pass are where the main thread's next put
-  meets the read task (section 2.2).
-- D4, per-message bookkeeping in the quiet pass: the clock, the ledger's `owes`, `jobs_due_at`,
-  `ports_to_ask`, the groups' `in_run` and `next_due_us` are read under the lock after every wait,
-  where zenoh-pico's lease and keep-alive are tasks of the executor read at their own times.
+- D3, the handoff on the ping side: the next pass's take for the session's dues is where the main
+  thread's next put can meet the read task (section 2.2).
+- D4, per-message bookkeeping in the pass: the clock, the ledger's `owes` and counts, `jobs_due_at`,
+  `ports_to_ask` and `retracting` are read under the lock after every wait (`CoopEngine::quiet_dues`),
+  where zenoh-pico's lease and keep-alive are tasks of the executor read at their own times. The
+  face's own lease and keep-alive are already a word of its row read with nothing held
+  (`DirectFace::wait_due_us`); the session's own dues are not.
 
 What the reading does not find: an extra syscall per message, a timer armed per message, or a second
 thread handed the message or the write.
@@ -131,22 +133,27 @@ The textbook path, which section 3.0 of `twin-budget.md` (the owner's ruling) pl
 
 ## 5. The steps
 
-Each step is one compiling commit with a deterministic test (the simulated world of
-`crates/wz-capi-coop/src/tests/sim.rs`, no sleeps: orderings by the world's turns and the session's
-clock) naming the line that turns it red. Each code step reports the bytes of `pico-client-coop-nostd`
-and `pico-api-coop-nostd` and the Ir it moves; no case may grow, and a code step that does not shrink a
-case or the round trip is reverted.
+Each step is one compiling commit with a deterministic test naming the line that turns it red. Each
+code step reports the bytes of `pico-client-coop-nostd` and `pico-api-coop-nostd` and the Ir it
+moves; no case may grow, and a code step that does not shrink a case or the round trip is reverted.
 
-| step | what | its test | expected bytes | expected effect |
-|---|---|---|---|---|
-| R1 | the textbook property pinned: the answer a callback puts leaves within the read that handed it the sample, with no second read | `crates/wz-capi-coop/src/tests/direct_receive.rs` `the_answer_to_a_sample_leaves_within_the_read_that_handed_it` | none (a test) | none; it guards R2 to R4 |
-| R2 | the run's drain only where a callback staged something for the face's peer: a mark the registry sets where it stages a reply for a face, read by `DirectSink::drain_pushes` before it takes the lock | a lent Push whose callback stages nothing costs the read one take of the session's lock fewer than one whose callback answers a held query; turned red by a drain that takes the lock unmarked | read-side `drain_pushes` body shrinks by the settle's call where unmarked; both cases to be read | one lock take less per message on both sides; the ping side's handoff window shortened to the read task's next pass |
-| R3 | the quiet pass reads the session's next due without the lock: one word the ledger, the jobs and the ports publish when they move, so a wait that found only a face's link steps the face with no take before the step | a quiet pass after a wait that found one face's link takes the session's lock only in the dispatch; turned red by a pass that takes it to read the dues | the pass's bookkeeping block in `read_quiet` replaced by one load; `pico-client-coop-nostd` unchanged (no `threads`) | one lock take less per message on both sides, D3's second window closed |
-| R4 | the wait set of a quiet run names the session's wake only while a waker can fire (a get in flight, a clock the program moves) | a run with no get in flight waits on the face's link and the port alone; turned red by a wake named while nothing can wake it | a branch in `read_quiet`; to be read, reverted if it grows | one wait-queue entry less per wait on each side |
+| step | what | its test | state |
+|---|---|---|---|
+| R1 | the answer a callback puts leaves within the read that handed it the sample | `crates/wz-capi-coop/src/tests/direct_receive.rs` `the_answer_to_a_sample_leaves_within_the_read_that_handed_it` | landed (d5be685d84) |
+| R2 | the run's drain takes the session's lock only where a declaration owed the face a settle since its last (a reply a callback makes leaves in its own call, so a run of Pushes stages nothing for the face's peer) | `direct_receive.rs` `a_run_of_pushes_that_owes_nothing_settles_no_face`, `a_declaration_owes_the_next_run_of_pushes_one_settle` | landed (8fc251cbe2) |
+| C1 | each side's work for one steady round trip counted and pinned: per side and message one wait (on the kept set), one wake, one read, one write, one try of the face's read slot, no whole turn, no wait run to its bound, three takes of the session's lock, none after the callback returns | `crates/wz-capi-coop/src/tests/listen_host.rs` `a_round_trip_costs_each_side_one_wait_one_read_and_one_write` | landed (d1565db446) |
+| R3 | the pass reads the session's own dues with no take of the lock: a word every hold writes as it lets go; takes per side and message 3 to 2 | `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`, and C1's `ONE_TRIP.takes` 3 to 2 | requested of the driver lane (section 7.1), patch ready |
+| R4 | the kept set names the session's wake only while a waker can fire | none yet | withdrawn as first written (section 7.2); waits for the perfstat reading |
 
-R2 and R3 take D2 and D3; R4 takes part of D1. The port stays in the wait set: a connection that comes
-while a quiet read waits is taken at once, where zenoh-pico's accept waits for its read task's
+R2 and R3 take D2, D3 and D4; D1's wake entry waits for a measurement (section 7.2). The port stays in the wait set: a connection that
+comes while the read task waits is taken at once, where zenoh-pico's accept waits for its read task's
 `select` to end (up to `Z_CONFIG_SOCKET_TIMEOUT`), and wz keeps that behaviour.
+
+C1's counts are the engine's own (`Takes`): a wait is a `poll` (`Takes::polls`), a read is a unit
+the pump took, one batch and so one `recv` in the test (`Takes::pump_reads`), a write is a face's
+send place a put held for its leg, one `send` (`Takes::place_tries`), a lock take is a take of the
+session's lock (`Takes::core`). The syscalls themselves, the futex waits and the context switches
+are the host's to count: `PICO_CMP_RTT_TOOL=perfstat` of `scripts/pico-compare.sh rtt` (5a8f624a02).
 
 ## 6. What needs a measurement first
 
@@ -154,7 +161,50 @@ while a quiet read waits is taken at once, where zenoh-pico's accept waits for i
   a measurement. `perf stat -e context-switches,syscalls:sys_enter_futex` over each side of one cell,
   and a `perf record` of pong's read task, say how much of each is the kernel's wait (D1), the futex
   (D3) and the user-space pass (D2, D4); R2 to R4 are taken in the order that reading gives.
-- That the quiet read is the read the cell runs in: `crates/wz-capi-coop/src/tests/listen_host.rs` shows a listener's read task
-  enters it over client faces; the cell's faces are peers', whose interest and gossip traffic could end
-  the run (`QuietEnd`). A pong built with the test counters would say it; until then section 2.1 is the
-  quiet read's count, and a whole read adds the look at the face's life and one take of the lock.
+- That the pass on the kept set is the pass the cell runs in: C1 shows it for a listener and a client
+  face; the cell's faces are peers', whose interest and gossip traffic could turn a face whole
+  (`KeptPass::Gather`). A pong built with the test counters would say it; until then section 2.1 is
+  the kept pass's count, and a whole turn adds the look at the face's life and one take of the lock.
+
+## 7. Change requests to the driver lane
+
+The driver lane owns the read and wait bodies of `crates/wz-capi-coop/src/engine/direct.rs`; these
+are the changes this lane needs there.
+
+### 7.1 R3: the session's dues as a word every hold writes
+
+The whole change, both sides, is one patch kept outside the tree, checked to apply on twin-query-1128
+at e1cab2b3bc (driver-1129 at 0e20f1e398 merged): `rtt-coder/r3-session-due-word.patch` in the
+coordinator's scratchpad. It lands as one commit: the engine side alone leaves the reader unused.
+
+- `engine.rs`: `CoreLock` holds beside its lock an `Unheld { due_us: AtomicU64, clock: C, due_of }`
+  (cfg `all(not(wz_round), feature = "threads", any(feature = "listen", feature = "group"))`), made in
+  `CoreLock::init_lock_at` with the open's clock cloned and `Core::quiet_due_us` bound. Every
+  `CoreGuard` writes `due_of(&core)` into `due_us` (Release) in its drop, before the lock is let go
+  of; the drop is out of line in that cfg. `Core::quiet_due_us` is `quiet_dues`'s owing read once:
+  0 while the ledger is owed, a count moved, a port is to be asked, a retraction is owed or a moved
+  clock has no wake; else the earlier of `Ledger::next_due_us` and the next job's due.
+  `CoopEngine::quiet_now_us` loads the word (Acquire), reads the clock, and answers the reading
+  while it is before the word. `Ledger::owed` is added.
+- `direct.rs`, `CoopEngine::pass_on_kept` only: where `<LinkWord as RowWordRead>::UNLOCKED`, the
+  pass's `self.live()` and `quiet_dues` become `self.quiet_now_us()`, `now_ms` read as
+  `now_us.saturating_sub(self.direct.epoch_us) / 1000` (equal to `CoopTime::ms_at`: the rows'
+  epoch is `session_time.us_at_ms(0)`); the cell word's form keeps the take. `quiet_pass` (the
+  gathered pass, which holds the lock for `waited` anyway) is unchanged.
+- Why every hold writes: a word only the writers of each due wrote would need each of ledger, counts,
+  ports, retractions and jobs to publish; written by every hold, the word is what the last hold left,
+  and a read of it is the read a take of the lock at that instant would make. A hold made after the
+  read is read by the next pass, as with the take.
+- Tests in the patch: `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`
+  (red: a drop that leaves the word as it stood; its CONTROL red: a word no hold writes) and C1's
+  `ONE_TRIP.takes` 3 to 2 (red: a pass that takes the lock for its dues).
+
+### 7.2 R4: the session's wake in the kept set (withdrawn as first written)
+
+`KeptWaits::capture` copies every entry of the gathered wait, the session's wake among them
+(`Core::idle_wait` @ `let (most, beside) = wake_beside(most, moves, self.wake.as_ref());`). The
+wake fires when a get asked from another thread lowers the ledger's due (`Ledger::owe_leg_due`) and
+at a program's clock word. In a build with `threads` another thread can ask a get at any time, so a
+kept set without the wake would leave that get's deadline to the wait's bound: R4 as section 5 first
+wrote it does not hold. What is left of D1 is the wake's one entry per wait (the port's stays, see
+section 5). No request is made until the perfstat reading says the entry's share of the wait.
