@@ -306,11 +306,12 @@ impl<P: Storage> Default for RemoteSubscriberPeer<P> {
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the declared keys are a `FixedIdMap` and the
-// repeated declarations a static sequence (both `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`),
-// bounds of nothing until the session states them; the key arena handle is a `LentKeys` of none;
-// every count is zero, the initial final not yet seen is `false` and the epoch is no bytes.
-unsafe impl crate::bounded::ZeroEmpty for RemoteSubscriberPeer<crate::bounded::Region> {}
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the declared keys are its ids table and the repeated declarations its pooled sequence (both
+// `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states
+// them; the key arena handle is its key handle of none; every count is zero, the initial final not
+// yet seen is `false` and the epoch is its epoch of zero bytes.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> RemoteSubscriberPeer<P> {

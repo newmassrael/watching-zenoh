@@ -470,6 +470,17 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 /// For every `T` and `N`, `Self::Seq<T, N>` and `Self::Text<N>` are `ZeroEmpty`.
 pub unsafe trait ZeroSeqs: Storage {}
 
+/// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
+/// pooled sequences, whatever they hold, its handle to the key arena, its epoch and its room to
+/// compose keys in. A peer's tables of it are empty at all zero bytes, so they are made by their
+/// place written zero, as a region's are, and not field by field.
+///
+/// # Safety
+/// `Self: ZeroSeqs`; for every `V`, `T` and `N`, `Self::Ids<V, N>` and `Self::Pooled<T, N>`
+/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, `Self::Epoch` is zero-sized or `ZeroEmpty`,
+/// and, with `storage-profile`, `Self::Compose` is `ZeroEmpty`.
+pub unsafe trait ZeroTables: ZeroSeqs {}
+
 // SAFETY: heapless 0.8's `Vec` is its length and an array of `MaybeUninit` rows; a length of zero is
 // a sequence of no rows, which holds nothing to drop. The crate pins `heapless = "0.8"`.
 unsafe impl<T, const N: usize> ZeroEmpty for heapless::Vec<T, N> {}
@@ -895,6 +906,15 @@ unsafe impl ZeroSeqs for Static {}
 unsafe impl ZeroSeqs for Lent {}
 // SAFETY: as `Lent`'s.
 unsafe impl ZeroSeqs for Region {}
+// SAFETY: its ids are a `FixedIdMap` and its pooled sequences a `BoundedVec` of the static policy,
+// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
+// to compose in a `ComposeInline` (`ZeroEmpty`).
+unsafe impl ZeroTables for Region {}
+// SAFETY: with `peer-row-pools` its ids are a `PooledIdMap` and its pooled sequences
+// `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`); without
+// it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
+// `ComposeRow` lent no row (`ZeroEmpty`).
+unsafe impl ZeroTables for Lent {}
 
 /// The policy this build's features choose, and the default of every container's
 /// policy parameter: [`Heap`] when `alloc` is on and `bounded-heapless` is off.
