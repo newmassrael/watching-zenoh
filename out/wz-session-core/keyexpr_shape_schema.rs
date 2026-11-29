@@ -36,13 +36,22 @@ pub struct KeyexprShapeSchemaPayload {
     pub dollar: bool,
 }
 
-/// docs/adr/0108, D1: a payload is a key of a map by its fields, in the order
-/// its schema declares them.
+/// docs/adr/0108, D1: a payload is a key of a map by its fields' atoms, in the
+/// order its schema declares the fields.
 impl ::sce_portable_bytes::MapKey for KeyexprShapeSchemaPayload {
-    fn feed_key(&self, into: &mut dyn ::sce_portable_bytes::KeyFeed) {
-        ::sce_portable_bytes::MapKey::feed_key(&self.chunks, into);
-        ::sce_portable_bytes::MapKey::feed_key(&self.star, into);
-        ::sce_portable_bytes::MapKey::feed_key(&self.double_star, into);
-        ::sce_portable_bytes::MapKey::feed_key(&self.dollar, into);
+    const ATOMS: usize = ::sce_portable_bytes::RecordAtoms::<Self>::new()
+        .field(|key| &key.chunks)
+        .field(|key| &key.star)
+        .field(|key| &key.double_star)
+        .field(|key| &key.dollar)
+        .atoms();
+    #[inline]
+    fn atom(&self, at: usize) -> ::sce_portable_bytes::KeyAtom<'_> {
+        ::sce_portable_bytes::FieldAtoms::at(at)
+            .field(&self.chunks)
+            .field(&self.star)
+            .field(&self.double_star)
+            .field(&self.dollar)
+            .atom()
     }
 }

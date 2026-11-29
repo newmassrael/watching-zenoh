@@ -71,6 +71,15 @@
 // fails the statement. `unwrap_or_else(|| d)` would move that `?` into a
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
+// docs/adr/0086, section 16.3: a machine of `platform.class: mcu`, or of none,
+// keeps every collection in itself (`Inline`), so the payload enum holds each
+// event's payload in place and is as large as its largest event by design: the
+// room a build reserves and never allocates. Boxing that variant, what this
+// perf-category lint asks for, would allocate, which such a machine is built
+// not to do. Seen 2026-11-29 under `-D warnings`: `static_composed_payload`
+// (`BatchSent`, 544 bytes) and `todo_peer` (`RecordListChange`, 9248
+// bytes). A machine of `ap` keeps its collections on the heap and stays held
+// to the lint.
 
 // SCE-MAP: replay_round.scxml:61 :: _machine
 
@@ -304,6 +313,18 @@ impl ReplayRoundEvent {
     ];
 }
 
+/// Where this machine keeps every text, byte string, list and map it holds
+/// (docs/adr/0086, section 16.3): the storage its deployment chose, `Inline`
+/// for a machine of `platform.class: mcu` and for one generated with no
+/// deployment, `Heap` for one of `ap`. A host names it to build a value the
+/// machine takes. Named for the machine, so the machines of one package, which
+/// its index re-exports whole, each keep their own.
+#[allow(dead_code)]
+pub type ReplayRoundStorage = ::sce_rust_runtime::portable::Inline;
+
+#[allow(dead_code)]
+type SceStorage = ReplayRoundStorage;
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each
@@ -470,8 +491,9 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     // both runtime profiles. The queue holds events as numbers and only the
     // payloads as this machine's type (docs/adr/0068).
     type ExternalQueue = sce_rust_runtime::EventQueue<Self::Payload>;
-    // docs/adr/0116: the document reads no person, so its events and its runs
-    // hold a slot of no size, and no field, copy or drop of a person.
+    // docs/adr/0116: the document reads no person and no deployment proves one
+    // to the machine, so its events and its runs hold a slot of no size, and no
+    // field, copy or drop of a person.
     type Principal = ::sce_rust_runtime::NoPrincipal;
 
     // W3C SCXML Appendix D internalQueue: only what this machine raises for
@@ -702,6 +724,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="abandon">
             self.actions.abandon();
+
                 }
             }
             ReplayRoundState::ID_Answering => {
@@ -712,6 +735,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="progress">
             self.actions.progress();
+
                 }
             }
             ReplayRoundState::ID_Asking => {
@@ -722,6 +746,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="begin_round">
             self.actions.begin_round();
+
                 }
             }
             ReplayRoundState::ID_Live => {
@@ -732,6 +757,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="go_live">
             self.actions.go_live();
+
                 }
             }
             _ => {}

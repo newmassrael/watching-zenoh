@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4da14ff7ac407dfe856184b4b3110d94a6ee3d3643eb979128101c63af186a81
+// source-hash: 8bb2b0ce4338beddb872fe5dad77a7ede1cd1bc93523de99de5737b2a0e39f32
 // source: session_fsm_unicast.scxml
 
 
@@ -71,6 +71,15 @@
 // fails the statement. `unwrap_or_else(|| d)` would move that `?` into a
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
+// docs/adr/0086, section 16.3: a machine of `platform.class: mcu`, or of none,
+// keeps every collection in itself (`Inline`), so the payload enum holds each
+// event's payload in place and is as large as its largest event by design: the
+// room a build reserves and never allocates. Boxing that variant, what this
+// perf-category lint asks for, would allocate, which such a machine is built
+// not to do. Seen 2026-11-29 under `-D warnings`: `static_composed_payload`
+// (`BatchSent`, 544 bytes) and `todo_peer` (`RecordListChange`, 9248
+// bytes). A machine of `ap` keeps its collections on the heap and stays held
+// to the lint.
 
 // SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
 
@@ -511,6 +520,18 @@ impl SessionFsmUnicastEvent {
     ];
 }
 
+/// Where this machine keeps every text, byte string, list and map it holds
+/// (docs/adr/0086, section 16.3): the storage its deployment chose, `Inline`
+/// for a machine of `platform.class: mcu` and for one generated with no
+/// deployment, `Heap` for one of `ap`. A host names it to build a value the
+/// machine takes. Named for the machine, so the machines of one package, which
+/// its index re-exports whole, each keep their own.
+#[allow(dead_code)]
+pub type SessionFsmUnicastStorage = ::sce_rust_runtime::portable::Inline;
+
+#[allow(dead_code)]
+type SceStorage = SessionFsmUnicastStorage;
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each
@@ -690,8 +711,9 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     // both runtime profiles. The queue holds events as numbers and only the
     // payloads as this machine's type (docs/adr/0068).
     type ExternalQueue = sce_rust_runtime::EventQueue<Self::Payload, { EVENT_QUEUE_CAPACITY }>;
-    // docs/adr/0116: the document reads no person, so its events and its runs
-    // hold a slot of no size, and no field, copy or drop of a person.
+    // docs/adr/0116: the document reads no person and no deployment proves one
+    // to the machine, so its events and its runs hold a slot of no size, and no
+    // field, copy or drop of a person.
     type Principal = ::sce_rust_runtime::NoPrincipal;
 
     // W3C SCXML Appendix D internalQueue: only what this machine raises for
@@ -1023,8 +1045,10 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             // W3C SCXML G.7: <sce:action name="release_link">
             self.actions.release_link();
 
+
             // W3C SCXML G.7: <sce:action name="free_pool_slots">
             self.actions.free_pool_slots();
+
                 }
             },
             SessionFsmUnicastState::ID_Closing => {
@@ -1035,6 +1059,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
             self.actions.send_close_frame_with_reason();
+
                 }
             },
             SessionFsmUnicastState::ID_Established => {
@@ -1046,14 +1071,18 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
             self.actions.enable_rx_tx_regions();
 
+
             // W3C SCXML G.7: <sce:action name="record_established_at">
             self.actions.record_established_at();
+
 
             // W3C SCXML G.7: <sce:action name="start_lease_monitor">
             self.actions.start_lease_monitor();
 
+
             // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
             self.actions.start_keepalive_worker();
+
                 }
             },
             SessionFsmUnicastState::ID_GotInitAck => {
@@ -1064,6 +1093,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="send_open_syn">
             self.actions.send_open_syn();
+
                 }
             },
             SessionFsmUnicastState::ID_LinkOpening => {
@@ -1074,6 +1104,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="link_driver_open">
             self.actions.link_driver_open();
+
                 }
             },
             #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastState::ID_SentInitAck => {
@@ -1084,6 +1115,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="send_init_ack_with_cookie">
             self.actions.send_init_ack_with_cookie();
+
                 }
             },
             SessionFsmUnicastState::ID_SentInitSyn => {
@@ -1094,6 +1126,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="send_init_syn">
             self.actions.send_init_syn();
+
                 }
             },
             _ => {},
@@ -1130,8 +1163,10 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
             self.actions.stop_keepalive_worker();
 
+
             // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
             self.actions.stop_lease_monitor();
+
                 }
             }
             _ => {}
@@ -1162,6 +1197,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Established, transition 1
@@ -1173,6 +1209,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
                 }
             },
             // Established, transition 2
@@ -1184,6 +1221,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
                 }
             },
             // GotInitAck, transition 1
@@ -1195,6 +1233,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // LinkOpening, transition 1
@@ -1206,6 +1245,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Opening, transition 0
@@ -1217,6 +1257,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
                 }
             },
             // Accepting, transition 2
@@ -1228,6 +1269,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Established, transition 0
@@ -1239,6 +1281,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Established, transition 1
@@ -1250,6 +1293,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
                 }
             },
             // Established, transition 2
@@ -1261,6 +1305,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
                 }
             },
             // GotInitAck, transition 1
@@ -1272,6 +1317,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // LinkOpening, transition 1
@@ -1283,6 +1329,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Opening, transition 0
@@ -1297,6 +1344,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_invalid();
+
                 }
             },
             // SentInitSyn, transition 1
@@ -1308,6 +1356,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // Opening, transition 1
@@ -1319,6 +1368,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             // SentInitAck, transition 0
@@ -1330,6 +1380,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="send_open_ack">
             self.actions.send_open_ack();
+
                 }
             },
             // SentInitSyn, transition 1
@@ -1341,6 +1392,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
                 }
             },
             _ => {},
@@ -1554,6 +1606,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-control`, which th
 compile_error!("feature `session-unicast-accept` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-response")))]
 compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-application-half", not(feature = "alloc")))]
+compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
 compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]

@@ -13,7 +13,7 @@ impl ::sce_forge_runtime::codec::Copying for Node {}
 
 // `compressed_batch`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::compressed_batch::CompressedBatchPayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65535>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `decl_final`
@@ -54,7 +54,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::declare::DeclareExtensionsFiel
 
 // `encoding`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::encoding::EncodingSchemaField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<128>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `err`
@@ -64,7 +64,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::err::ErrExtensionsField> for N
 }
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::err::ErrPayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<256>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `ext_envelope`
@@ -74,25 +74,25 @@ impl ::sce_forge_runtime::codec::HoldsList<super::ext_envelope::ExtEnvelopeExten
 
 // `ext_zbuf`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::ext_zbuf::ExtZbufValueField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<32>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `fragment`
 #[cfg(feature = "codec-fragment")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::fragment::FragmentPayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65536>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65536, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `frame`
 #[cfg(feature = "codec-frame")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::frame::FramePayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65536>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65536, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `hello`
 #[cfg(feature = "codec-hello")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::hello::HelloZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 #[cfg(feature = "codec-hello")]
 impl ::sce_forge_runtime::codec::HoldsList<super::hello::HelloLocatorsField> for Node {
@@ -102,11 +102,11 @@ impl ::sce_forge_runtime::codec::HoldsList<super::hello::HelloLocatorsField> for
 // `init_body`
 #[cfg(feature = "codec-init-body")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::init_body::InitBodyZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 #[cfg(feature = "codec-init-body")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::init_body::InitBodyCookieField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<128>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `interest`
@@ -117,13 +117,13 @@ impl ::sce_forge_runtime::codec::HoldsList<super::interest::InterestExtensionsFi
 // `join`
 #[cfg(feature = "codec-join")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::join::JoinZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `linkstate`
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::linkstate::LinkstateZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLocatorsField> for Node {
@@ -146,7 +146,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::linkstate_list::LinkstateListL
 
 // `locator`
 impl ::sce_forge_runtime::codec::HoldsStr<super::locator::LocatorLocatorField> for Node {
-    type Str = ::sce_forge_runtime::codec::InlineStr<128>;
+    type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `msg_del`
@@ -159,7 +159,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutExtensionsField
     type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
 impl ::sce_forge_runtime::codec::HoldsBytes<super::msg_put::MsgPutPayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<256>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutSlicesField> for Node {
     type List<T> = ::sce_forge_runtime::heapless::Vec<T, 4> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
@@ -173,7 +173,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::oam::OamExtensionsField> for N
 // `open_body`
 #[cfg(feature = "codec-open-body")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::open_body::OpenBodyCookieField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<128>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `push`
@@ -185,7 +185,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::push::PushExtensionsField> for
 // `query`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::query::QueryParametersField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<256>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> for Node {
@@ -195,7 +195,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> f
 // `query_value_zbuf`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value_zbuf::QueryValueZbufValueField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<32>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
@@ -229,7 +229,7 @@ impl ::sce_forge_runtime::codec::HoldsList<super::response_final::ResponseFinalE
 // `scout`
 #[cfg(feature = "codec-scout")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::scout::ScoutZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `scouting_hello`
@@ -247,17 +247,17 @@ impl ::sce_forge_runtime::codec::HoldsList<super::scouting_scout::ScoutingScoutE
 // `serial_envelope`
 #[cfg(feature = "codec-serial")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::serial_envelope::SerialEnvelopePayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<1500>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<1500, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `stream_envelope`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::stream_envelope::StreamEnvelopePayloadField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65535>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `timestamp`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::timestamp::TimestampZidField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `transport_close`
@@ -332,15 +332,15 @@ impl ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExten
 
 // `wireexpr_local`
 impl ::sce_forge_runtime::codec::HoldsStr<super::wireexpr_local::WireexprLocalSuffixField> for Node {
-    type Str = ::sce_forge_runtime::codec::InlineStr<128>;
+    type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `wireexpr_nonlocal`
 impl ::sce_forge_runtime::codec::HoldsStr<super::wireexpr_nonlocal::WireexprNonlocalSuffixField> for Node {
-    type Str = ::sce_forge_runtime::codec::InlineStr<128>;
+    type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 // `zbuf_slice`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::zbuf_slice::ZbufSliceBytesField> for Node {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<256>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }

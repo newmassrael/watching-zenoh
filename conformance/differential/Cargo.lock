@@ -2254,6 +2254,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-decimal"
+version = "0.1.0"
+
+[[package]]
 name = "sce-forge-runtime"
 version = "0.1.0"
 dependencies = [
@@ -2263,10 +2267,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-json-text"
+version = "0.1.0"
+
+[[package]]
 name = "sce-portable-bytes"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "sce-decimal",
 ]
 
 [[package]]
@@ -2277,6 +2286,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
 ]

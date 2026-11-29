@@ -1,84 +1,43 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The reader of a Request read where its frame lies, in a build that reads the Put and the Del a
-//! Request carries (`request-put-del`): the record as the codec's view
-//! (`wz_codecs::request::RequestView`) and the verdict of the extension admission rule on its
-//! chains, read in one pass. The key, the chains and the Put or the Del are read by the readers a
-//! Push and a Reply are read with (`super::body_read`), so the program holds one reader of a Put
-//! body whichever record carries it; the envelope is read here, and a Query by the codec's own
-//! reader. A build without `request-put-del` reads a Request by the codec's reader, which holds no
-//! Put body reader there.
+//! The reader of a Request read where its frame lies: the record as the codec's view
+//! (`wz_codecs::request::RequestView`), read by the generated read with the crate's one chain
+//! hook (`ChainAdmission`), which judges each chain against its own space as the read shows it:
+//! the Request's own, then its Query's, Put's or Del's.
 //!
-//! What it reads, and how it refuses what it does not, is the generated
-//! `RequestView::decode_into`'s, error for error, and its verdict is the one the rule gives the
-//! view it reads: the Request's own chain, then its body's. The tests hold it to both over every
-//! shape a Request takes and over damaged and cut bytes.
+//! What it reads, and how it refuses what it does not, is the generated read's; its verdict is
+//! the one the rule gives the view it reads (`request_view_admission`). The tests hold it to both
+//! over every shape a Request takes and over damaged and cut bytes.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
-use wz_codecs::msg_del::MsgDelView;
-use wz_codecs::msg_put::MsgPutView;
-use wz_codecs::query::QueryView;
-use wz_codecs::request::{RequestUnknownTag, RequestView, RequestViewVariant};
+use wz_codecs::request::RequestView;
 
-use super::body_read::{self, InPlace, Judge, FLAG_Z, TAG_DEL, TAG_PUT};
-use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope, ZenohBody};
-
-/// The body's tag of a Request, the low five bits of its header: a Query.
-const TAG_QUERY: u8 = 0x03;
+use crate::ext_admit::{ChainAdmission, ExtAdmission, ExtCarrier, NetworkEnvelope};
 
 /// The Request at the cursor, read into `out`, and the verdict on its chains: its own, then its
 /// body's. The cursor is past the record on success; on an error `out` is not to be read.
+///
+/// A build that names no Put or Del a Request carries (no `request-put-del`) judges neither's
+/// chain (the hook leaves it to no rule): such a Request is `Unjudged` past its own chain, as the
+/// owned message's rule says of a body the build does not name.
 pub(super) fn read_request_view<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut RequestView<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let header = body_read::byte(cursor)?;
-    out.rid = cursor.read_vle_u32()?;
-    body_read::read_key(cursor, header, &mut out.keyexpr.body)?;
-    let mut own = Judge::new(ExtCarrier::Network(NetworkEnvelope::Request));
-    out.extensions = if header & FLAG_Z != 0 {
-        Some(body_read::read_chain(cursor, &mut own, &mut InPlace, None)?)
-    } else {
-        None
-    };
-    out.header = header;
-    let tag = cursor.peek_u8()? & 0x1f;
-    // The Query reader writes the whole of a Query, so a binding that holds a Query's arm already
-    // (a view's default does) is read into as it is.
-    if !(tag == TAG_QUERY && matches!(out.body, RequestViewVariant::CodecZenohQuery(_))) {
-        out.body = match tag {
-            TAG_QUERY => RequestViewVariant::CodecZenohQuery(QueryView::default()),
-            TAG_PUT => RequestViewVariant::CodecZenohMsgPut(MsgPutView::default()),
-            TAG_DEL => RequestViewVariant::CodecZenohMsgDel(MsgDelView::default()),
-            // A tag no arm names: the default arm, whose body is read as a Query's. Five bits that
-            // are not an arm's are always such a tag.
-            other => RequestViewVariant::Default {
-                tag: RequestUnknownTag::new(other).ok_or(CodecError::UndeclaredEnumValue)?,
-                body: QueryView::default(),
-            },
-        };
+    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
+    RequestView::decode_with(cursor, out, &mut hook)?;
+    #[cfg(not(feature = "request-put-del"))]
+    if matches!(
+        out.body,
+        wz_codecs::request::RequestViewVariant::CodecZenohMsgPut(_)
+            | wz_codecs::request::RequestViewVariant::CodecZenohMsgDel(_)
+    ) {
+        return Ok(crate::ext_admit::then_judge(hook.verdict(), || {
+            ExtAdmission::Unjudged
+        }));
     }
-    let body = match &mut out.body {
-        RequestViewVariant::CodecZenohMsgPut(put) => {
-            body_read::read_put(cursor, put, &mut InPlace)?
-        }
-        RequestViewVariant::CodecZenohMsgDel(del) => {
-            body_read::read_del(cursor, del, &mut InPlace)?
-        }
-        RequestViewVariant::CodecZenohQuery(query)
-        | RequestViewVariant::Default { body: query, .. } => {
-            QueryView::decode_into(cursor, query)?;
-            crate::ext_admit::judge_entries(
-                ExtCarrier::Zenoh(ZenohBody::Query),
-                query
-                    .extensions
-                    .as_ref()
-                    .map(|chain| crate::ext_view::walked(Some(chain))),
-            )
-        }
-    };
-    Ok(crate::ext_admit::then_judge(own.verdict, || body))
+    Ok(hook.verdict())
 }
 
 #[cfg(test)]
@@ -167,8 +126,8 @@ mod tests {
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
     /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or judges a chain by another carrier's rule (the Request's `Judge::new` in
-    /// `read_request_view`).
+    /// does not, or judges a chain by another carrier's rule (`QUERY_SITE`, `PUT_SITE` or
+    /// `DEL_SITE` in `ChainAdmission::carrier_at`).
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1cu8, 3, 1, 0x01, 1, b'n'];
@@ -184,8 +143,14 @@ mod tests {
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
         }
+        // The envelope's mandatory entry, and with `request-put-del` the Put's and the Del's.
+        let least = if cfg!(feature = "request-put-del") {
+            3
+        } else {
+            1
+        };
         assert!(
-            refused >= 3,
+            refused >= least,
             "the corpus holds chains the rule refuses: {refused}"
         );
     }

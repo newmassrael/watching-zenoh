@@ -187,9 +187,9 @@ impl<S: OpenBodyStorage> OpenBodyIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `OpenBody` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, a: u8, _hook: &mut H) -> Self where S: OpenBodyFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, a: u8, _hook: &mut H) -> Self where S: OpenBodyFrom<'f> {
         Self::read(cursor, a)
     }
 
@@ -233,7 +233,7 @@ pub trait OpenBodySource {
     /// The `initial_sn` field.
     fn initial_sn(&self) -> u64;
     /// The `cookie` field.
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>>;
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>>;
 }
 
 impl<T: OpenBodySource + ?Sized> OpenBodySource for &T {
@@ -243,7 +243,7 @@ impl<T: OpenBodySource + ?Sized> OpenBodySource for &T {
     fn initial_sn(&self) -> u64 {
         (**self).initial_sn()
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         (**self).cookie()
     }
 }
@@ -269,7 +269,7 @@ impl<'a> OpenBodySource for OpenBodyParts<'a> {
     fn initial_sn(&self) -> u64 {
         self.initial_sn
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.cookie
     }
 }
@@ -281,7 +281,7 @@ impl<S: OpenBodyStorage> OpenBodySource for OpenBodyOwned<S> {
     fn initial_sn(&self) -> u64 {
         self.initial_sn
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, { usize::MAX }>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.cookie.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
 }
@@ -327,7 +327,7 @@ impl OpenBodyWire {
             w.write_vle_u64(_d_cookie_len)?;
         }
         if let Some(_v) = src.cookie() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         Ok(())
     }
@@ -373,6 +373,15 @@ impl OpenBodyWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `OpenBodyView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait OpenBodyHook<'f> {}
+
+impl<'f, H: ?Sized> OpenBodyHook<'f> for H {}
+
 /// How a list of `OpenBody` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -382,11 +391,18 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for OpenBodyWalk {
     type Entry<'b> = OpenBodyView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        OpenBodyView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        OpenBodyView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) {  }
+}
+
+impl<'f, H: OpenBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for OpenBodyWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        OpenBodyView::read_with(_r, _a[0], _h)
+    }
 }
 
 // `OpenBody` holds no bounded list, embedded body or variant, so a

@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct LocatorLocatorField;
 
 impl ::sce_forge_runtime::codec::HoldsStr<LocatorLocatorField> for ::sce_forge_runtime::codec::Inline {
-    type Str = ::sce_forge_runtime::codec::InlineStr<255>;
+    type Str = ::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `LocatorIn` and the codecs it holds ask of a storage profile.
@@ -170,9 +170,9 @@ impl<S: LocatorStorage> LocatorIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Locator` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: LocatorFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: LocatorFrom<'f> {
         Self::read(cursor)
     }
 
@@ -330,6 +330,15 @@ impl LocatorWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `LocatorView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait LocatorHook<'f> {}
+
+impl<'f, H: ?Sized> LocatorHook<'f> for H {}
+
 /// How a list of `Locator` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -339,11 +348,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for LocatorWalk {
     type Entry<'b> = LocatorView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        LocatorView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        LocatorView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: LocatorHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for LocatorWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        LocatorView::read_with(_r, _h)
+    }
 }
 
 // `Locator` holds no bounded list, embedded body or variant, so a

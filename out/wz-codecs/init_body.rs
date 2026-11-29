@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct InitBodyZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<InitBodyZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `cookie` of `InitBody`, which a storage profile
@@ -36,7 +36,7 @@ impl ::sce_forge_runtime::codec::HoldsBytes<InitBodyZidField> for ::sce_forge_ru
 pub struct InitBodyCookieField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<InitBodyCookieField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<65535>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `InitBodyIn` and the codecs it holds ask of a storage profile.
@@ -231,9 +231,9 @@ impl<S: InitBodyStorage> InitBodyIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `InitBody` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, s: u8, a: u8, _hook: &mut H) -> Self where S: InitBodyFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, s: u8, a: u8, _hook: &mut H) -> Self where S: InitBodyFrom<'f> {
         Self::read(cursor, s, a)
     }
 
@@ -316,9 +316,9 @@ pub trait InitBodySource {
     /// The `cbyte` field.
     fn cbyte(&self) -> u8;
     /// The `zid` field.
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1>;
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>;
     /// The `cookie` field.
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 65535>>;
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65535>>;
     /// The fields `S` decides, held together (docs/adr/0065 §6 R4).
     fn s(&self) -> Option<InitBodyS>;
 }
@@ -330,10 +330,10 @@ impl<T: InitBodySource + ?Sized> InitBodySource for &T {
     fn cbyte(&self) -> u8 {
         (**self).cbyte()
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         (**self).zid()
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 65535>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65535>> {
         (**self).cookie()
     }
     fn s(&self) -> Option<InitBodyS> {
@@ -369,10 +369,10 @@ impl<'a> InitBodySource for InitBodyParts<'a> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 65535>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65535>> {
         self.cookie
     }
 }
@@ -387,10 +387,10 @@ impl<S: InitBodyStorage> InitBodySource for InitBodyOwned<S> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid.as_bytes()
     }
-    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 65535>> {
+    fn cookie(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65535>> {
         self.cookie.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
 }
@@ -446,7 +446,7 @@ impl InitBodyWire {
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
         w.write_u8(src.version())?;
         w.write_u8(_c_cbyte)?;
-        w.write_bytes(src.zid().into_inner())?;
+        src.zid().write_to(w)?;
         if let Some(_v) = _m_sn_res {
             w.write_u8(_v)?;
         }
@@ -458,7 +458,7 @@ impl InitBodyWire {
             w.write_vle_u64(_d_cookie_len)?;
         }
         if let Some(_v) = src.cookie() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         Ok(())
     }
@@ -504,6 +504,15 @@ impl InitBodyWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `InitBodyView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait InitBodyHook<'f> {}
+
+impl<'f, H: ?Sized> InitBodyHook<'f> for H {}
+
 /// How a list of `InitBody` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -513,11 +522,18 @@ impl ::sce_forge_runtime::codec::ListWalk<2> for InitBodyWalk {
     type Entry<'b> = InitBodyView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 2], _h: &mut H) -> Self::Entry<'b> {
-        InitBodyView::read_with(_r, _a[0], _a[1], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 2]) -> Self::Entry<'b> {
+        InitBodyView::read_with(_r, _a[0], _a[1], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 2]) {  }
+}
+
+impl<'f, H: InitBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 2> for InitBodyWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 2], _h: &mut H) -> Self::Entry<'f> {
+        InitBodyView::read_with(_r, _a[0], _a[1], _h)
+    }
 }
 
 // `InitBody` holds no bounded list, embedded body or variant, so a

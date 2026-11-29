@@ -1008,33 +1008,24 @@ impl<'a> ChainAnswers<'a> {
         _unit: core::marker::PhantomData,
     };
 
-    /// Take what `entry`, the bytes of the next entry the read showed, answers of the patch level
-    /// and the remote bound, in place of what an entry before it of the same extension answered.
-    /// Each is a z64 of one identity, so an entry of another is passed by its header and only one
-    /// that answers is decoded.
-    pub(crate) fn note_shown(&mut self, entry: &[u8]) {
+    /// Take what `entry`, the next entry the read showed, as the read decoded it, answers of the
+    /// patch level and the remote bound, in place of what an entry before it of the same extension
+    /// answered. Each is a z64 of one identity, so an entry of another is passed by its header.
+    pub(crate) fn note_shown(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'_>) {
         #[cfg(any(
             feature = "codec-init-body",
             all(feature = "codec-open-body", feature = "handshake-regions")
         ))]
         {
-            if !entry
-                .first()
-                .is_some_and(|&header| Self::answers(crate::ext_header::ext_eid(header)))
-            {
+            if !Self::answers(crate::ext_header::ext_eid(entry.header)) {
                 return;
             }
-            let Ok(view) = wz_codecs::ext_entry::ExtEntryView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(entry),
-            ) else {
-                return;
-            };
             #[cfg(feature = "codec-init-body")]
-            if let Some(patch) = crate::extpatch::patch_of_entry(&view) {
+            if let Some(patch) = crate::extpatch::patch_of_entry(entry) {
                 self.patch = Some(patch);
             }
             #[cfg(all(feature = "codec-open-body", feature = "handshake-regions"))]
-            if let Some(bound) = crate::extbound::bound_of_entry(&view) {
+            if let Some(bound) = crate::extbound::bound_of_entry(entry) {
                 self.bound = Some(bound);
             }
         }

@@ -12187,16 +12187,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &wz_codecs::lent::Interest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
+        let encode = crate::lent_control::InterestOf(interest);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::Outbound::control(
                 qos,
                 true,
-                size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body))),
+                size_hint(|| crate::tx_buf::encoded_len(&encode)),
             ),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            as_encoder(&encode_body),
+            &encode,
         )
         .map(|_| ())
     }

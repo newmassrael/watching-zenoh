@@ -816,7 +816,7 @@ pub fn multicast_tx_interest<R>(
     interest: &wz_codecs::lent::Interest<'_>,
     f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
 ) -> Option<R> {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
+    let body = crate::lent_control::InterestOf(interest);
     let size = encoded_size(&body)?;
     Some(f(&MulticastTxEncoded {
         // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).

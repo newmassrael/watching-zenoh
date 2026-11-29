@@ -32,7 +32,7 @@ use super::zbuf_slice::ZbufSliceOwned;
 pub struct QueryValueZbufValueField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<4294967295>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<4294967295, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `slices` of `QueryValueZbuf`, which a storage profile
@@ -295,11 +295,11 @@ impl<Encoding: Default, Slices: Default, Value: Default> Default for QueryValueZ
 /// encode computes those from what is ([`QueryValueZbufWire::encode_source`]).
 pub trait QueryValueZbufSource {
     /// The fields `after_shm` decides, held together (docs/adr/0065 §6 R4).
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>>;
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>>;
 }
 
 impl<T: QueryValueZbufSource + ?Sized> QueryValueZbufSource for &T {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         (**self).after_shm()
     }
 }
@@ -319,7 +319,7 @@ pub struct QueryValueZbufParts<'a> {
 }
 
 impl<'a> QueryValueZbufSource for QueryValueZbufParts<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: *encoding, slices: slices.iter(), value_len: *value_len },
             QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: *value },
@@ -328,7 +328,7 @@ impl<'a> QueryValueZbufSource for QueryValueZbufParts<'a> {
 }
 
 impl<S: QueryValueZbufStorage> QueryValueZbufSource for QueryValueZbufOwned<S> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.list_iter(), value_len: *value_len },
             QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: value.as_bytes() },
@@ -337,7 +337,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufSource for QueryValueZbufOwned<S> {
 }
 
 impl<'a> QueryValueZbufSource for QueryValueZbufView<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.iter(), value_len: *value_len },
             QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: *value },
@@ -392,7 +392,7 @@ impl QueryValueZbufWire {
         let _d_slice_count: u32 = _f_d_slice_count.unwrap_or(0) as u32;
         w.write_vle_u64(_d_value_len)?;
         if let Some(_v) = _m_value {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         if let Some(_v) = _m_encoding {
             super::encoding::EncodingWire::write_source(_v, w)?;
@@ -449,6 +449,15 @@ impl QueryValueZbufWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `QueryValueZbufView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait QueryValueZbufHook<'f>: super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+
+impl<'f, H: ?Sized> QueryValueZbufHook<'f> for H where H: super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+
 /// How a list of `QueryValueZbuf` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -458,11 +467,18 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for QueryValueZbufWalk {
     type Entry<'b> = QueryValueZbufView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        QueryValueZbufView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        QueryValueZbufView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) {  }
+}
+
+impl<'f, H: QueryValueZbufHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for QueryValueZbufWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        QueryValueZbufView::read_with(_r, _a[0], _h)
+    }
 }
 
 // `QueryValueZbufView` is what a decode of `QueryValueZbuf` learned, not a
@@ -530,7 +546,7 @@ impl<'a> QueryValueZbufView<'a> {
     /// view that embeds, dispatches to or lists this one reads it through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, after_shm: u8, _hook: &mut H) -> Self {
+    pub fn read_with<H: QueryValueZbufHook<'a>>(cursor: &mut SceReader<'a>, after_shm: u8, _hook: &mut H) -> Self {
         // Declared-but-unconsumed flag inputs: defensive suppress per declared
         // `<sce:flag-input>` so codecs that haven't (yet) consumed an
         // input via `present-if` compile cleanly. The validator enforces
@@ -605,7 +621,7 @@ impl<'a> QueryValueZbufView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, after_shm: u8, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: QueryValueZbufHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, after_shm: u8, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, after_shm, hook))
     }
 
