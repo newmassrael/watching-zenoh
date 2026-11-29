@@ -281,3 +281,48 @@ Targets, fixed before the code:
   section 1, every step figure an estimate.
 - The families of section 2 are matched by body name; a body inlined into another family's body is
   counted where it was inlined.
+
+## 8. The undeclare family and the interest answers, priced (twin)
+
+Reading: the whole-library explain of `pico-api-coop-nostd` main took at 17:57 on 11-29 (check tree
+`chk-g-1129`, per-body JSON), the nearest per-body reading to this lane's base; bodies summed by
+name over the areas the line tables split them into, the doors' undeclare bodies included on both
+sides. Main's explain at `8c474756bc` against `c48b25780b` replaces these figures.
+
+| family | wz | bytes | zenoh-pico | bytes |
+|---|---|---:|---|---:|
+| undeclare | `SessionTables::undeclare_row` 3,296, `CoopEngine::undeclare_row` 1,804, `Retract::tell` 1,337, `apply_undeclared` 994, `GroupFace::retract` 736, `retract_at` 725, `undeclare_write_filter_quietly` 557, `unwatch` 541, `undeclare_slot` 478, `retract_on` 472, `undeclare_token` 400, doors' `z_*`/`ze_*` undeclares 1,293, the rest 1,249 | 13,282 | `_z_interest_process_undeclares` 627, `_z_undeclare_subscriber` 577, `_z_undeclare_queryable` 550, `_z_undecl_decode_extensions` 307, the per-kind undeclares and unregisters, `_z_make_undecl_*` | 7,056 |
+| interest answers | `answer_iteration_event` 696, `stage_concrete_chain` 623, the group stage's `GroupTxAnswers` 2,246, `end_interest` 54, the rest 161 | 3,780 | the `_z_interest_*` family: process declares 802, the four `send_decl_*` 2,995, `_z_add_interest` 676, process undeclares 627, process interest 544, replay 384, the rest | 9,303 |
+
+What the readings say:
+
+- **Undeclare is an excess of about 6 KB, and its largest body is one table set's undeclaration
+  instantiated once per table.** `SessionTables::undeclare_row` (3,296) inlines
+  `undeclare_retracted` once for each table an entity of the build is kept in: the subscribers'
+  (both kinds since E3a-2), the queryables' and the tokens'. Each instance reads, retires and takes
+  a row of its own type around the one untyped `undeclare_slot` (478). The engine's half
+  (`CoopEngine::undeclare_row`, 1,804, and `retract_at`, 725) is already one body with the kind as
+  data; `Retract::tell` (1,337) is that one retraction instantiated once per link type.
+- **The interest answers are no excess by name.** wz's interest-named bodies are 3,780 against
+  9,303, because a peer's interest is answered by the one tell (`replay::told`, priced in section 2
+  under "tell") and the group's stage, not by a body per kind as zenoh-pico's
+  `_z_interest_send_decl_*` are. A walk of its own over the entity table would add a body, not
+  remove one: this lane writes none.
+
+The structure that removes the undeclare excess is the row of section 3 taken whole: **every
+entity a row of one table**. The queryables and the session's own tokens become rows of the one
+table the subscribers and liveliness subscribers share since E3a-2, their kind the row callback's
+variant, as the subscribers' kinds are. One table set holds one entity table, so the undeclaration
+(`undeclare_retracted`), the reading of a declaration (`entity_of`, `declaration_of`), the
+let-go walk and the slots of the replay are each one instance, and the queryables' and tokens'
+tables, row types, region lines and presence switches go.
+
+| step | the structure | deletes | twin | client |
+|---|---|---|---:|---:|
+| U1 | the session's tokens as rows of the entity table (kind `Token`, no callback) | `Tokens`, `TokenRow`'s table, its region line, `undeclare_token`'s instance, the tokens' arms of `entity_of`, `declaration_of`, `slots_of` | -800 to -1,400 | 0 |
+| U2 | the queryables as rows of the entity table (kind `Queries`, `complete` a column) | `Queryables`, its region line and presence, `undeclare_queryable`'s instance and the queryables' arms | -1,200 to -2,000 | 0 to -200 |
+| U3 | one `Retract::tell` body generic over nothing, the link's send passed as data | the per-link instances of the retraction tell | -400 to -800 | 0 |
+
+Target for the family, fixed before the code: the twin's undeclare bodies from 13,282 to at most
+9,000 (zenoh-pico 7,056; the rest is the doors' and the group's, other lanes' rows), receive Ir
+unchanged (no step touches the receive), the client not grown.
