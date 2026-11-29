@@ -626,7 +626,7 @@ object-pool|files::ext_handles_across_threads::"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_plane::no_node_clock_tests::"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_block::no_node_clock_tests::"
     # The advanced cache without zenoh's whole _time grammar (`advanced-time-grammar`, off in the
     # zenoh-pico preset), on the cooperative engine: a duration's number is the C library's
     # `strtod` read at its head, as zenoh-pico's cache reads it. NOT YET MEASURED.
