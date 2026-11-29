@@ -342,8 +342,8 @@ pub struct RemoteQueryableTable<
     /// keyexpr, so an `AllComplete` querier's watch keeps re-evaluating
     /// under ITS target.
     ///
-    /// A watch has no session key; see the subscriber twin for what that means
-    /// for a table that serves several peers.
+    /// A table that serves several peers keeps each watch's votes by peer, as
+    /// the subscriber twin does.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     matching_watches: MatchingWatchList<M, QuerierCriterion>,
     /// The sink type of a build with no matching listener, which keeps none.
@@ -414,6 +414,10 @@ pub struct RemoteQueryablePeer<P: Storage = Profile> {
     /// is announced; a repeat of what the application knows is not.
     #[cfg(feature = "alloc")]
     aliases: crate::id_map::DeclaredAliases<P>,
+    /// The vote this peer's declarations give the matching watches of the application half it is
+    /// dispatched with: a half several faces share counts each face's peer apart.
+    #[cfg(all(feature = "session-matching", feature = "alloc"))]
+    voter: crate::declare::matching::MatchingVoter,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -438,6 +442,8 @@ impl<P: Storage> Default for RemoteQueryablePeer<P> {
             keys: Default::default(),
             #[cfg(feature = "storage-profile")]
             epoch: <P::Epoch as Default>::default(),
+            #[cfg(all(feature = "session-matching", feature = "alloc"))]
+            voter: crate::declare::matching::MatchingVoter::next(),
             _policy: core::marker::PhantomData,
         }
     }
@@ -446,7 +452,8 @@ impl<P: Storage> Default for RemoteQueryablePeer<P> {
 // SAFETY: of the region policy, at all zero bytes: the declared queryables are a `FixedIdMap` and
 // the repeated declarations a static sequence (both `ZeroEmpty`); the bounds are `Limited`
 // (`ZeroEmpty`), bounds of nothing until the session states them; the key arena handle is a
-// `LentKeys` of none; every count is zero and the epoch is no bytes.
+// `LentKeys` of none; every count is zero, the epoch is no bytes and the matching voter is
+// `MatchingVoter::SOLE`.
 unsafe impl crate::bounded::ZeroEmpty for RemoteQueryablePeer<crate::bounded::Region> {}
 
 #[cfg(feature = "storage-profile")]
@@ -479,6 +486,8 @@ impl RemoteQueryablePeer<Static> {
             epoch: (),
             #[cfg(feature = "alloc")]
             aliases: crate::id_map::DeclaredAliases::new_static(),
+            #[cfg(all(feature = "session-matching", feature = "alloc"))]
+            voter: crate::declare::matching::MatchingVoter::SOLE,
             _policy: core::marker::PhantomData,
         }
     }
@@ -1266,8 +1275,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         local_matching: bool,
         sink: M,
     ) -> u64 {
-        let initial = peer.has_matching_for(&criterion) || local_matching;
-        self.matching_watches.register(criterion, initial, sink)
+        let matching_peer = peer.has_matching_for(&criterion).then_some(peer.voter);
+        self.matching_watches
+            .register(criterion, matching_peer, local_matching, sink)
     }
 
     /// R311y797 — re-evaluate every matching watch after a change this
@@ -1284,7 +1294,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     ) -> usize {
         let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
         self.matching_watches
-            .reevaluate(|c| declared_answers(&held, c) || local_matching(c))
+            .reevaluate(peer.voter, |c| declared_answers(&held, c), local_matching)
     }
 
     /// R311y799 — the queryable-plane twin of
@@ -1305,8 +1315,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_answers(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter,
+                |c| declared_answers(&held, c),
+                local_matching,
+            );
         }
         dropped
     }
@@ -1566,8 +1579,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_answers(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter,
+                |c| declared_answers(&held, c),
+                local_matching,
+            );
         }
     }
 
@@ -1625,8 +1641,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         #[cfg(feature = "session-matching")]
         {
             let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_answers(&held, c) || local_matching(c));
+            self.matching_watches.reevaluate(
+                peer.voter,
+                |c| declared_answers(&held, c),
+                local_matching,
+            );
         }
     }
 
