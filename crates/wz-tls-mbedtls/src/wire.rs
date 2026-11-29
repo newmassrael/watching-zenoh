@@ -6,12 +6,21 @@
 //! pair, so no call into the library reaches the stream: a full ring is a want-write and an empty
 //! one a want-read, states the call returns with, never waits. What moves bytes between the rings
 //! and the stream is the stream's own code (`stream::TlsStream`), outside every session call.
+//!
+//! The rings' bytes are not the stream's: they lie where its dial took them (a cell of a table the
+//! image declares, or the heap), and the wire holds where they are. A stream is made, moved into a
+//! session's slot and moved again on the way, and each move is a copy on the stack the node runs
+//! on, so rings held inside it would make each such frame two kilobytes larger.
 
 use core::cell::{Cell, RefCell};
+#[cfg(feature = "alloc")]
+use core::ptr::NonNull;
+
+use wz_session_core::byte_cells::ByteBuf;
 
 use crate::channel::{Io, Transport};
 
-/// The bytes each ring holds. A full record of this crate's configuration
+/// The bytes of each ring the heap gives a stream. A full record of this crate's configuration
 /// (`MBEDTLS_SSL_OUT_CONTENT_LEN` 1500 and its TLS 1.3 header, inner type and tag) crosses the
 /// out-ring in two fills, and the stream below is written in turns of at most this. Seven bytes
 /// in this crate's own tests, so that every session call there meets a full or an empty ring.
@@ -20,9 +29,47 @@ pub(crate) const RING_BYTES: usize = 1024;
 #[cfg(test)]
 pub(crate) const RING_BYTES: usize = 7;
 
-/// A ring of [`RING_BYTES`] bytes, oldest first.
-pub(crate) struct Ring {
-    bytes: [u8; RING_BYTES],
+/// Where a stream's two rings lie, held for as long as the stream is.
+pub(crate) enum RingBytes {
+    /// A buffer of the program's heap, as the box that made it handed it over.
+    #[cfg(feature = "alloc")]
+    Heap(NonNull<[u8]>),
+    /// A cell of a table the image declares.
+    Lent(ByteBuf),
+}
+
+impl RingBytes {
+    /// Two rings of [`RING_BYTES`] each, from the heap.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn heap() -> Self {
+        let bytes = alloc::vec![0u8; 2 * RING_BYTES].into_boxed_slice();
+        Self::Heap(NonNull::from(alloc::boxed::Box::leak(bytes)))
+    }
+
+    /// The first byte and how many there are, valid for as long as this is held.
+    fn raw(&self) -> (*mut u8, usize) {
+        match self {
+            #[cfg(feature = "alloc")]
+            Self::Heap(bytes) => (bytes.as_ptr().cast::<u8>(), bytes.len()),
+            Self::Lent(buf) => buf.raw(),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Drop for RingBytes {
+    fn drop(&mut self) {
+        if let Self::Heap(bytes) = *self {
+            // SAFETY: the pointer is the one `heap` took from its box, given back once, here.
+            drop(unsafe { alloc::boxed::Box::from_raw(bytes.as_ptr()) });
+        }
+    }
+}
+
+/// A ring over `len` bytes at `base`, oldest first.
+struct Ring {
+    base: *mut u8,
+    len: usize,
     /// Where the oldest byte lies.
     head: usize,
     /// How many bytes it holds.
@@ -30,26 +77,42 @@ pub(crate) struct Ring {
 }
 
 impl Ring {
-    const fn new() -> Self {
+    /// An empty ring over the `len` bytes at `base`, which no other ring and no borrow reaches
+    /// for as long as the ring is used (`Wire::over` keeps them so). `len` is not zero.
+    fn over(base: *mut u8, len: usize) -> Self {
         Self {
-            bytes: [0; RING_BYTES],
+            base,
+            len,
             head: 0,
             held: 0,
         }
     }
 
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the ring's own bytes (`Ring::over`), and `&self` lends only shared borrows.
+        unsafe { core::slice::from_raw_parts(self.base, self.len) }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the ring's own bytes (`Ring::over`), and `&mut self` makes this their only
+        // borrow.
+        unsafe { core::slice::from_raw_parts_mut(self.base, self.len) }
+    }
+
     /// How many more bytes it takes.
     fn room(&self) -> usize {
-        RING_BYTES - self.held
+        self.len - self.held
     }
 
     /// Put as much of `from` behind what it holds as it has room for: how many bytes.
     fn push(&mut self, from: &[u8]) -> usize {
         let n = from.len().min(self.room());
-        let tail = (self.head + self.held) % RING_BYTES;
-        let first = n.min(RING_BYTES - tail);
-        self.bytes[tail..tail + first].copy_from_slice(&from[..first]);
-        self.bytes[..n - first].copy_from_slice(&from[first..n]);
+        let len = self.len;
+        let tail = (self.head + self.held) % len;
+        let first = n.min(len - tail);
+        let bytes = self.bytes_mut();
+        bytes[tail..tail + first].copy_from_slice(&from[..first]);
+        bytes[..n - first].copy_from_slice(&from[first..n]);
         self.held += n;
         n
     }
@@ -57,16 +120,17 @@ impl Ring {
     /// Copy the oldest bytes into `into`, as many as fit, and keep them: how many.
     fn peek(&self, into: &mut [u8]) -> usize {
         let n = into.len().min(self.held);
-        let first = n.min(RING_BYTES - self.head);
-        into[..first].copy_from_slice(&self.bytes[self.head..self.head + first]);
-        into[first..n].copy_from_slice(&self.bytes[..n - first]);
+        let first = n.min(self.len - self.head);
+        let bytes = self.bytes();
+        into[..first].copy_from_slice(&bytes[self.head..self.head + first]);
+        into[first..n].copy_from_slice(&bytes[..n - first]);
         n
     }
 
     /// Let go of the oldest `n` bytes (all it holds, when it holds fewer).
     fn consume(&mut self, n: usize) {
         let n = n.min(self.held);
-        self.head = (self.head + n) % RING_BYTES;
+        self.head = (self.head + n) % self.len;
         self.held -= n;
     }
 }
@@ -84,15 +148,29 @@ pub(crate) struct Wire {
     outbound: RefCell<Ring>,
     /// The stream below ended behind what `inbound` holds.
     ended: Cell<bool>,
+    /// The rings' bytes, the first half the in-ring's and the second the out-ring's: held for
+    /// their drop, after the rings that point into them.
+    _bytes: RingBytes,
 }
 
 impl Wire {
-    pub(crate) const fn new() -> Self {
-        Self {
-            inbound: RefCell::new(Ring::new()),
-            outbound: RefCell::new(Ring::new()),
-            ended: Cell::new(false),
+    /// The rings of a stream over `bytes`, half of them each; `None` when a half would hold
+    /// nothing.
+    pub(crate) fn over(bytes: RingBytes) -> Option<Self> {
+        let (base, len) = bytes.raw();
+        let half = len / 2;
+        if half == 0 {
+            return None;
         }
+        // SAFETY: `half` is within the `len` bytes at `base`, and the two halves meet only at
+        // that point, so neither ring reaches the other's bytes.
+        let upper = unsafe { base.add(half) };
+        Some(Self {
+            inbound: RefCell::new(Ring::over(base, half)),
+            outbound: RefCell::new(Ring::over(upper, half)),
+            ended: Cell::new(false),
+            _bytes: bytes,
+        })
     }
 
     /// Copy the oldest sealed bytes into `into`, keeping them until [`Self::consume_out`] says
@@ -156,16 +234,29 @@ impl Transport for Wire {
     }
 }
 
+/// A wire over a cell of a table of its own, two rings of [`RING_BYTES`]: what a test stands a
+/// session or a stream on.
+#[cfg(test)]
+pub(crate) fn test_wire() -> Wire {
+    use wz_session_core::byte_cells::{ByteCells, ByteSource};
+    let table: &'static ByteCells<{ 2 * RING_BYTES }, 1> =
+        std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
+    Wire::over(RingBytes::Lent(table.claim().expect("the cell is free"))).expect("two rings")
+}
+
 #[cfg(test)]
 mod ring {
     use super::*;
+    use std::boxed::Box;
+    use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
     /// A ring hands its bytes back in the order they went in across its end, takes no more than
     /// its room, and keeps what a peek copied until it is let go of. Turned red by a push or a
     /// peek that ignores the wrap (the second copy of each), or by a push past the room.
     #[test]
     fn a_ring_keeps_order_across_its_end_and_takes_only_its_room() {
-        let mut ring = Ring::new();
+        let mut bytes = [0u8; RING_BYTES];
+        let mut ring = Ring::over(bytes.as_mut_ptr(), RING_BYTES);
         assert_eq!(ring.push(b"abcde"), 5);
         let mut out = [0u8; RING_BYTES];
         assert_eq!(ring.peek(&mut out[..3]), 3);
@@ -196,7 +287,7 @@ mod ring {
     /// ended, or a full out-ring with a count.
     #[test]
     fn the_rings_answer_a_full_or_empty_side_as_a_state_and_the_end_as_the_end() {
-        let mut wire = Wire::new();
+        let mut wire = test_wire();
         let mut buf = [0u8; 4];
         assert_eq!(wire.recv(&mut buf), Io::WouldBlock, "nothing came yet");
         assert_eq!(wire.push_in(b"hi"), 2);
@@ -220,6 +311,64 @@ mod ring {
         assert_eq!(wire.peek_out(&mut out), RING_BYTES);
         wire.consume_out(2);
         assert_eq!(wire.send(b"xyz"), Io::Done(2), "the room the stream made");
+    }
+
+    /// A wire's two rings are the two halves of the cell it was made over, each its own, and the
+    /// cell goes back to its table when the wire is dropped. Turned red by rings that overlap (the
+    /// out-ring's bytes read back where the in-ring's were put), or by a wire that does not hold
+    /// its cell (`_bytes`).
+    #[test]
+    fn a_wire_takes_its_rings_from_the_two_halves_of_its_cell_and_gives_the_cell_back() {
+        let table: &'static ByteCells<{ 2 * RING_BYTES }, 1> =
+            Box::leak(Box::new(ByteCells::new()));
+        let mut wire = Wire::over(RingBytes::Lent(table.claim().expect("the cell is free")))
+            .expect("two rings");
+        assert!(table.claim().is_none(), "the wire holds the one cell");
+        assert_eq!(
+            wire.send(b"0123456789"),
+            Io::Done(RING_BYTES),
+            "the out-ring is half the cell"
+        );
+        assert_eq!(wire.in_room(), RING_BYTES, "the in-ring is the other half");
+        assert_eq!(wire.push_in(b"abcdefghij"), RING_BYTES);
+        let mut sealed = [0u8; RING_BYTES];
+        assert_eq!(wire.peek_out(&mut sealed), RING_BYTES);
+        assert_eq!(
+            &sealed, b"0123456",
+            "what the in-ring took is not in the out-ring"
+        );
+        let mut opened = [0u8; RING_BYTES];
+        assert_eq!(wire.recv(&mut opened), Io::Done(RING_BYTES));
+        assert_eq!(
+            &opened, b"abcdefg",
+            "what the out-ring took is not in the in-ring"
+        );
+        drop(wire);
+        assert_eq!(table.in_use(), 0, "the cell went back with the wire");
+    }
+
+    /// A cell whose halves would hold nothing makes no wire, and goes back; a cell of two bytes
+    /// makes two rings of one. Turned red by a wire made over an empty half (whose ring divides by
+    /// its length) or by a refusal of the smallest cell that holds two rings.
+    #[test]
+    fn a_cell_too_small_for_two_rings_makes_no_wire() {
+        let one: &'static ByteCells<1, 1> = Box::leak(Box::new(ByteCells::new()));
+        assert!(Wire::over(RingBytes::Lent(one.claim().expect("the cell is free"))).is_none());
+        assert_eq!(one.in_use(), 0, "the refused cell went back");
+        let two: &'static ByteCells<2, 1> = Box::leak(Box::new(ByteCells::new()));
+        let wire = Wire::over(RingBytes::Lent(two.claim().expect("the cell is free")))
+            .expect("two rings of one byte");
+        assert_eq!(wire.send(b"xy"), Io::Done(1), "a ring of one byte");
+    }
+
+    /// The heap form's wire holds two rings of [`RING_BYTES`]. Turned red by a heap buffer of
+    /// another length than two rings.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_wire_from_the_heap_holds_two_rings_of_the_heap_size() {
+        let mut wire = Wire::over(RingBytes::heap()).expect("two rings");
+        assert_eq!(wire.send(&[1u8; 3 * RING_BYTES]), Io::Done(RING_BYTES));
+        assert_eq!(wire.in_room(), RING_BYTES);
     }
 }
 
@@ -285,7 +434,7 @@ mod back_to_back {
             Session::open(Role::Client, client_id).expect("a client session");
         let mut server: Session<'static, Wire> =
             Session::open(Role::Server, server_id).expect("a server session");
-        let (mut client_wire, mut server_wire) = (Wire::new(), Wire::new());
+        let (mut client_wire, mut server_wire) = (test_wire(), test_wire());
 
         let (mut wanted_read, mut wanted_write) = (false, false);
         let (mut client_done, mut server_done) = (false, false);

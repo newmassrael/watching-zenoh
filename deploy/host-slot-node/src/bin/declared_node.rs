@@ -101,6 +101,8 @@ use declared::{IDENTITY, SECURE_SESSIONS};
 use declared::{LISTEN_ADDR, LISTEN_PORT};
 #[cfg(feature = "get")]
 use declared::{QUERIED, QUERIED_ABOUT_SELF};
+#[cfg(feature = "tls")]
+use wz_session_core::byte_cells::ByteCells;
 #[cfg(feature = "verbs")]
 use wz_session_core::lifecycle_monitor::Decided;
 #[cfg(feature = "verbs")]
@@ -121,6 +123,8 @@ use wz_tls_mbedtls::channel::Arena;
 use wz_tls_mbedtls::channel::Identity;
 #[cfg(all(feature = "verbs", feature = "tls"))]
 use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
+#[cfg(feature = "tls")]
+use wz_tls_mbedtls::stream::RING_PAIR_BYTES;
 
 /// The runtime's task table: a pump task per session, the dialled and the accepted, and one for the
 /// group the node is a member of; nothing else runs as a task.
@@ -465,6 +469,12 @@ static DECLARED: Declared<DECLS> = Declared::new();
 /// at once: a `tls` router it dials, its peers and the sessions its `tls` listener takes.
 #[cfg(feature = "tls")]
 static TLS_ARENA: Arena<{ tls::arena_bytes(SECURE_SESSIONS) }> = Arena::new();
+
+/// The two rings of each secure stream, out of the stream so that a link moves into its slot
+/// without them: a cell for each secure session the declaration holds at once, and one for the
+/// handshake a `tls` listener runs before its session is made.
+#[cfg(feature = "tls")]
+static TLS_RINGS: ByteCells<RING_PAIR_BYTES, { SECURE_SESSIONS + 1 }> = ByteCells::new();
 
 /// The lifecycle verbs, over the store the node's connect manager holds its nodes in, permitted to
 /// the zids the declaration names for each verb (decision D12) and to nobody else: a verb no
@@ -985,8 +995,8 @@ fn run() -> i32 {
     #[cfg(not(feature = "tls"))]
     let stack = Stack::new(every, &NODE.rx, &NODE.tx, PosixTcpDial).with_idle_wait_ms(IDLE_WAIT_MS);
     #[cfg(feature = "tls")]
-    let stack =
-        tls::stack(every, &NODE.rx, &NODE.tx, channel_identity).with_idle_wait_ms(IDLE_WAIT_MS);
+    let stack = tls::stack(every, &NODE.rx, &NODE.tx, &TLS_RINGS, channel_identity)
+        .with_idle_wait_ms(IDLE_WAIT_MS);
     // The port is bound before the node is built, so the line a lab waits for is said only once a
     // connection to it would be taken.
     #[cfg(feature = "listen")]
@@ -1005,7 +1015,7 @@ fn run() -> i32 {
     // that opened it before its session is made.
     #[cfg(feature = "listen-tls")]
     let listening = match PosixTcpListener::bind(listen_at) {
-        Ok(port) => match tls::listener(port, channel_identity) {
+        Ok(port) => match tls::listener(port, &TLS_RINGS, channel_identity) {
             Ok(listener) => Listening::<_, ACCEPTS>::new(stack.tls_acceptor(listener)),
             Err(why) => {
                 log(why);
