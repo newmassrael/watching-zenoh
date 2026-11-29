@@ -252,6 +252,20 @@ B2's owner, or after B2 has landed.
   (red if the `self.answer.is_none()` guard in `ChainAdmission::show` goes: the fourth case
   reports the later entry), `declare::lent_tests::a_lent_response_final_ends_the_pending_get_as_the_owned_one_does`.
 
+- **RD2 (the Oam) on the one hook.** `network_message::read_oam` reads `OamView::decode_with` with
+  `ChainAdmission` against the Oam's space and the record lends the view (`WalkedRecord::Oam`); the
+  lent decode into node lists and `oam_view_admission`'s second walk are gone. The hook's judging of
+  a non-transport chain is now compiled where a final or an Oam is read through it. This is the
+  reverted RD2 Oam part (`7f4ec4f9ed`) on the one hook: its +469 B in the client was the first
+  build of a hook type there (`Judging`'s `walk_chain` body and judging), where the client now has
+  the hook from H1. What it cannot take alone: `read_chain_into` and `ExtEntryIn<Lent>::read_into`
+  (287 B and 180 B in the client explain) stay while the Interest and the Declare are read lent.
+  Expected: client -200 to -500 (`read_oam` 890 B against the Oam's view read inlined there and the
+  judging branch of `ChainAdmission::judge`, about 150 B); twin -150 to -400 (the branch is the
+  twin's since RD1). Receive Ir: an Oam lower; data path 0. Test:
+  `ext_admit::tests::the_chain_hook_judges_an_oams_chain_against_the_oams_space` (red if
+  `self.answer = self.judge(header, entry)?` in `ChainAdmission::show` stops asking the rule).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -269,3 +283,6 @@ Listed per step with the commit, in section 5.
   (1 test) and `... declare::lent_tests::a_lent_response_final` (1); clippy of `wz-session-core` with
   those features `--all-targets`, and with `--no-default-features --features session-slot,session-multicast,codec-frame,codec-response-final,rx-response,rx-lent-control`
   (the hook without a handshake reader).
+- RD2 (Oam): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,rx-control,rx-lent-control,session-unicast ext_admit::tests::the_chain_hook`
+  (1 test without `codec-response-final`, 2 with it); clippy of `wz-session-core` with those features
+  `--all-targets`, and `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`.
