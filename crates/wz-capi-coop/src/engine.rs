@@ -7622,9 +7622,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if due_us == u64::MAX {
             return NO_DUE;
         }
-        // Rounded up: a due read a millisecond early finds the bookkeeping not yet owed by its own
-        // clock (`Ledger::owes`), and the whole turn it asks for serves nothing.
-        self.session_time.ms_at(due_us.saturating_add(999))
+        // Rounded down, so a read of the word is never past the due: a whole turn it asks for short
+        // of the due finds the bookkeeping not owed yet, and the gathered wait after it waits the
+        // rest (`Core::idle_wait`); one rounded up would step a quiet face past the due and wait
+        // on beyond it.
+        self.session_time.ms_at(due_us)
     }
 
     /// What a read waits for before it steps the session: the link's next input, for at most

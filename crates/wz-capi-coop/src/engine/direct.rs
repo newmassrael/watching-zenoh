@@ -1252,6 +1252,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> SessionDue<L, C> {
     fn due_ms(&self) -> u64 {
         wz_session_core::due_word::wait_due_ms(&self.word.0)
     }
+
+    /// When the session next owes a look of its own, on its clock in microseconds, its links'
+    /// milliseconds counted from `epoch_us`: `None` where it owes one now, `u64::MAX` for never.
+    /// Never past the due, which the word holds rounded down (`Core::quiet_due_ms`).
+    #[inline]
+    fn due_us(&self, epoch_us: u64) -> Option<u64> {
+        match self.due_ms() {
+            0 => None,
+            due_ms => Some(epoch_us.saturating_add(due_ms.saturating_mul(1000))),
+        }
+    }
 }
 
 /// How long a pass on the kept set waits (`CoopEngine::pass_on_kept`), in milliseconds: until
@@ -3599,6 +3610,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if faces != kept.owns.len() {
             return KeptPass::Gather;
         }
+        // The session's own due as its last hold left it bounds the wait as the faces' dues do,
+        // and one owed now, a count a step moved among them, is served by a pass gathered whole
+        // before any wait; a cell word, the confined form's, is read under the lock alone, after it
+        // (`Self::quiet_dues`).
+        if <LinkWord as RowWordRead>::UNLOCKED {
+            let Some(due_us) = self.core.1.due_us(self.direct.epoch_us) else {
+                return KeptPass::Gather;
+            };
+            until_us = until_us.min(due_us);
+        }
         let mut ready = BoundedVec::<_, QUIET_RUN, Static>::new_static();
         let every = holds_input;
         if !holds_input {
@@ -3661,34 +3682,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline]
     fn quiet_now_us(&self) -> Option<u64> {
         let due = &self.core.1;
-        let due_ms = due.due_ms();
-        if due_ms == 0 || self.closed.load(Ordering::Acquire) {
+        if self.closed.load(Ordering::Acquire) {
             return None;
         }
+        let due_us = due.due_us(self.direct.epoch_us)?;
         let now_us = due.clock.now_us();
-        let due_us = self
-            .direct
-            .epoch_us
-            .saturating_add(due_ms.saturating_mul(1000));
         (now_us < due_us).then_some(now_us)
     }
 
     /// The session's due as its last hold left it (`SessionDue`), in the links' milliseconds:
     /// what a test of the word reads.
-    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        test,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn quiet_due_word(&self) -> u64 {
         self.core.1.due_ms()
     }
 
     /// How many reads wait behind the read that leads the session's reads now (`HandBack`).
-    #[cfg(all(test, feature = "threads"))]
+    #[cfg(all(
+        test,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn reads_waiting_behind(&self) -> usize {
         self.hand_back.behind.load(Ordering::SeqCst)
     }
 
     /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
     /// of the word moves.
-    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        test,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn owe_bookkeeping(&self) {
         self.core.lock().0.ledger.owe();
     }
@@ -5396,7 +5431,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The due word of each row whose link is established.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn established_due_words(&self) -> Vec<u64> {
         // A cell word is read under the session's lock (`RowWord`).
         let _core = self.core.lock();
@@ -5411,7 +5453,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How many records the face table holds, and whether each lies in its face's row of the
     /// read's table (`DirectFace::record`).
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn records_in_rows(&self) -> (usize, bool) {
         let core = self.core.lock();
         let mut records = 0;
@@ -5427,7 +5476,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The due word of every row the reads walk, as a wait reads it.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn row_due_words(&self) -> Vec<u64> {
         // A cell word is read under the session's lock (`RowWord`).
         let _core = self.core.lock();
