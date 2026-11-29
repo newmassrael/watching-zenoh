@@ -1,0 +1,138 @@
+# R1: the region open admits `listen` and `group` (lane U1)
+
+Status: design, 2026-11-30, on K1c (`bd34abe598`, on K1b `6538d56277`). Step R1 of the one session
+core (`u1-one-session-core.md` sections 3.6 and 5.2, estimate -10,000 to -14,000 B on the twin).
+Nothing here was built, run or measured; every fact is a reading of the tree at that commit, cited
+as file @ item. Parts 1 and 2 are coded once the integration shows K1b and K1c compiling.
+
+## 1. Readings
+
+| fact | where it is today |
+|---|---|
+| `listen`, `group` and `runtime-plan` choose the lent policy, `tables-on-use` on-use, the rest the region | `crates/wz-capi-coop/build.rs` @ `fn table_policy()` |
+| the region keeps one face's set | `engine/registry.rs` @ `pub(in crate::engine) const FACE_SETS: usize = 1;`, `registry/placed.rs` @ `struct RegistryRows` (`sets`, `set_rows`) |
+| every region set is written at the open, its non-zero empty parts over the zeroed head | `registry/placed.rs` @ `fn write_parts` (`rowless_over_zero` for each of `FACE_SETS`) |
+| the region's dial role's set is a fixed place, not built by a source | `registry/placed.rs` @ `fn dial_set`, `engine.rs` @ `set.write(FaceSet::placed(dial_set))` |
+| a face that comes is built its set where its record lies, by a source the region form lacks | `engine/faces_added.rs` @ `session.registry.make_set(held.at(), set)`; `engine/registry.rs` @ `fn make_set` is `cfg(any(wz_lent, wz_on_use))` |
+| the lent source lends a place's span at the place's first face, so a place no face took is never written | `registry/sets.rs` @ `fn reserved`, `fn build` |
+| the owed tokens' line names no rows: the walk lends them from the arena | `registry/owed.rs` @ `const fn place` (`of_room::<FaceTokens, SESSION_MAX_REMOTE_DECLS>(at, 0)`) |
+| the peers' pools are lent from the arena at the open | `engine/registry.rs` @ `PeerPools::lent(arena, keys, rows.peers.pools)` in `init_at`; `wz-session-core/src/peer_tables.rs` @ `SHARES_ROWS` |
+| the read slots' rows are laid out in the arena whatever the policy, but only for a session that takes faces | `arena.rs` @ `const fn lay_direct_faces` (`cfg(all(not(wz_round), not(wz_on_use)))`, `TAKES_FACES`) |
+| a region's plan is laid out once for a shape; the ABI's region is a dial-only shape | `arena.rs` @ `pub struct ShapeRegion`, `const fn dial_only`, `const fn listening` |
+| the region and the arena are one reservation; a zeroed memory leaves unwritten pages unresident | `arena.rs` @ `fn reserve_after`, `fn reserves_zeroed`; `wz-capi-pico/src/os/pages.rs` @ `HostPages` |
+| the code that assumes a region session has no face but its dial role's | 43 sites of `not(any(wz_lent, wz_on_use))` (engine.rs 15, registry.rs 10, arena.rs 8, replay.rs 6, lib.rs 2, tests 2); 250-odd `wz_lent` sites in `wz-capi-coop` |
+
+## 2. The target
+
+One region form for every build that fixes its shape, `listen` and `group` among them: the head
+of the reservation lays out the application's half, the registry, one set and its rows for each
+place of the face table, and the owed tokens' rows; the arena after the head keeps what the open
+sizes from the config (links, buffers, pools, read slots). A place's set is written when a face
+first takes the place, as the lent spans are today, so the head's pages of the places no face took
+stay unwritten on a zeroed memory. `runtime-plan` stays lent until the open's plan is one
+`const fn` (`RegionPlan::of`, design 3.6); deleting the lent form is R1b, after part 6.
+
+## 3. The six parts
+
+### Part 1: the region set source
+- **Change.** A source for the region form beside the lent and on-use ones in `registry/sets.rs`:
+  it holds the region's base, its key arena and the session limits; `build(at, place)` zeroes
+  set `at` and its `FaceTableRows`, makes it whole by `FaceTables::rowless_over_zero`, places
+  that set alone over its rows by `place_region` of `FaceTables::places(set_at, rows_at)`, and
+  writes `FaceSet::placed` into the record's place. `Registry::make_set` and `face_places` lose
+  their `cfg(any(wz_lent, wz_on_use))`: one call for the three forms. The dial role's face is
+  built by `make_set(0, ..)` like every face; `dial_set` goes.
+- **The open.** `write_parts` writes no set; the `StateRegion` description stops carrying the sets'
+  lines (`REGISTRY_REGION_LINES` loses `FACE_SETS * FACE_TABLE_LINES`); each set's lines are
+  walked by its build.
+- **Why it is first.** It is compiled and run by today's region builds (`FACE_SETS` is 1 there),
+  so it is not code waiting for the flip; it changes no figure but the open's walk.
+- **Tests.** A set built at a place holds its rows where the region keeps them and its peer's
+  tables are held to the limits (red: a build that skips `place_region`); a face that goes and the
+  next face at its place find an empty set (red: a build that does not zero the rows); the dial
+  role's face is built through the source (red: a record whose set is not `placed` at row 0); the
+  state region's lines name no set (red: the old description).
+
+### Part 2: the owed tokens' rows
+- **Change.** `Owed::place(at, rows)` takes the offset of its rows, `0` for a plan (lent) as now;
+  the region's `RegistryRows` gains the rows of `SESSION_MAX_REMOTE_DECLS` tokens under
+  `all(feature = "liveliness", any(feature = "listen", feature = "group"))`, named by the
+  registry's description in the region.
+- **Compiled where.** The line's new form is compiled by today's lent builds with liveliness and
+  faces; the region field only once part 6 flips. So the rows field lands with part 6, or the part
+  is written now and its region field kept behind the same `cfg` the flip opens, with a test that
+  runs in the first build that has both.
+- **Tests.** A region's description places the owed tokens over rows inside the region, no other
+  line's (red: rows offset 0 in a region); the lent walk's bytes are unchanged
+  (`the_plans_parts_of_the_registry_are_the_lines_of_their_counts`).
+
+### Part 3: the peers' pools
+- **Change.** The pools are lent by the same `PeerPools::lent` from the arena after the head, so a
+  region set with a peer keeps its rows in them (`keep_rows_in`) as a lent set does; the bound of
+  what the faces hold together stays the pool's, one fact for both forms. The pools' bytes join
+  the region's arena plan (`FacePeers::pools`).
+- **Tests.** Two faces of a region session share the pool and a face that goes gives back its rows
+  alone (the lent test `every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes`
+  run in the region form).
+
+### Part 4: the read slots and the rooms
+- **Change.** `lay_direct_faces` already lays the read slots' rows out for any arena build that
+  takes faces; what is left is each site that keeps the dial role's row inline where the session
+  takes no face beside it (`LentApart::router`, `SessionLent::router`, `RowPlaces::over`), read
+  again under region with `listen`/`group`; `StatePlaces::room_places` is sized by part 1's
+  `FACE_SETS` (`MAX_FACE_SETS` where faces come).
+- **Tests.** The region form's rooms and read slots hold one row per place
+  (`state_places` tests at `MAX_FACE_SETS`).
+
+### Part 5: the region's plan for a session that takes faces
+- **Change.** A `ShapeRegion` laid out from `PlanShape::listening` (and a group shape) counts the
+  arena's tail for links, buffers, the tx pool, the admission, ports, the pools of part 3 and the
+  read slots of part 4; `RegionSet::admitted` compares a config with it as for a dial-only
+  region. The ABI's presets that listen state such a region.
+- **Tests.** A listening region's plan equals the lent plan of the same shape less the parts the
+  head keeps (red: a part counted twice or not at all); a config past the region's faces is
+  refused at the admission.
+
+### Part 6: the flip
+- **Change.** `table_policy`: `listen` and `group` no longer choose the lent policy
+  (`runtime-plan` still does). Each of the 43 region-only sites and the `wz_lent` sites a
+  region build with faces reaches are read and moved to the form that holds (faces, pools, owed
+  rows, groups' places); part 2's region rows open here.
+- **Tests.** The region, listen and group test sets run in the region form (`tests/region.rs`,
+  `tests/listen.rs`, `tests/group.rs`, the registry's tests now `cfg(test)` for every form).
+
+## 4. Order
+
+1, then 2 (its line form), 3, 4, 5, then 6 with 2's region rows; each its own commit, each built on
+the integration branch before the next. R1b (lent form deleted: `lend_session`, `LentHold`,
+`SessionLent`, `Registry::init_at`, the lent `SetSource`, `TableLender` uses of the open) waits
+for `RegionPlan::of` to take `runtime-plan`.
+
+## 5. The measurement R1 needs before it is kept
+
+The question (design 5.2): what the region form costs a host's resident pages, now that the head
+holds a set and its rows for every place of the face table.
+
+- **What.** The resident bytes of the session's reservation (head and arena, one mapping by
+  `HostPages`) read from `/proc/self/smaps` by the mapping's address, and the process's VmHWM,
+  at four points: after the open; after one face came; after `max_faces` faces came; after they
+  all went. Session: the ABI's listening preset, `max_faces` at `caps::MAX_FACES`, no group, and
+  a group preset apart.
+- **Arms.** The lent form at the base of part 6, and the region form after it; each over
+  `HostPages` (zeroed) and over the allocator's memory (`reserves_zeroed` false, whose head is
+  written zero whole at the open: that arm's figure is `size_of::<StateRegion>()` resident by
+  construction and is reported, not gated).
+- **Gate.** Over `HostPages`: the region's resident bytes after the open are at most the lent
+  form's plus one page, and after `k` faces at most the lent form's after `k` plus one page; the
+  perf matrix's VmHWM cells (`docs/win-budget/rss.md` section 1) do not rise. If the gate fails,
+  the sets' rows stay in arena spans after the head (the lent spans) while the sets' headers move
+  to the head, and the measurement is read again.
+- **Where.** A host probe of `wz-capi-pico` beside `perf_probe.c`'s `print_usage`, or a `std`
+  test that reads its own smaps; run by the main session on the integration branch (this lane
+  runs nothing). The figures go in `docs/win-budget/rss.md`.
+
+## 6. What this note does not claim
+
+- No figure here was built or measured; the estimate is the design's.
+- That part 5 is one commit: the group shape may need its own.
+- That the 43 region-only sites are all the flip touches: the count is of one `cfg` spelling.
