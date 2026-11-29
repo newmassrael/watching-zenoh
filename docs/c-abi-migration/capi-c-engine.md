@@ -256,10 +256,20 @@ the two ways to answer it, the ruling (owner-delegated) takes the structural one
    `dispatch_link_event_in` and its unit reads, every `owned_records` site, and the event adapters the
    record fan left in each plane (the `IterationEvent::InPlace` arms that call the record methods).
 
-Each step compiles alone and carries its red-making test. The open part of step 1 is how a message
-wz builds (owned) is lent as the record view: its owned body is read where it lies (encoded once,
-as the egress already encodes it, and read by the one pull) or borrowed through a view of the owned
-form; the step states which, with its cost, before it lands.
+Each step compiles alone and carries its red-making test.
+
+**The chain's input, by interface segregation (ruling, 2026-11-29).** The chain depends only on the
+facts it judges, not on a message type. One small value type in the session core, the judged facts of
+a message, holds exactly what the interceptors read: its kind and the arm its body is (put or delete,
+query, reply, final, the declaration's kind and whether it carries its key, the interest's mode and
+whether it asks for tokens), its wire key (and the key a declaration or a retraction names), its
+effective QoS (priority, congestion, express) and the frame's reliability, its payload length and
+attachment length, and nothing more. It has exactly two constructors: from the record view (ingress,
+whether the record was lent or owned) and from an outbound message before it is encoded (egress and a
+router's forward). `InterceptorChain::admit`, every `Interceptor` and
+`InterceptorContext::full_keyexpr` take it; `MessageRef` is deleted. The QoS overwrite returns the
+effective QoS: ingress writes it into the record view's effective QoS, which the dispatch reads, and
+egress applies it to the outbound header. No decode on egress, one view producer on ingress.
 
 ### 4.5 The one receive walk: zenoh-pico's receive read by line, and the targets
 
