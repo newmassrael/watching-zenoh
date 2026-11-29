@@ -299,3 +299,32 @@ SC-2 and OP-1 need the compiled machines and the region plan's owner; this lane 
 | step | commit | tests |
 |---|---|---|
 | SC-1 | `a26fcd47fd` `refactor(capi-pico): Read the scouted node where the window keeps it` | `session::unicast_endpoint_tests::a_config_that_states_nothing_dials_the_scouted_ones` (the scouted ones are the dial's views, no strings: copying them into strings reds it); `wz-capi-coop` `scout::tests` read the first row's locators where the table keeps them |
+
+### 10.4 OP-1 read against the code: the region plan is already the open's
+
+OP-1 (section 10.3) priced reading the open's `pico_*` numbers once into the region plan the build
+fixes. Read against the code, both measured cases already open that way, so OP-1 has no bytes to
+take there:
+
+- Neither case has a source of a stated policy or limit: `pico-client-coop-nostd` is built with
+  `abi/os-host,abi/link-udp` alone, and `pico-api-coop-nostd` with `pico_windows_package.py`'s
+  `LIKE_PROFILE`, which leaves `config-policy` and `config-limits` to the release library
+  (`scripts/lib/capability_cost_gate.py` @ `Nor \`config-limits\`, one of wz's doors`;
+  `scripts/lib/pico_windows_package.py` @ `"app-transport", "config-document", "config-policy"`).
+- Without both, `OpenSnapshots` is the zero-sized form (`crates/wz-capi-pico/src/session.rs` @
+  `struct OpenSnapshots;`): its `policy()` and `limits()` are the build's `const fn` opening values,
+  so every `pico_*` number the open hands the engine (the batch, the lease, the keep-alive, the
+  link's receive, the timeouts, the transmit model) is a constant of the build, folded where it
+  is read; the arena's memory and plan per link stack is the build's static (`PRESET_OPEN`), and
+  the handle's place is lent by the arena the plan lays out.
+- A build with `config-policy` or `config-limits` reads its statements once
+  (`resolve_open`, composed into `OpenSnapshots`), which is what a config that may state them
+  needs.
+
+What `z_open` holds over zenoh-pico's `z_open` and `_z_open` is the open itself: the link stack
+composed, the engine's config written field by field, the arena assembled and its handshake
+turned. Its structure is L2's (one transport state per link, its machines compiled) and the open's
+turns (`open-next.md` sections 5 and 7), not the doors'. B1, the compiled machines, is SCE's: the
+follow-up of SCE ADR 0159 that prints each shipped machine as its transition bodies; wz's half is
+the seam that calls the printed machine where the table engine runs today
+(`docs/c-abi-migration/sce-seam.md`), and it waits on that SCE pin.
