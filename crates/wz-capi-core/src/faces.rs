@@ -12908,6 +12908,56 @@ mod face_match_tests {
         shared.undeclare_matching_listener(replayed);
         assert_eq!(watches(), 0, "and the replayed one's");
     }
+
+    /// A face that goes down takes its peer's vote out of the listener's one watch in the node's
+    /// half, and only its own: with two faces whose peers both subscribe, the first face going
+    /// leaves the listener matching and the second going tells it `false`. Red when `face_down`
+    /// flushes the face's tokens alone (`flush_on_link_loss` back to the liveliness flush): what
+    /// the lost peers declared keeps its votes and the listener is never told `false`.
+    #[tokio::test]
+    async fn a_face_going_down_withdraws_its_peers_vote_alone() {
+        use wz_runtime_tokio_test_support::{
+            establish_pair_with_responder_engine, peer_declares_subscriber,
+        };
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let observed = Arc::new(StdMutex::new(Vec::new()));
+        let log = Arc::clone(&observed);
+        shared.declare_matching_listener(
+            "wz/match/down".to_owned(),
+            MatchingSink::shared(move |now| log.lock().unwrap().push(now)),
+        );
+        let told = || observed.lock().unwrap().clone();
+        let mut links = Vec::new();
+        for (face, init, resp) in [
+            (LISTENER_FACE_STRIDE + 1, 0x21, 0x22),
+            (LISTENER_FACE_STRIDE + 2, 0x23, 0x24),
+        ] {
+            let (pair, mut engine) = establish_pair_with_responder_engine(init, resp).await;
+            assert!(shared.face_up(face, &pair.resp_actions, false));
+            for outcome in peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down").await {
+                shared.dispatch(face, IterationEvent::Poll(&outcome));
+            }
+            links.push((face, pair, engine));
+        }
+        assert_eq!(
+            told(),
+            [true],
+            "the first peer's subscriber matches, and the second's is not a second `true`"
+        );
+        shared.face_down(links[0].0);
+        assert_eq!(told(), [true], "the other face's peer still subscribes");
+        shared.face_down(links[1].0);
+        assert_eq!(
+            told(),
+            [true, false],
+            "the last subscribing peer's face went down with its vote"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "query"))]

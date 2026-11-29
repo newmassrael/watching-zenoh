@@ -20,8 +20,8 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    LinkSendOutcome, SessionActionsBinding, SessionInitParams, SessionLinkActions, SessionZid,
-    SigningKey, WhatAmI,
+    DriverLoopOutcome, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
+    SessionLinkActions, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 
@@ -665,6 +665,56 @@ pub async fn establish_pair_through(
     establish_pair(init_zid, resp_zid, false, false, |_| {}, wrap)
         .await
         .0
+}
+
+/// What the responding session's drive reads of what the initiating session sends in `send`:
+/// each frame the initiator writes meanwhile, handed to the responder through `engine` (the
+/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, a unit's
+/// parked rest read before the next frame as the drive reads it. A test hands the outcomes to
+/// whatever dispatches the responder's events, as the responder's drive would.
+pub async fn hand_responder(
+    pair: &EstablishedPair,
+    engine: &mut SessionFsmEngine,
+    send: impl FnOnce(&SessionLinkActions),
+) -> Vec<DriverLoopOutcome> {
+    let before = pair.init_driver.snapshot().sends.len();
+    send(pair.init_actions.as_ref());
+    let frames: Vec<LinkEvent> = pair
+        .init_driver
+        .snapshot()
+        .sends
+        .iter()
+        .skip(before)
+        .map(|(bytes, _)| LinkEvent::Rx(RxFrame::new(bytes.clone())))
+        .collect();
+    let written = frames.len();
+    let mut link = QueueDriver::with(frames);
+    let mut outcomes = Vec::with_capacity(written);
+    for _ in 0..written {
+        outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
+        while pair.resp_actions.holds_pending_batch() {
+            outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
+        }
+    }
+    outcomes
+}
+
+/// [`hand_responder`] of the initiator declaring a subscriber on `keyexpr`, named whole on the
+/// wire, under `id`: what a session's peer tells it when the peer subscribes. Panics when the
+/// initiator refuses the declaration, which a build without `declare-subscriber` does.
+pub async fn peer_declares_subscriber(
+    pair: &EstablishedPair,
+    engine: &mut SessionFsmEngine,
+    id: u32,
+    keyexpr: &str,
+) -> Vec<DriverLoopOutcome> {
+    hand_responder(pair, engine, |peer| {
+        peer.with_outbound_key(0, Some(keyexpr), |key| {
+            peer.send_declare_subscriber(id, key)
+        })
+        .expect("the peer declares its subscriber");
+    })
+    .await
 }
 
 /// The one handshake drive of [`establish_capability_pair_between`],
