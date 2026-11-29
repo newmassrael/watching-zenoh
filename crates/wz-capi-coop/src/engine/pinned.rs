@@ -353,6 +353,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Tokens(call) => match call {},
                         // A token's row begins no call.
                         ListenerCall::Token(call) => match call {},
+                        // A fan reaches no queryable's row: a call of one is ended unmade.
+                        call @ ListenerCall::Queries(_) => {
+                            // SAFETY: the call was begun on its row by the pin and is ended once.
+                            unsafe {
+                                <wz_session_core::session_tables::SubscriberCallback<CoopRows> as RowCallback>::end(call)
+                            }
+                        }
                     };
                 }
                 if whole {

@@ -1786,8 +1786,8 @@ pub enum RowCount {
     /// `MAX_LOCAL_TOKENS`.
     Tokens,
     /// The one table of entities of tables that keep a kind besides the subscribers:
-    /// `MAX_SUBSCRIPTIONS` and, where the build lays them out, `MAX_LIVELINESS_SUBSCRIPTIONS` and
-    /// `MAX_LOCAL_TOKENS` summed, its rows of any of those kinds.
+    /// `MAX_SUBSCRIPTIONS` and, where the build lays them out, `MAX_LIVELINESS_SUBSCRIPTIONS`,
+    /// `MAX_LOCAL_TOKENS` and `MAX_QUERYABLES` summed, its rows of any of those kinds.
     EntityRows,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,

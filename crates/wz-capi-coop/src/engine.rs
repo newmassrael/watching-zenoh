@@ -3168,8 +3168,10 @@ impl RowCallbacks for CoopRows {
     type Subscriber = SubscriberRow;
     #[cfg(feature = "queryable")]
     type Queryable = QueryableRow;
+    // A row of the one table of entities is no queryable's: the kind takes no room and no arm of
+    // it is compiled.
     #[cfg(not(feature = "queryable"))]
-    type Queryable = ();
+    type Queryable = core::convert::Infallible;
     #[cfg(feature = "liveliness")]
     type LivelinessSubscriber = LivelinessRow;
     // A row of the subscribers' one table is a subscriber's alone: the other kind takes no room
@@ -4782,14 +4784,9 @@ fn filter_rank(tables: &CoopTables, handle: WriteFilterHandle) -> Option<usize> 
     filters.rank_of(handle)
 }
 
-/// The session's tables whose rows hold a program's callback, which its close lets go of: those
-/// the build keeps alone, so a build without a kind walks no table of it at its close. The
-/// subscribers' table holds the liveliness subscribers too, so its walk lets go of both.
-const CALLED_TABLES: &[DeclaredTable] = &[
-    DeclaredTable::Subscribers,
-    #[cfg(feature = "queryable")]
-    DeclaredTable::Queryables,
-];
+/// The session's tables whose rows hold a program's callback, which its close lets go of. The one
+/// table of entities holds every kind of them, so one walk of its slots lets go of each.
+const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
 
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
 /// listener: only for one that asked them to, and in a build that delivers to them locally.

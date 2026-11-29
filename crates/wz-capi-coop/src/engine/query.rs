@@ -137,7 +137,7 @@ impl QueryableCall {
     }
 
     /// End the call: `true` when it was the last call of an undeclared queryable, whose row the
-    /// session's walk of its tables then lets go of (`SessionTables::release_drained_queryable`).
+    /// session's walk of its tables then lets go of (`SessionTables::release_drained_row`).
     pub(crate) fn end(self) -> bool {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held
