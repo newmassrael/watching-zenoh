@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A face whose link its own thread reads, stepped as the cooperative engine steps the session of
+//! a link: the session's unicast transport (`UnicastTransport`, its receive and its timers) is
+//! handed each unit the link returns and the time, and says how long the link may wait for the
+//! next one. The wait is the link's (`BlockingLink`); this module decides around it.
+//!
+//! What the tokio drive loop (`session_glue`'s `drive_core`) holds per face and this does not: a
+//! `select!` over the link, the out-of-band signal, the revision of the caller's deadline and a
+//! timer, and the decisions that loop takes per event (the handshake tracker, the lease and
+//! keep-alive arming, the reassembly sweep), which here are the transport's, written once for
+//! both engines. The link's wait ends when it is woken, so what the select raced (a deadline
+//! revised, a request from outside the loop) is the waker's to signal.
+
+use std::sync::Arc;
+
+use wz_session_core::drive::SessionEngine;
+use wz_session_core::driver_loop::EventSink;
+use wz_session_core::link::{LostCause, RxFrame};
+use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::unicast_rx::RxReassembly;
+use wz_session_core::unicast_transport::UnicastTransport;
+
+use crate::runtime_impl::{TokioRuntime, TokioTime};
+use crate::session_glue::{DriverOutcome, SessionLinkActions};
+
+/// The session machine of a pumped face, the tokio engine's.
+pub type FaceEngine = SessionEngine<TokioRuntime, TokioTime>;
+
+/// The reassembly Router a pumped face stages its fragments in: the drive loop's, so a fragment
+/// is rejoined the same way under either driver.
+#[cfg(feature = "reassembly")]
+pub type FaceRouter = crate::reassembly::TokioReassembly;
+
+/// Without `reassembly` a pumped face rejoins no fragment.
+#[cfg(not(feature = "reassembly"))]
+pub type FaceRouter = ();
+
+/// What a face's link hands its reader at the end of one wait.
+pub enum Waited {
+    /// One unit the link read: a batch of a stream, its length taken off, or a datagram.
+    Unit(RxFrame),
+    /// The wait ended with no unit: its bound passed, or the link was woken.
+    Woken,
+    /// The link is gone.
+    Lost(LostCause),
+}
+
+/// A link that the thread of its face waits on itself.
+pub trait BlockingLink {
+    /// Wait for the next unit for at most `wait_ms` milliseconds (`None`: no bound), or until
+    /// the link is woken. A unit that is already read and not yet handed (the rest of a stream's
+    /// read) is handed at once, whatever the bound.
+    fn wait_unit(&mut self, wait_ms: Option<u64>) -> Waited;
+}
+
+/// One face's session as its own thread steps it: the transport, the machine and the actions.
+pub struct FacePump<R = FaceRouter> {
+    transport: UnicastTransport<R>,
+    engine: FaceEngine,
+    actions: Arc<SessionLinkActions>,
+}
+
+impl FacePump {
+    /// The pump of the session `actions` names, its machine `engine` (initialised, and in
+    /// whatever state the session stands), its handshake bounds `timeouts`, its fragments staged
+    /// in a Router of the session's policy.
+    pub fn new(
+        actions: Arc<SessionLinkActions>,
+        engine: FaceEngine,
+        timeouts: SessionTimeouts,
+    ) -> Self {
+        #[cfg(feature = "reassembly")]
+        let transport = UnicastTransport::new(
+            crate::reassembly::TokioReassembly::new(crate::reassembly::reassembly_config(
+                &actions.params.policy,
+            )),
+            timeouts,
+        );
+        #[cfg(not(feature = "reassembly"))]
+        let transport = UnicastTransport::new((), timeouts);
+        Self {
+            transport,
+            engine,
+            actions,
+        }
+    }
+}
+
+impl<R: RxReassembly> FacePump<R> {
+    /// The actions of the pumped session.
+    pub fn actions(&self) -> &Arc<SessionLinkActions> {
+        &self.actions
+    }
+
+    /// Whether the session is finished: its machine is in a final state.
+    pub fn is_finished(&self) -> bool {
+        self.engine.is_in_final_state()
+    }
+
+    /// How long the link may wait at `now_ms` before something is due: the first of the
+    /// transport's deadlines (the handshake's, the lease's, the keep-alive's) and `extra_ms`,
+    /// the host's own (its earliest pending get), both on the session's clock, less `now_ms`;
+    /// `None` when nothing is armed. A deadline already past is a wait of 0.
+    pub fn wait_ms(&mut self, now_ms: u64, extra_ms: Option<u64>) -> Option<u64> {
+        let due = self.transport.due_ms(&self.engine, &self.actions, now_ms);
+        let first = match (due, extra_ms) {
+            (Some(due), Some(extra)) => Some(due.min(extra)),
+            (Some(at), None) | (None, Some(at)) => Some(at),
+            (None, None) => None,
+        };
+        first.map(|at| at.saturating_sub(now_ms))
+    }
+
+    /// One step of the session: the end of a finished session, a request from outside the loop,
+    /// the rest of the last batch before the link is waited on, or one wait of the link and what
+    /// it returned, then the session's timers at the time the wait ended. `now` reads the
+    /// session's clock; `extra_ms` is the host's own deadline ([`Self::wait_ms`]). Every event is
+    /// handed to `on_event`. `Some(outcome)` once the session is finished, `None` to step again.
+    pub fn step<L, N, F>(
+        &mut self,
+        link: &mut L,
+        now: &N,
+        extra_ms: Option<u64>,
+        on_event: &mut F,
+    ) -> Option<DriverOutcome>
+    where
+        L: BlockingLink + ?Sized,
+        N: Fn() -> u64 + ?Sized,
+        F: EventSink + ?Sized,
+    {
+        if self.engine.is_in_final_state() {
+            return Some(DriverOutcome::Terminated);
+        }
+        if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
+            return None;
+        }
+        let before_ms = now();
+        // A batch's second message is in hand already: waiting on the link first would hold it
+        // until the peer next speaks.
+        {
+            let mut turn = self.transport.input_at(before_ms);
+            if turn.copied_rest(&mut self.engine, &self.actions, &mut *on_event) {
+                turn.end(&mut self.engine, &self.actions, on_event);
+                return None;
+            }
+        }
+        let wait_ms = self.wait_ms(before_ms, extra_ms);
+        let waited = link.wait_unit(wait_ms);
+        // The time of the turn is when the link returned, which what it read is stamped with.
+        let now_ms = now();
+        let mut turn = self
+            .transport
+            .begin_input(&self.actions, now_ms, &mut *on_event);
+        match waited {
+            Waited::Unit(frame) => {
+                turn.frame(frame, &mut self.engine, &self.actions, &mut *on_event);
+                turn.end(&mut self.engine, &self.actions, on_event);
+            }
+            Waited::Woken => turn.end(&mut self.engine, &self.actions, on_event),
+            Waited::Lost(cause) => turn.lose(&mut self.engine, cause, on_event),
+        }
+        None
+    }
+}
+
+#[cfg(all(test, feature = "session-unicast-accept"))]
+mod tests {
+    use super::*;
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent;
+    use crate::session_glue::{new_session_engine, IterationEvent};
+    use crate::test_fixtures::handshaking_actions_with_params;
+    use std::collections::VecDeque;
+    use wz_runtime_tokio_test_support::fixture_params_with_zid;
+
+    /// A link that hands what the test scripted, one entry a wait, and keeps the bound of each.
+    #[derive(Default)]
+    struct Scripted {
+        script: VecDeque<Waited>,
+        waits: Vec<Option<u64>>,
+    }
+
+    impl BlockingLink for Scripted {
+        fn wait_unit(&mut self, wait_ms: Option<u64>) -> Waited {
+            self.waits.push(wait_ms);
+            self.script.pop_front().unwrap_or(Waited::Woken)
+        }
+    }
+
+    /// A pump over a session that listens for an `InitSyn`, with its link's recorder.
+    fn listening(zid: u8) -> (FacePump, Arc<crate::test_fixtures::RecordingLinkDriver>) {
+        let (actions, driver) = handshaking_actions_with_params(fixture_params_with_zid(zid));
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(SessionFsmUnicastEvent::InboundStart);
+        (
+            FacePump::new(actions, engine, SessionTimeouts::spec_defaults()),
+            driver,
+        )
+    }
+
+    /// The link waits until the first thing due: the handshake's deadline while the session
+    /// awaits its peer, and the host's own deadline when that is earlier. Red on a wait that
+    /// leaves out either (no bound at all, or the handshake's bound past the host's deadline).
+    #[test]
+    fn the_link_waits_until_the_first_deadline_of_the_session_or_its_host() {
+        let (mut pump, _driver) = listening(0x02);
+        let mut link = Scripted::default();
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
+        assert!(pump.step(&mut link, &|| 0, Some(1), &mut events).is_none());
+        let handshake = link.waits[0].expect("an awaited handshake bounds the wait");
+        assert!(
+            handshake > 1,
+            "the handshake's deadline is further than the host's: {handshake}"
+        );
+        assert_eq!(
+            link.waits[1],
+            Some(1),
+            "the host's earlier deadline bounds it"
+        );
+    }
+
+    /// A unit the link returns is handed to the session: an `InitSyn` read by a listening
+    /// session is answered with its `InitAck`. Red on a step that drops the unit it waited for.
+    #[test]
+    fn a_unit_the_link_returns_is_handed_to_the_session() {
+        let (init_actions, init_driver) =
+            handshaking_actions_with_params(fixture_params_with_zid(0x01));
+        let mut initiator = new_session_engine(&init_actions);
+        initiator
+            .initialize()
+            .unwrap_or_else(|never| match never {});
+        initiator.process_event(SessionFsmUnicastEvent::OutboundStart);
+        initiator.process_event(SessionFsmUnicastEvent::LinkOpened);
+        assert_eq!(
+            init_driver.frame_count(),
+            1,
+            "the initiator sent its InitSyn"
+        );
+        let init_syn = init_driver.frame_bytes(0);
+
+        let (mut pump, driver) = listening(0x02);
+        assert_eq!(
+            driver.frame_count(),
+            0,
+            "a listening session sends nothing first"
+        );
+        let mut link = Scripted::default();
+        link.script.push_back(Waited::Unit(RxFrame::new(init_syn)));
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
+        assert_eq!(driver.frame_count(), 1, "the session answered the InitSyn");
+    }
+
+    /// A link that is gone is told to the session, whose machine leaves the handshake, and the
+    /// loss is handed on as the outcome of the step's input. Red on a step that waits on as if
+    /// the link had only been woken.
+    #[test]
+    fn a_lost_link_is_told_to_the_session() {
+        let (mut pump, _driver) = listening(0x02);
+        let mut link = Scripted::default();
+        link.script.push_back(Waited::Lost(LostCause::PeerClosed));
+        let mut lost = 0;
+        let mut events = |event: IterationEvent<'_, '_>| {
+            if matches!(
+                event,
+                IterationEvent::Poll(crate::session_glue::DriverLoopOutcome::LinkLost(_))
+            ) {
+                lost += 1;
+            }
+        };
+        assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
+        assert_eq!(lost, 1, "the loss is handed on once");
+    }
+}

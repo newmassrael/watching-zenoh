@@ -189,6 +189,12 @@ pub mod plugin;
 #[cfg(feature = "transport-unicast")]
 pub mod session_glue;
 
+// A face whose link its own thread reads, stepped through the session's unicast transport as the
+// cooperative engine steps the session of a link: the drive of a blocking link without the
+// `select!` of `session_glue`'s loop.
+#[cfg(feature = "transport-unicast")]
+pub mod face_pump;
+
 /// The spans of upstream's routing code, opened by the sinks a session installs on the
 /// registries of what its link declared (see the module's own doc).
 #[cfg(all(
