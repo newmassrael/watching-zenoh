@@ -371,37 +371,6 @@ fn keep_reply_copy(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     Ok(owned.cast::<c_void>())
 }
 
-/// The one body of the two reply clones (`z_reply_clone`, `z_reply_err_clone`): the owned block at
-/// `dst`, of the type `facts` describes, nulled and then holding a kept copy of the marshal at
-/// `src`. `Z_ERR_NULL` for a null `dst`, or a null `src` with `dst` left null.
-///
-/// # Safety
-/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
-/// handle; `src` is null or a marshal this crate lent a callback.
-#[inline(never)]
-unsafe fn clone_reply_into(
-    dst: *mut u8,
-    src: *const ReplyMarshal,
-    facts: &crate::abi::TypeFacts,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        crate::abi::obj_null(dst, facts);
-        if src.is_null() {
-            return Z_ERR_NULL;
-        }
-        match keep_reply_copy(&*src) {
-            Ok(handle) => {
-                dst.cast::<*mut c_void>().write(handle);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
-}
-
 crate::abi::impl_boxed_element!(
     z_owned_reply_t,
     z_moved_reply_t,
@@ -2006,7 +1975,13 @@ pub unsafe extern "C" fn z_reply_err_clone(
     // A copy of the WHOLE marshal, not just the error blob: the owned value answers
     // `z_reply_err_payload` AND `z_reply_err_encoding` after the callback frame is gone, and both
     // read the marshal.
-    clone_reply_into(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts())
+    // The reply and its error lend the one marshal, so the reply's copy keeps either.
+    crate::abi::element_copy_into(
+        dst.cast(),
+        src.cast(),
+        <z_owned_reply_err_t>::facts(),
+        <z_owned_reply_t>::keep_copy,
+    )
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`).
@@ -2148,7 +2123,12 @@ pub unsafe extern "C" fn z_reply_clone(
     dst: *mut z_owned_reply_t,
     this_: *const z_loaned_reply_t,
 ) -> ZResult {
-    clone_reply_into(dst.cast(), this_.cast(), <z_owned_reply_t>::facts())
+    crate::abi::element_copy_into(
+        dst.cast(),
+        this_.cast(),
+        <z_owned_reply_t>::facts(),
+        <z_owned_reply_t>::keep_copy,
+    )
 }
 
 /// The global id of the entity that sent a reply (pico
@@ -2274,7 +2254,7 @@ mod tests {
         // SAFETY: a bound marshal, as a callback is lent it; each clone is dropped once, and the
         // stale handle below is never read.
         unsafe {
-            let mut reply = z_owned_reply_t::null_value();
+            let mut reply: z_owned_reply_t = core::mem::zeroed();
             assert_eq!(z_reply_clone(&mut reply, at.cast()), Z_OK);
             assert!(!reply.handle.is_null());
             assert_ne!(

@@ -2195,22 +2195,12 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_query_t::null_value();
-        if this_.is_null() {
-            return Z_ERR_NULL;
-        }
-        match clone_query_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::abi::element_copy_into(
+        dst.cast(),
+        this_.cast(),
+        <z_owned_query_t>::facts(),
+        <z_owned_query_t>::keep_copy,
+    )
 }
 
 #[cfg(test)]
@@ -3087,7 +3077,8 @@ mod tests {
             marshal = unsafe { marshal.with_session(session) };
         }
         marshal.bind();
-        let mut owned = z_owned_query_t::null_value();
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut owned: z_owned_query_t = unsafe { core::mem::zeroed() };
         let mut code = Z_OK;
         let mut tap = QosTap::default();
         marshal.answer_with(&mut tap, |marshal| {
@@ -3569,7 +3560,8 @@ mod kept_query_tests {
         if kept.is_some() {
             return;
         }
-        let mut copy = z_owned_query_t::null_value();
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut copy: z_owned_query_t = unsafe { core::mem::zeroed() };
         let mut code = Z_OK;
         let cloning = allocations(|| {
             // SAFETY: the query is the callback's own, and the copy a place of this frame.

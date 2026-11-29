@@ -4362,22 +4362,12 @@ pub unsafe extern "C" fn z_sample_clone(
     dst: *mut z_owned_sample_t,
     this_: *const z_loaned_sample_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        *dst = z_owned_sample_t::null_value();
-        if this_.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        match clone_sample_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                crate::result::Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::abi::element_copy_into(
+        dst.cast(),
+        this_.cast(),
+        <z_owned_sample_t>::facts(),
+        <z_owned_sample_t>::keep_copy,
+    )
 }
 
 /// Invoke a sample closure (pico `z_closure_sample_call`).

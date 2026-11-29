@@ -543,6 +543,41 @@ pub(crate) unsafe fn take_block(dst: *mut u8, src: *mut u8, size: usize) {
     core::ptr::write_bytes(src, 0, size);
 }
 
+/// What keeps a copy of a loaned element in a place of its own: answers the copy's handle.
+pub(crate) type KeepCopy = unsafe fn(*const c_void) -> Result<*mut c_void, crate::result::ZResult>;
+
+/// The one body of every door that copies a loaned element into an owned block
+/// (`z_*_take_from_loaned` and `z_*_clone` of a sample, a reply, a reply error and a query): the
+/// block at `dst`, of the type `facts` describes, nulled, then holding the copy `keep` makes of
+/// `src`. `Z_ERR_NULL` for a null `dst`, or for a null `src` with `dst` left null; `keep`'s
+/// refusal with `dst` left null.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
+/// handle; `src` is null or a loaned element `keep` reads.
+#[inline(never)]
+pub(crate) unsafe fn element_copy_into(
+    dst: *mut u8,
+    src: *const c_void,
+    facts: &TypeFacts,
+    keep: KeepCopy,
+) -> crate::result::ZResult {
+    if dst.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    obj_null(dst, facts);
+    if src.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    match keep(src) {
+        Ok(handle) => {
+            dst.cast::<*mut c_void>().write(handle);
+            crate::result::Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The bodies every closure shares.
 //
@@ -858,13 +893,15 @@ macro_rules! impl_boxed_element {
         }
 
         impl $Owned {
-            #[inline]
-            pub(crate) fn null_value() -> Self {
-                Self {
-                    handle: ::core::ptr::null_mut(),
-                    _pad: [0u8; $crate::abi::element_bytes($size)
-                        - ::core::mem::size_of::<*mut ::core::ffi::c_void>()],
-                }
+            /// The kept copy of the loaned element at `src`, as `crate::abi::element_copy_into`
+            /// reads its type's copy.
+            ///
+            /// # Safety
+            /// `src` is a loaned element of this type a callback was lent, not null.
+            pub(crate) unsafe fn keep_copy(
+                src: *const ::core::ffi::c_void,
+            ) -> ::core::result::Result<*mut ::core::ffi::c_void, $crate::result::ZResult> {
+                $deep_copy(src.cast::<$Loaned>())
             }
         }
 
@@ -932,22 +969,12 @@ macro_rules! impl_boxed_element {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            $crate::ffi::guarded(|| {
-                if dst.is_null() {
-                    return $crate::result::Z_ERR_NULL;
-                }
-                *dst = <$Owned>::null_value();
-                if src.is_null() {
-                    return $crate::result::Z_ERR_NULL;
-                }
-                match $deep_copy(src as *const $Loaned) {
-                    Ok(handle) => {
-                        (*dst).handle = handle;
-                        $crate::result::Z_OK
-                    }
-                    Err(code) => code,
-                }
-            })
+            $crate::abi::element_copy_into(
+                dst.cast(),
+                src.cast_const().cast(),
+                <$Owned>::facts(),
+                <$Owned>::keep_copy,
+            )
         }
     };
 }
@@ -1101,6 +1128,56 @@ mod tests {
         );
         // SAFETY: a null pointer is no block.
         unsafe { obj_drop(core::ptr::null_mut(), &COUNTED) };
+    }
+
+    /// The copy a test's `keep` makes: the source's address plus one, or a refusal for a source
+    /// of 1.
+    unsafe fn keep_plus_one(src: *const c_void) -> Result<*mut c_void, crate::result::ZResult> {
+        if src as usize == 1 {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        } else {
+            Ok((src as usize + 1) as *mut c_void)
+        }
+    }
+
+    /// The one copy body nulls the block before it reads the source, so a null source and a
+    /// refused copy each leave it null, and a kept copy is written as the handle. Turned red by a
+    /// body that reads the source before it nulls the block (the stale words stay) or writes the
+    /// copy past the handle word.
+    #[test]
+    fn an_element_copy_nulls_its_block_then_holds_the_copy() {
+        static FACTS: TypeFacts = TypeFacts::of(SIZE, None);
+        let mut obj = block(0x60, [1, 2, 3]);
+        let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
+        // SAFETY: a block of `SIZE` bytes and sources `keep_plus_one` reads as numbers.
+        unsafe {
+            assert_eq!(
+                element_copy_into(at, core::ptr::null(), &FACTS, keep_plus_one),
+                crate::result::Z_ERR_NULL
+            );
+            assert_eq!(words(&obj), [0; 4], "a null source leaves the block null");
+            obj = block(0x61, [4, 5, 6]);
+            let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
+            assert_eq!(
+                element_copy_into(at, 1 as *const c_void, &FACTS, keep_plus_one),
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+            );
+            assert_eq!(words(&obj), [0; 4], "a refused copy leaves the block null");
+            assert_eq!(
+                element_copy_into(at, 0x70 as *const c_void, &FACTS, keep_plus_one),
+                crate::result::Z_OK
+            );
+            assert_eq!(words(&obj), [0x71, 0, 0, 0]);
+            assert_eq!(
+                element_copy_into(
+                    core::ptr::null_mut(),
+                    0x70 as *const c_void,
+                    &FACTS,
+                    keep_plus_one
+                ),
+                crate::result::Z_ERR_NULL
+            );
+        }
     }
 
     /// A type whose drop is a door of its own has no `drop` in its facts: the shared drop still
