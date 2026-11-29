@@ -34,11 +34,12 @@ pub enum OwnPrefix {
 }
 
 impl OwnPrefix {
-    /// The part of `key` the declaration covers.
-    pub fn of(self, key: &str) -> &str {
+    /// `key` cut where the declaration ends: the part it covers and the rest.
+    pub fn split(self, key: &str) -> (&str, &str) {
         match self {
-            Self::Whole => key,
-            Self::NonWild => non_wild_prefix(key),
+            Self::Whole => (key, ""),
+            // A cut that is no boundary of the text covers nothing, as `non_wild_prefix` does.
+            Self::NonWild => key.split_at_checked(non_wild_len(key)).unwrap_or(("", key)),
         }
     }
 }
@@ -50,15 +51,19 @@ impl OwnPrefix {
 /// always answers it; taking it by `get` rather than by index leaves the declaration no path
 /// to the formatter of a failed slice.
 pub fn non_wild_prefix(key: &str) -> &str {
+    key.get(..non_wild_len(key)).unwrap_or_default()
+}
+
+/// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
+fn non_wild_len(key: &str) -> usize {
     let bytes = key.as_bytes();
-    let len = match bytes.iter().position(|&b| b == b'*') {
+    match bytes.iter().position(|&b| b == b'*') {
         Some(star) => bytes
             .get(..star)
             .and_then(|head| head.iter().rposition(|&b| b == b'/'))
             .unwrap_or(0),
         None => bytes.len(),
-    };
-    key.get(..len).unwrap_or_default()
+    }
 }
 
 /// A declaration the caller holds on the session through the call, which the entity names as its
@@ -213,17 +218,18 @@ pub struct DeclaredFiltered {
 }
 
 /// The declaration of an entity's own key, as the request's key step left it.
-struct OwnDeclaration {
+struct OwnDeclaration<'k> {
     /// The declaration, the id `0` for none.
     declaration: KeyexprRef,
-    /// How many bytes of the key it covers.
-    prefix_len: usize,
+    /// The key past what the declaration covers, cut once by the key step so that naming it on
+    /// the wire and in the retraction reads no boundary of the text again.
+    rest: &'k str,
     /// The hold the key step took, which the entity's row takes over; `None` where the caller's
     /// key holds the declaration for the call or nothing is declared.
     taken: Option<KeyHold>,
 }
 
-impl OwnDeclaration {
+impl<'k> OwnDeclaration<'k> {
     /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
     /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
     /// nothing, for a key longer than a row of the session holds, which is checked before
@@ -233,18 +239,17 @@ impl OwnDeclaration {
     #[inline(never)]
     fn take<E: SessionEngine + ?Sized>(
         engine: &E,
-        keyexpr: &str,
+        keyexpr: &'k str,
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
     ) -> Result<Self, Refusal> {
         if keyexpr.len() > wz_session_core::caps::MAX_KEYEXPR_BYTES {
             return Err(Refusal::KeyTooLong);
         }
-        let prefix = own.of(keyexpr);
-        let prefix_len = prefix.len();
+        let (prefix, rest) = own.split(keyexpr);
         let named = |declaration| Self {
             declaration,
-            prefix_len,
+            rest,
             taken: None,
         };
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing.
@@ -253,7 +258,7 @@ impl OwnDeclaration {
         }
         // zenoh-pico's `_z_declared_keyexpr_is_fully_optimized` and
         // `_is_non_wild_prefix_optimized` arms: the caller's key is the declaration already.
-        if let Some(held) = held.filter(|held| held.prefix_len == prefix_len) {
+        if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
             return Ok(named(held.declaration));
         }
         let hold = engine.acquire_keyexpr(prefix)?;
@@ -262,7 +267,7 @@ impl OwnDeclaration {
                 id: hold.mapping_id(),
                 row: hold.row(),
             },
-            prefix_len,
+            rest,
             taken: Some(hold),
         })
     }
@@ -278,26 +283,22 @@ impl OwnDeclaration {
     }
 
     /// zenoh-pico's `_z_declared_keyexpr_alias_to_wire` of the entity's own key: the
-    /// declaration's id and the rest of `keyexpr`, named by its length, or the literal when
+    /// declaration's id and the rest of the key, named by its length, or the literal when
     /// nothing covers it.
-    fn wire(&self, keyexpr: &str) -> WireKey {
-        match keyexpr.get(self.prefix_len..) {
-            Some(rest) if self.declaration.id != 0 => {
-                WireKey::aliased_tail(self.declaration.id, rest.len()).at_row(self.declaration.row)
-            }
-            _ => WireKey::literal(),
+    fn wire(&self) -> WireKey {
+        if self.declaration.id == 0 {
+            return WireKey::literal();
         }
+        WireKey::aliased_tail(self.declaration.id, self.rest.len()).at_row(self.declaration.row)
     }
 
-    /// The entity's own key as its retraction names it: the declaration and the rest of
-    /// `keyexpr`, or the literal when nothing covers it.
-    fn retraction(&self, keyexpr: &str) -> RetractionKey {
-        match keyexpr.get(self.prefix_len..) {
-            Some(rest) if self.declaration.id != 0 => {
-                RetractionKey::declared(self.declaration.id, rest)
-            }
-            _ => RetractionKey::literal(),
+    /// The entity's own key as its retraction names it: the declaration and the rest of the
+    /// key, or the literal when nothing covers it.
+    fn retraction(&self) -> RetractionKey {
+        if self.declaration.id == 0 {
+            return RetractionKey::literal();
         }
+        RetractionKey::declared(self.declaration.id, self.rest)
     }
 
     /// The entity's key as the engine is handed it: announced on `announced_on`, or on this
@@ -305,12 +306,11 @@ impl OwnDeclaration {
     /// ([`Self::owning_in`]), and its retraction naming its own key when `retracts_naming_key`.
     fn naming(
         &self,
-        keyexpr: &str,
         announced_on: Option<WireKey>,
         retracts_naming_key: bool,
     ) -> (WireKey, Option<RetractionKey>) {
-        let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire(keyexpr)));
-        (wire, retracts_naming_key.then(|| self.retraction(keyexpr)))
+        let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire()));
+        (wire, retracts_naming_key.then(|| self.retraction()))
     }
 
     /// The entity declared or refused: a row that stands took over the hold the key step took,
@@ -341,7 +341,7 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
-    let (wire, retraction) = own.naming(keyexpr, announced_on, retracts_naming_key);
+    let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
     own.settle(engine, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
@@ -365,26 +365,24 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
     // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
     // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-    let wire = own.wire(keyexpr);
     let declared = match engine.next_entity_id() {
         Some(entity) => {
-            let owning = own.owning_in(own.wire(keyexpr));
+            let owning = own.owning_in(own.wire());
             let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
             engine
                 .declare_write_filter(plane, keyexpr, &owning, ask, count_local)
-                .map(|declared| (entity, declared))
+                .map(|declared| DeclaredFiltered {
+                    filter: declared.id,
+                    entity,
+                    key: declared.key,
+                    wire: own.wire(),
+                })
                 .map_err(DeclareRefusal::Entity)
         }
         None => Err(DeclareRefusal::Id),
     };
     own.settle(engine, declared.is_ok());
-    let (entity, declared) = declared?;
-    Ok(DeclaredFiltered {
-        filter: declared.id,
-        entity,
-        key: declared.key,
-        wire,
-    })
+    declared
 }
 
 #[cfg(test)]
@@ -435,20 +433,21 @@ mod tests {
     #[test]
     fn the_own_declaration_names_the_rest_of_the_key_by_its_length() {
         let key = "demo/kd/ret/**";
+        let (_, rest) = OwnPrefix::NonWild.split(key);
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
-            prefix_len: "demo/kd/ret".len(),
+            rest,
             taken: None,
         };
-        assert_eq!(own.retraction(key).names(key), (5, "/**"));
-        assert_eq!(own.wire(key).names_in(key), (5, Some("/**")));
+        assert_eq!(own.retraction().names(key), (5, "/**"));
+        assert_eq!(own.wire().names_in(key), (5, Some("/**")));
         let whole = OwnDeclaration {
             declaration: KeyexprRef::by_id(0),
-            prefix_len: 0,
+            rest: key,
             taken: None,
         };
-        assert_eq!(whole.retraction(key).names(key), (0, key));
-        assert!(whole.wire(key).is_literal());
+        assert_eq!(whole.retraction().names(key), (0, key));
+        assert!(whole.wire().is_literal());
     }
 
     /// A request's key is announced on its own declaration unless it names another, and its
@@ -460,10 +459,10 @@ mod tests {
         let key = "demo/kd/ret/**";
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
-            prefix_len: "demo/kd/ret".len(),
+            rest: "/**",
             taken: None,
         };
-        let (wire, retraction) = own.naming(key, None, true);
+        let (wire, retraction) = own.naming(None, true);
         assert_eq!(
             wire.names_in(key),
             (5, Some("/**")),
@@ -471,7 +470,7 @@ mod tests {
         );
         assert_eq!(retraction.map(|named| named.names(key)), Some((5, "/**")));
         assert_eq!(wire.own_declared().id, 5, "the declaration is its own");
-        let (wire, retraction) = own.naming(key, Some(WireKey::literal()), false);
+        let (wire, retraction) = own.naming(Some(WireKey::literal()), false);
         assert!(wire.is_literal(), "on the key the request names");
         assert!(retraction.is_none(), "a retraction by its id alone");
         assert_eq!(
@@ -508,11 +507,17 @@ mod tests {
     }
 
     /// The whole key's declaration covers the whole key, wild chunks and all; the non-wild one
-    /// stops before them. Turned red by an `of` that reads the two the same.
+    /// stops before them, and the rest is what it leaves, so the two parts make the key. Turned
+    /// red by a `split` that reads the two the same, or a rest that is not the key's end.
     #[test]
     fn a_whole_declaration_covers_the_wild_chunks_and_a_non_wild_one_stops_before_them() {
-        assert_eq!(OwnPrefix::Whole.of("demo/a/**"), "demo/a/**");
-        assert_eq!(OwnPrefix::NonWild.of("demo/a/**"), "demo/a");
-        assert_eq!(OwnPrefix::NonWild.of("demo/a"), "demo/a");
+        assert_eq!(OwnPrefix::Whole.split("demo/a/**"), ("demo/a/**", ""));
+        assert_eq!(OwnPrefix::NonWild.split("demo/a/**"), ("demo/a", "/**"));
+        assert_eq!(OwnPrefix::NonWild.split("demo/a"), ("demo/a", ""));
+        assert_eq!(OwnPrefix::NonWild.split("**"), ("", "**"));
+        assert_eq!(
+            OwnPrefix::NonWild.split("d\u{e9}mo/\u{d55c}/*"),
+            ("d\u{e9}mo/\u{d55c}", "/*")
+        );
     }
 }
