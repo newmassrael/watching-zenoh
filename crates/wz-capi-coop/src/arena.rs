@@ -910,7 +910,7 @@ impl ArenaRegion {
     /// an open of `config`, refused as [`Self::admit`] refuses the config: what an open lays out
     /// by the region before the engine's places are laid out after its tables, which the tests
     /// read a region's rows by. An open takes the region with its places ([`OpenRegion`]).
-    #[cfg(all(test, feature = "runtime-plan"))]
+    #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn lay_out_on<E: EndpointList, const ROWS: usize>(
         &self,
         plan: &mut ArenaPlan<ROWS>,
@@ -922,7 +922,7 @@ impl ArenaRegion {
     }
 
     /// See the form of a build that lays its plans out at the open.
-    #[cfg(all(test, not(feature = "runtime-plan")))]
+    #[cfg(all(test, feature = "std", not(feature = "runtime-plan")))]
     pub(crate) fn lay_out_on<E: EndpointList>(
         &self,
         plan: &mut ArenaPlan,
