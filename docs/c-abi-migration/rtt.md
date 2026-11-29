@@ -186,6 +186,27 @@ kept set without the wake would leave that get's deadline to the wait's bound: R
 wrote it does not hold. What is left of D1 is the wake's one entry per wait (the port's stays, see
 section 5). No request is made until the perfstat reading says the entry's share of the wait.
 
+### 7.3 R5: one reading of the session's own due for both passes
+
+After R3 the session's own dues are read twice over, in two bodies: `Core::quiet_due_ms` (for the
+word every hold leaves, `engine.rs`) and `CoopEngine::quiet_dues` (for the pass that gathered its
+wait under the lock, `engine/direct.rs`), each with its own list of what the session owes. That is
+the old path left beside the new. Request (patch `rtt-coder/r5-one-due-reading.patch` in the
+coordinator's scratchpad, checked to apply on d7e44a7436):
+- `quiet_dues` reads `core.quiet_due_ms()` and the clock once: owed where the due is
+  `DUE_READ_ANEW` or the reading's milliseconds reach it; its own reads of the ledger, the counts,
+  the jobs, the ports, the retractions and the moved clock go. The cell word's check stays.
+- `Core::quiet_due_ms` rounds the due up to the millisecond (`due_us + 999` before `ms_at`). With
+  the floor it rounds to now, a pass on the kept set finds the session owing up to a millisecond
+  before `Ledger::owes` does by its microseconds, and the whole turn it asks for serves nothing;
+  rounded up, the look comes under a millisecond after the due, as a gathered wait's bound
+  (`Core::wait_until`, rounded up) already makes it.
+- Effect: `pico-api-coop-nostd` loses `quiet_dues`'s second list (`pico-client-coop-nostd` has
+  neither body: no `threads`); no change to a message's path. Tests that turn red on a wrong
+  reading: `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`,
+  `a_faces_keep_alive_runs_no_bookkeeping`, `a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get`
+  and C1 (a pass that finds the session owing turns a face whole: `turns: 0`).
+
 ## 8. The path after R2 and R3, read again
 
 Per message on each side the read task now makes, in order: one `poll` on its kept set, a load of
