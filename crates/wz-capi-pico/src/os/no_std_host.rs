@@ -57,61 +57,69 @@ mod c_heap {
     // SAFETY: every block is the C library's, of at least the layout's size and alignment, and is
     // released by the call that matches the one that took it (`malloc_fits` reads the same answer
     // from the same layout at both ends).
+    // In line, each method is the call of the C library's own and the test of the layout, which a
+    // site whose layout is known at build folds away; what `malloc` does not promise (an alignment
+    // past its own, a block moved to keep one) is one body out of line that every site calls.
     unsafe impl GlobalAlloc for CHeap {
-        // Each method is one body, which every allocation and release site calls: in line, the
-        // alignment test and both of its branches were laid into each of a library's sites.
-        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::malloc(layout.size()).cast()
             } else {
-                aligned_alloc(&layout)
+                aligned_alloc(&layout, false)
             }
         }
 
-        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::calloc(1, layout.size()).cast()
             } else {
-                let block = aligned_alloc(&layout);
-                if !block.is_null() {
-                    core::ptr::write_bytes(block, 0, layout.size());
-                }
-                block
+                aligned_alloc(&layout, true)
             }
         }
 
-        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
             // `posix_memalign`'s blocks are `free`'s too, so either kind is released alike.
             libc::free(ptr.cast());
         }
 
-        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
             if malloc_fits(&layout) && malloc_fits(&new_layout) {
                 return libc::realloc(ptr.cast(), new_size).cast();
             }
-            let block = self.alloc(new_layout);
-            if !block.is_null() {
-                core::ptr::copy_nonoverlapping(ptr, block, layout.size().min(new_size));
-                self.dealloc(ptr, layout);
-            }
-            block
+            moved(ptr, layout, new_layout)
         }
     }
 
     /// A block of `layout` from `posix_memalign`, whose alignment must be a power of two and a
-    /// multiple of a word. Null when the C library has none.
-    unsafe fn aligned_alloc(layout: &Layout) -> *mut u8 {
+    /// multiple of a word, its bytes zero when `zeroed`. Null when the C library has none.
+    #[cold]
+    #[inline(never)]
+    unsafe fn aligned_alloc(layout: &Layout, zeroed: bool) -> *mut u8 {
         let align = layout.align().max(core::mem::size_of::<usize>());
         let mut block: *mut c_void = core::ptr::null_mut();
         if libc::posix_memalign(&mut block, align, layout.size()) != 0 {
             return core::ptr::null_mut();
         }
-        block.cast()
+        let block = block.cast::<u8>();
+        if zeroed {
+            core::ptr::write_bytes(block, 0, layout.size());
+        }
+        block
+    }
+
+    /// The block `ptr` of `layout` moved to a block of `new_layout`, what it held kept up to the
+    /// smaller size, and `ptr` released: a resize `realloc` cannot keep the alignment of. Null,
+    /// with `ptr` kept, when the C library has no block.
+    #[cold]
+    #[inline(never)]
+    unsafe fn moved(ptr: *mut u8, layout: Layout, new_layout: Layout) -> *mut u8 {
+        let block = CHeap.alloc(new_layout);
+        if !block.is_null() {
+            core::ptr::copy_nonoverlapping(ptr, block, layout.size().min(new_layout.size()));
+            CHeap.dealloc(ptr, layout);
+        }
+        block
     }
 }
 
@@ -156,6 +164,21 @@ mod process_heap {
             if heap_fits(layout) {
                 return HeapAlloc(heap, flags, layout.size()).cast();
             }
+            Self::take_aligned(heap, layout, flags)
+        }
+
+        /// [`Self::take`] for an alignment past the heap's own, from the process heap `heap`: out
+        /// of line, so a site whose layout the heap's alignment holds carries none of it.
+        ///
+        /// # Safety
+        /// As [`Self::take`]; `heap` is the process heap.
+        #[cold]
+        #[inline(never)]
+        unsafe fn take_aligned(
+            heap: windows_sys::Win32::Foundation::HANDLE,
+            layout: &Layout,
+            flags: HEAP_FLAGS,
+        ) -> *mut u8 {
             // Room for the block at any of the offsets its alignment allows, one word at least.
             let Some(total) = layout.size().checked_add(layout.align()) else {
                 return core::ptr::null_mut();
@@ -190,36 +213,43 @@ mod process_heap {
     // is released from the address `HeapAlloc` gave (`heap_fits` reads the same answer from the
     // same layout at both ends).
     unsafe impl GlobalAlloc for ProcessHeap {
-        // Each method is one body, which every allocation and release site calls: in line, the
-        // alignment test and both of its branches were laid into each of a library's sites.
-        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_NONE)
         }
 
-        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_ZERO_MEMORY)
         }
 
-        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             HeapFree(GetProcessHeap(), HEAP_NONE, Self::base_of(ptr, &layout));
         }
 
-        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             if heap_fits(&layout) {
                 return HeapReAlloc(GetProcessHeap(), HEAP_NONE, ptr.cast::<c_void>(), new_size)
                     .cast();
             }
-            let block = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
-            if !block.is_null() {
-                core::ptr::copy_nonoverlapping(ptr, block, layout.size().min(new_size));
-                self.dealloc(ptr, layout);
-            }
-            block
+            moved(
+                ptr,
+                layout,
+                Layout::from_size_align_unchecked(new_size, layout.align()),
+            )
         }
+    }
+
+    /// The block `ptr` of `layout` moved to a block of `new_layout`, what it held kept up to the
+    /// smaller size, and `ptr` released: a resize `HeapReAlloc` cannot keep the alignment of.
+    /// Null, with `ptr` kept, when the heap has no block.
+    #[cold]
+    #[inline(never)]
+    unsafe fn moved(ptr: *mut u8, layout: Layout, new_layout: Layout) -> *mut u8 {
+        let block = ProcessHeap.alloc(new_layout);
+        if !block.is_null() {
+            core::ptr::copy_nonoverlapping(ptr, block, layout.size().min(new_layout.size()));
+            ProcessHeap.dealloc(ptr, layout);
+        }
+        block
     }
 }
 
