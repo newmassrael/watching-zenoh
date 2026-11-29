@@ -1751,6 +1751,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 /// The queryable door's row.
 static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
+    refused: crate::door::drop_closure,
     on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: declare_queryable_row,
@@ -1760,6 +1761,7 @@ static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// The background queryable door's row.
 static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
+    refused: crate::door::drop_closure,
     on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: declare_queryable_row,

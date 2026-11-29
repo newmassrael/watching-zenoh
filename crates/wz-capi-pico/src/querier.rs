@@ -389,7 +389,10 @@ impl_handle_ownership7!(
 
 // --- declare / get ---------------------------------------------------------
 
-/// Declare a querier (pico `z_declare_querier`).
+/// Declare a querier (pico `z_declare_querier`): a row of the one declaration body
+/// ([`crate::door::declare`]). Consumes the options' moved encoding, which pico steals at declare,
+/// on every path once `querier` is a valid out-parameter; a closed session is met by the
+/// declaration.
 ///
 /// Emits nothing on the wire — pico's querier is caller-side state too — so the
 /// keyexpr check is hoisted here rather than left to each get: a per-get reject
@@ -401,100 +404,119 @@ pub unsafe extern "C" fn z_declare_querier(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_querier_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if querier.is_null() {
-            return Z_ERR_NULL;
+    crate::door::declare(
+        &QUERIER,
+        zs,
+        querier.cast(),
+        keyexpr,
+        core::ptr::null_mut(),
+        options.cast_const().cast(),
+    )
+}
+
+/// The querier door's row.
+static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: false,
+    refused: drop_querier_options,
+    on_closed: crate::session::OnClosed::Declare,
+    out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
+    declare: declare_querier_row,
+    background: None,
+};
+
+/// The moved encoding of querier options, taken: `None` for NULL options.
+///
+/// # Safety
+/// `options` is null or valid querier options.
+unsafe fn querier_encoding(
+    options: *const z_querier_options_t,
+) -> Option<crate::encoding::OwnedEncoding> {
+    if options.is_null() {
+        None
+    } else {
+        crate::encoding::take_moved_encoding((*options).encoding)
+    }
+}
+
+/// A refused querier door's options: their moved encoding taken and let go of.
+///
+/// # Safety
+/// `options` is null or valid querier options.
+unsafe fn drop_querier_options(_callback: *mut c_void, options: *const c_void) {
+    drop(querier_encoding(options.cast()));
+}
+
+/// The querier's kind of the declaration body: the options' moved encoding taken, the querier's
+/// place taken from its session before anything is declared, so a session with no place left
+/// refuses the querier and nothing is declared, then its key and write filter declared and the
+/// querier written where it stays.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for querier options.
+unsafe fn declare_querier_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
+    let options = call.options.cast::<z_querier_options_t>();
+    let encoding = querier_encoding(options);
+    let session = PicoSession::of(call.handle);
+    // pico dereferences `options` only when non-null and otherwise takes the
+    // defaults, so a null `options` is a valid default querier — which is
+    // exactly what `z_get_lat.c` passes.
+    let shape = GetShape::of_querier(options);
+    let Some(slot) =
+        crate::object_slot::Slot::take_entity(session.engine, crate::object_slot::Kind::Querier)
+    else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    // pico declares the querier's whole key
+    // (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &querier->_key, keyexpr), _z_undeclare_querier(querier));`)
+    // and its gets are issued on that declaration, then takes its id and makes its write
+    // filter, counting QUERYABLES; a target of `ALL_COMPLETE` counts only the ones declared
+    // complete (`vendor/zenoh-pico/src/api/api.c` @
+    // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
+    let filtered = FilteredKey::declare(
+        session,
+        FilterPlane::Queryables {
+            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+        },
+        call.ke,
+        declared_of(call.keyexpr),
+        shape.qos.destination.allows_local(),
+    )?;
+    // Written where it stays: the querier's token holds a lock made in its place.
+    let write_state = |place: NonNull<QuerierState>| {
+        let at = place.as_ptr();
+        // SAFETY: the place is the querier's in its slot, valid for one `QuerierState`,
+        // holding none and never moved while the querier stands; each field is written once
+        // through a pointer to it, not null as it is inside the place, the token made there.
+        unsafe {
+            #[cfg(feature = "engine-tokio")]
+            addr_of_mut!((*at).shared).write(crate::session::EngineHold::clone(session.engine));
+            addr_of_mut!((*at).entity).write(filtered);
+            addr_of_mut!((*at).loaned_keyexpr).write(crate::abi::z_loaned_keyexpr_t::borrowed(
+                core::ptr::null(),
+                0,
+            ));
+            addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
+            addr_of_mut!((*at).shape).write(shape);
+            addr_of_mut!((*at).encoding).write(encoding);
+            CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
         }
-        *querier = z_owned_querier_t::null_value();
-        // FIRST, before any early return could skip it: the moved encoding, which
-        // pico steals at declare.
-        let encoding = if options.is_null() {
-            None
-        } else {
-            crate::encoding::take_moved_encoding((*options).encoding)
-        };
-        // Read where the caller's key lies: the declaration below keeps its own. A closed
-        // session is met by the declaration.
-        let (handle, ke) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Declare,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        let session = PicoSession::of(handle);
-        // pico dereferences `options` only when non-null and otherwise takes the
-        // defaults, so a null `options` is a valid default querier — which is
-        // exactly what `z_get_lat.c` passes.
-        let shape = GetShape::of_querier(options);
-        // The querier's place is taken from its session before anything is declared, so a
-        // session with no place left refuses the querier and nothing is declared.
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            session.engine,
-            crate::object_slot::Kind::Querier,
-        ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // pico declares the querier's whole key
-        // (`vendor/zenoh-pico/src/net/primitives.c` @
-        // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &querier->_key, keyexpr), _z_undeclare_querier(querier));`)
-        // and its gets are issued on that declaration, then takes its id and makes its write
-        // filter, counting QUERYABLES; a target of `ALL_COMPLETE` counts only the ones declared
-        // complete (`vendor/zenoh-pico/src/api/api.c` @
-        // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
-        let filtered = match FilteredKey::declare(
-            session,
-            FilterPlane::Queryables {
-                complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-            },
-            ke,
-            declared_of(keyexpr),
-            shape.qos.destination.allows_local(),
-        ) {
-            Ok(filtered) => filtered,
-            Err(rc) => return rc,
-        };
-        // Written where it stays: the querier's token holds a lock made in its place.
-        let write_state = |place: NonNull<QuerierState>| {
-            let at = place.as_ptr();
-            // SAFETY: the place is the querier's in its slot, valid for one `QuerierState`,
-            // holding none and never moved while the querier stands; each field is written once
-            // through a pointer to it, not null as it is inside the place, the token made there.
-            unsafe {
-                #[cfg(feature = "engine-tokio")]
-                addr_of_mut!((*at).shared).write(crate::session::EngineHold::clone(session.engine));
-                addr_of_mut!((*at).entity).write(filtered);
-                addr_of_mut!((*at).loaned_keyexpr).write(crate::abi::z_loaned_keyexpr_t::borrowed(
-                    core::ptr::null(),
-                    0,
-                ));
-                addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
-                addr_of_mut!((*at).shape).write(shape);
-                addr_of_mut!((*at).encoding).write(encoding);
-                CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
-            }
-        };
-        let write = |at: *mut Answering<QuerierState>| {
-            // SAFETY: the slot hands a place valid for writes of the querier's `Answering`,
-            // holding none; `write_state` writes the whole querier.
-            unsafe {
-                Answering::write_at(at, write_state, |kept: NonNull<()>| {
-                    kept.as_ptr().write(());
-                })
-            }
-        };
-        // SAFETY: `write` leaves a whole `Answering<QuerierState>` in the place it is handed.
-        let state = unsafe { slot.fill_in_place(write) };
-        // The querier is the first thing in its place, so the place is its handle.
-        let state = state.cast::<QuerierState>();
-        bind_querier(state);
-        *querier = z_owned_querier_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 22],
-        };
-        Z_OK
-    })
+    };
+    let write = |at: *mut Answering<QuerierState>| {
+        // SAFETY: the slot hands a place valid for writes of the querier's `Answering`,
+        // holding none; `write_state` writes the whole querier.
+        unsafe {
+            Answering::write_at(at, write_state, |kept: NonNull<()>| {
+                kept.as_ptr().write(());
+            })
+        }
+    };
+    // SAFETY: `write` leaves a whole `Answering<QuerierState>` in the place it is handed.
+    let state = unsafe { slot.fill_in_place(write) };
+    // The querier is the first thing in its place, so the place is its handle.
+    let state = state.cast::<QuerierState>();
+    bind_querier(state);
+    Ok(state.cast::<c_void>())
 }
 
 /// Undeclare a querier (pico `z_undeclare_querier`).
@@ -845,5 +867,78 @@ mod tests {
         assert_eq!(set.timeout_ms, 77);
         assert_eq!(set.target, crate::get::Z_QUERY_TARGET_ALL_COMPLETE);
         assert!(set.qos.is_express);
+    }
+}
+
+/// The publisher's and the querier's doors are rows of the one declaration body: refused for no
+/// session, each takes the options' moved encoding (pico steals it before anything can fail) and
+/// leaves its owned block null.
+#[cfg(test)]
+mod declare_row_tests {
+    use super::*;
+    use crate::pubsub::{
+        z_declare_publisher, z_owned_publisher_t, z_publisher_options_default,
+        z_publisher_options_t,
+    };
+
+    const STALE: *mut c_void = 0xAA as *mut c_void;
+
+    /// An owned encoding a refused door is handed moved.
+    fn moved_encoding() -> crate::encoding::z_owned_encoding_t {
+        let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
+        // SAFETY: a live encoding block and a NUL-terminated text.
+        let rc =
+            unsafe { crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+        assert_eq!(rc, Z_OK);
+        assert!(
+            !encoding.handle.is_null(),
+            "CONTROL: the encoding holds a value"
+        );
+        encoding
+    }
+
+    /// Turned red by a publisher row whose refusal consumes nothing (`nothing_moved`): the
+    /// encoding's handle stays; or by a body that does not null the block first.
+    #[test]
+    fn a_refused_publisher_takes_its_moved_encoding_and_leaves_its_block_null() {
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: z_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { z_publisher_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        let mut out = z_owned_publisher_t {
+            handle: STALE,
+            _pad: [STALE; 3],
+        };
+        // SAFETY: a null session and key; live block and options.
+        let rc = unsafe {
+            z_declare_publisher(core::ptr::null(), &mut out, core::ptr::null(), &options)
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no session");
+        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
+    }
+
+    /// Turned red by a querier row whose refusal consumes nothing: the encoding's handle stays.
+    #[test]
+    fn a_refused_querier_takes_its_moved_encoding_and_leaves_its_block_null() {
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: z_querier_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { z_querier_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        let mut out = z_owned_querier_t {
+            handle: STALE,
+            _pad: [STALE; 22],
+        };
+        // SAFETY: a null session and key; live block and options.
+        let rc = unsafe {
+            z_declare_querier(core::ptr::null(), &mut out, core::ptr::null(), &mut options)
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no session");
+        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
 }

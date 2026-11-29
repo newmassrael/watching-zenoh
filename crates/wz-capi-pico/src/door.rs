@@ -42,8 +42,11 @@ pub(crate) struct Declaring<'a> {
 
 /// One door that declares an entity: its row of the one body [`declare`].
 pub(crate) struct DeclareRow {
-    /// Whether the door moves a closure in, which a refusal before the kind's function drops.
+    /// Whether the door moves a closure in, which it refuses when null.
     pub(crate) takes_closure: bool,
+    /// What a refusal before the kind's function consumes of what the door was handed: the moved
+    /// closure ([`drop_closure`]), the options' moved parts, or nothing ([`nothing_moved`]).
+    pub(crate) refused: unsafe fn(*mut c_void, *const c_void),
     /// What the door does with a session that is closed.
     pub(crate) on_closed: OnClosed,
     /// The bytes of the owned block the door writes the handle into; none is written for a
@@ -59,11 +62,12 @@ pub(crate) struct DeclareRow {
 
 /// The body of every door that declares an entity. An owned door with a null out-parameter, and a
 /// door that moves a closure in with none, are refused before anything is taken, the closure still
-/// the caller's; then the session and the key are read (`crate::session::declaration_prologue`),
-/// a refusal there dropping the moved closure (pico's consume-on-every-path contract); then the
-/// row's kind declares, and the place it answers is written into the owned block as its handle,
-/// the rest of the block zeroed, or let go of by a background door. A refused declaration writes
-/// nothing.
+/// the caller's; then the owned block is nulled, as pico nulls it before it declares
+/// (`querier->_val = _z_querier_null();`); then the session and the key are read
+/// (`crate::session::declaration_prologue`), a refusal there consuming what the row says was
+/// moved in (pico's consume-on-every-path contract); then the row's kind declares, and the place it
+/// answers is written into the owned block as its handle, or let go of by a background door. A
+/// refused declaration leaves the block null.
 ///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans; `out` is null or a writable owned block of
@@ -84,14 +88,15 @@ pub(crate) unsafe fn declare(
     if row.takes_closure && callback.is_null() {
         return Z_ERR_NULL;
     }
+    if row.background.is_none() {
+        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
+        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
+    }
     let (handle, ke) = match crate::session::declaration_prologue(zs, keyexpr, row.on_closed) {
         Ok(read) => read,
         Err(code) => {
-            if row.takes_closure {
-                // SAFETY: the caller's: a valid moved closure, every closure laid out as the
-                // closure bodies read it.
-                let _ = unsafe { crate::abi::closure_drop(callback.cast()) };
-            }
+            // SAFETY: the caller's: what was moved in is of the row's kind.
+            unsafe { (row.refused)(callback, options) };
             return code;
         }
     };
@@ -112,15 +117,23 @@ pub(crate) unsafe fn declare(
     match row.background {
         // SAFETY: the place the kind answered, declared, which its owner lets go of once, here.
         Some(let_go) => unsafe { let_go(state) },
-        // SAFETY: the caller's: `out` is a writable block of `out_bytes`, its first word the
-        // handle.
-        None => unsafe {
-            core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes));
-            out.cast::<*mut c_void>().write(state);
-        },
+        // SAFETY: the caller's: `out` is a writable block whose first word is the handle.
+        None => unsafe { out.cast::<*mut c_void>().write(state) },
     }
     Z_OK
 }
+
+/// The refusal of a row that moves a closure in: the closure dropped, its C `drop(context)` run.
+///
+/// # Safety
+/// `callback` is a valid moved closure, laid out as every closure is.
+pub(crate) unsafe fn drop_closure(callback: *mut c_void, _options: *const c_void) {
+    // SAFETY: the caller's.
+    let _ = unsafe { crate::abi::closure_drop(callback.cast()) };
+}
+
+/// The refusal of a row that moves nothing in.
+pub(crate) unsafe fn nothing_moved(_callback: *mut c_void, _options: *const c_void) {}
 
 /// The bytes of an owned block of type `T`, as a row states them.
 pub(crate) const fn out_bytes<T>() -> u16 {
@@ -162,6 +175,7 @@ mod tests {
 
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
+        refused: drop_closure,
         on_closed: OnClosed::Refuse,
         out_bytes: out_bytes::<[usize; 4]>(),
         declare: counting_kind,
@@ -191,7 +205,7 @@ mod tests {
         assert_eq!(rc, Z_ERR_NULL, "no session");
         assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure dropped once");
         assert!(closure.call.is_null() && closure.drop.is_none());
-        assert_eq!(out, [0xAAusize; 4], "a refused door writes no handle");
+        assert_eq!(out, [0usize; 4], "a refused door leaves its block null");
         assert_eq!(DECLARED.load(Ordering::SeqCst), asked, "no kind asked");
     }
 
@@ -284,6 +298,7 @@ mod tests {
         fn an_owned_declaration_writes_its_handle_and_zeroes_the_rest() {
             let row = DeclareRow {
                 takes_closure: false,
+                refused: nothing_moved,
                 on_closed: OnClosed::Refuse,
                 out_bytes: out_bytes::<[usize; 3]>(),
                 declare: placing_kind,
@@ -305,6 +320,7 @@ mod tests {
         fn a_background_declaration_lets_its_place_go() {
             let row = DeclareRow {
                 takes_closure: false,
+                refused: nothing_moved,
                 on_closed: OnClosed::Refuse,
                 out_bytes: out_bytes::<[usize; 4]>(),
                 declare: placing_kind,

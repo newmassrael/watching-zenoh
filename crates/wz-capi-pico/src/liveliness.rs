@@ -219,6 +219,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
 /// takes refuses a key not in canon form with `Z_EINVAL`.
 static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
+    refused: crate::door::nothing_moved,
     on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
     declare: declare_token_row,
@@ -367,6 +368,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
 /// The liveliness subscriber door's row.
 static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
+    refused: crate::door::drop_closure,
     on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: declare_liveliness_subscriber_row,
@@ -376,6 +378,7 @@ static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
 /// The background liveliness subscriber door's row.
 static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
+    refused: crate::door::drop_closure,
     on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: declare_liveliness_subscriber_row,
