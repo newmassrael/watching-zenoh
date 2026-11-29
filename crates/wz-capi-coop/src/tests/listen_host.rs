@@ -77,17 +77,22 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 /// The key the listeners' subscribers hear and the clients put on.
 const QUIET: &str = "demo/quiet/x";
 
-/// Wait until `peer` knows the listener's subscriber on [`QUIET`]: a write filter of the peer's on
-/// the key opens once the subscriber's declaration has reached it, so a put made after is sent.
+/// Wait until `peer` knows the listener's subscriber on [`QUIET`] ([`until_known_on`]).
 fn until_known(peer: &Engine) {
+    until_known_on(peer, QUIET);
+}
+
+/// Wait until `peer` knows a subscriber across its link on `key`: a write filter of the peer's on
+/// the key opens once the subscriber's declaration has reached it, so a put made after is sent.
+fn until_known_on(peer: &Engine, key: &str) {
     let filter = peer
         .declare_write_filter(
             FilterPlane::Subscribers,
-            QUIET,
+            key,
             &WireKey::literal(),
             Some(InterestAsk {
                 mapping_id: 0,
-                suffix: Some(QUIET),
+                suffix: Some(key),
                 aggregate: false,
             }),
             false,
@@ -102,13 +107,19 @@ fn until_known(peer: &Engine) {
 
 /// One put on [`QUIET`] from `peer`.
 fn put(peer: &Engine) {
-    peer.publish_on_wire_all(
-        QUIET,
-        &WireKey::literal(),
-        b"q",
-        &PublishOptions::put().with_locality(Locality::Remote),
-    )
-    .expect("a put the link carries");
+    put_on(peer, QUIET);
+}
+
+/// One put on `key` from `session`, to its links' peers alone.
+fn put_on(session: &Engine, key: &str) {
+    session
+        .publish_on_wire_all(key, &WireKey::literal(), b"q", &remote())
+        .expect("a put the link carries");
+}
+
+/// A put's options that send it to the links' peers alone.
+fn remote() -> PublishOptions {
+    PublishOptions::put().with_locality(Locality::Remote)
 }
 
 /// Whether the read task of `session` waits in a quiet read now.
@@ -524,5 +535,218 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     assert!(
         turns * 4 < GETS,
         "the face was turned {turns} times for {GETS} gets"
+    );
+}
+
+/// The key a round trip's ask is put on, which the answering side's subscriber hears.
+const PING: &str = "demo/rtt/ping";
+
+/// The key a round trip's answer is put on, which the asking side's subscriber hears.
+const PONG: &str = "demo/rtt/pong";
+
+/// What one side of a round trip made, read off what its engine counts of itself (`Takes`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Work {
+    /// Takes of the session's lock (`Takes::core`).
+    takes: usize,
+    /// Waits the read task made, each one `poll` (`Takes::polls`).
+    waits: usize,
+    /// Of those, the waits made on the set the read task kept (`Takes::kept_waits`).
+    kept: usize,
+    /// Quiet waits that came back at an entry found ready: the read task's wakes.
+    wakes: usize,
+    /// Quiet waits that came back at their bound, finding nothing ready.
+    deadlines: usize,
+    /// Units the faces' pumps took of their links' input (`Takes::pump_reads`): one batch, so one
+    /// `recv`, each in this test.
+    reads: usize,
+    /// Faces' send places a put tried for its leg (`Takes::place_tries`): one `send` each.
+    writes: usize,
+    /// Tries of a face's read slot (`Takes::read_slot_takes`).
+    slots: usize,
+    /// Faces turned whole, a look at the link's life and a step (`Takes::face_turns`).
+    turns: usize,
+}
+
+impl Work {
+    /// What `side` counted of itself so far.
+    fn of(side: &Engine) -> Self {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let takes = &side.takes;
+        Self {
+            takes: read(&takes.core),
+            waits: read(&takes.polls),
+            kept: read(&takes.kept_waits),
+            wakes: read(&takes.quiet_ends_ready),
+            deadlines: read(&takes.quiet_ends_at_deadline),
+            reads: read(&takes.pump_reads),
+            writes: read(&takes.place_tries),
+            slots: read(&takes.read_slot_takes),
+            turns: read(&takes.face_turns),
+        }
+    }
+
+    /// What was made between `before` and this reading.
+    fn since(self, before: Self) -> Self {
+        Self {
+            takes: self.takes - before.takes,
+            waits: self.waits - before.waits,
+            kept: self.kept - before.kept,
+            wakes: self.wakes - before.wakes,
+            deadlines: self.deadlines - before.deadlines,
+            reads: self.reads - before.reads,
+            writes: self.writes - before.writes,
+            slots: self.slots - before.slots,
+            turns: self.turns - before.turns,
+        }
+    }
+}
+
+/// What each side of a steady round trip makes for its one message in and its one message out,
+/// against zenoh-pico's read task and put on the same trip. zenoh-pico's read task waits once in
+/// `select` (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`), takes its peer's mutex
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `static z_result_t _zp_unicast_process_peer_event(`), reads once
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `ssize_t rb = recv(sock._fd, ptr, len, 0);`) and takes its session's mutex once for the
+/// subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos`);
+/// its put writes once under its transmit mutex
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
+/// wake, the one read, the one write and the one try of the face's read slot; of its three takes
+/// of the session's lock, the dispatch of the sample and the put's decision stand for zenoh-pico's
+/// two takes of its session's mutexes, and the third is the read pass's for the session's own
+/// dues, which zenoh-pico's read task does not make (`docs/c-abi-migration/rtt.md` D4).
+const ONE_TRIP: Work = Work {
+    takes: 3,
+    waits: 1,
+    kept: 1,
+    wakes: 1,
+    deadlines: 0,
+    reads: 1,
+    writes: 1,
+    slots: 1,
+    turns: 0,
+};
+
+/// The quiet waits `side`'s read task began.
+fn begun(side: &Engine) -> usize {
+    side.takes.quiet_waits_begun.load(Ordering::Acquire)
+}
+
+/// One round trip from rest to rest: `ping` puts on [`PING`], and the trip is over once `heard`
+/// moved past where it stood and each side's read task waits again in a quiet wait begun since.
+/// What each side made of it, the asking side's first.
+fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work) {
+    let (asked, answered) = (Work::of(ping), Work::of(pong));
+    let (ping_begun, pong_begun) = (begun(ping), begun(pong));
+    let answers = heard.load(Ordering::SeqCst);
+    put_on(ping, PING);
+    until("the answer", || heard.load(Ordering::SeqCst) > answers);
+    until("both read tasks waiting again", || {
+        begun(ping) > ping_begun
+            && in_quiet_wait(ping)
+            && begun(pong) > pong_begun
+            && in_quiet_wait(pong)
+    });
+    (Work::of(ping).since(asked), Work::of(pong).since(answered))
+}
+
+/// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
+/// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
+/// bound ([`ONE_TRIP`]), and neither read task takes the session's lock after its callback
+/// returned, so the asking side's next put meets no lock its read holds. A listener answers each
+/// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
+/// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
+/// was taken by the listener's session. Turned red by a second wait or a whole turn a message
+/// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
+/// (the pass's take for the session's dues, `CoopEngine::quiet_dues`, is the one zenoh-pico does
+/// not make), a run's end that takes the lock after the callback (`DirectSink::drain_pushes`), or a
+/// put held for another thread rather than written in its own call.
+#[test]
+fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
+    const SETTLING: usize = 16;
+    const TRIPS: usize = 8;
+    let (pong, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let ping = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc1),
+        idle_wait_ms: 60_000,
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    // Each side's takes of the session's lock as its callback returned.
+    let (ping_after, pong_after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let unanswered = Arc::new(AtomicUsize::new(0));
+    let session = EngineHold::downgrade(&pong.0);
+    let (after, refused) = (pong_after.clone(), unanswered.clone());
+    pong.declare_subscriber_on_wire(PING, WireKey::literal(), Locality::Any, None, {
+        SubscriberSink::shared(move |sample: &dyn SampleView| {
+            let Some(engine) = session.upgrade() else {
+                return;
+            };
+            if engine
+                .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload(), &remote())
+                .is_err()
+            {
+                refused.fetch_add(1, Ordering::SeqCst);
+            }
+            after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+        })
+    })
+    .expect("the listener declares the subscriber");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let session = EngineHold::downgrade(&ping.0);
+    let (after, count) = (ping_after.clone(), heard.clone());
+    ping.declare_subscriber_on_wire(PONG, WireKey::literal(), Locality::Any, None, {
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            if let Some(engine) = session.upgrade() {
+                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+        })
+    })
+    .expect("the client declares the subscriber");
+    until("the client's face", || {
+        pong.faces_up() == 1 && ping.faces_up() == 1
+    });
+    until_known_on(&ping, PING);
+    until("both faces found quiet", || {
+        pong.quiet_faces() == 1 && ping.quiet_faces() == 1
+    });
+    until("both read tasks waiting", || {
+        in_quiet_wait(&ping) && in_quiet_wait(&pong)
+    });
+    // What the open and the declarations left owed is settled by the first trips: the first that
+    // turns no face whole on either side begins the steady run.
+    let settled = (0..SETTLING).any(|_| {
+        let (asked, answered) = round_trip(&ping, &pong, &heard);
+        asked.turns == 0 && answered.turns == 0
+    });
+    assert!(
+        settled,
+        "each of {SETTLING} round trips turned a face whole"
+    );
+    for trip in 0..TRIPS {
+        let (asked, answered) = round_trip(&ping, &pong, &heard);
+        assert_eq!(asked, ONE_TRIP, "trip {trip}: the asking side");
+        assert_eq!(answered, ONE_TRIP, "trip {trip}: the answering side");
+        assert_eq!(
+            (
+                ping.takes.core.load(Ordering::SeqCst) - ping_after.load(Ordering::SeqCst),
+                pong.takes.core.load(Ordering::SeqCst) - pong_after.load(Ordering::SeqCst),
+            ),
+            (0, 0),
+            "trip {trip}: a read task took the session's lock after its callback returned"
+        );
+    }
+    assert_eq!(
+        unanswered.load(Ordering::SeqCst),
+        0,
+        "CONTROL: an answer was refused"
     );
 }
