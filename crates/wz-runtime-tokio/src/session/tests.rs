@@ -13547,6 +13547,232 @@ fn liveliness_token_id_counter_independent_of_request_id() {
     std::mem::forget(t);
 }
 
+// ── matching listener rows apart from the links asked for them ──
+
+/// Hand `body`, a peer's declaration, to the session's remote subscriber table as its dispatch
+/// does, staging what the watches it moves fire; nothing is drained.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+fn stage_remote_subscriber(
+    session: &TokioSession,
+    body: &wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>,
+) {
+    session
+        .observer()
+        .lock()
+        .unwrap()
+        .with_parts(|app_half, face_half| {
+            app_half.remote_subscribers.dispatch_declare(
+                &mut *face_half.remote_subscribers,
+                body,
+                &hashbrown::HashMap::new(),
+            )
+        });
+}
+
+/// A matching row is registered with no link asked, an announcement asks one link and its drop
+/// ends the interest, and the row outlives it: it still hears a peer's subscriber after the
+/// announcement went, and nothing after its own drop. Red on an announcement whose drop takes
+/// the watch out (the row would not hear the peer), or a row whose drop leaves the watch in.
+#[cfg(all(
+    feature = "session-matching",
+    feature = "declare-subscriber",
+    feature = "declare-interest"
+))]
+#[test]
+fn a_matching_row_outlives_what_its_link_was_asked_of_it() {
+    use std::sync::{Arc, Mutex};
+
+    let (session, driver) = build_session();
+    let pubr = session.declare_publisher("match/row", PublishOptions::put());
+    let before = driver.frame_count();
+    let log: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let row = pubr
+        .register_matching_row({
+            let log = log.clone();
+            move |status: MatchingStatus| log.lock().unwrap().push(status.matching)
+        })
+        .expect("session-matching is on in this build");
+    assert_eq!(driver.frame_count(), before, "a row alone asks no link");
+    let asked = session
+        .announce_matching_row(&row)
+        .expect("the test link takes the interest");
+    assert_eq!(driver.frame_count(), before + 1, "one Interest for the row");
+    drop(asked);
+    assert_eq!(
+        driver.frame_count(),
+        before + 2,
+        "the announcement's drop ends the interest"
+    );
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/row"));
+    session.drain_deferred_fires();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![true],
+        "the row outlives what its link was asked"
+    );
+    drop(row);
+    stage_remote_subscriber(&session, &make_undecl_subscriber(1));
+    session.drain_deferred_fires();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![true],
+        "the row's drop takes its watch out"
+    );
+    assert_eq!(
+        driver.frame_count(),
+        before + 2,
+        "the row's drop tells no link"
+    );
+}
+
+/// What a callback holds, telling when it is let go of.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+struct Witness(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+impl Witness {
+    /// Used from the callback, so the closure holds the whole witness.
+    fn seen(&self) {}
+}
+
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+impl Drop for Witness {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A row retired from outside its callback, while a call of it runs on another thread, hands
+/// back a release whose wait returns only once that call has returned and the callback has been
+/// let go of. The call is held until the wait has begun, or until the retirer is past it, so the
+/// test ends either way. Red on a release that does not wait (`MatchingRowRelease::wait`): the
+/// retirer reads the callback still held.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_retired_from_outside_waits_for_the_call_another_thread_runs() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{mpsc, Arc, OnceLock};
+
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/busy", PublishOptions::put());
+    let let_go_of: Arc<AtomicBool> = Arc::default();
+    let retired: Arc<AtomicBool> = Arc::default();
+    let waits: Arc<OnceLock<Arc<super::matching_listener::LetGo>>> = Arc::default();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let callback = {
+        let witness = Witness(let_go_of.clone());
+        let retired = retired.clone();
+        let waits = waits.clone();
+        move |_status: MatchingStatus| {
+            witness.seen();
+            entered_tx.send(()).expect("the test waits for the call");
+            let waits = waits.get().expect("set before the verdict is staged");
+            while !waits.waited_on() && !retired.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
+    };
+    let row = pubr
+        .register_matching_row(callback)
+        .expect("session-matching is on in this build");
+    assert!(waits.set(row.let_go()).is_ok(), "set once");
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/busy"));
+    std::thread::scope(|scope| {
+        let drainer = {
+            let session = session.clone();
+            scope.spawn(move || session.drain_deferred_fires())
+        };
+        entered_rx.recv().expect("the drainer runs the row's call");
+        assert!(
+            !let_go_of.load(Ordering::SeqCst),
+            "a call runs: its callback is held"
+        );
+        let retirer = scope.spawn(|| {
+            row.retire().wait();
+            let after_wait = let_go_of.load(Ordering::SeqCst);
+            retired.store(true, Ordering::SeqCst);
+            after_wait
+        });
+        assert!(
+            retirer.join().expect("the retirer"),
+            "the wait returned only once the callback was let go of"
+        );
+        drainer.join().expect("the drainer");
+    });
+}
+
+/// A row retired from inside its own call is not let go of while that call runs, and is let go
+/// of as it returns, so the release a caller there is handed has nothing left to wait for. Red on
+/// a retirement that drops the callback under the call (`DeferredListenerCell::kill` taking a
+/// callback that is out) or one that waits for itself (the test hangs).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_retired_inside_its_own_call_is_let_go_of_as_the_call_returns() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/self", PublishOptions::put());
+    let let_go_of: Arc<AtomicBool> = Arc::default();
+    let held_in_call: Arc<AtomicBool> = Arc::default();
+    let calls: Arc<Mutex<u32>> = Arc::default();
+    let rows: Arc<Mutex<Option<MatchingListenerRow>>> = Arc::default();
+    let releases: Arc<Mutex<Option<MatchingRowRelease>>> = Arc::default();
+    let callback = {
+        let witness = Witness(let_go_of.clone());
+        let let_go_of = let_go_of.clone();
+        let (held_in_call, calls, rows, releases) = (
+            held_in_call.clone(),
+            calls.clone(),
+            rows.clone(),
+            releases.clone(),
+        );
+        move |_status: MatchingStatus| {
+            witness.seen();
+            *calls.lock().unwrap() += 1;
+            let row = rows.lock().unwrap().take().expect("the row is in its slot");
+            *releases.lock().unwrap() = Some(row.retire());
+            held_in_call.store(!let_go_of.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    };
+    let row = pubr
+        .register_matching_row(callback)
+        .expect("session-matching is on in this build");
+    *rows.lock().unwrap() = Some(row);
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/self"));
+    session.drain_deferred_fires();
+    assert!(
+        held_in_call.load(Ordering::SeqCst),
+        "the callback is held while its own call runs"
+    );
+    assert!(
+        let_go_of.load(Ordering::SeqCst),
+        "and let go of as the call returned"
+    );
+    releases
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the call retired its row")
+        .wait();
+    stage_remote_subscriber(&session, &make_undecl_subscriber(1));
+    session.drain_deferred_fires();
+    assert_eq!(*calls.lock().unwrap(), 1, "a retired row is called no more");
+}
+
+/// A build without the subscriber registry or `session-matching` refuses a publisher's matching
+/// row by name. Red on a refusal of another kind, or a row made with no watch to hold.
+#[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
+#[test]
+fn a_matching_row_is_refused_without_the_feature() {
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/off", PublishOptions::put());
+    assert_eq!(
+        pubr.register_matching_row(|_| {}).err(),
+        Some(MatchingListenerError::FeatureDisabled)
+    );
+}
+
 // ── R311kh Publisher/Querier::declare_matching_listener ──
 
 /// The publisher listener fires on transitions only: silent at
