@@ -439,7 +439,8 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
 /// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
 /// open, and the query, which went out; the get told by reply is
 /// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the deliveries handing an ended
-/// get's timeout without reading how its row says it is told.
+/// get's timeout without reading how its row says it is told, or by their beginning a call for a
+/// timeout they do not hand, which holds the retired row and its callback for good.
 #[test]
 fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
     each_seed(|seed| {
