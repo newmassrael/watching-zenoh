@@ -255,11 +255,34 @@ holders are not ordered so:
 - the actions are cloned into the read's records, the wire's session and each lend of the actions
   (`lend_actions`, `send_through`), and their cell outlives whichever of these goes last.
 
-So the count is what keeps those holders sound, and a pointer that counts nothing moves the proof
-into a drop order no compiler checks. TL1 is not taken without an owner's decision on the ownership
-model (the face owning its link's cells and every send place's parts given back to the face before
-its link drops, deferred drops included). TL3 and TL4 write into the place TL1 makes and wait with
-it.
+**TL1, the design (owner's ruling of 2026-11-29).** The face's row owns its link by value: the
+link, its actions and their two halves are fields of the row, written by the variant's maker in
+place and dropped by the row alone (`drop_link`), in the order the row's fields are declared. Every
+other holder keeps no pointer into the row but a generational handle on it, the discipline of
+`wz_session_core::slot_map::Handle`: the row's index and the generation the row was at when the link
+was placed. The row's link generation moves at each `drop_link` (and at each placing), so a handle
+kept past the link it was taken for names a generation the row no longer has. A holder resolves its
+handle under the face's read slot, the one hold under which the row's link is reached; a stale
+handle resolves to nothing. No drop order is then to be proved and nothing is counted:
+
+| holder | today | under TL1 | on a stale resolve |
+|---|---|---|---|
+| the send place's parts a `threads` build leaves to `pay_site` | `FaceHeld<DirectParts>`: the wire, holding counted handles on the link and the actions | the parts hold the link's handle (row, generation) and no link; `pay_site` drops them as it does, which drops no link | a send that takes the place and resolves a stale handle finds no link and is answered as one to a face whose link went (`LinkSendOutcome::Dropped(WriterGone)`, the answer a closed link gives today); the parts are dropped by `pay_site` unchanged |
+| the snapshot's count of the kernel (`resource-snapshot`) | `KernelCount`, a clone of the actions handle in `FaceAt` | `FaceAt` keeps the handle; the snapshot resolves it when it reads the count | the face's kernel is read as having no link: the snapshot counts nothing for it, as it counts a face whose link is down |
+| the actions' clones (the read's records, the wire's session, each lend in `lend_actions` and `send_through`) | counted handles on the actions' cell | the records and the wire's session keep the handle; a lend resolves it for the length of the lend and hands the actions out by reference, so no lend outlives the hold it was made under | the record is dropped unread (the link it would dispatch to is gone); a lend answers what a lend over no link answers today (`FanoutError` or nothing sent, as each caller handles a face that is down) |
+
+The `threads` build: the read slot is the face's lock already (`FacePlace`), and a send on another
+thread takes the place before it resolves, so a resolve and `drop_link` never run at once; the
+generation is a word of the row read and written under that hold, not an atomic. The single-thread
+build has no deferred parts (`empty_site` drops at once) and resolves under the same slot. The
+`resource-snapshot` build reads the count under the session's lock, which holds the faces' rows
+still; the open set (`OpenSet`, the round form) keeps its counted cells, since its links are
+reached by tasks outside the faces' slots. What goes: the closed set's `heap_link` claim of a link
+cell and its refusals, `ClosedLink`, the actions' cell of the session's table (the row holds them),
+`OneFace`'s counted handles for the closed set, and every clone and drop of them. TL3 writes the
+link from its plan into the row's field; TL4 makes the kernel and the link state the row's fields,
+which TL1's actions already lie beside. All three wait for the face records to hold each face's
+tables (lane K1b), whose record they edit.
 
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
