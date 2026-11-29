@@ -263,6 +263,10 @@ impl<'a> JudgedFacts<'a> {
         if record.response_final().is_some() {
             return Self::bare(JudgedKind::ResponseFinal, reliable);
         }
+        #[cfg(feature = "codec-frame")]
+        if record.oam().is_some() {
+            return Self::bare(JudgedKind::Oam, reliable);
+        }
         Self::bare(JudgedKind::Unknown, reliable)
     }
 

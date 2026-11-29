@@ -254,16 +254,16 @@ impl<'f> RecordBody<'f> for OamBody {
     ) -> Result<(), crate::parse_error::InboundParseError> {
         read_oam(cursor, view)
     }
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    #[cfg(feature = "alloc")]
     fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
     where
         'f: 'v,
     {
-        WalkedRecord::Oam(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(view))
     }
-    // Only a build with the counters hands an Oam over as itself; any other hands it over as a
-    // skipped record ([`WalkedRecord::Skipped`]).
-    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+    // A heap host reads an Oam (the topology of a mesh); a build with no allocator has no reader
+    // of it and hands it over as a skipped record ([`WalkedRecord::Skipped`]).
+    #[cfg(not(feature = "alloc"))]
     fn walked<'v>(_view: &'v Self::View) -> WalkedRecord<'v, 'f>
     where
         'f: 'v,

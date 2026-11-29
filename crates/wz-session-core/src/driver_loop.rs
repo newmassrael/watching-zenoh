@@ -1175,6 +1175,8 @@ pub enum RecordKind {
     Declare,
     /// An Interest: a peer's interest for the control tables.
     Interest,
+    /// An Oam: a mesh's topology, for a heap host's planes of it.
+    Oam,
 }
 
 /// A record of a frame read where the frame lies, by kind: the one record type of the receive.
@@ -1258,6 +1260,9 @@ pub(crate) enum RecordView<'a, 'f> {
     ))]
     /// A ResponseFinal, where control records are lent.
     ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
+    #[cfg(all(feature = "alloc", feature = "rx-lent-control", feature = "rx-control"))]
+    /// An Oam, where control records are lent to a heap host: what a mesh's topology is read off.
+    Oam(&'a wz_codecs::oam::OamView<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-frame",
@@ -1719,6 +1724,18 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
         None
     }
+    /// The Oam, as its view reads it. `None` when the record is of another kind, and always in a
+    /// build that does not lend its control records (`rx-lent-control`) or reads none off the
+    /// wire (`rx-control`).
+    #[cfg(all(feature = "alloc", feature = "codec-frame"))]
+    pub fn oam(&self) -> Option<&'a wz_codecs::oam::OamView<'f>> {
+        #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+        if let RecordView::Oam(oam) = self.record {
+            return Some(oam);
+        }
+        None
+    }
+
     /// What the record is, as data: the one question a sink switches on to hand the record to the
     /// one plane that reads it, as zenoh-pico's dispatch switches on the record's tag
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`).
@@ -1781,6 +1798,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "rx-control"
             ))]
             RecordView::Interest(_) => RecordKind::Interest,
+            #[cfg(all(feature = "alloc", feature = "rx-lent-control", feature = "rx-control"))]
+            RecordView::Oam(_) => RecordKind::Oam,
         }
     }
 
@@ -1805,6 +1824,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         if let Some(response) = self.response() {
             let response = crate::wire::response_of_view(response).ok()?;
             return Some(NetworkMessage::Response(alloc::boxed::Box::new(response)));
+        }
+        #[cfg(all(feature = "rx-lent-control", feature = "codec-frame"))]
+        if let Some(message) = crate::network_message::control_message_of(self) {
+            return Some(message);
         }
         None
     }
@@ -2347,13 +2370,6 @@ pub(crate) fn lent_in_place<'r, 'f>(
         WalkedRecord::Lent(view) => Some(InPlaceRecord::of_frame(view, reliable, sn, priority)),
         // Read and judged, and nothing reads it further: no event, and the walk
         // counts it as a record dispatched.
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "rx-control",
-            feature = "transport-stats",
-            feature = "alloc"
-        ))]
-        WalkedRecord::Oam(_) => None,
         #[cfg(feature = "rx-lent-control")]
         WalkedRecord::Skipped => None,
     }
@@ -3547,6 +3563,37 @@ mod record_view_tests {
                 assert_eq!(held.encode_to_vec(), wire, "the Push the frame carried");
             }
             other => panic!("a lent Push is made a Push, not {other:?}"),
+        }
+    }
+
+    /// A lent Oam is of its own kind, and made into its owned message it is the Oam its frame
+    /// carried, which a heap host reads a mesh's topology off. Turned red by a `kind` arm that
+    /// names another kind, or a `to_message` that drops the Oam or projects another kind.
+    #[cfg(all(
+        feature = "rx-lent-control",
+        feature = "rx-control",
+        feature = "codec-frame"
+    ))]
+    #[test]
+    fn a_lent_oam_is_its_own_kind_and_made_whole_is_the_oam_its_frame_carried() {
+        let wire = wz_codecs::lent::Oam {
+            id: 3,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let view =
+            wz_codecs::oam::OamView::decode(&mut sce_forge_runtime::codec::SceCursor::new(&wire))
+                .expect("the Oam decodes where it lies");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Oam(&view),
+            true,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
+        assert_eq!(record.kind(), RecordKind::Oam);
+        match record.to_message() {
+            Some(crate::network_message::NetworkMessage::Oam(oam)) => assert_eq!(oam.id, 3),
+            other => panic!("a lent Oam is made an Oam, not {other:?}"),
         }
     }
 

@@ -2389,6 +2389,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 ))]
                 self.replies_of_record(peers, requesters, record, taken);
             }
+            // A mesh's topology is the routing host's, which reads it beside the session.
+            RecordKind::Oam => {}
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, others, taken.replies);

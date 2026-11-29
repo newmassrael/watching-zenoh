@@ -1726,8 +1726,9 @@ pub(crate) enum RecordForm {
     /// The form of a build that lends its control records (`rx-lent-control`,
     /// which the slot profile selects): EVERY record is decoded where the payload
     /// lies and lent, the control kinds (a Declare, an Interest, a ResponseFinal)
-    /// beside the data kinds, and nothing is projected into an owned message at all. A
-    /// record this build reads no further (an Oam, which has no consumer, or a
+    /// beside the data kinds, and nothing is projected into an owned message at all. An
+    /// Oam is lent to a heap host, which reads a mesh's topology off it. A record this build
+    /// reads no further (an Oam on a build with no allocator, or a
     /// MID it has no decoder for, whose length is unknowable) is judged where
     /// that is possible and skipped, so the walk allocates nothing whatever the
     /// peer put in the frame ([`WalkedRecord::Skipped`]).
@@ -1885,17 +1886,6 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         )
     ))]
     Lent(crate::driver_loop::RecordView<'r, 'f>),
-    /// An Oam decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]), in a build with the transport counters: no consumer reads
-    /// it further, and it is handed over as itself so the counters read the band it carries, as
-    /// they read the owned Oam's. A build without them hands it over as [`Self::Skipped`].
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "rx-control",
-        feature = "transport-stats",
-        feature = "alloc"
-    ))]
-    Oam(&'r wz_codecs::oam::OamView<'f>),
     /// A record the walk read and no consumer reads further: the tail of a payload
     /// that opens with a MID this build has no decoder for (the walk ends there, as
     /// the owned walk's `Unknown` ends it) ([`RecordForm::LentControl`]). It carries
@@ -3203,6 +3193,48 @@ fn decode_one_record(
     Ok(Decoded::Unjudged)
 }
 
+/// The owned message of a control record lent where its frame lies (a Declare, an Interest, a
+/// ResponseFinal, an Oam), projected as the owned walk projects the same record
+/// ([`decode_one_record`]): what [`crate::driver_loop::InPlaceRecord::to_message`] hands a host
+/// that needs one record's owned form. `None` for a record of another kind.
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "rx-lent-control"
+))]
+pub(crate) fn control_message_of(
+    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+) -> Option<NetworkMessage> {
+    use crate::transport_profile::TransportStorage;
+    #[cfg(feature = "codec-declare")]
+    if let Some(declare) = record.declare() {
+        let mut lent = wz_codecs::declare::DeclareIn::<LentHeap<'_>>::default();
+        declare.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Declare(Box::new(owned)));
+    }
+    if let Some(interest) = record.interest() {
+        let mut lent = wz_codecs::interest::InterestIn::<LentHeap<'_>>::default();
+        interest.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Interest(owned));
+    }
+    #[cfg(feature = "codec-response-final")]
+    if let Some(response_final) = record.response_final() {
+        let mut lent = wz_codecs::response_final::ResponseFinalIn::<LentHeap<'_>>::default();
+        response_final.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::ResponseFinal(owned));
+    }
+    if let Some(oam) = record.oam() {
+        let mut lent = wz_codecs::oam::OamIn::<LentHeap<'_>>::default();
+        oam.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Oam(owned));
+    }
+    None
+}
+
 // ── R311y582 — A1: a chain that never terminated must not reach a consumer.
 //    A rule that is merely PRESENT proves nothing, so each leg damages one
 //    thing and is paired with the control that leaves it green.
@@ -4358,13 +4390,8 @@ impl<'k> RecordClass<'k> {
                     crate::ext_view::walked(interest.extensions.as_ref()),
                 ))
             }
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "rx-control",
-                feature = "transport-stats",
-                feature = "alloc"
-            ))]
-            WalkedRecord::Oam(oam) => Some(Self::control(
+            #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(oam)) => Some(Self::control(
                 crate::stats::MessageLabel::Oam,
                 crate::ext_view::walked(oam.extensions.as_ref()),
             )),
@@ -5415,8 +5442,7 @@ mod record_walk_tests {
                     ('r', u64::from(r.request_id))
                 }
                 WalkedRecord::Skipped => ('-', 0),
-                #[cfg(all(feature = "rx-control", feature = "transport-stats", feature = "alloc"))]
-                WalkedRecord::Oam(_) => ('-', 0),
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(o)) => ('o', o.id),
                 WalkedRecord::Owned(_) => panic!("the control walk owns nothing"),
                 #[allow(unreachable_patterns)]
                 _ => panic!("a kind this test did not encode"),
@@ -5445,7 +5471,8 @@ mod record_walk_tests {
                         },
                         NetworkMessage::Interest(i) => ('i', i.interest_id),
                         NetworkMessage::ResponseFinal(r) => ('r', u64::from(r.request_id)),
-                        NetworkMessage::Oam(_) | NetworkMessage::Unknown { .. } => ('-', 0),
+                        NetworkMessage::Oam(o) => ('o', o.id),
+                        NetworkMessage::Unknown { .. } => ('-', 0),
                         // The data kinds, in a build that selects their codecs.
                         #[allow(unreachable_patterns)]
                         other => panic!("an unexpected record {other:?}"),
@@ -5480,8 +5507,8 @@ mod record_walk_tests {
             assert!(result.is_ok());
             assert_eq!(
                 lent,
-                vec![('s', 7), ('i', 9), ('r', 5), ('-', 0), ('f', 0)],
-                "(kind, id) of each record, an Oam skipped"
+                vec![('s', 7), ('i', 9), ('r', 5), ('o', 2), ('f', 0)],
+                "(kind, id) of each record, the Oam lent to the heap host as the rest are"
             );
             // The owned walk reads the same records in the same order, so the lent
             // one is not a different reading.
