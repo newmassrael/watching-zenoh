@@ -228,14 +228,43 @@ where the build has no secure channel; its accept ends at the `NoStream` it cann
 `a_port_is_the_variant_its_locator_names` (`ip_stack`; red if an arm of `on_port` answers for
 another variant, or a stream port is asked at every step).
 
-**G2, read before it was written.** `GroupReceive` and `split_receive` exist only under
-`session-unicast`, `alloc` and not `session-slot`, and the transports of other crates
-(`wz-runtime-posix`'s `HostGroupTransport` among them) state `split_receive` under the same gate. An
-associated `GroupTransport::Receive` has to be stated by every transport in every build, so the step
-first makes `GroupReceive` a trait of every build (its `input_wait` and `give_back_rx` gated as they
-are on `GroupTransport`), then names `type Receive` in each transport (`NoReceive` where its halves are
-one), and holds the receive half by value in the direct read's `GroupPump` (the round form keeps its
-`RoundReceive` box). About twenty transports, five crates.
+**G2** (`941bf666fb`). A transport whose receive half can be taken out names its type in a trait
+of the heap profile beside `GroupTransport` (`SplitGroup: GroupTransport`, `type Receive`,
+`split_receive`), where the boxed `GroupTransport::split_receive` was: the transports that split
+(`HostGroupTransport`, `RawEthGroup`, `AppGroupTransport`, `EitherGroup` of two that do) state it,
+the ones that never reach a session's link (the slot profile's, Zephyr's, lwIP's, the MCU group
+drive's) do not, so no other crate's transport names a type under a gate it cannot read.
+`SessionLinks::Group` and `GroupJoiner::Transport` are `SplitGroup` where the build has an allocator.
+`NoGroup` splits into `NoReceive`; the half of an `EitherGroup` is an `EitherGroup` of the halves,
+which receives as its kind. The engine holds the half by value: `GroupSide<G, R>`, its `R` the
+transport's half, inside `RoundReceive<R>` (now generic, no box) in the round form. Test:
+`a_split_receive_half_is_handed_on_as_its_own_kind` (`group_transport`; red if an either hands a half of
+the other kind, none, or one twice).
+
+**TL1, read against the holders of a link's cells.** The step as twin-areas 9.5 lays it (a face's
+link by value in the face, every other handle a pointer that counts nothing) is sound only if every
+holder of such a pointer is let go of before the face drops its link. Read on this tree, three
+holders are not ordered so:
+
+- with `threads`, `DirectSlot::empty_site` may find the face's send place held by a sender on
+  another thread and leave its parts (the wire, which holds the link and the actions, whose sink is
+  the link) to a later `pay_site`, after `drop_link` has returned and after the next link may have
+  been placed (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn empty_site`, `fn pay_site`);
+- with `resource-snapshot`, the face's record in the session's transport keeps a handle on the
+  actions (`KernelCount` in `FaceAt::counted_by`), whose drop is the transport's and not the slot's;
+- the actions are cloned into the read's records, the wire's session and each lend of the actions
+  (`lend_actions`, `send_through`), and their cell outlives whichever of these goes last.
+
+So the count is what keeps those holders sound, and a pointer that counts nothing moves the proof
+into a drop order no compiler checks. TL1 is not taken without an owner's decision on the ownership
+model (the face owning its link's cells and every send place's parts given back to the face before
+its link drops, deferred drops included). TL3 and TL4 write into the place TL1 makes and wait with
+it.
+
+**C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
+`udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
+several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
+make those counts unsound; C2 is withdrawn.
 
 ## 7. What this note does not claim
 
