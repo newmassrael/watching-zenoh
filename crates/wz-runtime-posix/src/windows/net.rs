@@ -48,6 +48,8 @@ pub struct WindowsUdpSocket {
     /// Whether a receive that waits is the one `recvfrom`, bounded by `SO_RCVTIMEO`
     /// (`make_receive_wait`), rather than a poll and the read of what it reported.
     receive_waits: AtomicBool,
+    /// The event a wait names the socket by, associated once a wait names it.
+    event: super::SocketEvent,
 }
 
 /// Turn off the report of an unreachable port on a datagram socket (`SIO_UDP_CONNRESET`): the
@@ -91,6 +93,7 @@ impl WindowsUdpSocket {
             wait_ms: AtomicI32::new(SERVICE_WAIT_MS),
             nonblocking: AtomicBool::new(false),
             receive_waits: AtomicBool::new(false),
+            event: super::SocketEvent::new(),
         };
         ignore_unreachable_reports(socket).map_err(WindowsNetError::ResetReport)?;
         if shared {
@@ -324,8 +327,9 @@ impl WindowsUdpSocket {
     }
 
     /// Whether a receive of this socket waits in its `recvfrom`: one whose receive was made to
-    /// wait, turned back to blocking here when it was made non-blocking. A socket the system
-    /// refuses to turn waits in a poll from then on.
+    /// wait, turned back to blocking here when it was made non-blocking, its event's association
+    /// ended first, as a socket under one cannot block. A socket the system refuses to turn waits
+    /// in a poll from then on.
     fn waits_in_receive(&self) -> bool {
         if !self.receive_waits.load(Ordering::Relaxed) {
             return false;
@@ -333,7 +337,7 @@ impl WindowsUdpSocket {
         if !self.nonblocking.load(Ordering::Relaxed) {
             return true;
         }
-        if super::set_nonblocking(self.socket, false).is_err() {
+        if !self.event.let_go(self.socket) || super::set_nonblocking(self.socket, false).is_err() {
             self.receive_waits.store(false, Ordering::Relaxed);
             return false;
         }
@@ -348,6 +352,7 @@ impl WindowsUdpSocket {
     /// and says `WSAEMSGSIZE`. A datagram whose source is named in a family other than the two is
     /// an error: there is no end to judge it by.
     fn receive(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
+        self.event.before_read();
         let mut src = RawAddr::empty();
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` and `src` are live and writable for the lengths given.
@@ -481,8 +486,14 @@ impl DatagramSocket for WindowsUdpSocket {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 
+        // The socket's event: its association makes the socket non-blocking, which its reads
+        // then rely on.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+            let on = self.event.wait_on(self.socket, ws::FD_READ);
+            if matches!(on, wz_runtime_coop::session_drive::WaitOn::Event(_)) {
+                self.nonblocking.store(true, Ordering::Relaxed);
+            }
+            Some(on)
         }
 
     }
@@ -494,52 +505,6 @@ wz_runtime_coop::with_heap_link_seams! {
         /// What a wait for room on this socket names it by.
         pub(crate) fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-    }
-}
-
-wz_runtime_coop::with_heap_link_seams! {
-    /// A wake of [`WindowsWaits`](super::WindowsWaits): a datagram socket on the loopback,
-    /// non-blocking, ready once a waker sends it a byte.
-    #[cfg(feature = "alloc")]
-    struct SocketWake(WindowsUdpSocket);
-
-    #[cfg(feature = "alloc")]
-    impl alloc::task::Wake for SocketWake {
-        fn wake(self: alloc::sync::Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-            // A wake that finds the socket's buffer full is ready already.
-            let _ = self.0.send_to(self.0.local, &[1]);
-        }
-    }
-
-    /// The wake of a session over this platform's sockets: `None` when the loopback gives no
-    /// socket.
-    #[cfg(feature = "alloc")]
-    pub(crate) fn self_wake() -> Option<wz_runtime_coop::session_drive::StackWake> {
-        let socket =
-            WindowsUdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).ok()?;
-        super::set_nonblocking(socket.socket, true).ok()?;
-        let on = wz_runtime_coop::session_drive::WaitOn::Wake(socket.socket);
-        Some(wz_runtime_coop::session_drive::StackWake {
-            on,
-            waker: core::task::Waker::from(alloc::sync::Arc::new(SocketWake(socket))),
-        })
-    }
-
-    /// Read what the wake `socket` holds until it holds nothing: the wake is quiet again.
-    pub(crate) fn drain_wake(socket: ws::SOCKET) {
-        let mut buf = [0u8; 64];
-        let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
-        loop {
-            // SAFETY: a live buffer of the length passed, on a non-blocking socket of the caller's.
-            let read = unsafe { ws::recv(socket, buf.as_mut_ptr(), room, 0) };
-            if read <= 0 {
-                return;
-            }
         }
     }
 }
@@ -1050,7 +1015,7 @@ mod tests {
             let (quiet, sender) = pair();
             let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
             let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its handle"))
+                LinkWait::input(socket.input_wait().expect("a socket names its event"))
             };
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS).map(|_| on(&quiet)).collect();
 
@@ -1103,7 +1068,7 @@ mod tests {
             let (quiet, sender) = pair();
             let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
             let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its handle"))
+                LinkWait::input(socket.input_wait().expect("a socket names its event"))
             };
             let mut set = [on(&quiet), on(&quiet)];
             assert_eq!(
@@ -1123,9 +1088,9 @@ mod tests {
         }
 
         /// A session's wake ends a wait over the sockets beside it once its waker is woken from
-        /// another thread, and the wait that found it reads it quiet: the next wait sleeps its
-        /// time. CONTROL: before the waker is woken the wait sleeps too. Turned red by a wake that
-        /// is never named to `WSAPoll`, or one left ready after the wait that found it.
+        /// another thread, and the wait that found it resets it: the next wait sleeps its time.
+        /// CONTROL: before the waker is woken the wait sleeps too. Turned red by a wake never named
+        /// to the wait, or one left set after the wait that found it.
         #[cfg(feature = "alloc")]
         #[test]
         fn a_sessions_wake_ends_the_wait_beside_it_and_is_quiet_after() {
@@ -1134,9 +1099,9 @@ mod tests {
 
             let waits = super::super::WindowsWaits;
             let (quiet, _sender) = pair();
-            let wake = waits.wake().expect("the loopback makes a wake");
+            let wake = waits.wake().expect("the system makes a wake");
             let set = [
-                LinkWait::input(quiet.input_wait().expect("a socket names its handle")),
+                LinkWait::input(quiet.input_wait().expect("a socket names its event")),
                 LinkWait::input(wake.on),
             ];
             let started = Instant::now();
@@ -1162,66 +1127,61 @@ mod tests {
             waits.wait(&set, 50);
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
-                "the wait that found the wake read it quiet"
+                "the wait that found the wake reset it"
             );
         }
 
-        /// Whether the wake `on` holds its datagram within `ms` milliseconds, asked of `WSAPoll`
-        /// alone: nothing is read, so the wake is still ready for the wait a test makes after.
+        /// Whether the event `on` names is set within `ms` milliseconds, asked of the system alone:
+        /// nothing resets it, so it is as it was for the wait a test makes after.
         #[cfg(feature = "alloc")]
-        fn readable_within(on: wz_runtime_coop::session_drive::WaitOn, ms: i32) -> bool {
-            let wz_runtime_coop::session_drive::WaitOn::Wake(handle) = on else {
+        fn set_within(on: wz_runtime_coop::session_drive::WaitOn, ms: u32) -> bool {
+            use wz_runtime_coop::session_drive::WaitOn;
+            let (WaitOn::Wake(handle) | WaitOn::Event(handle)) = on else {
                 return false;
             };
-            let mut entry = ws::WSAPOLLFD {
-                fd: handle,
-                events: ws::POLLRDNORM,
-                revents: 0,
-            };
-            // SAFETY: one live entry for the call; the timeout bounds the wait.
-            unsafe { ws::WSAPoll(&mut entry, 1, ms) > 0 }
+            let handles = [handle as windows_sys::Win32::Foundation::HANDLE];
+            // SAFETY: one live event for the call; the timeout bounds the wait.
+            let got = unsafe { ws::WSAWaitForMultipleEvents(1, handles.as_ptr(), 0, ms, 0) };
+            got == ws::WSA_WAIT_EVENT_0.unsigned_abs()
         }
 
-        /// A wake is read only by a wait that found it ready, as on a POSIX host: one past the
-        /// set, which the wait did not name to `WSAPoll`, keeps its word for the next wait, which
-        /// ends at once. CONTROL: the first wait is the bounded look. Turned red by a wait that
-        /// reads every wake it was given, ready or not.
+        /// A wake set while no wait looks keeps its word until a wait finds it: that wait ends at
+        /// once and answers the wake alone, even beside a set full of links, since wakes are named
+        /// first. CONTROL: the wake stays set while no wait looks. Turned red by a wake named after
+        /// the links, which a full set leaves out, or one a wait that did not find it reset.
         #[cfg(feature = "alloc")]
         #[test]
-        fn a_wake_the_wait_did_not_find_ready_keeps_its_word() {
+        fn a_wake_set_before_a_wait_keeps_its_word_until_one_finds_it() {
             use std::time::{Duration, Instant};
             use std::vec::Vec;
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
 
             let waits = super::super::WindowsWaits;
             let (quiet, _sender) = pair();
-            let wake = waits.wake().expect("the loopback makes a wake");
+            let wake = waits.wake().expect("the system makes a wake");
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
-                .map(|_| LinkWait::input(quiet.input_wait().expect("a socket names its handle")))
+                .map(|_| LinkWait::input(quiet.input_wait().expect("a socket names its event")))
                 .collect();
             set.push(LinkWait::input(wake.on));
             wake.waker.wake_by_ref();
-            assert!(
-                readable_within(wake.on, 5_000),
-                "CONTROL: the wake's datagram has landed"
-            );
+            assert!(set_within(wake.on, 0), "CONTROL: the wake is set");
+            assert!(set_within(wake.on, 0), "CONTROL: and stays set while no wait looks");
             let started = Instant::now();
-            waits.wait(&set, 5_000);
+            let found = waits.wait_ready(&mut set, 5_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
-                "CONTROL: a wait past the set is the bounded look"
+                "the wake ended the wait at once, took {:?}",
+                started.elapsed()
             );
-            assert!(
-                readable_within(wake.on, 0),
-                "the wake the first wait did not look at was left ready"
-            );
+            assert_eq!(found, 1, "the wake alone was found");
+            assert_eq!(set.first(), Some(&LinkWait::input(wake.on)));
+            assert!(!set_within(wake.on, 0), "the wait that found the wake reset it");
         }
 
-        /// A wait reads the wake it found ready and no socket beside it, past an entry before the
-        /// wake that it could not name to `WSAPoll`: a socket with a datagram keeps it for its
-        /// link. Turned red by a wake looked for at the place of its entry in the wait rather than
-        /// in the set the system was handed (the wake left ready), or by a ready socket read as a
-        /// wake (its datagram gone).
+        /// A wait resets the wake it found set and no socket's event beside it, past an entry before
+        /// the wake that it cannot name: a socket with a datagram keeps its event set for its link.
+        /// Turned red by a wait that resets every event it was given, or a socket's event read as
+        /// a wake.
         #[cfg(feature = "alloc")]
         #[test]
         fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
@@ -1231,9 +1191,9 @@ mod tests {
             let (_quiet, sender) = pair();
             let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
             let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its handle"))
+                LinkWait::input(socket.input_wait().expect("a socket names its event"))
             };
-            let wake = waits.wake().expect("the loopback makes a wake");
+            let wake = waits.wake().expect("the system makes a wake");
             sender.send_to(ready.local(), b"data").expect("a send");
             // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
             waits.wait(&[on(&ready)], 5_000);
@@ -1243,22 +1203,18 @@ mod tests {
                 "CONTROL: the datagram waits on its socket"
             );
             wake.waker.wake_by_ref();
-            assert!(
-                readable_within(wake.on, 5_000),
-                "CONTROL: the wake's datagram has landed"
-            );
-            // Every entry the wait names is ready now, so its bounded look finds them so.
+            assert!(set_within(wake.on, 5_000), "CONTROL: the wake is set");
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
             waits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on)], 5_000);
             assert_eq!(
                 waits.wait_ready(&mut [on(&ready)], 0),
                 1,
-                "the socket keeps its datagram"
+                "the socket keeps its datagram and its event"
             );
             assert_eq!(
                 waits.wait_ready(&mut [LinkWait::input(wake.on)], 0),
                 0,
-                "the wake the wait found ready was read"
+                "the wake the wait found set was reset"
             );
         }
     }
