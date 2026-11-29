@@ -87,13 +87,12 @@ impl Owed {
     /// Keep apart the tokens of `tokens`, the table of face `_face` as it goes, the table left
     /// empty and taking rows of the session's pool.
     pub(super) fn owe(&mut self, _face: FaceId, tokens: &mut FaceTokens) {
-        if let Some(tokens) = tokens.split_off() {
-            if tokens.count() > 0 {
-                // A table owed holds a row of the session's token pool at least, and the open lent
-                // a row of this table for each row of the pool.
-                let kept = self.0.push(tokens).is_ok();
-                debug_assert!(kept, "the tokens owed fit the rows of the pool they hold");
-            }
+        let tokens = tokens.split_off();
+        if tokens.count() > 0 {
+            // A table owed holds a row of the session's token pool at least, and the open lent a
+            // row of this table for each row of the pool.
+            let kept = self.0.push(tokens).is_ok();
+            debug_assert!(kept, "the tokens owed fit the rows of the pool they hold");
         }
     }
 

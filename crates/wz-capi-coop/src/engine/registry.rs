@@ -18,7 +18,7 @@
 //!
 //! What a peer writes by its own choice (its aliases, its declarations and the repeats of them,
 //! its interests) is not lent to each set at the bound of one peer: each kind of row lies in one
-//! pool of the session's (`PeerPools`), lent at the open as the sets are, and a face's tables
+//! pool of the session's (`lend_peer_pools`), lent at the open as the sets are, and a face's tables
 //! are lists of the rows its peer holds there. A face keeps the bound of one peer; the pool bounds
 //! what the faces hold together, and a face that goes gives back its rows, and only its.
 //!
@@ -55,10 +55,10 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::MaxPeerKeyexprAliasesHeld;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_lent)]
-use wz_session_core::peer_tables::PeerPools;
-use wz_session_core::peer_tables::PeerTables;
+use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(wz_lent)]
-use wz_session_core::peer_tables::{PeerRows, SHARES_ROWS};
+use wz_session_core::peer_tables::PeerRows;
+use wz_session_core::peer_tables::PeerTables;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
 #[cfg(feature = "queryable")]
@@ -359,7 +359,9 @@ impl FaceTables {
 
     /// Give the set back where it lies, for the next face: what its peer wrote is dropped, its rows
     /// of the session's pools back to them, one step for each, and its pending gets end, as the
-    /// loss of the face they were asked of ends them, each table keeping the rows it was lent.
+    /// loss of the face they were asked of ends them, each table keeping the rows it was lent. Out of
+    /// line: a face that goes, the faces a close ends and the registry's let-go each give a set back.
+    #[inline(never)]
     fn give_back(&mut self) {
         self.gets.clear();
         self.peer.forget_peer();
@@ -850,10 +852,7 @@ impl Registry {
             not(wz_round)
         ))]
         let decl_watches = DeclWatches::under(limits)?;
-        let pools = PeerPools::lent(arena, keys, rows.peers.pools)?;
-        // One face's own spans are handed to that face's tables alone, so a plan that lends them
-        // lends one set; a build without pools keeps each set's rows inline.
-        debug_assert!(!SHARES_ROWS || pools.is_shared() || rows.peers.tables <= 1);
+        lend_peer_pools(arena, keys, rows.peers.pools)?;
         // The span the sets of the places no face takes at the open are built in, reserved here
         // and written by nothing until a face first takes its place: on a host the pages of the
         // places no face took stay unresident. Every span an arena lends starts on one alignment,
@@ -862,7 +861,6 @@ impl Registry {
         let spares = adding::SpareSets::reserved(
             arena,
             keys,
-            pools,
             rows.gets.rows,
             rows.peers.rows,
             *limits,
@@ -949,15 +947,7 @@ impl Registry {
         };
         // SAFETY: the registry lies whole at `at`, written above, and nothing else reaches it.
         let written = unsafe { &mut *registry };
-        let lent = written.lend_rows(
-            arena,
-            keys,
-            &counts,
-            &rows,
-            limits,
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            pools,
-        );
+        let lent = written.lend_rows(arena, keys, &counts, &rows, limits);
         if lent.is_err() {
             // SAFETY: the registry lies whole at `at` and nothing reads it after this: refused, it
             // is let go of where it lies, with every row it was lent, so nothing is left there.
@@ -1024,8 +1014,8 @@ impl Registry {
     /// A session that dials nothing lent its dial face no set: that face holds one of no rows,
     /// first, and every lent set is for the faces to come. Otherwise the first lent set is the dial
     /// face's. Either way every set is built and lent by `lend_set`, at the open or as a face
-    /// comes, so a set is built in one place; its rows keep what its peer writes in the pools the
-    /// faces to come keep theirs in (the spares'), or in the open's own (`pools`) where none comes.
+    /// comes, so a set is built in one place; its rows keep what its peer writes in the session's
+    /// pools, which its key arena names.
     #[cfg(wz_lent)]
     #[inline(always)]
     fn lend_rows(
@@ -1035,7 +1025,6 @@ impl Registry {
         counts: &RowCounts,
         rows: &RegistryRows,
         limits: &SessionLimits,
-        #[cfg(not(any(feature = "listen", feature = "group")))] mut pools: PeerPools,
     ) -> Result<(), LendRefused> {
         let mut lend = TableLender::new(arena);
         // SAFETY: the description is this type's own (`Self::places`): each line names a table of
@@ -1062,16 +1051,11 @@ impl Registry {
                 ceiling: 0,
             })?;
         }
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let pools = &mut self.spares.pools;
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let pools = &mut pools;
         for _ in 0..Self::built_at_open(&rows.peers) {
             lend_set(
                 &mut self.sets,
                 arena,
                 keys,
-                pools,
                 rows.gets.rows,
                 rows.peers.rows,
                 limits,
@@ -2498,26 +2482,13 @@ fn reconcile_face(app: &App, face: &mut FaceTables) {
 }
 
 /// Write a set of no rows in the next row of `sets`, held to `limits`, its peer's keys kept in
-/// `keys`, the session's key arena, and what its peer writes in the rows `pools`, the session's,
-/// hands it, and hand it back: a set is never a value of its own in this frame. `None` when
-/// `sets` holds every row it was lent.
+/// `keys`, the session's key arena, whose directory names the session's pools what its peer writes
+/// lies in, and hand it back: a set is never a value of its own in this frame. The dial face's set
+/// of a session that dials nothing is this alone, lent no rows, as it never has a peer to write
+/// into it. `None` when `sets` holds every row it was lent. Out of line: the open's dial face and
+/// every set lent are written by it.
 #[cfg(wz_lent)]
-fn push_rowless<'s>(
-    sets: &'s mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
-    keys: KeySpace,
-    pools: &mut PeerPools,
-    limits: &SessionLimits,
-) -> Option<&'s mut FaceTables> {
-    let set = push_unpeered(sets, keys, limits)?;
-    set.peer.keep_rows_in(pools);
-    Some(set)
-}
-
-/// Write a set of no rows in the next row of `sets` that takes nothing of the session's pools: the
-/// dial face's of a session that dials nothing, which never has a peer to write into them. With one
-/// face's own spans, taking them here would leave the one face that comes none. `None` when
-/// `sets` holds every row it was lent.
-#[cfg(wz_lent)]
+#[inline(never)]
 fn push_unpeered<'s>(
     sets: &'s mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
     keys: KeySpace,
@@ -2537,7 +2508,7 @@ fn push_unpeered<'s>(
 }
 
 /// Write a set at the end of `sets` and lend it its rows there, `gets` and `peer` of them from
-/// `arena`, the peer's keys kept in `keys` and what it writes in `pools`, held to `limits`. A
+/// `arena`, the peer's keys kept in `keys`, which names the session's pools, held to `limits`. A
 /// refused set stays in `sets`, whole, and goes with it.
 ///
 /// Never inlined: the open calls it in a loop, and a loop whose first turn the compiler peels
@@ -2548,13 +2519,12 @@ fn lend_set(
     sets: &mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
     arena: &mut Arena,
     keys: KeySpace,
-    pools: &mut PeerPools,
     gets: RequesterRows,
     peer: PeerRows,
     limits: &SessionLimits,
 ) -> Result<(), LendRefused> {
     let at = sets.len();
-    let set = push_rowless(sets, keys, pools, limits).ok_or(LendRefused::OverCeiling {
+    let set = push_unpeered(sets, keys, limits).ok_or(LendRefused::OverCeiling {
         rows: at.saturating_add(1),
         ceiling: at,
     })?;
@@ -2686,7 +2656,6 @@ mod tests {
                 aliases: 16,
                 remote_decls: 16,
                 interests: 16,
-                shared: faces > 1,
             },
         )
     }
@@ -3018,19 +2987,17 @@ mod tests {
     }
 
     /// A session that dials nothing gives its dial face a set of no rows, which takes nothing of the
-    /// arena and nothing of the pools: the one set it lent, with one face's own spans, is the first
-    /// accepted face's, whose peer's subscriber is held there. The CONTROL is the same plan with
+    /// arena and nothing of the pools: the one set it lent is the first accepted face's, whose peer's subscriber is held there. The CONTROL is the same plan with
     /// the dial face's set lent, where the first accepted face is past the plan and holds nothing.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_session_that_dials_nothing_keeps_its_one_set_for_the_face_that_comes() {
         use wz_session_core::declare_build::build_declare_subscriber;
 
-        let own_spans = PeerPoolRows {
+        let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
-            shared: false,
         };
         let declared = |held: &mut Held, id: FaceId| {
             let key = "demo/declared/one";
@@ -3052,7 +3019,7 @@ mod tests {
             )
         };
 
-        let mut dialling = held_as(1, own_spans, true);
+        let mut dialling = held_as(1, pools, true);
         assert!(
             dialling.registry.add_face(5).is_err(),
             "CONTROL: the one set is the dial face's: none is left for the face that comes"
@@ -3063,7 +3030,7 @@ mod tests {
             "CONTROL: the face that comes holds no set"
         );
 
-        let mut listening = held_as(1, own_spans, false);
+        let mut listening = held_as(1, pools, false);
         let lent = listening.arena.arena_mut().high_water();
         assert_eq!(listening.registry.held_at(DIAL_FACE), Some(0));
         assert!(
@@ -3081,7 +3048,7 @@ mod tests {
         assert_eq!(
             declared(&mut listening, 5),
             (true, OWES_FINALS),
-            "the face that comes takes the lent set and the one face's spans"
+            "the face that comes takes the lent set, its rows in the session's pools"
         );
         assert_eq!(
             listening.arena.arena_mut().high_water(),
@@ -3345,7 +3312,7 @@ mod tests {
         remove(&mut held.registry, 5);
         remove(&mut held.registry, 6);
         assert_eq!(held.registry.owed.len(), 2, "each face's tokens owed apart");
-        let tokens_used = |held: &Held| held.registry.spares.pools.counts().map(|c| c.tokens.used);
+        let tokens_used = |held: &Held| held.registry.spares.pool_counts().map(|c| c.tokens.used);
         assert_eq!(
             tokens_used(&held),
             Some(4),
@@ -3486,7 +3453,6 @@ mod tests {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
-            shared: true,
         };
         let mut held = held_with(3, pools);
         let counts = registry_counts(3, pools);
@@ -3573,7 +3539,6 @@ mod tests {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
-            shared: faces > 1,
         };
         let held = held_as(faces, pools, true);
         let counts = registry_counts(faces, pools);
@@ -3706,7 +3671,6 @@ mod tests {
             aliases: 1,
             remote_decls: 2,
             interests: 1,
-            shared: false,
         };
         let held = held_as(1, pools, true);
         assert_eq!(HeldPlaces::rows_of(1), 0, "the dial role's mark is no row");
@@ -3740,7 +3704,6 @@ mod tests {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
-            shared: false,
         };
         let past = wz_session_core::caps::MAX_SUBSCRIPTIONS + 1;
         let rows = wz_session_core::session_tables::TableRows {
@@ -4075,7 +4038,6 @@ mod tests {
                 aliases: 1,
                 remote_decls: 16,
                 interests: 1,
-                shared: true,
             },
         );
         let faces: Vec<FaceId> = core::iter::once(DIAL_FACE)
@@ -4091,7 +4053,7 @@ mod tests {
                 declare_on(&mut held.registry, *id, sub, &format!("demo/{id}/{sub}"));
             }
         }
-        let pools = held.registry.spares.pools.counts().expect("shared pools");
+        let pools = held.registry.spares.pool_counts().expect("shared pools");
         assert_eq!((pools.subscribers.used, pools.subscribers.refused), (16, 0));
         for id in &faces {
             assert_eq!(subscribers_of(&held.registry, *id), (2, 0), "face {id}");
@@ -4105,8 +4067,7 @@ mod tests {
         assert_eq!(
             held.registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .refused,
@@ -4139,7 +4100,6 @@ mod tests {
                 aliases: 1,
                 remote_decls: 6,
                 interests: 1,
-                shared: true,
             },
         );
         held.registry
@@ -4156,8 +4116,7 @@ mod tests {
         assert_eq!(
             held.registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .used,
@@ -4168,8 +4127,7 @@ mod tests {
         assert_eq!(
             held.registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .used,
@@ -4193,8 +4151,7 @@ mod tests {
         assert_eq!(
             held.registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .used,
@@ -4204,8 +4161,7 @@ mod tests {
         assert_eq!(
             held.registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .refused,
@@ -4213,13 +4169,14 @@ mod tests {
         );
     }
 
-    /// A session of one face keeps what its peer writes in spans of its tables' own, which no
-    /// pool counts: the dial face's peer is held to its spans' rows, the declaration past them
-    /// refused and counted by its table. A face past the plan is refused, and the dial face keeps
-    /// every row.
+    /// A session of one face keeps what its peer writes in the session's pools, as a session of
+    /// many does: the dial face's peer is held to the pool's rows, the declaration past them refused
+    /// and counted by its table and by the pool. A face past the plan is refused, and the dial face
+    /// keeps every row. Turned red by a session of one face whose tables keep their rows apart from
+    /// the pools (no pool to count).
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
-    fn a_session_of_one_face_keeps_its_peers_rows_in_spans_of_its_own() {
+    fn a_session_of_one_face_keeps_its_peers_rows_in_the_sessions_pools() {
         if wz_session_core::caps::MAX_REMOTE_DECLS < 3 {
             // A face's table of fewer rows refuses the third declaration by itself.
             return;
@@ -4230,14 +4187,7 @@ mod tests {
                 aliases: 1,
                 remote_decls: 2,
                 interests: 1,
-                shared: false,
             },
-        );
-        assert!(!held.registry.spares.pools.is_shared());
-        assert_eq!(
-            held.registry.spares.pools.counts(),
-            None,
-            "no pool to count"
         );
         for sub in 1..=3 {
             declare_on(
@@ -4250,7 +4200,17 @@ mod tests {
         assert_eq!(
             subscribers_of(&held.registry, DIAL_FACE),
             (2, 1),
-            "the spans' two rows held, the third refused and counted"
+            "the pool's two rows held, the third refused and counted"
+        );
+        let pools = held
+            .registry
+            .spares
+            .pool_counts()
+            .expect("the session's pools");
+        assert_eq!(
+            (pools.subscribers.used, pools.subscribers.refused),
+            (2, 1),
+            "the face's rows lie in the pool, which refused the third"
         );
         assert_eq!(
             held.registry.add_face(5),
@@ -4344,7 +4304,6 @@ mod tests {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
-            shared: false,
         };
         let mut held = held_as(1, pools, true);
         let registry = &mut held.registry;
@@ -4408,7 +4367,6 @@ mod tests {
                 aliases: 16,
                 remote_decls: 16,
                 interests: 16,
-                shared: false,
             },
             true,
         );
@@ -4464,8 +4422,7 @@ mod tests {
         let used = |registry: &Registry| {
             registry
                 .spares
-                .pools
-                .counts()
+                .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .used

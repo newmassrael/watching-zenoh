@@ -594,7 +594,7 @@ struct InterestSide<P: Storage = Profile> {
     ///
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
-    /// shares (`InterestRows`), so a face holds the interests its peer asked and not the most it
+    /// shares (`lend_interests`), so a face holds the interests its peer asked and not the most it
     /// could; on the on-use one the rows are taken at the first interest, each a row of the
     /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -3207,7 +3207,7 @@ impl SubscriberPeer<crate::bounded::Static> {
         Self {
             #[cfg(feature = "storage-profile")]
             naming: PeerNaming {
-                aliases: crate::id_map::FixedIdMap::new(),
+                aliases: crate::bounded::Static::ids(),
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
                 keys: crate::bounded::InlineKeys,
@@ -3378,8 +3378,8 @@ impl SubscriberPeer<Lent> {
     /// ([`ComposeRow`](crate::wireexpr_resolve::ComposeRow)) from `arena`, where it lies: a row
     /// the region keeps inline, so no line of the side's description ([`SubscriberPeer::places`])
     /// and lent beside them. Its staging is lent by that description, and its aliases and
-    /// interests keep their rows in the session's pools they are handed (`keep_alias_rows_in`,
-    /// `keep_interest_rows_in`) and their keys in the key arena it is handed (`keep_keys_in`).
+    /// interests keep their rows in the session's pools and their keys in the key arena it is
+    /// handed (`keep_keys_in`), which names both.
     #[cfg(feature = "storage-profile")]
     pub fn lend_compose_row(&mut self, arena: &mut Arena) -> Result<(), LendRefused> {
         self.compose = crate::wireexpr_resolve::ComposeRow::lent(arena)?;
@@ -3403,33 +3403,6 @@ impl SubscriberPeer<Lent> {
     #[cfg(not(feature = "storage-profile"))]
     pub const fn compose_bytes() -> Option<usize> {
         Some(0)
-    }
-
-    /// Keep the aliases the peer declares from here on in rows of `space`, the session's: a pool the
-    /// faces share, or a span of this table's own. It is the space the side's keys name for the
-    /// aliases (`keep_keys_in`), which lend it to the table for each operation.
-    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-    pub fn keep_alias_rows_in(
-        &mut self,
-        space: crate::row_pool::RowSpace<crate::row_pool::Keyed<crate::key_arena::KeyRef>>,
-    ) {
-        self.naming.names_changed();
-        self.naming.aliases.attach(&space);
-    }
-
-    /// Keep the interests the peer asks from here on in rows `rows` hands out, the session's: a
-    /// pool the faces share, or a span of this side's own if no table took it before. It is the
-    /// space the side's keys name for the interests (`keep_keys_in`), which lend it to the rows
-    /// for each operation. Rows with nothing left to hand change nothing.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "peer-row-pools"
-    ))]
-    pub fn keep_interest_rows_in(&mut self, rows: &mut InterestRows) {
-        if let Some(space) = rows.0.hand_out() {
-            self.interests.rows.attach(&space);
-        }
     }
 }
 
@@ -4107,10 +4080,9 @@ impl<P: Storage> PeerNaming<P> {
     /// paired with the space its rows lie in.
     fn aliases_mut(&mut self) -> AliasesMut<'_, P> {
         self.names_changed();
-        // SAFETY: the side attaches the alias table only to the space its keys name for the
-        // aliases' slot (`SubscriberPeer::keep_alias_rows_in`), and `SubscriberPeer::keep_keys_in`
-        // gives every row back through the old keys before it changes them, so the keys lend the
-        // table the space it was attached to.
+        // SAFETY: the alias table's rows lie only in the space the side's keys name for the
+        // aliases' slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old
+        // keys before it changes them, so the keys lend the table the space its rows lie in.
         unsafe {
             <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::lend(
                 &mut self.aliases,
@@ -4232,74 +4204,31 @@ impl<P: Storage> Default for InterestSide<P> {
 ))]
 type InterestKind = crate::row_pool::Seq<InboundSubInterest<Lent>>;
 
-/// Where every face of a session keeps the interests its peer asks
-/// ([`SubscriberPeer::keep_interest_rows_in`]): a pool the faces of a session of many share, lent
-/// from its arena once, so a face holds the interests its peer asked and the session holds what its
-/// faces together asked, up to the pool's rows; or, for a session of one face, a span of that
-/// face's own, handed to the first side that asks and to no other.
+/// Lend the pool every face of a session keeps the interests its peer asks in, `rows` of them,
+/// from `arena`, as the session's directory of its peers' rows keeps it: a face holds the
+/// interests its peer asked and the session what its faces together asked, up to the pool's rows.
+/// Refused, taking nothing, past what is left or past the most rows a pool names.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-#[derive(Debug)]
-pub struct InterestRows(crate::row_pool::RowSource<InterestKind>);
-
-#[cfg(all(
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "peer-row-pools"
-))]
-impl InterestRows {
-    /// `rows` interests lent by `lend`: a pool the faces share, or a span of one face's own, a group
-    /// of its own ([`Self::own_bytes`]). A refusal is `lend`'s to hand back.
-    pub fn lent(lend: &mut crate::row_pool::RowLender<'_>, rows: usize) -> Self {
-        lend.group(Self::own_bytes(rows));
-        Self(lend.next(rows))
-    }
-
-    /// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool
-    /// names or the address space.
-    pub const fn pool_bytes(rows: usize) -> Option<usize> {
-        crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
-    }
-
-    /// The bytes a span of one face's own of `rows` interests takes, not rounded to an arena's
-    /// spans. `None` past the most rows a span names or the address space.
-    pub const fn own_bytes(rows: usize) -> Option<usize> {
-        crate::row_pool::RowSpace::<InterestKind>::own_bytes(rows)
-    }
-
-    /// What a shared pool holds now; `None` for a span of one face's own.
-    pub fn counts(&self) -> Option<crate::row_pool::RowCounts> {
-        self.0.counts()
-    }
-
-    /// Where the interests' rows lie, kept by the session's directory of its peers' rows.
-    pub(crate) fn space(&self) -> InterestSpace {
-        InterestSpace(self.0.space())
-    }
+pub(crate) fn lend_interests(
+    arena: &mut crate::bounded::Arena,
+    rows: usize,
+) -> Result<crate::row_pool::SlotSpace, crate::bounded::LendRefused> {
+    crate::row_pool::RowPool::<InterestKind>::lent(arena, rows).map(crate::row_pool::SlotSpace::of)
 }
 
-/// Where the interests' rows of a session lie ([`InterestRows::space`]), as the session's directory
-/// of its peers' rows keeps it (`crate::peer_tables::PeerSpaces`).
+/// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool names
+/// or the address space.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-pub(crate) struct InterestSpace(crate::row_pool::RowSpace<InterestKind>);
-
-#[cfg(all(
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "peer-row-pools"
-))]
-impl InterestSpace {
-    /// The space as one of kind `K`'s rows, none where `K` is not the interests' kind.
-    pub(crate) fn as_kind<K: crate::row_pool::RowKind>(&self) -> crate::row_pool::RowSpace<K> {
-        self.0.as_kind()
-    }
+pub(crate) const fn interest_pool_bytes(rows: usize) -> Option<usize> {
+    crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
 }
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -4704,10 +4633,9 @@ impl<P: Storage> InterestSide<P> {
     /// counts stay the caller's to write while the rows are lent.
     #[cfg(feature = "interest-future")]
     fn rows_mut<'a>(rows: &'a mut InterestTable<P>, keys: &'a P::Keys) -> InterestsMut<'a, P> {
-        // SAFETY: the side attaches its interest rows only to the space its keys name for the
-        // interests' slot (`SubscriberPeer::keep_interest_rows_in`), and
-        // `SubscriberPeer::keep_keys_in` gives every row back through the old keys before it
-        // changes them, so the keys lend the rows the space they were attached to.
+        // SAFETY: the interest rows lie only in the space the side's keys name for the interests'
+        // slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old keys before
+        // it changes them, so the keys lend the rows the space they lie in.
         unsafe {
             <InterestTable<P> as PeerSeq<InboundSubInterest<P>, P::Keys>>::lend(
                 rows,

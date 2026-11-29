@@ -227,13 +227,22 @@ pub trait Storage: 'static {
 
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
-    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), handed to the
-    /// table with the session's other pools.
+    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
+    /// session's directory of its pools.
     ///
     /// A table is lent the owner's handle to where its rows lie ([`Self::Keys`]) for each operation
     /// ([`PeerSeq::lend`](crate::row_pool::PeerSeq::lend)): the lent table is what answers
     /// [`RowList`](crate::row_pool::RowList).
     type Pooled<T, const N: usize>: crate::row_pool::PeerSeq<T, Self::Keys>;
+
+    /// The aliases among a peer's declarations ([`DeclaredAliases`](crate::id_map::DeclaredAliases)),
+    /// at most [`MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS): the policy's sequence of a
+    /// peer's rows (`Self::Pooled`), read in order, where the table keeps its rows itself; and on the
+    /// lent policy whose peers' rows lie in pools the session's faces share, a table of a peer's ids
+    /// in such a pool (`Self::Ids`), which finds and rebinds an alias by the walk the peer's
+    /// declarations take, so the build carries no searches of the sequence's own for it.
+    #[cfg(feature = "alloc")]
+    type Aliases: crate::id_map::AliasTable<Self::Keys>;
 
     /// What a table of this policy moves after every change to it, for a reader that
     /// must not take the table's lock to ask "has anything changed since I looked": a
@@ -740,6 +749,8 @@ impl Storage for Heap {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     #[cfg(target_has_atomic = "64")]
     type Epoch = alloc::sync::Arc<core::sync::atomic::AtomicU64>;
     #[cfg(not(target_has_atomic = "64"))]
@@ -752,6 +763,17 @@ impl Storage for Heap {
 /// The static policy: a capacity fixed in the type and no allocator. A push past
 /// `N` is refused and hands the value back.
 pub struct Static;
+
+impl Static {
+    /// An empty table of a peer's ids of this policy (`Storage::Ids`), `const` so a session slot
+    /// that holds one can be a `static`: the one place outside the policy's type selection that
+    /// makes one, so every holder reaches the table through the policy and [`IdMap`] alone.
+    ///
+    /// [`IdMap`]: crate::id_map::IdMap
+    pub const fn ids<V, const N: usize>() -> <Self as Storage>::Ids<V, N> {
+        crate::id_map::FixedIdMap::new()
+    }
+}
 
 impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
@@ -768,6 +790,9 @@ impl Storage for Static {
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -785,9 +810,9 @@ impl Storage for Static {
 /// the bytes it has, and gives them back when its row goes (`docs/c-abi-no-heap-pools.md`,
 /// section 9.4). With `peer-row-pools`, a table a peer writes, keyed by the peer's ids or not, keeps
 /// its rows where the session's open put them ([`RowSpace`](crate::row_pool::RowSpace)): in a pool
-/// every face of a session of many shares, the table a list of the rows it holds, at most its build
-/// capacity, so a face holds the rows its peer declared and not the most it could; or, for a session
-/// of one face, in a span of the table's own laid out as an inline table is (section 4.5). Without
+/// every face of the session shares, a session of one face among them, the table a list of the rows
+/// it holds, at most its build capacity, so a face holds the rows its peer declared and not the most
+/// it could (section 4.5). Without
 /// it, a build of one face, those tables are inline at their build capacity, as the static
 /// policy's are. A sequence a row holds of its own is lent from the arena by the row's maker: one
 /// made by `Default` under this policy has no rows, no pool and no key arena, as a table the arena
@@ -817,6 +842,11 @@ impl Storage for Lent {
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
+    type Aliases = crate::id_map::IdAliases;
+    #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -852,6 +882,9 @@ impl Storage for Region {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -894,6 +927,8 @@ impl Storage for OnUse {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -910,9 +945,9 @@ unsafe impl ZeroSeqs for Region {}
 // both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
 // to compose in a `ComposeInline` (`ZeroEmpty`).
 unsafe impl ZeroTables for Region {}
-// SAFETY: with `peer-row-pools` its ids are a `PooledIdMap` and its pooled sequences
-// `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`); without
-// it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
+// SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
+// sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
+// without it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
 // `ComposeRow` lent no row (`ZeroEmpty`).
 unsafe impl ZeroTables for Lent {}
 
@@ -2867,17 +2902,6 @@ impl Arena {
         rows: usize,
     ) -> Result<crate::row_pool::RowPool<K>, LendRefused> {
         crate::row_pool::RowPool::lent(self, rows)
-    }
-
-    /// Lend a span of one table's own of `rows` rows of the kind `K`
-    /// ([`RowSpace`](crate::row_pool::RowSpace)): the next span of the arena, the rows from its
-    /// start and no state, for the one table it is moved into. Refused, taking nothing, past what
-    /// is left or past the most rows a span names.
-    pub fn lend_own<K: crate::row_pool::RowKind>(
-        &mut self,
-        rows: usize,
-    ) -> Result<crate::row_pool::RowSpace<K>, LendRefused> {
-        crate::row_pool::RowSpace::lent_own(self, rows)
     }
 
     /// The next span of the arena, of `bytes` bytes rounded up to [`ARENA_ALIGN`], for the caller
