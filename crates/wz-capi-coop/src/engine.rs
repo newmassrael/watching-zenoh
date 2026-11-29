@@ -5378,8 +5378,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
     /// gates give before each datagram.
     fn takes_another(&mut self) -> bool {
         // SAFETY: a link's records are dispatched by the session's step, under the session's lock.
-        unsafe { crate::round::takes_a_record(&self.lane, self.room) }
-        &&self.admitted()
+        let room = unsafe { crate::round::takes_a_record(&self.lane, self.room) };
+        room && self.admitted()
     }
 
     /// The drains a run of Pushes put off ([`Registry::settle`]), once for the run: at the
