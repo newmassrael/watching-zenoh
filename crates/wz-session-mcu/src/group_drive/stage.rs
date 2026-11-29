@@ -868,7 +868,12 @@ mod tests {
     #[test]
     fn the_pumps_beacon_advertises_the_numbers_the_stage_handed_over() {
         let wire = wire(8);
-        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        // The pump borrows a placed stage for as long as the program runs, as the group's holder
+        // places it: left to the heap for the test's run.
+        let stage_placed = alloc::boxed::Box::leak(alloc::boxed::Box::new(joined(
+            &wire,
+            &SessionLimits::defaults(),
+        )));
         let stage = GroupTxStage::of(&stage_placed.core);
         let mut link = stage_placed.link();
         for payload in PAYLOADS {
@@ -910,7 +915,12 @@ mod tests {
     #[test]
     fn a_reply_the_pump_pulls_is_sent_through_the_stage() {
         let wire = wire(8);
-        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        // The pump borrows a placed stage for as long as the program runs, as the group's holder
+        // places it: left to the heap for the test's run.
+        let stage_placed = alloc::boxed::Box::leak(alloc::boxed::Box::new(joined(
+            &wire,
+            &SessionLimits::defaults(),
+        )));
         let stage = GroupTxStage::of(&stage_placed.core);
         let mut link = stage_placed.link();
         let params = params();

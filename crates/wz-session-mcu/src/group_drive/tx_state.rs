@@ -22,6 +22,8 @@ use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
+#[cfg(feature = "transport-stats")]
+use wz_session_core::multicast_stats::MulticastStatsRecorder;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};

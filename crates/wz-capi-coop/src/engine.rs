@@ -9338,7 +9338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn stage_group_replies(
         &self,
         count: usize,
-        reply: impl Fn() -> wz_session_core::multicast_tx::MulticastTxItem,
+        reply: impl Fn() -> wz_session_core::owned_send::OwnedSend,
     ) {
         use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
         if let Some(core) = self.live() {

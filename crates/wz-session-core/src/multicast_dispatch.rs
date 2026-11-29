@@ -5056,7 +5056,7 @@ mod tests {
     /// Refreshing an unknown address returns `false`.
     #[test]
     fn refresh_unknown_src_returns_false() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert!(!d.refresh_by_src(SRC_A, 0));
     }
 
@@ -5089,7 +5089,7 @@ mod tests {
     /// "Dropping _Z_FRAME from unknown peer").
     #[test]
     fn frame_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::UnknownPeer
@@ -5100,7 +5100,7 @@ mod tests {
     /// of the JOIN guard).
     #[test]
     fn frame_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::SessionNotRunning
@@ -5262,7 +5262,7 @@ mod tests {
     /// "Dropping Z_FRAGMENT from unknown peer").
     #[test]
     fn fragment_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::UnknownPeer
@@ -5272,7 +5272,7 @@ mod tests {
     /// A fragment while the session is not Running is not admitted.
     #[test]
     fn fragment_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::SessionNotRunning
