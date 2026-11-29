@@ -819,8 +819,8 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
     })
 }
 
-/// Stage into `staged` the interest-response chain a peer's QUERYABLE `Interest` is owed out of
-/// `rows` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
+/// Stage into `staged` the interest-response chain a peer through the face of `to` is owed for
+/// its QUERYABLE `Interest` out of `rows`, of the queryables whose links admit `to` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
 /// `Declared` items.
 #[cfg(feature = "alloc")]
 pub(crate) fn stage_queryable_interest<R: QueryableRows>(
@@ -829,12 +829,14 @@ pub(crate) fn stage_queryable_interest<R: QueryableRows>(
     pattern: Option<&str>,
     aggregate: bool,
     staged: &mut Vec<QueryableInterestReply>,
+    to: FaceLink,
 ) -> usize {
     let interest_key = pattern.unwrap_or("**");
     let mut declared = 0usize;
     let mut merged: Option<(u64, bool)> = None;
     rows.any_row(|queryable| {
         if !queryable.origin.allows_remote()
+            || !queryable.links.admits(to)
             || !crate::keyexpr_match::keyexpr_intersects(queryable.pattern, interest_key)
         {
             return false;
@@ -896,6 +898,7 @@ pub trait LocalQueryables {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize;
 
     /// Hand `deliver` the id and the sink of each queryable a query on `keyexpr` (whose
@@ -931,8 +934,16 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(&self.queryables, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(
+            &self.queryables,
+            interest_id,
+            pattern,
+            aggregate,
+            staged,
+            to,
+        )
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableId, crate::sink::RowAccess<'_, C>)>(
@@ -3044,8 +3055,16 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(&self.queryables, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(
+            &self.queryables,
+            interest_id,
+            pattern,
+            aggregate,
+            staged,
+            to,
+        )
     }
 }
 
@@ -7348,6 +7367,38 @@ mod tests {
             "None/BestMatching reaches both locally"
         );
         assert_eq!(replies_bm.len(), 2);
+    }
+
+    /// A peer's queryable interest is answered with the queryables its face may be told of: one
+    /// restricted to another link is left out of the answer.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_queryable_interest_is_answered_with_the_queryables_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        use crate::locality::Locality;
+        let mut reg = QueryableRegistry::new();
+        reg.register("q/a", |_q, _responder| {})
+            .expect("no quota is stated on this table");
+        reg.register_sink_linked(
+            "q/b",
+            Locality::Any,
+            RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+            /*complete=*/ false,
+            BoxedQuerySink::new(|_q, _responder| {}),
+        )
+        .unwrap();
+        let mut staged = Vec::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        assert_eq!(
+            reg.respond_to_queryable_interest(1, None, false, &mut staged, near),
+            1
+        );
+        staged.clear();
+        assert_eq!(
+            reg.respond_to_queryable_interest(1, None, false, &mut staged, far),
+            2
+        );
     }
 
     /// A peer's query reaches a queryable restricted to some links only through a face whose link

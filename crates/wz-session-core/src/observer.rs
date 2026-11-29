@@ -569,6 +569,13 @@ impl ApplicationLayerObserver {
         Self::over(AppHalf::Shared(half)).limited(limits)
     }
 
+    /// Say which link this face came in on: the rows of the shared half hear its peer, and are
+    /// told to it, by their links ([`crate::link_restriction::RowLinks::admits`]).
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
+        self.peers.set_face_link(face);
+    }
+
     /// This observer, each of its tables held to `limits`.
     fn limited(self, limits: &crate::limits::SessionLimits) -> Self {
         let mut observer = self;
@@ -814,6 +821,7 @@ impl ApplicationLayerObserver {
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         interest: &crate::transport_profile::owned::InterestOwned,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        to: crate::link_restriction::FaceLink,
     ) {
         if !interest.c() {
             return;
@@ -836,6 +844,7 @@ impl ApplicationLayerObserver {
             pattern.as_deref(),
             body.ag(),
             staged,
+            to,
         );
     }
 
@@ -855,6 +864,7 @@ impl ApplicationLayerObserver {
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         interest: &wz_codecs::lent::Interest<'_>,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        to: crate::link_restriction::FaceLink,
     ) {
         if !interest.c() {
             return;
@@ -879,7 +889,13 @@ impl ApplicationLayerObserver {
             },
             None => None,
         };
-        queryables.respond_to_queryable_interest(interest.interest_id, pattern, body.ag(), staged);
+        queryables.respond_to_queryable_interest(
+            interest.interest_id,
+            pattern,
+            body.ag(),
+            staged,
+            to,
+        );
     }
 
     /// How many inbound liveliness-token Interests had their reply chain
@@ -951,6 +967,7 @@ impl ApplicationLayerObserver {
         {
             for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
                 if let crate::network_message::NetworkMessage::Interest(interest) = message {
+                    let to = self.peers.queries.face_link();
                     let staged = &mut self.pending_queryable_replies;
                     let spaces = self.peers.subscribers.mapping_spaces();
                     self.app.read(|app| {
@@ -959,6 +976,7 @@ impl ApplicationLayerObserver {
                             staged,
                             interest,
                             spaces,
+                            to,
                         )
                     });
                 }
@@ -974,6 +992,7 @@ impl ApplicationLayerObserver {
         ))]
         if let IterationEvent::InPlace(record) = event {
             if let Some(interest) = record.interest() {
+                let to = self.peers.queries.face_link();
                 let staged = &mut self.pending_queryable_replies;
                 let spaces = self
                     .peers
@@ -986,6 +1005,7 @@ impl ApplicationLayerObserver {
                         staged,
                         interest,
                         spaces,
+                        to,
                     )
                 });
             }

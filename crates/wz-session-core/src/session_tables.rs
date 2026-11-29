@@ -4871,13 +4871,18 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             .map_or(u64::from(u32::MAX).saturating_add(1), u64::from)
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, Locality)) {
+    /// The table set's rows state no links, so every row may be told to any face.
+    fn for_each_subscription(&self, _to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
         for (_, row) in self.subscribers.iter() {
             f(u64::from(row.id), text(&row.key.key), row.origin);
         }
     }
 
-    fn any_subscription(&self, f: &mut dyn FnMut(u64, &str, Locality) -> bool) -> bool {
+    fn any_subscription(
+        &self,
+        _to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, Locality) -> bool,
+    ) -> bool {
         self.subscribers
             .iter()
             .any(|(_, row)| f(u64::from(row.id), text(&row.key.key), row.origin))
@@ -5207,6 +5212,7 @@ impl<T: crate::query::LocalQueryables> crate::query::LocalQueryables for AbsentT
         _pattern: Option<&str>,
         _aggregate: bool,
         _staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
+        _to: FaceLink,
     ) -> usize {
         0
     }
@@ -5243,8 +5249,9 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> crate::query::LocalQueryables
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(self, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(self, interest_id, pattern, aggregate, staged, to)
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(

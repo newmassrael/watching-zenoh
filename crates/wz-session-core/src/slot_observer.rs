@@ -1092,15 +1092,20 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LocalSubscribers for RegistryTab
         LocalSubscribers::next_subscription_id(&self.subscribers)
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality)) {
-        LocalSubscribers::for_each_subscription(&self.subscribers, f);
+    fn for_each_subscription(
+        &self,
+        to: crate::link_restriction::FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    ) {
+        LocalSubscribers::for_each_subscription(&self.subscribers, to, f);
     }
 
     fn any_subscription(
         &self,
+        to: crate::link_restriction::FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool {
-        LocalSubscribers::any_subscription(&self.subscribers, f)
+        LocalSubscribers::any_subscription(&self.subscribers, to, f)
     }
 
     fn pattern_of(&self, id: u64) -> Option<&str> {

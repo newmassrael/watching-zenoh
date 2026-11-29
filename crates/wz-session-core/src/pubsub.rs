@@ -632,6 +632,9 @@ struct InterestSide<P: Storage = Profile> {
     /// answered by its `Final` alone, as one whose key is past the bound is.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     keys: P::Keys,
+    /// The link of the face this side answers: a subscription restricted to some links is told
+    /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
+    face: FaceLink,
 }
 
 /// The rows of a side's interests, in the policy's sequence of a peer's rows.
@@ -787,10 +790,15 @@ fn subscription_matches_interest(pattern: &str, interest: Option<&str>) -> bool 
     }
 }
 
-/// Whether any subscription of `subs` intersects the interest `pattern` (`None` = match-all).
+/// Whether any subscription of `subs` a peer through `face` may be told of intersects the interest
+/// `pattern` (`None` = match-all).
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-fn any_matches<L: LocalSubscribers + ?Sized>(subs: &L, pattern: Option<&str>) -> bool {
-    subs.any_subscription(&mut |_, sub_pattern, _| {
+fn any_matches<L: LocalSubscribers + ?Sized>(
+    subs: &L,
+    pattern: Option<&str>,
+    face: FaceLink,
+) -> bool {
+    subs.any_subscription(face, &mut |_, sub_pattern, _| {
         subscription_matches_interest(sub_pattern, pattern)
     })
 }
@@ -3615,6 +3623,10 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "shared-application-half")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        {
+            self.interests.face = face;
+        }
         #[cfg(all(
             feature = "storage-profile",
             any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -4200,6 +4212,7 @@ impl<P: Storage> Default for InterestSide<P> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: Default::default(),
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4304,6 +4317,7 @@ impl InterestSide<crate::bounded::Static> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: crate::bounded::InlineKeys,
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4415,7 +4429,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump is one chain too, staged whole or not at all
         // (`Self::stage_concrete_chain` says why): one reply under the
         // interest's own keyexpr where any subscription matches, then its `Final`.
-        let replies: usize = if !any_matches(&*subs, pattern) {
+        let replies: usize = if !any_matches(&*subs, pattern, self.face) {
             0
         } else if !row_held {
             // The aggregate reply resolves its keyexpr and decl id THROUGH
@@ -4497,8 +4511,9 @@ impl<P: Storage> InterestSide<P> {
         interest_id: u64,
         pattern: Option<&str>,
     ) -> usize {
+        let face = self.face;
         let mut replies = 0usize;
-        subs.for_each_subscription(&mut |_, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |_, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
                 replies = replies.saturating_add(1);
             }
@@ -4512,7 +4527,7 @@ impl<P: Storage> InterestSide<P> {
         let start = self.staged.len();
         let mut refused = false;
         let staged = &mut self.staged;
-        subs.for_each_subscription(&mut |subscription_id, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
             if !refused && subscription_matches_interest(sub_pattern, pattern) {
                 refused = staged
                     .push(SubInterestReply::Concrete {
@@ -4591,10 +4606,11 @@ impl<P: Storage> InterestSide<P> {
         // A buffer of its own, as in `push_registered`.
         let mut hits: BoundedVec<u64, { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
             BoundedVec::default();
+        let face = self.face;
         for row in self.rows_ref().into_rows() {
             if row.aggregate
                 && row.announced
-                && !any_matches(subs, Some(&*row.keyexpr))
+                && !any_matches(subs, Some(&*row.keyexpr), face)
                 && hits.push(row.interest_id).is_err()
             {
                 break;
@@ -4856,13 +4872,14 @@ impl<P: Storage> SubscriberPeer<P> {
             staged,
             refusals,
             reply_quota,
+            face,
             ..
         } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             let (interest_id, aggregate, watermark) =
                 (row.interest_id, row.aggregate, row.watermark);
             let mut told = false;
-            subs.for_each_subscription(&mut |subscription_id, pattern, _| {
+            subs.for_each_subscription(*face, &mut |subscription_id, pattern, _| {
                 if subscription_id < watermark
                     || !subscription_matches_interest(pattern, Some(&*row.keyexpr))
                 {
@@ -4943,7 +4960,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let row = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate && row.announced)?;
-        if any_matches(subs, Some(&*row.keyexpr)) {
+        if any_matches(subs, Some(&*row.keyexpr), self.interests.face) {
             return None;
         }
         row.announced = false;
@@ -4966,7 +4983,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 .rows_ref()
                 .into_rows()
                 .find(|row| row.interest_id == *interest_id)
-                .filter(|row| any_matches(subs, Some(&*row.keyexpr)))
+                .filter(|row| any_matches(subs, Some(&*row.keyexpr), self.interests.face))
                 .map(|row| (u64::from(row.aggregate_decl_id), &*row.keyexpr)),
             SubInterestReply::Concrete {
                 subscription_id, ..
@@ -5076,12 +5093,19 @@ pub trait LocalSubscribers {
     /// at least this one.
     fn next_subscription_id(&self) -> u64;
 
-    /// Hand `f` each subscription: its id, its pattern and the origins it hears.
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality));
+    /// Hand `f` each subscription a peer through the face of `to` may be told of (its links
+    /// admit `to`): its id, its pattern and the origins it hears.
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    );
 
-    /// Whether `f` holds for any subscription, asked in registration order until it does.
+    /// Whether `f` holds for any subscription a peer through the face of `to` may be told of,
+    /// asked in registration order until it does.
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool;
 
@@ -5216,8 +5240,12 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         self.next_id
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality)) {
-        for subscriber in self.subscribers.iter() {
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    ) {
+        for subscriber in self.subscribers.iter().filter(|row| row.links.admits(to)) {
             f(
                 subscriber.id.as_u64(),
                 &subscriber.pattern,
@@ -5228,14 +5256,16 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool {
         self.subscribers.iter().any(|subscriber| {
-            f(
-                subscriber.id.as_u64(),
-                &subscriber.pattern,
-                subscriber.allowed_origin,
-            )
+            subscriber.links.admits(to)
+                && f(
+                    subscriber.id.as_u64(),
+                    &subscriber.pattern,
+                    subscriber.allowed_origin,
+                )
         })
     }
 
@@ -10947,7 +10977,9 @@ mod local_subscribers_tests {
         assert!(table.next_subscription_id() > remote.as_u64());
         assert_eq!(table.pattern_of(remote.as_u64()), Some("a/b"));
         let mut seen = std::vec::Vec::new();
-        table.for_each_subscription(&mut |id, _pattern, origin| seen.push((id, origin)));
+        table.for_each_subscription(FaceLink::UNNAMED, &mut |id, _pattern, origin| {
+            seen.push((id, origin))
+        });
         assert_eq!(
             seen,
             std::vec![
@@ -11069,6 +11101,41 @@ mod local_subscribers_tests {
             table.fire_matching("a/b", true, false, |_, _row: RowAccess<'_, BoxedSink>| {}),
             2,
             "the session's own publish reaches both"
+        );
+    }
+
+    /// A peer's interest is answered with the subscriptions its face may be told of: one
+    /// restricted to another link is left out of the answer.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "declare-subscriber",
+        feature = "interest-answer"
+    ))]
+    #[test]
+    fn an_interest_is_answered_with_the_subscriptions_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table.register("a/b", |_| {}).unwrap();
+        table
+            .register_sink_linked(
+                "a/c",
+                Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut near: SubscriberPeer = SubscriberPeer::default();
+        near.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        let mut far: SubscriberPeer = SubscriberPeer::default();
+        far.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut near, 1, None, false, true, false),
+            1,
+            "the near face is not told of the subscription restricted to the far link"
+        );
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut far, 1, None, false, true, false),
+            2
         );
     }
 }

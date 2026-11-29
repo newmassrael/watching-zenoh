@@ -3308,9 +3308,10 @@ fn the_tables_read_as_the_sessions_local_subscribers() {
     assert_eq!(tables.pattern_of(u64::from(remote.id)), Some("a/b"));
     assert_eq!(tables.pattern_of(99), None);
     let mut seen = std::vec::Vec::new();
-    tables.for_each_subscription(&mut |id, pattern, origin| {
-        seen.push((id, std::string::String::from(pattern), origin))
-    });
+    tables.for_each_subscription(
+        crate::link_restriction::FaceLink::UNNAMED,
+        &mut |id, pattern, origin| seen.push((id, std::string::String::from(pattern), origin)),
+    );
     assert_eq!(
         seen,
         std::vec![
