@@ -1256,6 +1256,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> SessionDue<L, C> {
     }
 }
 
+/// How long a pass on the kept set waits (`CoopEngine::pass_on_kept`), in milliseconds: until
+/// `until_us`, the faces' earliest quiet deadline or due, from the last pass's reading `now_us`,
+/// at most `most_ms`. `None` where that instant came by the reading, the pass then gathered whole:
+/// a wait bounded at nothing while no face holds input would only spin, where zenoh-pico's read
+/// waits no shorter than its socket's timeout (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`). Never `0` but where
+/// `most_ms` is, a read that only looks.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+fn kept_wait_ms(until_us: u64, now_us: u64, most_ms: u32) -> Option<u32> {
+    if until_us <= now_us {
+        return None;
+    }
+    let left_ms = until_us.saturating_sub(now_us).div_ceil(1000);
+    Some(u32::try_from(left_ms).unwrap_or(u32::MAX).min(most_ms))
+}
+
+/// What one step of a face's pump left (`CoopEngine::step_pump`).
+struct PumpStep {
+    /// Whether the pump ended.
+    ended: bool,
+    /// When the pump is next due, on the session's clock in microseconds, `u64::MAX` for never.
+    due_us: u64,
+    /// Whether the step took a unit of the link's input.
+    took: bool,
+}
+
 /// What the one take of the session's lock a read makes for the faces found quiet left them
 /// (`CoopEngine::quiet_pass`): the reading of the clock their steps are made at, and what the
 /// read's wait found ready.
@@ -1714,9 +1740,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// the link, read off the read's own handles on it (the pump's link and the records' actions),
     /// so a look at the face lends nothing of the place: whether the link owes its stack a write,
     /// its input and its session's state, and, with `listen`, the node it reached, once. The
-    /// read is the facts' one teller (`SiteFacts`): it holds this slot. Nothing while no pump
-    /// is written.
-    fn tell_facts(&self, site: &DirectSite<L, C>, mark: WriteMark) {
+    /// read is the facts' one teller (`SiteFacts`): it holds this slot. `took`: whether the step
+    /// took a unit of the link's input, a step that took none leaving none to read at once
+    /// (`ReadFacts::after_step`). Nothing while no pump is written.
+    fn tell_facts(&self, site: &DirectSite<L, C>, mark: WriteMark, took: bool) {
         let Some(records) = self.records.as_ref() else {
             return;
         };
@@ -1725,11 +1752,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         let facts = site.facts();
         facts.read_wrote(mark, link);
         let actions = &records.actions;
-        facts.tell(ReadFacts::of_link(
-            link,
-            actions.is_established(),
-            actions.close_reason(),
-        ));
+        facts.tell(
+            ReadFacts::of_link(link, actions.is_established(), actions.close_reason())
+                .after_step(took),
+        );
         // The node a refused handshake's admission was asked about counts as the node its link
         // reached, as the record's own read of it does (`LinkSession::node`).
         #[cfg(feature = "listen")]
@@ -3516,9 +3542,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut ready = BoundedVec::<_, QUIET_RUN, Static>::new_static();
         let every = holds_input;
         if !holds_input {
-            let left_ms = u32::try_from(until_us.saturating_sub(kept.now_us).div_ceil(1000))
-                .unwrap_or(u32::MAX)
-                .min(most_ms);
+            // A deadline or a due that came by the last pass's reading is served by a pass gathered
+            // whole, never by a wait on the set bounded at nothing.
+            let Some(left_ms) = kept_wait_ms(until_us, kept.now_us, most_ms) else {
+                return KeptPass::Gather;
+            };
             #[cfg(test)]
             self.takes.polls.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
@@ -3674,10 +3702,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return true;
         }
         let mark = facts.write_mark();
-        let Some((ended, due_us)) = self.step_pump(slot, pass.now_us, pass.now_ms) else {
+        let Some(PumpStep {
+            ended,
+            due_us,
+            took,
+        }) = self.step_pump(slot, pass.now_us, pass.now_ms)
+        else {
             return true;
         };
-        slot.tell_facts(&face.site, mark);
+        slot.tell_facts(&face.site, mark, took);
         slot.pump_due_us = due_us;
         if ended || slot.router.due_ms() != u64::MAX {
             face.mark_quiet(None);
@@ -4307,10 +4340,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
-        let Some((ended, due_us)) = self.step_pump(slot, now_us, now_ms) else {
+        let Some(PumpStep {
+            ended,
+            due_us,
+            took,
+        }) = self.step_pump(slot, now_us, now_ms)
+        else {
             return;
         };
-        slot.tell_facts(&face.site, mark);
+        slot.tell_facts(&face.site, mark, took);
         if ended {
             face.end.ended.store(true, Ordering::Release);
             slot.life_due_us = now_us;
@@ -4321,13 +4359,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// One step of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch): its own
     /// bookkeeping when it is due or owes what was asked of it from outside, then the units of its
     /// input the link holds (`Self::take_held_input`), the slot's Router lent for them. Whether
-    /// the pump ended, and when it is due next; `None` while no pump is written.
-    fn step_pump(
-        &self,
-        slot: &mut DirectSlot<L, C>,
-        now_us: u64,
-        now_ms: u64,
-    ) -> Option<(bool, u64)> {
+    /// the pump ended, when it is due next and whether the step took a unit of the link's input
+    /// (`PumpStep`); `None` while no pump is written.
+    fn step_pump(&self, slot: &mut DirectSlot<L, C>, now_us: u64, now_ms: u64) -> Option<PumpStep> {
         let DirectSlot {
             pump,
             records,
@@ -4344,13 +4378,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: the records are held exactly while the pump is written in its place.
         let pump = unsafe { pump.assume_init_mut() };
         let mut sink = DirectSink::link(self, records);
+        let mut took = false;
         let ended = 'step: {
             if (now_us >= due_us || pump.owes_out_of_band())
                 && pump.service_due(now_ms, &mut sink).is_some()
             {
                 break 'step true;
             }
-            let took = lend.lend_for(router, || {
+            took = lend.lend_for(router, || {
                 self.take_held_input(&mut *pump, now_ms, settled, &mut sink)
             });
             !took && pump.service_due(now_ms, &mut sink).is_some()
@@ -4358,7 +4393,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let due_us = pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
             now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         });
-        Some((ended, due_us))
+        Some(PumpStep {
+            ended,
+            due_us,
+            took,
+        })
     }
 
     /// Hand the pump the link's next unit of input at `now_ms`, then, on a link whose session was
@@ -5549,5 +5588,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 })
                 .count()
         }))
+    }
+}
+
+#[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+mod kept_wait {
+    use super::kept_wait_ms;
+
+    /// A pass on the kept set waits until the faces' earliest instant, rounded up to a whole
+    /// millisecond and at most the read's bound, and never waits at nothing for an instant that
+    /// came: that pass is gathered whole.
+    ///
+    /// # Control
+    ///
+    /// An instant to come is waited for. A `kept_wait_ms` that answered `Some(0)` for an instant
+    /// that came reds the second assertion; one that rounded down reds the third.
+    #[test]
+    fn a_pass_on_the_kept_set_never_waits_at_nothing_for_an_instant_that_came() {
+        assert_eq!(kept_wait_ms(5_000, 1_000, 100), Some(4), "CONTROL: to come");
+        assert_eq!(
+            kept_wait_ms(1_000, 1_000, 100),
+            None,
+            "came: gathered whole"
+        );
+        assert_eq!(kept_wait_ms(1_001, 1_000, 100), Some(1), "a part rounds up");
+        assert_eq!(
+            kept_wait_ms(u64::MAX, 0, 100),
+            Some(100),
+            "the read's bound"
+        );
+        assert_eq!(
+            kept_wait_ms(5_000, 1_000, 0),
+            Some(0),
+            "a read that only looks"
+        );
     }
 }
