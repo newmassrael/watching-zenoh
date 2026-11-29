@@ -2771,6 +2771,19 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
     # the test module's path.
     "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # The one record view of the receive: the record fan that hands a lent record to the planes its
+    # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
+    # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
+    # the build that lends its control records, which no default build is.
+    "wz-session-core|hook|\
+        storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
+        rx-lent-control,rx-control|slot_observer::tests::the_record_fan"
+    "wz-session-core|hook|\
+        storage-profile,codec-frame,codec-declare,rx-control,rx-lent-control,\
+        session-unicast|ext_admit::tests::the_chain_hook"
+    # A face its own thread steps, its units read where they lie (`face_pump::tests::`, the unit
+    # read by the receive in place under the runtime's `rx-in-place`).
+    "wz-runtime-tokio|hook|session-unicast-accept,rx-in-place|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
     # program's links (`app-link`) are tests no other row builds.
