@@ -1441,15 +1441,35 @@ fn declare_liveliness_subscriber_on(
         .announce_liveliness_subscriber_row(&row, mapping_id, suffix)
         .ok()?;
     Some(FaceLiveSub {
-        _row: row,
+        _row: Some(row),
+        _announced: announced,
+    })
+}
+
+/// What `session`'s link is asked for `row`, a liveliness subscription the registry's entry
+/// holds, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
+fn announce_liveliness_subscriber_on(
+    session: &TokioSession,
+    row: &LivelinessSubscriberRow<TokioRuntime>,
+    keyexpr: &str,
+    wire: &WireKey,
+) -> Option<FaceLiveSub> {
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let announced = session
+        .announce_liveliness_subscriber_row(row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceLiveSub {
+        _row: None,
         _announced: announced,
     })
 }
 
 /// One face's hold of a C liveliness subscription, as [`FaceSub`] is of a subscription: the row
-/// first, so that its callback is killed before the face's interest is ended.
+/// first, unless the entry holds it, so that its callback is killed before the face's interest
+/// is ended.
 struct FaceLiveSub {
-    _row: LivelinessSubscriberRow<TokioRuntime>,
+    _row: Option<LivelinessSubscriberRow<TokioRuntime>>,
     _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -2006,6 +2026,8 @@ struct LiveSubEntry {
     /// in its place.
     held: [Option<KeyexprHandle>; 2],
     sink: LivelinessSink,
+    /// The subscription's row in the plane's half; see [`SubEntry::row`].
+    row: Option<LivelinessSubscriberRow<TokioRuntime>>,
 }
 
 /// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
@@ -6197,7 +6219,10 @@ impl SharedSession {
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
         // session declared, however many peers it has or has not.
-        for face in guard.declaration_targets_on(links) {
+        for (face_id, face) in &mut guard.faces {
+            if !links.allows(link_slot_of_face(*face_id)) {
+                continue;
+            }
             if let Some(sub) = declare_liveliness_subscriber_on(
                 &face.session,
                 id,
@@ -6210,6 +6235,21 @@ impl SharedSession {
                 face.live_subs.insert(id, sub);
             }
         }
+        // The plane's row is the entry's, as a subscription's is.
+        let row = guard.local_face.as_mut().and_then(|plane| {
+            let row = plane
+                .session
+                .register_liveliness_subscriber_row(
+                    id,
+                    keyexpr.as_str(),
+                    options.clone().with_links(RowLinks::of(links)),
+                    sink(),
+                )
+                .ok()?;
+            let sub = announce_liveliness_subscriber_on(&plane.session, &row, &keyexpr, &wire)?;
+            plane.live_subs.insert(id, sub);
+            Some(row)
+        });
         // The groups hear the tokens of their members, which no face of a unicast peer carries.
         #[cfg(all(feature = "multicast-transport", feature = "liveliness"))]
         let replayed_on_groups = if links.is_restricted() {
@@ -6240,6 +6280,7 @@ impl SharedSession {
             links,
             wire,
             sink,
+            row,
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -8016,6 +8057,12 @@ impl SharedSession {
         if let Some(entry) = dropped_entry {
             self.release_named(entry.held);
         }
+        // The entry's row before any link's interest, as a face's hold drops its own row first.
+        drop(
+            dropped_live_entry
+                .as_mut()
+                .and_then(|entry| entry.row.take()),
+        );
         drop(dropped_live);
         if let Some(entry) = dropped_live_entry {
             self.release_named(entry.held);
@@ -13376,6 +13423,43 @@ mod plane_half_tests {
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one token");
         shared.undeclare_liveliness_token(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A C liveliness subscription is one row of the plane's half, as a subscription is. Red when
+    /// the walk registers the plane's row through `declare_liveliness_subscriber_on` beside the
+    /// entry's, or when `undeclare_subscriber` leaves the entry's row in.
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_liveliness_subscription_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.liveliness_subscribers.len())
+        };
+        let before = rows();
+        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
+        let id = shared
+            .declare_liveliness_subscriber(
+                "wz/plane/live".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                sink,
+            )
+            .expect("the id space has room");
+        assert_eq!(
+            rows(),
+            before + 1,
+            "one row for the one liveliness subscription"
+        );
+        shared.undeclare_subscriber(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }
