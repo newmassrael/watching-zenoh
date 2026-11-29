@@ -880,6 +880,8 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
 
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
@@ -1191,6 +1193,8 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     type Dial = PlannedDial;
 
     type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -2459,10 +2463,13 @@ type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
 
+/// The port a stand-in listens on: one of its links' own ports.
+type StandInListener = <StandInLinks as SessionLinks<OneTask>>::Listener;
+
 /// A stand-in listening for the stream it starts its session over: its listener, who it is, and
 /// the draws and the clock its session takes.
 struct StandInListening {
-    listener: Box<dyn LinkListener<StandInPump, OneTask>>,
+    listener: StandInListener,
     node: StandInNode,
     entropy: SeededEntropy,
     clock: SetClock,

@@ -718,6 +718,10 @@ where
     // The groups of the stack these links wrap, which joins every group they are asked for.
     type Group = S::Group;
 
+    // A port of these links' own protocol, or the wrapped stack's, behind the listener's table:
+    // the set of links of a stack that wraps another is open.
+    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+
     const IPV6: bool = S::IPV6;
 
     // A name is resolved by the network the stack's IP links are opened on.
@@ -794,7 +798,10 @@ where
         at: Locator,
     ) -> Result<Box<dyn LinkListener<HeapLink<N>, N>>, LinkOpenError> {
         let Some(at) = at.as_unixpipe() else {
-            return self.links.open_listener(at);
+            return self
+                .links
+                .open_listener(at)
+                .map(|listener| -> Self::Listener { Box::new(listener) });
         };
         let mode = at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
         let request = self.opener.listen(&request_path(at.path.as_str()), mode)?;
@@ -966,6 +973,7 @@ mod tests {
         type Pump = HeapLink;
         type Dial = Dialled<HeapLink>;
         type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<HeapLink>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {

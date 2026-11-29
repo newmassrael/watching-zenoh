@@ -11,8 +11,6 @@
 //! it makes is the chosen stack's, carried in an enum of the same two sides, so a session never
 //! mixes the two and a call on it is one match, resolved when the build is made.
 
-use alloc::boxed::Box;
-
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 
@@ -62,9 +60,11 @@ pub enum EitherWaits<V, W> {
 }
 
 /// A listener of [`EitherLinks`]: the chosen stack's, each link it yields marked as that stack's.
-enum EitherListener<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind> {
-    Left(Box<dyn LinkListener<P, N>>),
-    Right(Box<dyn LinkListener<Q, N>>),
+pub enum EitherListener<A, B> {
+    /// A port the first stack listens on.
+    Left(A),
+    /// A port the second stack listens on.
+    Right(B),
 }
 
 /// `opened`, a link of the first stack, sent through behind the table as either stack's is.
@@ -232,8 +232,13 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
     }
 }
 
-impl<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind> LinkListener<EitherPump<P, Q>, N>
-    for EitherListener<P, Q, N>
+impl<P, Q, N, A, B> LinkListener<EitherPump<P, Q>, N> for EitherListener<A, B>
+where
+    P: SharedPump<N>,
+    Q: SharedPump<N>,
+    N: CountKind,
+    A: LinkListener<P, N>,
+    B: LinkListener<Q, N>,
 {
     fn local(&self) -> Locator {
         on_side!(EitherListener, self, listener => listener.local())
@@ -263,6 +268,9 @@ impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for E
 
     // A group the chosen stack joined, as that stack's own transport.
     type Group = EitherGroup<A::Group, B::Group>;
+
+    // A port the chosen stack listens on, as that stack's own listener.
+    type Listener = EitherListener<A::Listener, B::Listener>;
 
     // A constant of the type and not of the value: a reader of IPv6 text is linked when either
     // stack may open to an IPv6 end, and the chosen stack refuses a family it does not carry.
@@ -340,15 +348,11 @@ impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for E
         }
     }
 
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<Self::Pump, N>>, LinkOpenError> {
-        let listener = match self {
-            Self::Left(links) => EitherListener::Left(links.open_listener(at)?),
-            Self::Right(links) => EitherListener::Right(links.open_listener(at)?),
-        };
-        Ok(Box::new(listener))
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        match self {
+            Self::Left(links) => links.open_listener(at).map(EitherListener::Left),
+            Self::Right(links) => links.open_listener(at).map(EitherListener::Right),
+        }
     }
 
     fn open_group(
@@ -455,6 +459,7 @@ mod tests {
         type Pump = SharedPump;
         type Dial = Dialled<SharedPump>;
         type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<SharedPump>;
         const IPV6: bool = false;
         type Waits = Room<true>;
         fn waits(&self) -> Room<true> {
@@ -486,6 +491,7 @@ mod tests {
         type Pump = Tagged;
         type Dial = Dialled<Tagged>;
         type Group = crate::group_transport::NoGroup;
+        type Listener = OneLink;
         const IPV6: bool = V6;
         const RESOLVES: bool = true;
         type Waits = Room<false>;
@@ -499,11 +505,8 @@ mod tests {
             Err(LinkOpenError::Refused)
         }
         const LINK_CELL_BYTES: usize = 128;
-        fn open_listener(
-            &self,
-            at: Locator,
-        ) -> Result<Box<dyn LinkListener<Tagged>>, LinkOpenError> {
-            Ok(Box::new(OneLink(at, Cell::new(true))))
+        fn open_listener(&self, at: Locator) -> Result<OneLink, LinkOpenError> {
+            Ok(OneLink(at, Cell::new(true)))
         }
     }
 

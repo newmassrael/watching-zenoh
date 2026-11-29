@@ -3449,6 +3449,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
 
         type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
 
+        type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+
         type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
 
         fn waits(&self) -> Self::Waits {

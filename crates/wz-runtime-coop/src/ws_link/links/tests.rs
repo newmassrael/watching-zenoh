@@ -144,6 +144,7 @@ impl SessionLinks for NoLinks {
     type Pump = HeapLink;
     type Dial = Dialled<HeapLink>;
     type Group = crate::group_transport::NoGroup;
+    type Listener = crate::session_drive::NoListener<HeapLink>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
@@ -167,6 +168,7 @@ impl SessionLinks for CelledLinks {
     type Pump = HeapLink;
     type Dial = Dialled<HeapLink>;
     type Group = crate::group_transport::NoGroup;
+    type Listener = crate::session_drive::NoListener<HeapLink>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {

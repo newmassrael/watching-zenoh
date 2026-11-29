@@ -329,8 +329,10 @@ impl SessionLinks for MemoryLinks {
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
 
-    // A memory link joins no group.
+    // A memory link joins no group and listens on no port.
     type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
 
     wz_runtime_coop::with_heap_link_seams! {
         // Its links name no handle a thread outside them could wait on.

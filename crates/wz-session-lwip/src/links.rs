@@ -212,6 +212,9 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> SessionLinks for LwipLinks<L
     // Its groups are the multicast drive's, over a transport of its own, and not these links'.
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
+    // Its port is the session host's acceptor, not a listener of these links.
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
+
     // The port's lwIP has no IPv6 (`Self::bind_driver` refuses that family).
     const IPV6: bool = false;
 

@@ -718,6 +718,7 @@ mod tests {
             type Pump = wz_runtime_coop::link_cells::CellRc<crate::memory::MemoryEnd>;
             type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
             type Group = wz_runtime_coop::group_transport::NoGroup;
+            type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
             fn waits(&self) -> Self::Waits {
                 wz_runtime_coop::session_drive::NoWaits

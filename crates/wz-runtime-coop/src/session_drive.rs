@@ -1268,6 +1268,11 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`NoGroup`](crate::group_transport::NoGroup) for a stack that joins none.
     type Group: crate::group_transport::GroupTransport + 'static;
 
+    /// The port this stack listens on ([`Self::open_listener`]): one type for every port it
+    /// opens, which the listening face holds by value. [`NoListener`] for a stack that listens on
+    /// nothing.
+    type Listener: LinkListener<Self::Pump, N> + 'static;
+
     /// Whether the stack opens links to an IPv6 end. `false` for a stack built without IPv6:
     /// what reads an endpoint for it refuses a bracketed address as one it never dials and reads
     /// IPv4 text alone, so an image of such a stack carries no reader of IPv6 text. A constant,
@@ -1398,10 +1403,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`LinkOpenError::Unsupported`]: the default, so a stack that never accepts a stream
     /// writes nothing here.
     #[cfg(feature = "alloc")]
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<Self::Pump, N>>, LinkOpenError> {
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
     }
@@ -1474,6 +1476,51 @@ pub trait LinkListener<
     /// read off a socket they share, which the node asks at every step.
     fn asked_when_ready(&self) -> bool {
         false
+    }
+}
+
+/// The listener of a stack that listens on nothing ([`SessionLinks::Listener`]), for the links
+/// `P` counted as `N` counts them: no value of it can be made, so a stack that names it opens no
+/// port. It names the stack's pump, so a listener that holds it beside another (`EitherLinks`')
+/// answers for one pump alone.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct NoListener<P, N = crate::link_cells::OneTask>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> (P, N)>,
+);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> LinkListener<P, N> for NoListener<P, N> {
+    fn local(&self) -> Locator {
+        match self.0 {}
+    }
+
+    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+        match self.0 {}
+    }
+}
+
+/// A listener a stack hands out boxed, behind the table of [`LinkListener`]: the ports of a stack
+/// whose listeners are a program's (`crate::app_link`), or of one that wraps another and adds a
+/// protocol of its own, whose set of links is open. Each call is the boxed listener's own.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + ?Sized>
+    LinkListener<P, N> for Box<T>
+{
+    fn local(&self) -> Locator {
+        (**self).local()
+    }
+
+    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+        (**self).accept()
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        (**self).input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        (**self).asked_when_ready()
     }
 }
 

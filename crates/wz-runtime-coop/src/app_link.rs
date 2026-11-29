@@ -1536,6 +1536,10 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
     // A group the program joins over its transport, held as this engine's own type.
     type Group = AppGroupTransport;
 
+    // A port the program listens on, behind the listener's table: the program's transport is an
+    // edge it supplies at run time.
+    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+
     type Waits = AppWaits;
 
     fn waits(&self) -> AppWaits {
