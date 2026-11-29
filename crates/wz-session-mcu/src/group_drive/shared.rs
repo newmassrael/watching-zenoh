@@ -17,6 +17,7 @@
 use alloc::rc::Rc;
 use core::any::Any;
 use core::cell::Cell;
+use core::ptr::NonNull;
 
 #[cfg(feature = "resource-snapshot")]
 use wz_session_core::interval_meter::BuildIntervalMeter;
@@ -36,6 +37,8 @@ struct SharedCells<X: ?Sized> {
     /// The spacing of the transport messages the session receives.
     #[cfg(feature = "resource-snapshot")]
     meter: BuildIntervalMeter,
+    /// The member table whatever steps the session lends the holder ([`GroupShared::members`]).
+    members: Cell<Option<NonNull<dyn Any>>>,
     host: X,
 }
 
@@ -54,6 +57,7 @@ impl<X> GroupShared<X> {
             due_us: Cell::new(None),
             #[cfg(feature = "resource-snapshot")]
             meter: BuildIntervalMeter::new(),
+            members: Cell::new(None),
             host,
         }))
     }
@@ -112,6 +116,33 @@ impl<X: ?Sized> GroupShared<X> {
     pub fn host(&self) -> &X {
         &self.0.host
     }
+
+    /// Lend the holder `table`, the session's member table, in place of any lent before; `None`
+    /// withdraws the lend. What steps the session lends it: its task between its steps, or the
+    /// read slot that keeps the table across the group's joins.
+    ///
+    /// # Safety
+    ///
+    /// The table stays whole where it lies until the lend is withdrawn or replaced, and nothing
+    /// changes it while a holder reads it: the lender changes it only under the lock the holder
+    /// reads it under ([`Self::members`]).
+    pub unsafe fn lend_members(&self, table: Option<NonNull<dyn Any>>) {
+        self.0.members.set(table);
+    }
+
+    /// The member table lent ([`Self::lend_members`]), as a `T`; `None` while none is lent, or
+    /// one of another type.
+    ///
+    /// # Safety
+    ///
+    /// Read under the lock the session is stepped under, and the borrow is let go of before that
+    /// lock is, so no step changes the table while it is read.
+    pub unsafe fn members<T: Any>(&self) -> Option<&T> {
+        let table = self.0.members.get()?;
+        // SAFETY: a lent table stays whole while it is lent and no step changes it under the
+        // caller's lock (`Self::lend_members`, the caller's contract).
+        unsafe { table.as_ref() }.downcast_ref::<T>()
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +187,30 @@ mod tests {
             Some(1_000),
             "the session's clone keeps the value"
         );
+    }
+
+    /// The member table the session lends is read by its holder through either handle, as its own
+    /// type only, until the lend is withdrawn. The CONTROL is the read before any lend, which
+    /// finds none. Turned red by a lend the holder's handle does not see, or a read that answers
+    /// a table of another type.
+    #[test]
+    fn the_member_table_lent_is_read_as_its_own_type_until_it_is_withdrawn() {
+        let held = GroupShared::new(());
+        let session = held.unnamed();
+        let table = 7_u32;
+        // SAFETY: `table` outlives every read below, and nothing changes it.
+        unsafe {
+            assert!(held.members::<u32>().is_none(), "CONTROL: nothing lent");
+            let lent: &(dyn core::any::Any + 'static) = &table;
+            session.lend_members(Some(core::ptr::NonNull::from(lent)));
+            assert!(core::ptr::eq(
+                held.members::<u32>().expect("the lend is the holder's"),
+                &table
+            ));
+            assert!(held.members::<u64>().is_none(), "a table of another type");
+            session.lend_members(None);
+            assert!(held.members::<u32>().is_none(), "withdrawn");
+        }
     }
 
     /// What the session receives is spaced on the one meter the holder reads.

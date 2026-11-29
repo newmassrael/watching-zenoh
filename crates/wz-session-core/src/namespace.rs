@@ -71,6 +71,8 @@ use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 use crate::network_message::NetworkMessage;
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant, WireexprStorage};
+#[cfg(feature = "codec-frame")]
+use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
 use wz_codecs::wireexpr_local::WireexprLocalSuffixField;
 use wz_codecs::wireexpr_nonlocal::WireexprNonlocalSuffixField;
 
@@ -741,6 +743,230 @@ impl NamespaceIngress {
     }
 }
 
+/// What the walk of a frame read where it lies asks of each record before it is lent: whether
+/// the session keeps it, its key expression changed in place to what the session reads it as. The
+/// record's key names a range of the same frame either way, and nothing is copied. Every method
+/// keeps the record as it is unless an implementation says otherwise, which is the walk of a
+/// session with no namespace.
+#[cfg(feature = "codec-frame")]
+pub trait LentIngress {
+    /// A Push's key expression: `false` drops the Push.
+    fn push(&mut self, _key: &mut WireexprView<'_>) -> bool {
+        true
+    }
+
+    /// A Request's or a Response's key expression: `false` drops the record.
+    fn keyed(&mut self, _key: &mut WireexprView<'_>) -> bool {
+        true
+    }
+
+    /// A Declare: `false` drops it.
+    fn declare(&mut self, _declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+        true
+    }
+
+    /// An Interest: `false` drops it.
+    fn interest(&mut self, _interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
+        true
+    }
+}
+
+/// The walk of a session with no namespace: every record kept as it is.
+#[cfg(feature = "codec-frame")]
+impl LentIngress for () {}
+
+/// [`NamespaceIngress::apply`] for a record read where its frame lies: a kept key expression
+/// under the namespace is the range of the frame past the namespace and its `/`, which the view
+/// is changed in place to name.
+#[cfg(feature = "codec-frame")]
+impl LentIngress for NamespaceIngress {
+    fn push(&mut self, key: &mut WireexprView<'_>) -> bool {
+        let sender = view_is_sender_mapped(key);
+        self.strip_view(key, None, sender)
+    }
+
+    fn keyed(&mut self, key: &mut WireexprView<'_>) -> bool {
+        let sender = view_is_sender_mapped(key);
+        self.strip_view(key, None, sender)
+    }
+
+    #[cfg(feature = "codec-declare")]
+    fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+        self.declare_view_ingress(declare)
+    }
+
+    fn interest(&mut self, interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
+        self.interest_view_ingress(interest)
+    }
+}
+
+#[cfg(feature = "codec-frame")]
+impl NamespaceIngress {
+    /// [`Self::strip_mapped`] over a key expression read where its frame lies. A reference to a
+    /// parked definition is put back together as the owned form does, and kept when the whole is
+    /// under the namespace; its relative part then lies in the reference's own suffix, since a
+    /// parked head never begins with the namespace and its `/`. One whose relative part would
+    /// begin inside the parked head (a head with a wildcard that the namespace matches) has no
+    /// range of the frame to name, and is dropped.
+    fn strip_view<'f>(
+        &mut self,
+        we: &mut WireexprView<'f>,
+        decl_id: Option<crate::wire_id::ExprId>,
+        sender: bool,
+    ) -> bool {
+        let (id, suffix) = view_id_suffix(we);
+        if id != 0 && !sender {
+            return true;
+        }
+        if id != 0 {
+            let suffix = suffix.unwrap_or("");
+            let Some(head) = self.incomplete.get(&id) else {
+                return true;
+            };
+            if suffix.is_empty() {
+                return false;
+            }
+            let mut combined = head.clone();
+            combined.push_str(suffix);
+            let Some(tail) = strip_nonwild_prefix(&combined, self.namespace.as_nonwild()) else {
+                return false;
+            };
+            let Some(at) = (combined.len() - tail.len()).checked_sub(head.len()) else {
+                return false;
+            };
+            return match suffix.get(at..) {
+                Some(rest) if !rest.is_empty() => set_view_suffix(we, rest),
+                _ => false,
+            };
+        }
+        let key = suffix.unwrap_or("");
+        match strip_nonwild_prefix(key, self.namespace.as_nonwild()) {
+            Some(tail) if !tail.is_empty() => set_view_suffix(we, tail),
+            Some(_) => false,
+            None => {
+                if let (Some(mid), true) = (decl_id, sender) {
+                    if self.incomplete.contains_key(&mid)
+                        || self.aliases.admits(self.incomplete.len().saturating_add(1))
+                    {
+                        self.incomplete.insert(mid, key.to_string());
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// [`Self::declare_ingress`] over a Declare read where its frame lies.
+    #[cfg(feature = "codec-declare")]
+    fn declare_view_ingress(&mut self, d: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as DV;
+        match &mut d.body {
+            DV::CodecZenohDeclKexpr(m) => {
+                let sender = view_is_sender_mapped(&m.keyexpr);
+                let id = crate::wire_id::declared_expr_id(m.id);
+                self.strip_view(&mut m.keyexpr, Some(id), sender)
+            }
+            DV::CodecZenohUndeclKexpr(m) => self
+                .incomplete
+                .remove(&crate::wire_id::declared_expr_id(m.id))
+                .is_none(),
+            DV::CodecZenohDeclSubscriber(m) => {
+                let sender = view_is_sender_mapped(&m.keyexpr);
+                if self.strip_view(&mut m.keyexpr, None, sender) {
+                    true
+                } else {
+                    remember(&mut self.blocked_subscribers, m.id, self.remote_decls);
+                    false
+                }
+            }
+            DV::CodecZenohUndeclSubscriber(m) => !self.blocked_subscribers.remove(&m.id),
+            DV::CodecZenohDeclQueryable(m) => {
+                let sender = view_is_sender_mapped(&m.keyexpr);
+                if self.strip_view(&mut m.keyexpr, None, sender) {
+                    true
+                } else {
+                    remember(&mut self.blocked_queryables, m.id, self.remote_decls);
+                    false
+                }
+            }
+            DV::CodecZenohUndeclQueryable(m) => !self.blocked_queryables.remove(&m.id),
+            DV::CodecZenohDeclToken(m) => {
+                let sender = view_is_sender_mapped(&m.keyexpr);
+                if self.strip_view(&mut m.keyexpr, None, sender) {
+                    true
+                } else {
+                    remember(&mut self.blocked_tokens, m.id, self.remote_decls);
+                    false
+                }
+            }
+            DV::CodecZenohUndeclToken(m) => !self.blocked_tokens.remove(&m.id),
+            DV::CodecZenohDeclFinal(_) | DV::Default { .. } => true,
+        }
+    }
+
+    /// [`Self::interest_ingress`] over an Interest read where its frame lies: the mapping is read
+    /// off the body's own header, as there.
+    fn interest_view_ingress(&mut self, i: &mut wz_codecs::interest::InterestView<'_>) -> bool {
+        let is_final = (i.header & INTEREST_C) == 0 && (i.header & INTEREST_F) == 0;
+        if is_final {
+            return !self.blocked_interests.remove(&i.interest_id);
+        }
+        let id = i.interest_id;
+        let sender =
+            interest_body(&i.header_c_or_f).is_none_or(|b| (b.header & INTEREST_BODY_M) != 0);
+        match interest_body_mut(&mut i.header_c_or_f).and_then(|b| b.keyexpr.as_mut()) {
+            Some(we) => {
+                if self.strip_view(we, None, sender) {
+                    true
+                } else {
+                    remember(&mut self.blocked_interests, id, self.remote_interests);
+                    false
+                }
+            }
+            None => true,
+        }
+    }
+}
+
+/// `(id, suffix)` of a key expression read where its frame lies, whichever its arm.
+#[cfg(feature = "codec-frame")]
+fn view_id_suffix<'f>(we: &WireexprView<'f>) -> (crate::wire_id::ExprId, Option<&'f str>) {
+    match &we.body {
+        WireexprViewVariant::WireexprLocal(a) => (a.id, a.suffix.map(|s| s.into_inner())),
+        WireexprViewVariant::WireexprNonlocal(a) => (a.id, a.suffix.map(|s| s.into_inner())),
+    }
+}
+
+/// Whether a key expression read where its frame lies is Sender-mapped (the Local arm).
+#[cfg(feature = "codec-frame")]
+fn view_is_sender_mapped(we: &WireexprView<'_>) -> bool {
+    matches!(&we.body, WireexprViewVariant::WireexprLocal(_))
+}
+
+/// Name `suffix`, a range of the frame the key expression lies in, as its literal: the id goes to
+/// 0 and the arm stays. `false` for a suffix past the protocol's bound, which a range of a decoded
+/// suffix never is.
+#[cfg(feature = "codec-frame")]
+fn set_view_suffix<'f>(we: &mut WireexprView<'f>, suffix: &'f str) -> bool {
+    let Some(text) = Bounded::new(suffix) else {
+        return false;
+    };
+    let len = Some(suffix.len() as u64);
+    match &mut we.body {
+        WireexprViewVariant::WireexprLocal(a) => {
+            a.id = 0;
+            a.suffix = Some(text);
+            a.suffix_len = len;
+        }
+        WireexprViewVariant::WireexprNonlocal(a) => {
+            a.id = 0;
+            a.suffix = Some(text);
+            a.suffix_len = len;
+        }
+    }
+    true
+}
+
 /// Apply the stateful ingress decorator to one driver-loop outcome in place.
 /// For a `FramePayload` batch, strip + drop each decoded message BEFORE the
 /// observer fan-out; `retain_mut` preserves batch order, which the stateful
@@ -748,9 +974,7 @@ impl NamespaceIngress {
 /// depends on. Non-`FramePayload` outcomes (FSM advance, KeepAlive, parse
 /// error, link-lost, an un-reassembled fragment) carry no application keyexpr
 /// and pass through untouched. The single integration seam between the
-/// decorator and the driver loop: the AP `drive_session_until_terminal` calls
-/// it on the direct outcome, `report_outcome_reassembling` on the reassembled
-/// completion (the two distinct owned-outcome mint points).
+/// decorator and an owned outcome of a group's receive.
 ///
 /// Returns how many of the records it dropped were pushes: the data a publisher
 /// sent, which the session's own exchanges (its declarations and interests) never
@@ -1524,5 +1748,133 @@ mod tests {
             Some("x".to_string()),
             "a Sender alias resolves through `incomplete` and is stripped"
         );
+    }
+
+    /// The INGRESS decorator over records read where their frame lies ([`LentIngress`]): a key
+    /// kept under the namespace names the range of the same bytes past the namespace and its `/`,
+    /// and nothing is copied.
+    #[cfg(feature = "codec-frame")]
+    mod lent {
+        use super::*;
+        use wz_codecs::wireexpr_local::WireexprLocalView;
+        use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+
+        /// A key expression read where `suffix` lies, Sender-mapped (`sender`) or not.
+        fn lent_key(id: u16, suffix: Option<&str>, sender: bool) -> WireexprView<'_> {
+            let suffix_len = suffix.map(|s| s.len() as u64);
+            let suffix = suffix.map(|s| Bounded::new(s).expect("a suffix within the bound"));
+            WireexprView {
+                body: if sender {
+                    WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                        id,
+                        suffix_len,
+                        suffix,
+                    })
+                } else {
+                    WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                        id,
+                        suffix_len,
+                        suffix,
+                    })
+                },
+            }
+        }
+
+        /// Red on a strip that writes the tail anywhere but into the key's own bytes, or that
+        /// leaves the namespace on it.
+        #[test]
+        fn a_key_under_the_namespace_names_the_range_of_its_bytes_past_it() {
+            let mut ing = NamespaceIngress::new(ns("myns"));
+            let wire = String::from("myns/foo/bar");
+            let mut key = lent_key(0, Some(&wire), true);
+            assert!(ing.push(&mut key), "kept");
+            let (id, tail) = view_id_suffix(&key);
+            assert_eq!((id, tail), (0, Some("foo/bar")));
+            assert_eq!(
+                tail.map(str::as_ptr),
+                Some(wire[5..].as_ptr()),
+                "the tail lies in the key's own bytes"
+            );
+        }
+
+        /// Red on a strip that keeps a key out of the namespace.
+        #[test]
+        fn a_key_out_of_the_namespace_is_dropped_and_a_receiver_alias_passes() {
+            let mut ing = NamespaceIngress::new(ns("myns"));
+            let wire = String::from("other/foo");
+            assert!(!ing.keyed(&mut lent_key(0, Some(&wire), true)), "dropped");
+            let mut ours = lent_key(7, Some("x"), false);
+            assert!(ing.keyed(&mut ours), "our own alias is already relative");
+            assert_eq!(view_id_suffix(&ours), (7, Some("x")));
+        }
+
+        /// A definition out of the namespace is parked, and a reference to it whose suffix brings
+        /// the whole under the namespace names the range of the suffix past it. Red on a reference
+        /// that is dropped, or one that copies the parked head into the key.
+        #[cfg(feature = "codec-declare")]
+        #[test]
+        fn a_reference_to_a_parked_definition_names_the_range_of_its_suffix() {
+            use wz_codecs::decl_kexpr::DeclKexprView;
+            use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+            let mut ing = NamespaceIngress::new(ns("myns"));
+            let head = String::from("my");
+            let mut define = DeclareView {
+                body: DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+                    id: 3,
+                    keyexpr: lent_key(0, Some(&head), true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(
+                !ing.declare(&mut define),
+                "the definition is out of the namespace"
+            );
+            let suffix = String::from("ns/a");
+            let mut reference = lent_key(3, Some(&suffix), true);
+            assert!(
+                ing.push(&mut reference),
+                "head and suffix are under the namespace"
+            );
+            let (id, tail) = view_id_suffix(&reference);
+            assert_eq!((id, tail), (0, Some("a")));
+            assert_eq!(tail.map(str::as_ptr), Some(suffix[3..].as_ptr()));
+        }
+
+        /// A declaration dropped for its key leaves its id-only withdrawal dropped too, and
+        /// another's withdrawal passes. Red on a withdrawal correlated by nothing.
+        #[cfg(feature = "codec-declare")]
+        #[test]
+        fn a_withdrawal_of_a_dropped_declaration_is_dropped_too() {
+            use wz_codecs::decl_subscriber::DeclSubscriberView;
+            use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+            use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+            let mut ing = NamespaceIngress::new(ns("myns"));
+            let wire = String::from("other/x");
+            let mut declare = DeclareView {
+                body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                    id: 5,
+                    keyexpr: lent_key(0, Some(&wire), true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(!ing.declare(&mut declare));
+            let withdraw = |id| DeclareView {
+                body: DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                    id,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(
+                ing.declare(&mut withdraw(6)),
+                "CONTROL: another's withdrawal passes"
+            );
+            assert!(
+                !ing.declare(&mut withdraw(5)),
+                "the dropped one's withdrawal is dropped"
+            );
+        }
     }
 }

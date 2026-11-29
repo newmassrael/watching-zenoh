@@ -123,7 +123,7 @@ impl DeclarationSync {
 ///
 /// A final carries the id of the interest it ends in the envelope of the declaration: read from
 /// the owned batch of a delivered frame, or from the Declare a build that lends its control records
-/// (`rx-lent-control`) hands over where its frame lies.
+/// hands over where its frame lies.
 #[cfg(feature = "codec-declare")]
 pub fn finals_in_event(
     event: crate::driver_loop::IterationEvent<'_, '_>,
@@ -145,12 +145,11 @@ pub fn finals_in_event(
                 }
             }
         }
-        #[cfg(feature = "rx-lent-control")]
         IterationEvent::InPlace(record) => {
             if let Some(declare) = record.declare() {
                 if let (
                     Some(interest_id),
-                    wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_),
+                    wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
                 ) = (declare.interest_id, &declare.body)
                 {
                     each(interest_id);
@@ -196,7 +195,6 @@ pub fn declaration_progress_in(
                 }
             }
         }
-        #[cfg(feature = "rx-lent-control")]
         IterationEvent::InPlace(record) => {
             if let Some(declare) = record.declare() {
                 note(declare.interest_id);
@@ -278,8 +276,8 @@ mod tests {
     /// frame lies as off the owned one: the final of an interest is seen with its id, a declaration
     /// of the initial interest is progress in its scope, and a record of another kind is neither.
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "codec-declare",
+        feature = "declare-final",
         feature = "rx-control",
         feature = "codec-frame"
     ))]
@@ -296,10 +294,11 @@ mod tests {
                 .encode_to_vec()
         };
         let wire = lent(&build_declare_final_reply(7));
-        let view = wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("decodes");
+        let view =
+            wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("decodes");
         let record = || {
-            IterationEvent::InPlace(InPlaceRecord::declare_of_frame(
-                &view,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&view),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -315,11 +314,14 @@ mod tests {
         let initial = lent(&build_declare_final_reply(
             crate::extbound::INITIAL_INTEREST_ID,
         ));
-        let view =
-            wz_codecs::lent::Declare::decode(&mut SceCursor::new(&initial)).expect("decodes");
-        let progress = declaration_progress_in(IterationEvent::InPlace(
-            InPlaceRecord::declare_of_frame(&view, true, 0, crate::qos::Priority::DEFAULT),
-        ));
+        let view = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&initial))
+            .expect("decodes");
+        let progress = declaration_progress_in(IterationEvent::InPlace(InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&view),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )));
         assert!(progress.initial_scope, "the initial interest's scope begun");
 
         // CONTROL: an event that lends no Declare shows neither.

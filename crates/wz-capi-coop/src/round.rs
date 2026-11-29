@@ -466,13 +466,6 @@ impl<P: SessionDatagramLink> SessionDatagramLink for RoundGate<P> {
         self.pump.write_owed_now()
     }
 
-    /// The rest of a datagram already read is held back with the link's next one while the round
-    /// has not the room of a record. A record lying in the datagram does not hold the rest back:
-    /// it lies where the rest does, and the records after it join it.
-    fn takes_input(&self) -> bool {
-        self.has_room() && self.pump.takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         self.pump.keeps_input()
     }

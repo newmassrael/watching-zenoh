@@ -117,14 +117,10 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
 }
 
 /// [`snapshot_final`] for a `Declare` the in-place receive path lends.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "codec-declare",
-    feature = "rx-lent-control"
-))]
-pub fn snapshot_final_view(declare: &wz_codecs::lent::Declare<'_>) -> Option<u64> {
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
     match (declare.interest_id, &declare.body) {
-        (Some(interest_id), wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_)) => {
+        (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
             Some(interest_id)
         }
         _ => None,
@@ -155,25 +151,21 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
 
 /// [`claim_answering_token`] for a `Declare` the in-place receive path lends, its key composed
 /// where its frame lies, so the claim takes no heap.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "codec-declare",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
-    declare: &wz_codecs::lent::Declare<'f>,
+    declare: &wz_codecs::declare::DeclareView<'f>,
     pending: impl FnOnce(u64) -> bool,
     peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     oversize: &mut u32,
 ) -> Option<u64> {
-    use wz_codecs::lent::DeclareVariant;
+    use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
     let interest_id = declare.interest_id.filter(|&id| pending(id))?;
     let DeclareVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
     let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
-    let resolved = match crate::wireexpr_resolve::resolve_wireexpr_view(
+    let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
         &decl.keyexpr.body,
         peer_keyexpr_table.into(),
         &mut composed,
@@ -193,11 +185,7 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
 /// static policy (`KeyexprRow`) takes no heap whatever the build's profile.
 #[cfg(any(
     feature = "alloc",
-    all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    )
+    all(feature = "storage-profile", feature = "codec-declare")
 ))]
 fn claim_into(
     interest_id: u64,
@@ -791,14 +779,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
 
     /// [`Self::claim_token`] for a `Declare` the in-place receive path lends, its key resolved as
     /// [`Self::dispatch_declare_view`] resolves it.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn claim_token_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
+        declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
@@ -837,20 +821,16 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies. The keyexpr is resolved by
-    /// [`resolve_wireexpr_view`](crate::wireexpr_resolve::resolve_wireexpr_view)
+    /// [`resolve_wireexpr_viewed`](crate::wireexpr_resolve::resolve_wireexpr_viewed)
     /// into a bounded buffer; a reply past it is counted
     /// ([`Self::oversize`]) and not delivered.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_declare_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
+        declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        use wz_codecs::lent::DeclareVariant;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         let peer_keyexpr_table = peer_keyexpr_table.into();
         let Some(interest_id) = declare.interest_id else {
             // Unsolicited (proactive) declaration — not a get reply.
@@ -859,7 +839,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         match &declare.body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-                let resolved = match crate::wireexpr_resolve::resolve_wireexpr_view(
+                let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,
@@ -922,17 +902,28 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
                     self.dispatch_messages(messages, peer_keyexpr_table);
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies.
-            #[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    self.dispatch_declare_view(
-                        declare,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                    );
-                }
-            }
+            #[cfg(feature = "codec-declare")]
+            IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Declare that answers a pending get, read as
+    /// [`Self::dispatch_declare_view`] reads it; a record of any other kind is another plane's.
+    /// What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    #[inline(never)]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        if let Some(declare) = record.declare() {
+            self.dispatch_declare_view(
+                declare,
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            );
         }
     }
 }

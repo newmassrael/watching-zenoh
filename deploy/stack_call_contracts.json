@@ -245,16 +245,10 @@
       "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram and whether its link keeps the datagram"
     },
     {
-      "id": "record-walk-each",
-      "where": {"file": "network_message.rs", "anchor": "each.take_record(WalkedRecord::"},
-      "callees": "network_message::EachRecord>::take_record$",
-      "why": "the walk hands each record, owned or lent (lend_push, lend_request, lend_response), to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer, and the consumer's answer is whether the walk goes on; the one impl of the trait is the blanket one over a closure, whose take_record calls the closure directly: the closure of one of the walk's callers, or try_for_each_record_while's that counts a lent record's class first"
-    },
-    {
       "id": "record-walk-each-pulled",
       "where": {"file": "network_message/pull.rs", "anchor": "each.take_record(B::walked(&body))"},
       "callees": "network_message::EachRecord>::take_record$",
-      "why": "the form that lends every kind pulls each record off the payload (`pull::hand_records`) and reads its body in the step that reads its kind, one `lend_body` per kind (Push, Request, Response, ResponseFinal, Declare, Interest, Oam), and hands it to the consumer as record-walk-each does"
+      "why": "the form that lends every kind pulls each record off the payload (`pull::hand_records`) and reads its body in the step that reads its kind, one `lend_body` per kind (Push, Request, Response, ResponseFinal, Declare, Interest, Oam), and hands it to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer, and the consumer's answer is whether the walk goes on; the one impl of the trait is the blanket one over a closure, whose take_record calls the closure directly: the closure of one of the walk's callers, or try_for_each_record_while's that counts a lent record's class first"
     },
     {
       "id": "record-walk-each-skipped",

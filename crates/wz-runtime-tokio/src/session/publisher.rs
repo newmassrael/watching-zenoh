@@ -330,7 +330,8 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
-            let (id, cell) = self.register_matching_watch(callback)?;
+            let staging = self.session.registration_staging();
+            let (id, cell) = self.register_matching_watch(callback, false)?;
             // R311y771 — ASK THE PEER FOR THE DECLARATIONS THIS WATCH IS FED
             // BY. Without it the watch is registered against a registry the
             // neighbour will never fill: propagation to a face is gated on
@@ -444,12 +445,12 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             // drain is placed AFTER the handle is built so a callback that
             // reaches for session APIs sees a fully-formed listener.
             //
-            // Unconditional rather than gated on the initial verdict: this
-            // thread may also drain fires staged by the drive loop, which is
-            // harmless (that is the drive loop's own contract) and keeps the
-            // call from having to re-derive a verdict the registry already
-            // consumed.
-            self.session.drain_registration_fires();
+            // Unconditional rather than gated on the initial verdict, which
+            // keeps the call from re-deriving a verdict the registry already
+            // consumed. Over a shared half it runs only what this registration
+            // staged; on a session alone it may also run fires the drive loop
+            // staged, which is that loop's own contract.
+            self.session.drain_registration_fires(staging);
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
@@ -467,6 +468,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     fn register_matching_watch(
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
+        local_any_origin: bool,
     ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
     {
         use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
@@ -476,7 +478,8 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             &self.keyexpr,
             self.options.allowed_destination,
         )
-        .map_err(|_| MatchingListenerError::KeyexprTooLong)?;
+        .map_err(|_| MatchingListenerError::KeyexprTooLong)?
+        .with_local_any_origin(local_any_origin);
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
             wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -492,8 +495,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             // the instant the listener is created. The local half is
             // gated on this publisher's own locality, exactly as the
             // poll gates it.
-            let local = self.options.allowed_destination.allows_local()
-                && obs.read_app(|app| app.subscribers.has_local_matching(&self.keyexpr));
+            let local = obs.read_app(|app| criterion.matches_local(app.subscribers));
             // R311y797 — the watch now STORES the locality it was
             // seeded under, so every later re-evaluation applies the
             // same gate the seed and the poll do.
@@ -526,10 +528,22 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
     ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
+        self.register_matching_row_counting(false, callback)
+    }
+
+    /// [`Self::register_matching_row`], the session's own subscribers counted whatever origin
+    /// each accepts when `local_any_origin` is set, as zenoh's session counts them, and not only
+    /// those that hear the session itself (the pico rule, and the default).
+    pub fn register_matching_row_counting(
+        &self,
+        local_any_origin: bool,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
             let (callback, let_go) = super::matching_listener::latched(callback);
-            let (watch, cell) = self.register_matching_watch(callback)?;
+            let staging = self.session.registration_staging();
+            let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
             let row = MatchingListenerRow::new(
                 self.session.observer.clone(),
                 watch,
@@ -538,12 +552,12 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
                 cell,
                 let_go,
             );
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
         {
-            let _ = callback;
+            let _ = (local_any_origin, callback);
             Err(MatchingListenerError::FeatureDisabled)
         }
     }

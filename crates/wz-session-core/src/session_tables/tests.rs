@@ -848,6 +848,7 @@ fn delivered_marked(
         tables,
         key,
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         mark,
         |_, row| seen.push(*row.row()),
     );
@@ -965,11 +966,18 @@ fn latched_marked(
     mark: &mut crate::match_set::MatchEntry,
 ) -> Vec<u32> {
     let mut calls = Vec::new();
-    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(tables, key, None, mark, |_, row| {
-        if let Some(call) = row.row().begin() {
-            calls.push(call);
-        }
-    });
+    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(
+        tables,
+        key,
+        None,
+        crate::link_restriction::FaceLink::UNNAMED,
+        mark,
+        |_, row| {
+            if let Some(call) = row.row().begin() {
+                calls.push(call);
+            }
+        },
+    );
     calls
         .into_iter()
         .map(|call| {
@@ -1001,6 +1009,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
         &mut tables,
         "k",
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         &mut mark,
         |_, row| running.extend(row.row().begin()),
     );
@@ -1095,6 +1104,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     &mut held.0,
                     "k",
                     None,
+                    crate::link_restriction::FaceLink::UNNAMED,
                     &mut mark,
                     |_, row| calls.extend(row.row().begin()),
                 );
@@ -2486,7 +2496,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
         let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
-            .fire_matching("t/a", false, |_, _| {});
+            .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
     let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
@@ -2562,16 +2572,25 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
         let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
-            .fire_matching("q/a", false, |_, _| {});
+            .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
         let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
-            .fire_matching_queryables("q/a", KeyFacts::of("q/a"), false, None, |handle, row| {
-                asked.push((handle, *row.row()));
-            });
+            .fire_matching_queryables(
+                "q/a",
+                KeyFacts::of("q/a"),
+                crate::pubsub::HeardFrom::remote_through(
+                    false,
+                    crate::link_restriction::FaceLink::UNNAMED,
+                ),
+                None,
+                |handle, row| {
+                    asked.push((handle, *row.row()));
+                },
+            );
         assert_eq!(fired, 1);
         assert_eq!(
             asked,
@@ -3992,9 +4011,10 @@ fn the_tables_read_as_the_sessions_local_subscribers() {
     assert_eq!(tables.pattern_of(u64::from(remote.id)), Some("a/b"));
     assert_eq!(tables.pattern_of(99), None);
     let mut seen = std::vec::Vec::new();
-    tables.for_each_subscription(&mut |id, pattern, origin| {
-        seen.push((id, std::string::String::from(pattern), origin))
-    });
+    tables.for_each_subscription(
+        crate::link_restriction::FaceLink::UNNAMED,
+        &mut |id, pattern, origin| seen.push((id, std::string::String::from(pattern), origin)),
+    );
     assert_eq!(
         seen,
         std::vec![
@@ -4813,7 +4833,10 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
-                remote,
+                crate::pubsub::HeardFrom::remote_through(
+                    remote,
+                    crate::link_restriction::FaceLink::UNNAMED,
+                ),
                 target,
                 |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
             );
@@ -4855,9 +4878,12 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
             &mut tables.subscribers,
         )
-        .fire_matching("l/a", historical, |_, row: RowAccess<'_, u32>| {
-            told.push(*row.row())
-        });
+        .fire_matching(
+            "l/a",
+            historical,
+            |_| true,
+            |_, row: RowAccess<'_, u32>| told.push(*row.row()),
+        );
         assert_eq!(fired, told.len());
         told
     };

@@ -404,12 +404,9 @@ fn a_row_that_sees_no_timestamp_hands_a_sample_without_one_as_it_lies() {
 /// handed out, and each handed to its callbacks in the order it came.
 #[test]
 fn the_samples_of_a_lent_datagram_are_handed_where_they_lie() {
-    use wz_runtime_coop::session_drive::SessionDatagramLink;
-
     let round = round(4);
-    // SAFETY (every call on the round and the gate here): this thread is the round's one writer,
-    // as a session's step is under its lock, and the datagram outlives every use below.
-    let gate = unsafe { RoundGate::new(Quiet, round, ONE) };
+    // SAFETY (every call on the round here): this thread is the round's one writer, as a session's
+    // step is under its lock, and the datagram outlives every use below.
     let seen: Noted = Arc::default();
     let (first, second) = (noting(1, &seen), noting(2, &seen));
     let datagram = [1u8, 1, 2, 2];
@@ -418,14 +415,17 @@ fn the_samples_of_a_lent_datagram_are_handed_where_they_lie() {
     unsafe { round.offer_sample(second.call(), &borrowed(&datagram[..2]), false) };
     unsafe { round.offer_sample(first.call(), &borrowed(&datagram[2..]), true) };
     assert_eq!(
-        gate.takes_input(),
+        unsafe { crate::round::takes_a_record(&round, ONE) },
         <crate::form::CoopForm as wz_session_core::row_callback::ThreadForm>::OTHER_THREADS,
         "a round of threads takes the datagram's next record; one of one thread hands these out first"
     );
     unsafe { round.set_lending(None) };
     assert!(round.lends_a_datagram(), "the round holds the link back");
     unsafe { round.seal() };
-    assert!(!gate.takes_input(), "sealed, no further record is read");
+    assert!(
+        !unsafe { crate::round::takes_a_record(&round, ONE) },
+        "sealed, no further record is read"
+    );
     assert!(round.deliver());
     let at = datagram.as_ptr() as usize;
     assert_eq!(
@@ -437,7 +437,10 @@ fn the_samples_of_a_lent_datagram_are_handed_where_they_lie() {
         !round.lends_a_datagram(),
         "handed out, the link is read again"
     );
-    assert!(gate.takes_input(), "CONTROL: an empty round takes a record");
+    assert!(
+        unsafe { crate::round::takes_a_record(&round, ONE) },
+        "CONTROL: an empty round takes a record"
+    );
     assert_eq!(
         (
             round.tally().rounds(),
@@ -1002,42 +1005,42 @@ fn a_sealed_round_refuses_and_counts_by_congestion_control() {
 /// empty round takes a record whatever its room, so a link is never stopped for good.
 #[test]
 fn the_gate_reads_a_link_only_while_the_round_has_a_records_room() {
-    use wz_runtime_coop::session_drive::SessionDatagramLink;
-
     let every = ReadRoom {
         callbacks: caps::DELIVERY_LANE_CALLBACKS,
     };
     let round = round(4);
-    // SAFETY (each call): this thread is the round's one writer, and the datagram outlives the
-    // rounds' records of it.
-    let gate = unsafe { RoundGate::new(Quiet, round, every) };
+    /// Whether `round` takes a record of `room`.
+    fn takes(round: &Round, room: ReadRoom) -> bool {
+        // SAFETY: this thread is the round's one writer.
+        unsafe { crate::round::takes_a_record(round, room) }
+    }
+    // SAFETY (each call below): this thread is the round's one writer, and the datagram outlives
+    // the rounds' records of it.
     let seen: Noted = Arc::default();
     let first = noting(1, &seen);
     let datagram = [1u8, 2];
-    assert!(gate.takes_input(), "an empty round");
+    assert!(takes(&round, every), "an empty round");
     unsafe { round.set_lending(Some(&datagram[..])) };
     unsafe { round.offer_sample(first.call(), &borrowed(&datagram[..1]), true) };
     unsafe { round.set_lending(None) };
     assert!(
-        !gate.takes_input(),
+        !takes(&round, every),
         "one callback owed leaves less than a record owing every one"
     );
     unsafe { round.seal() };
     assert!(round.deliver());
-    assert!(gate.takes_input(), "handed out, the room is back");
+    assert!(takes(&round, every), "handed out, the room is back");
 
     let one = self::round(1);
-    let gate = unsafe { RoundGate::new(Quiet, one, ONE) };
     unsafe { one.set_lending(Some(&datagram[..])) };
     unsafe { one.offer_sample(first.call(), &borrowed(&datagram[1..]), true) };
     unsafe { one.set_lending(None) };
-    assert!(!gate.takes_input(), "a round of one record holds one");
+    assert!(!takes(&one, ONE), "a round of one record holds one");
     let more = ReadRoom {
         callbacks: caps::DELIVERY_LANE_CALLBACKS + 1,
     };
-    let huge = unsafe { RoundGate::new(Quiet, self::round(4), more) };
     assert!(
-        huge.takes_input(),
+        takes(&self::round(4), more),
         "an empty round takes a record owing more callbacks than it holds"
     );
 }
@@ -1048,21 +1051,21 @@ fn the_gate_reads_a_link_only_while_the_round_has_a_records_room() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn the_gate_reads_no_link_while_retractions_are_owed() {
-    use wz_runtime_coop::session_drive::SessionDatagramLink;
     use wz_session_core::round::Owing;
 
     let round = round(4);
-    // SAFETY: this thread is the round's one writer.
-    let gate = unsafe { RoundGate::new(Quiet, round, ONE) };
     round.owe(Owing::Retractions, true);
-    assert!(!gate.takes_input(), "owed, no link is read");
-    // SAFETY: as above.
+    // SAFETY: this thread is the round's one writer.
     assert!(
         !unsafe { crate::round::takes_a_record(&round, ONE) },
         "owed, a link's sink takes no further record"
     );
     round.owe(Owing::Retractions, false);
-    assert!(gate.takes_input(), "CONTROL: nothing owed");
+    // SAFETY: as above.
+    assert!(
+        unsafe { crate::round::takes_a_record(&round, ONE) },
+        "CONTROL: nothing owed"
+    );
 }
 
 /// What a group's sink answers of the round is a record's room with no record lying in the

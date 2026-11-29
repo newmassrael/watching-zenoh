@@ -155,6 +155,93 @@ impl LinkRestriction {
     }
 }
 
+/// The link a message came in on, as a row of an application half that several faces share
+/// judges it: the slot of the face that dispatches the message ([`RowLinks::admits`]). Without
+/// `shared-application-half` every face has a half of its own, a restricted entity is simply not
+/// registered on a face its set does not name, and this holds no byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FaceLink {
+    /// `0` for a link with no slot, else the slot's number and one. A byte whose zero is the
+    /// unnamed link, so tables that are empty at zero bytes hold an unnamed face; an
+    /// `Option<LinkSlot>` would leave the zero bytes' meaning to the compiler's layout.
+    #[cfg(feature = "shared-application-half")]
+    code: u8,
+}
+
+impl FaceLink {
+    /// A link with no slot: a face the engine did not number, or a message from no face. Only an
+    /// unrestricted row admits it.
+    pub const UNNAMED: Self = Self {
+        #[cfg(feature = "shared-application-half")]
+        code: 0,
+    };
+
+    /// The link of `slot`, `None` for a face the engine could not number.
+    #[cfg(feature = "shared-application-half")]
+    pub const fn of(slot: Option<LinkSlot>) -> Self {
+        match slot {
+            // A slot is below `LINK_SLOTS` (64), so its number and one fits the byte.
+            Some(slot) => Self {
+                code: slot.get().wrapping_add(1),
+            },
+            None => Self::UNNAMED,
+        }
+    }
+
+    /// The slot of the link, `None` for an unnamed one.
+    #[cfg(feature = "shared-application-half")]
+    pub const fn slot(self) -> Option<LinkSlot> {
+        match self.code.checked_sub(1) {
+            Some(n) => LinkSlot::new(n),
+            None => None,
+        }
+    }
+}
+
+/// The links a row of the application half may be reached through and told to: its entity's
+/// [`LinkRestriction`], kept in the row where several faces share the half
+/// (`shared-application-half`), so the selection of a delivery and of an answer to a peer reads it
+/// beside the row's locality. Without that feature the row holds no byte and admits every face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowLinks {
+    #[cfg(feature = "shared-application-half")]
+    links: LinkRestriction,
+}
+
+impl RowLinks {
+    /// Every link: the row of an entity that states no set.
+    pub const ANY: Self = Self {
+        #[cfg(feature = "shared-application-half")]
+        links: LinkRestriction::Any,
+    };
+
+    /// The row of an entity restricted to `links`.
+    #[cfg(feature = "shared-application-half")]
+    pub const fn of(links: LinkRestriction) -> Self {
+        Self { links }
+    }
+
+    /// The restriction the row keeps.
+    #[cfg(feature = "shared-application-half")]
+    pub const fn restriction(self) -> LinkRestriction {
+        self.links
+    }
+
+    /// Whether the row may be reached through, and told to, the face of `face`.
+    #[inline]
+    pub const fn admits(self, face: FaceLink) -> bool {
+        #[cfg(feature = "shared-application-half")]
+        {
+            self.links.allows(face.slot())
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            let _ = (self, face);
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +341,41 @@ mod tests {
         );
         assert_eq!(LinkSlot::new(LINK_SLOTS), None);
         assert_eq!(LinkSlot::new(LINK_SLOTS - 1).map(LinkSlot::get), Some(63));
+    }
+
+    #[test]
+    fn an_unrestricted_row_admits_every_face_including_an_unnamed_one() {
+        assert!(RowLinks::ANY.admits(FaceLink::UNNAMED));
+        assert_eq!(RowLinks::default(), RowLinks::ANY);
+        assert_eq!(FaceLink::default(), FaceLink::UNNAMED);
+    }
+
+    /// Tables that are empty at zero bytes hold a face's link at zero bytes: that must read as the
+    /// unnamed link, and every slot must come back as itself.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_zero_byte_is_the_unnamed_link_and_each_slot_is_kept() {
+        // SAFETY: `FaceLink` is one `u8` under this feature, valid at every byte value.
+        let zeroed: FaceLink = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, FaceLink::UNNAMED);
+        assert_eq!(zeroed.slot(), None);
+        assert_eq!(FaceLink::of(None), FaceLink::UNNAMED);
+        for n in 0..LINK_SLOTS {
+            assert_eq!(FaceLink::of(slot(n)).slot(), slot(n), "slot {n}");
+        }
+    }
+
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_restricted_row_admits_the_faces_of_its_slots_alone() {
+        let row = RowLinks::of(LinkRestriction::only([2]).expect("one slot"));
+        assert!(row.admits(FaceLink::of(slot(2))));
+        assert!(!row.admits(FaceLink::of(slot(1))));
+        assert!(!row.admits(FaceLink::UNNAMED));
+        assert!(RowLinks::ANY.admits(FaceLink::of(slot(1))));
+        assert_eq!(
+            row.restriction(),
+            LinkRestriction::only([2]).expect("one slot")
+        );
     }
 }

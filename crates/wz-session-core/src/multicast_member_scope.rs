@@ -60,7 +60,6 @@ impl MemberTags {
             held: Vec::new(),
             #[cfg(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -82,7 +81,6 @@ pub(crate) struct MemberDeclarations {
     held: Vec<u64>,
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -94,7 +92,6 @@ pub(crate) struct MemberDeclarations {
 /// The keyexpr ids one member holds declared, in rows of its own.
 #[cfg(all(
     feature = "session-unicast",
-    feature = "rx-lent-control",
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -108,7 +105,6 @@ struct MemberKeyexprs {
 
 #[cfg(all(
     feature = "session-unicast",
-    feature = "rx-lent-control",
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -168,7 +164,6 @@ impl MemberKeyexprs {
 /// alias is bound for it (`MemberDeclarations::scope_lent`).
 #[cfg(all(
     feature = "session-unicast",
-    feature = "rx-lent-control",
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -185,7 +180,6 @@ impl MemberDeclarations {
     /// The tag the member's records reach the observer under.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -236,7 +230,6 @@ impl MemberDeclarations {
     pub(crate) fn owes_retractions(&self) -> bool {
         #[cfg(all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -286,7 +279,6 @@ impl MemberDeclarations {
     /// retracts is noted, and one of a new id past the ids it may hold is refused.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -298,10 +290,10 @@ impl MemberDeclarations {
     ))]
     pub(crate) fn scope_lent<'f>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
-    ) -> Result<Option<wz_codecs::lent::Declare<'f>>, PastBound> {
+        declare: &wz_codecs::declare::DeclareView<'f>,
+    ) -> Result<Option<wz_codecs::declare::DeclareView<'f>>, PastBound> {
         use crate::wire_id::declared_expr_id;
-        use wz_codecs::lent::DeclareVariant as V;
+        use wz_codecs::declare::DeclareViewVariant as V;
         let (kind, raw, declared) = match &declare.body {
             V::CodecZenohDeclSubscriber(d) => (DeclKind::Subscriber, d.id, true),
             V::CodecZenohUndeclSubscriber(u) => (DeclKind::Subscriber, u.id, false),
@@ -347,7 +339,6 @@ impl MemberDeclarations {
             id: self.scoped(id),
             #[cfg(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -361,7 +352,6 @@ impl MemberDeclarations {
         });
         #[cfg(all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -376,7 +366,6 @@ impl MemberDeclarations {
         }
         #[cfg(not(all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -400,7 +389,6 @@ pub(crate) enum DeclKind {
     /// A keyexpr, by the member's own id: retracted lent, under the member's tag.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -419,7 +407,6 @@ impl DeclKind {
             Self::Token => Some(2),
             #[cfg(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -450,7 +437,6 @@ pub(crate) struct Retraction {
     /// The tag of the member that held it, which the lent form is handed under.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -471,7 +457,6 @@ impl Retraction {
             DeclKind::Token => build_undeclare_token(self.id),
             #[cfg(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -488,7 +473,6 @@ impl Retraction {
     /// form the owned one is, with no extension.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -498,34 +482,38 @@ impl Retraction {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn lent(self) -> wz_codecs::lent::Declare<'static> {
-        use wz_codecs::lent::DeclareVariant as V;
+    pub(crate) fn lent(self) -> wz_codecs::declare::DeclareView<'static> {
+        use wz_codecs::declare::DeclareViewVariant as V;
         use wz_codecs::wire_const;
         let body = match self.kind {
             DeclKind::Subscriber => {
-                V::CodecZenohUndeclSubscriber(wz_codecs::lent::UndeclSubscriber {
+                V::CodecZenohUndeclSubscriber(wz_codecs::undecl_subscriber::UndeclSubscriberView {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id: self.id,
                     extensions: None,
                 })
             }
-            DeclKind::Queryable => V::CodecZenohUndeclQueryable(wz_codecs::lent::UndeclQueryable {
-                header: wire_const::D_MID_UNDECL_QUERYABLE,
-                id: self.id,
-                extensions: None,
-            }),
-            DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::lent::UndeclToken {
+            DeclKind::Queryable => {
+                V::CodecZenohUndeclQueryable(wz_codecs::undecl_queryable::UndeclQueryableView {
+                    header: wire_const::D_MID_UNDECL_QUERYABLE,
+                    id: self.id,
+                    extensions: None,
+                })
+            }
+            DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
                 header: wire_const::D_MID_UNDECL_TOKEN,
                 id: self.id,
                 extensions: None,
             }),
-            DeclKind::Keyexpr => V::CodecZenohUndeclKexpr(wz_codecs::lent::UndeclKexpr {
-                header: wire_const::D_MID_UNDECL_KEXPR,
-                id: self.id,
-                extensions: None,
-            }),
+            DeclKind::Keyexpr => {
+                V::CodecZenohUndeclKexpr(wz_codecs::undecl_kexpr::UndeclKexprView {
+                    header: wire_const::D_MID_UNDECL_KEXPR,
+                    id: self.id,
+                    extensions: None,
+                })
+            }
         };
-        wz_codecs::lent::Declare {
+        wz_codecs::declare::DeclareView {
             body,
             ..Default::default()
         }
@@ -534,7 +522,6 @@ impl Retraction {
     /// The tag of the member that held it, which its lent form is handed under.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -659,7 +646,6 @@ mod tests {
     /// The lent Declare a frame read in place carries for `declare`.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -679,7 +665,6 @@ mod tests {
     /// What `member` makes of the keyexpr declaration (`declared`) or retraction of `id`.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -696,9 +681,10 @@ mod tests {
             crate::declare_build::build_undeclare_kexpr(id)
         };
         let wire = lent_wire(&owned);
-        let view =
-            wz_codecs::lent::Declare::decode(&mut sce_forge_runtime::codec::SceCursor::new(&wire))
-                .expect("it decodes");
+        let view = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
         // Bound first: as the tail of the block the result would be dropped after `wire`, which
         // the view it may hold borrows.
         let scoped = member.scope_lent(&view);
@@ -713,7 +699,6 @@ mod tests {
     /// declared again, and a retraction frees a row for the next.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -755,7 +740,6 @@ mod tests {
     /// tag, and nothing of another member's.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -783,7 +767,7 @@ mod tests {
             .map(|retraction| {
                 let declare = retraction.lent();
                 match declare.body {
-                    wz_codecs::lent::DeclareVariant::CodecZenohUndeclKexpr(u) => {
+                    wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(u) => {
                         (u.id, retraction.sender())
                     }
                     _ => panic!("a keyexpr's retraction is an UndeclKexpr"),
@@ -809,7 +793,6 @@ mod tests {
         feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -829,19 +812,19 @@ mod tests {
             let mut sink = |event: IterationEvent<'_, '_>| {
                 if let IterationEvent::InPlace(record) = event {
                     let id = record.declare().and_then(|declare| match &declare.body {
-                        wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(d) => Some(d.id),
+                        wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => {
+                            Some(d.id)
+                        }
                         _ => None,
                     });
                     seen.push((record.sender(), id));
                 }
             };
             for column in [Some(&mut member), None] {
-                let mut record = crate::network_message::new_record_buf();
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
                 let walk = LentWalk::new(
                     &payload,
-                    &mut record,
                     true,
                     1,
                     crate::qos::Priority::DEFAULT,
@@ -873,7 +856,6 @@ mod tests {
         feature = "rx-control",
         feature = "rx-in-place",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -905,12 +887,10 @@ mod tests {
         ));
         let walked = |takes: bool, may_stop: bool| {
             let mut session = Session { records: 0, takes };
-            let mut record = crate::network_message::new_record_buf();
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             let mut count = |_: &crate::network_message::RecordClass<'_>| {};
             let walk = LentWalk::new(
                 &payload,
-                &mut record,
                 true,
                 1,
                 crate::qos::Priority::DEFAULT,
@@ -951,7 +931,6 @@ mod tests {
         feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         feature = "transport-stats",
         feature = "reassembly",
         not(feature = "routing-namespace"),
@@ -972,11 +951,9 @@ mod tests {
         let counted = |sink: &mut dyn EventSink| {
             let mut records = 0_usize;
             let walked = {
-                let mut record = crate::network_message::new_record_buf();
                 let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
                 let walk = LentWalk::new(
                     &payload,
-                    &mut record,
                     true,
                     1,
                     crate::qos::Priority::DEFAULT,
@@ -1012,7 +989,6 @@ mod tests {
         feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         feature = "reassembly",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1064,7 +1040,6 @@ mod tests {
                     crate::sn::mask_from_res(0x02),
                     0,
                     face,
-                    None,
                     sink,
                 );
             }

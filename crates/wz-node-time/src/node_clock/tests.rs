@@ -1163,9 +1163,13 @@ mod forward_stamp {
         let ahead = t0 + (1u64 << 30);
         let put = stamped_put(ahead, &[0xB2]);
         {
-            let unasked = ForwardStamp::relayed(&node, &put);
+            let unasked = ForwardStamp::relayed(&node, RoutedPush::Held(&put));
             assert!(!unasked.is_taken(), "making the stamp takes nothing");
-            assert_eq!(unasked.routed(), &put, "and names the Put as it arrived");
+            assert_eq!(
+                unasked.routed_timestamp(),
+                read_push_timestamp(&put),
+                "and names the Put as it arrived"
+            );
         }
         let t1 = node.stamp().expect("stamping").time;
         assert!(
@@ -1174,7 +1178,7 @@ mod forward_stamp {
         );
         assert_eq!(t1 - t0, 1, "nor mint for it (frozen clock: one per mint)");
 
-        let asked = ForwardStamp::relayed(&node, &put);
+        let asked = ForwardStamp::relayed(&node, RoutedPush::Held(&put));
         let routed = asked
             .for_egress()
             .expect("a Put inside the bound is relayed");
@@ -1196,9 +1200,9 @@ mod forward_stamp {
     fn every_route_after_the_first_is_given_the_put_the_first_stamped() {
         let node = frozen_node(&[0x01]);
         let put = bare_put();
-        let stamp = ForwardStamp::relayed(&node, &put);
+        let stamp = ForwardStamp::relayed(&node, RoutedPush::Held(&put));
         assert!(
-            read_push_timestamp(stamp.routed()).is_none(),
+            stamp.routed_timestamp().is_none(),
             "nothing is stamped before a route asks"
         );
         let t0 = node.stamp().expect("stamping").time;
@@ -1219,8 +1223,8 @@ mod forward_stamp {
             "the clock minted once for both asks (frozen clock: one per mint)"
         );
         assert_eq!(
-            stamp.routed(),
-            &first,
+            stamp.routed_timestamp(),
+            read_push_timestamp(&first),
             "the routing log names the Put as it was stamped"
         );
     }
@@ -1233,7 +1237,7 @@ mod forward_stamp {
         let node = frozen_node(&[0x01]).with_drop_future_timestamp(true);
         let t0 = node.stamp().expect("stamping").time;
         let far = stamped_put(t0 + (10u64 << 32), &[0xB2]);
-        let stamp = ForwardStamp::relayed(&node, &far);
+        let stamp = ForwardStamp::relayed(&node, RoutedPush::Held(&far));
         assert!(
             stamp.for_egress().is_none(),
             "ten seconds past the drift bound with the knob on is dropped"
@@ -1243,7 +1247,39 @@ mod forward_stamp {
             "and refused to the next route as well"
         );
         assert!(stamp.is_taken());
-        assert_eq!(stamp.routed(), &far, "a dropped Put is named as it arrived");
+        assert_eq!(
+            stamp.routed_timestamp(),
+            read_push_timestamp(&far),
+            "a dropped Put is named as it arrived"
+        );
+    }
+
+    /// A Put the receive lent is stamped as the same Put held whole: it is named by the timestamp
+    /// it arrived with until a route asks, and the first ask makes it whole and gives it the one
+    /// stamp, the same on every later ask.
+    #[cfg(feature = "time-hlc")]
+    #[test]
+    fn a_lent_put_is_stamped_as_the_same_put_held_whole() {
+        let put = bare_put();
+        let wire = put.encode_to_vec();
+        let view = wz_codecs::push::PushView::decode(&mut wz_codecs::SceCursor::new(&wire))
+            .expect("the Put decodes where it lies");
+        let (lent_node, held_node) = (frozen_node(&[0x01]), frozen_node(&[0x01]));
+        let lent = ForwardStamp::relayed(&lent_node, RoutedPush::Lent(&view));
+        let held = ForwardStamp::relayed(&held_node, RoutedPush::Held(&put));
+        assert!(
+            lent.routed_timestamp().is_none(),
+            "a bare Put arrives with no timestamp"
+        );
+        let sent = lent.for_egress().expect("a bare Put is relayed").clone();
+        assert_eq!(
+            Some(&sent),
+            held.for_egress(),
+            "stamped as the Put held whole"
+        );
+        assert!(read_push_timestamp(&sent).is_some(), "and minted a stamp");
+        assert_eq!(lent.for_egress(), Some(&sent), "the same on the next ask");
+        assert_eq!(lent.routed_timestamp(), read_push_timestamp(&sent));
     }
 }
 
@@ -1255,7 +1291,10 @@ fn a_settled_push_is_routed_as_it_is() {
     let stamp = ForwardStamp::settled(&put);
     assert!(stamp.is_taken(), "a settled stamp has nothing left to take");
     assert_eq!(stamp.for_egress(), Some(&put));
-    assert_eq!(stamp.routed(), &put);
+    assert_eq!(
+        stamp.routed_timestamp(),
+        wz_session_core::push_build::read_push_timestamp(&put)
+    );
 }
 
 /// The identity is bytes the node's creator hands over, so one of any length reaches the clock:

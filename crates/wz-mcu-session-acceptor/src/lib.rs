@@ -117,8 +117,8 @@ const DATA_FRAME_SN: u64 = 7;
 #[cfg(feature = "reassembly")]
 const FRAG_SN_0: u64 = 10;
 /// Final fragment SN; the reassembled `FramePayload` is reported at this SN
-/// (`report_outcome_reassembling` stamps the completion with the final
-/// fragment's SN), so it is the data-dispatch sentinel in FragmentChain mode.
+/// (the rejoined message's records are walked at the SN of the fragment that
+/// completed it), so it is the data-dispatch sentinel in FragmentChain mode.
 #[cfg(feature = "reassembly")]
 const FRAG_SN_1: u64 = 11;
 /// Non-consecutive SN the [`DataMode::FragmentChainOoo`] peer sends as the
@@ -385,8 +385,8 @@ enum PeerPhase {
 pub(crate) struct Run {
     data_mode: DataMode,
     /// The SN the data dispatch surfaces at: the whole-frame SN, or — for a
-    /// reassembled chain — the final fragment's SN (the SN
-    /// `report_outcome_reassembling` stamps on the completion `FramePayload`).
+    /// reassembled chain — the final fragment's SN (the SN the walk of the
+    /// rejoined message reports it at).
     /// The stalled and ooo chains never complete, so their value is inert.
     expected_data_sn: u64,
     peer_phase: PeerPhase,
@@ -441,8 +441,8 @@ impl Run {
     /// One event of the acceptor's drive loop. `on_fragment` is called for a
     /// dispatched fragment (it only fires under `reassembly`).
     pub(crate) fn event(&mut self, event: IterationEvent<'_, '_>, on_fragment: &mut dyn FnMut()) {
-        // The hook only fires under `reassembly` (the Fragment outcome is gated);
-        // reference it so the non-reassembly build does not flag an unused param.
+        // The hook only fires under `reassembly`, the one build that stages a
+        // fragment; reference it so the non-reassembly build does not flag an unused param.
         #[cfg(not(feature = "reassembly"))]
         let _ = &on_fragment;
         match event {
@@ -469,16 +469,11 @@ impl Run {
                         self.data_dispatch_msg_count = 0;
                     }
                 }
-                // A fragment was dispatched (before the ingest arms the
-                // chain). Notify the caller's hook — the stalled host test
-                // uses it to advance its clock past the chain deadline so
-                // the next sweep evicts; every other caller passes a no-op.
-                #[cfg(feature = "reassembly")]
-                DriverLoopOutcome::Fragment { .. } => on_fragment(),
                 _ => {}
             },
-            // The same fragment, read where the link held it (a pump that
-            // reads its units in place reports it so, not as `Poll(Fragment)`).
+            // A fragment was read where the link held it, and staged. Notify the caller's hook:
+            // the stalled host test uses it to advance its clock past the chain deadline so the
+            // next sweep evicts; every other caller passes a no-op.
             #[cfg(feature = "reassembly")]
             IterationEvent::InPlaceFragment(_) => on_fragment(),
             // The deadline sweep evicted an abandoned chain — count it (the
@@ -627,13 +622,12 @@ impl Run {
 /// exercises the `ReassemblyDispatcher` ingest + sweep and requires the
 /// `reassembly` feature on the build.
 ///
-/// `on_fragment` fires once per DISPATCHED fragment (the `Fragment` Poll),
-/// BEFORE the reassembly ingest arms/continues the chain (the arm reads the
-/// pre-call `now_ms`). It is a neutral seam: the QEMU images and the
+/// `on_fragment` fires once per fragment the session reads
+/// (`IterationEvent::InPlaceFragment`), BEFORE the reassembly ingest arms or continues the chain
+/// (the arm reads the pre-call `now_ms`). It is a neutral seam: the QEMU images and the
 /// completion/ooo host tests pass a no-op; the `FragmentChainStalled` host
 /// test passes a closure that advances its own controllable clock past the
-/// chain deadline. Only fires under the `reassembly` feature
-/// (`DriverLoopOutcome::Fragment` is gated).
+/// chain deadline. Only fires under the `reassembly` feature.
 ///
 /// `entropy` (R2913) is the profile's entropy source, installed through the
 /// MCU construction seam: the per-handshake cookie nonce and the cookie

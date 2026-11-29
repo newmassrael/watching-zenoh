@@ -178,6 +178,24 @@ impl TcpRead {
         self.1.as_ref()
     }
 
+    /// The socket as a std stream another thread reads: a duplicate of the descriptor, which
+    /// shares the socket and so the bytes the kernel holds for it. The reader is left as it is,
+    /// for a caller that lets it go once the duplicate is made.
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the descriptor duplicated is the one the link was
+    // wired with, whose options the seam already applied; a duplicate shares the socket.
+    // TCP-TUNING-NOT-A-LINK: a second descriptor of the link's own socket, read by the thread the
+    // link's read is handed to. It carries TCP_NODELAY and the buffer sizes the link's dial or
+    // accept set, because they belong to the socket, and it is no link of its own.
+    #[cfg(unix)]
+    pub(crate) fn std_stream(&self) -> io::Result<std::net::TcpStream> {
+        use std::os::fd::AsFd;
+        let owned = match &self.0 {
+            TcpReadInner::Half(half) => half.as_ref().as_fd().try_clone_to_owned()?,
+            TcpReadInner::Own(stream) => stream.as_fd().try_clone_to_owned()?,
+        };
+        Ok(std::net::TcpStream::from(owned))
+    }
+
     /// Register this half's socket with the reactor of the runtime the caller runs in, so
     /// that a read polled by this thread is woken by this thread's own wait. A duplicate of
     /// the descriptor is registered and the old registration let go of, so a failure leaves

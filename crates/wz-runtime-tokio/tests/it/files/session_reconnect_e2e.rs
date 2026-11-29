@@ -120,6 +120,23 @@ async fn a_peer_that_finishes_first_waits_for_the_supervisors_outcome() {
     assert_eq!(seen, 7);
 }
 
+/// The Debug rendering of each `Declare` an event of the drive loop hands: of an owned batch, or
+/// of a record lent where its frame lies, made its owned message so that both read alike.
+fn declares_in(event: IterationEvent<'_, '_>) -> Vec<String> {
+    match event {
+        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages
+            .iter()
+            .filter(|message| matches!(message, NetworkMessage::Declare(_)))
+            .map(|message| format!("{message:?}"))
+            .collect(),
+        IterationEvent::InPlace(record) => match record.to_message() {
+            Some(message @ NetworkMessage::Declare(_)) => vec![format!("{message:?}")],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 /// Drive an already-Established acceptor session in single-iteration chunks
 /// until at least one inbound `Declare` network message is observed; return
 /// the Debug rendering of each (the replay assertion compares these across
@@ -140,17 +157,7 @@ async fn collect_first_declare(opened: &mut OpenedSession) -> Vec<String> {
             Some(1),
             &opened.clock,
             &SessionTimeouts::spec_defaults(),
-            |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    for message in messages {
-                        if matches!(message, NetworkMessage::Declare(_)) {
-                            declares.push(format!("{message:?}"));
-                        }
-                    }
-                }
-            },
+            |event| declares.extend(declares_in(event)),
         )
         .await;
         assert!(
@@ -907,15 +914,8 @@ async fn collect_declares_timed(
             &opened.clock,
             &SessionTimeouts::spec_defaults(),
             |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    for message in messages {
-                        if matches!(message, NetworkMessage::Declare(_)) {
-                            declares.push((std::time::Instant::now(), format!("{message:?}")));
-                        }
-                    }
-                }
+                let at = std::time::Instant::now();
+                declares.extend(declares_in(event).into_iter().map(|declare| (at, declare)));
             },
         )
         .await;

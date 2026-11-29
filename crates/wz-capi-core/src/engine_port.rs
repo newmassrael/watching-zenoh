@@ -871,7 +871,12 @@ impl wz_capi_port::QueryHolder for FaceHolder {
         kept.keep(
             view.rid(),
             FaceKept {
-                held: self.face.hold_query(view),
+                // A queryable of the node's shared half is held on the face the query arrived
+                // on, which the row's registration does not name.
+                held: match wz_runtime_tokio::session::TokioQueryHolder::arrived() {
+                    Some(arrived) => arrived.hold_query(view),
+                    None => self.face.hold_query(view),
+                },
             },
         )
         .map(Some)

@@ -2829,6 +2829,18 @@ pub fn spawn_router_mcast_group(
 
     use crate::accept_loop::{McastIngressBody, McastIngressItem};
 
+    /// What the forwarder is handed of a message a member sent: a Push or a Query, and nothing of
+    /// any other kind.
+    fn ingress_body(msg: &NetworkMessage) -> Option<McastIngressBody> {
+        match msg {
+            NetworkMessage::Push(push) => Some(McastIngressBody::Push((**push).clone())),
+            NetworkMessage::Request(request) => {
+                Some(McastIngressBody::Request((**request).clone()))
+            }
+            _ => None,
+        }
+    }
+
     let group: core::net::IpAddr = group.into();
     let membership = McastGroupMembership::new();
     let outbound = MulticastTxProducer::new();
@@ -2889,6 +2901,24 @@ pub fn spawn_router_mcast_group(
                 source = Some(member);
                 return;
             }
+            // A Push or a Query the group lent where its frame lies, made its owned message for
+            // the forwarder. The member named before the frame sent each of its records, so the
+            // name is read and not taken.
+            if let IterationEvent::InPlace(record) = event {
+                use wz_session_core::driver_loop::RecordKind;
+                if !matches!(record.kind(), RecordKind::Push | RecordKind::Request) {
+                    return;
+                }
+                if let Some(body) = record.to_message().as_ref().and_then(ingress_body) {
+                    let _ = ingress_tx.send(McastIngressItem {
+                        body,
+                        reliable: record.reliable(),
+                        priority: record.priority(),
+                        from: source,
+                    });
+                }
+                return;
+            }
             if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
                 messages,
                 reliable,
@@ -2898,16 +2928,7 @@ pub fn spawn_router_mcast_group(
             {
                 let from = source.take();
                 for msg in messages {
-                    let body = match msg {
-                        NetworkMessage::Push(push) => {
-                            Some(McastIngressBody::Push((**push).clone()))
-                        }
-                        NetworkMessage::Request(request) => {
-                            Some(McastIngressBody::Request((**request).clone()))
-                        }
-                        _ => None,
-                    };
-                    if let Some(body) = body {
+                    if let Some(body) = ingress_body(msg) {
                         // R311y227 — carry the frame's decoded QoS band across
                         // the fold so the forwarder re-injects at that priority
                         // (DEFAULT on a non-qos group). The Query arm carries it

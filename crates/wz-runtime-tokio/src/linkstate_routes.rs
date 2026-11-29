@@ -38,13 +38,11 @@ use wz_session_core::declare_routing_context::set_declare_source;
 use wz_session_core::keyexpr_match::{keyexpr_includes, keyexpr_intersects};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::push_build::set_push_keyexpr_literal;
-use wz_session_core::push_routing_context::{
-    read_push_hoplimit, read_push_source, set_push_hoplimit, set_push_source,
-};
+use wz_session_core::push_routing_context::{set_push_hoplimit, set_push_source};
 use wz_session_core::queryable_info::QueryableInfo;
+use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::transport_profile::owned::DeclareOwned;
 use wz_session_core::wire::PushOwned;
-use wz_session_core::wireexpr_resolve::wireexpr_names_a_declaration;
 
 use wz_routing_graph::{LinkId, LinkstateNetwork, WhatAmI, Zid};
 
@@ -305,7 +303,7 @@ pub(crate) fn charge_interceptor_drop(
 ) {
 }
 
-/// R2702 — the governed-keyexpr resolver and the three `Declare` keyexpr
+/// R2702 — the governed-keyexpr resolver and the `Declare` keyexpr
 /// readers MOVED to [`crate::interceptor::keyexpr`], and this re-export is how
 /// every caller keeps its unqualified name. They were the only thing tying the
 /// §5.16 seam to a routing build: nothing else under `interceptor/` names a
@@ -718,17 +716,18 @@ pub(crate) fn compute_push_forward<'c>(
     cached: Cached<'_, DataRoutes>,
     inbound_zid: Option<Zid>,
     inbound_link: Option<LinkId>,
-    push: &PushOwned,
+    push: RoutedPush<'_, '_>,
     keyexpr: &str,
     carried: impl FnOnce() -> Option<&'c PushOwned>,
 ) -> Option<DataForward> {
+    // The source and the hop budget, read in one walk of the chain.
+    let (source, hop) = push.source_and_hoplimit();
     // Resolve the source (tree root) + this node's psid for it — the same seam a
     // sourced Declare uses; both flood along the source's tree.
-    let (source_zid, out_node_id) =
-        resolve_source_in(net, inbound_zid, inbound_link, read_push_source(push))?;
+    let (source_zid, out_node_id) = resolve_source_in(net, inbound_zid, inbound_link, source)?;
     // R2908 — the route from this source, served from the cache while neither
     // table it reads has changed (upstream's `get_data_route`).
-    let wire = wireexpr_names_a_declaration(&push.keyexpr.body);
+    let wire = push.names_a_declaration();
     let children = data_route(net, subs, cached, &source_zid, keyexpr, wire);
     if children.is_empty() {
         return None;
@@ -739,7 +738,7 @@ pub(crate) fn compute_push_forward<'c>(
     // (this node's node_count). `hop <= 1` = the last unit arrived here: the node
     // still received + locally delivered the data, it just stops the onward flood.
     let budget = net.node_count() as u16;
-    let hop = read_push_hoplimit(push).unwrap_or(budget);
+    let hop = hop.unwrap_or(budget);
     if hop <= 1 {
         return None;
     }

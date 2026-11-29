@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! R311y528 — the MATCHING plane across MORE THAN ONE FACE, which is the entire
-//! reason `MatchAggregate` exists and was the one thing R311y527 shipped no test
-//! for.
+//! R311y528 — the MATCHING plane across MORE THAN ONE FACE: the one verdict the
+//! listener's watch in the node's half keeps over every face's peer, the one thing
+//! R311y527 shipped no test for.
 //!
 //! ## What was untested, and why a green suite meant nothing
 //!
@@ -484,11 +484,10 @@ fn a_matching_callback_may_reenter_the_session_while_the_aggregate_is_held() {
     let _program = crate::programs::admit();
     // The lock order the R311y528 fix rests on, exercised rather than argued.
     //
-    // `deliver_matching_flip` holds the entry's aggregate mutex across the C
-    // call; that is only safe because no path takes the registry lock FIRST.
-    // A C callback re-entering the session takes them in the surviving order
-    // (aggregate -> registry) and must complete. A regression that restored
-    // `registry -> aggregate` in `face_down` or the declare path stalls the
+    // The listener's row makes its C calls one at a time, and no path makes one
+    // while holding the registry lock. A C callback re-entering the session
+    // takes the registry from inside its call and must complete. A regression
+    // that made a call under the registry in `face_down` or the declare path stalls the
     // drive thread here, and the bounded barrier turns that stall into a RED
     // with a message instead of a hung suite.
     let port = free_port();

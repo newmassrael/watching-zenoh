@@ -1239,7 +1239,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # reaped at the bridge's own `QUERY_TIMEOUT_MS`. Upstream's plugin issues its
     # GET the same way; the cost is the shape of a REST admin GET, not a stall.
     "wz-rest|hook|rest-sse-subscribe,adminspace-plugins-handlers|"
-    # `rx-in-place` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
+    # `reassembly-slots` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
     # over the generated `reassembly_pool_mcu` table and its six tests
     # (`reassembly_rx::in_place_tests`), which only that feature builds.
     # MEASURED before widening: this row's listing with it passes 29 of 29 in
@@ -1271,8 +1271,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1309,8 +1309,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1345,8 +1345,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1375,8 +1375,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1411,8 +1411,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1441,8 +1441,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1474,8 +1474,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -2303,7 +2303,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the whole leg ran green over one loopback lwIP instance (no network).
     # `transport-tx-lend` stays out: no test is reached only through it.
     #
-    # `rx-in-place` joins. The receive-in-place work added
+    # `rx-hold` joins (with `reassembly-slots`). The held receive added
     # `driver::tests::the_in_place_receive_reads_a_lent_frame_in_the_macs_buffer`
     # behind it and no leg named the feature, which the census said, hosted:
     #
@@ -2326,7 +2326,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         pubsub-put,\
         query-queryable,\
         reassembly,\
-        rx-in-place,\
+        reassembly-slots,\
+        rx-hold,\
         session-unicast-accept,\
         session-unicast-open,\
         transport-fragmentation,\
@@ -2771,6 +2772,18 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
     # the test module's path.
     "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # The one record view of the receive: the record fan that hands a lent record to the planes its
+    # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
+    # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
+    # the build that lends its control records, which no default build is.
+    "wz-session-core|hook|\
+        storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
+        rx-control|slot_observer::tests::the_record_fan"
+    "wz-session-core|hook|\
+        storage-profile,codec-frame,codec-declare,rx-control,\
+        session-unicast|ext_admit::tests::the_chain_hook"
+    # A face its own thread steps, its units read where they lie (`face_pump::tests::`).
+    "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
     # program's links (`app-link`) are tests no other row builds.

@@ -614,10 +614,6 @@ impl SessionDatagramLink for NoStream {
         match *self {}
     }
 
-    fn takes_input(&self) -> bool {
-        match *self {}
-    }
-
     fn keeps_input(&self) -> bool {
         match *self {}
     }

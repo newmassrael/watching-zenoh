@@ -162,11 +162,6 @@ where
         self.pump.write_owed_now()
     }
 
-    /// The rest of a datagram already read is held back with the link's next one.
-    fn takes_input(&self) -> bool {
-        !self.shut() && self.pump.takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         self.pump.keeps_input()
     }

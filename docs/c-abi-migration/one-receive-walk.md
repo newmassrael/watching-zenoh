@@ -1,0 +1,147 @@
+# Lane one-receive-walk: one record view, one walk, one sink keyed by kind
+
+Status: design, 2026-11-29, on `capi-c-engine-1128` at 7f8f67d0b2. Nothing in this document was
+built or measured by the lane; every byte figure is read off the size ledger's per-body readings
+named in each table. The structure it states is `twin-budget.md` section 3.0, layer L3: one
+session, every face a row, the kind as data, one receive walk, one sink; shared state holds data
+only. It replaces the diet targets of `capi-c-engine.md` section 4.5 (-410 to -760 B): the target
+here is the receive at or under zenoh-pico's bytes per case, or each body that cannot reach it
+named with why.
+
+Judgement (fixed before any measure): the finished replacement shrinks both
+`pico-client-coop-nostd` and `pico-api-coop-nostd` and does not raise the receive Ir of a Push;
+a replacement that leaves the old path beside the new is not finished. Intermediate commits may
+grow; each names the case bytes and the Ir it expects to move, and one that does not shrink at the
+end of its step is reverted.
+
+## 1. How zenoh-pico does the job, by line
+
+zenoh-pico 1.10.2 (`vendor/zenoh-pico`), the unicast client from the read task to a callback.
+Bytes per function are `capi-c-engine.md` section 4.5's (explain documents of 2026-11-29, schema
+6); a function inlined into its caller is counted in the caller.
+
+| step | rooted path @ needle | what it does | client B | twin B |
+|---|---|---|---:|---:|
+| read | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(` | one read into the one rx `zbuf`, a stream's length then the batch | 298 | 298 |
+| walk of a batch | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(` | `while (_z_zbuf_len(&zbuf) > 0)`: decode one transport message, handle it | 445 | 445 |
+| transport message | `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `z_result_t _z_unicast_handle_transport_message(` | a switch on the MID: Frame, Fragment, KeepAlive, Close | 191 | 191 |
+| walk of a frame | `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_frame(` | the SN check, then per record: `_z_network_message_decode`, set its reliability, `_z_handle_network_message`; the next record is read after the last returned | 358 | 358 |
+| decode | `vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_network_message_decode(` and the per-kind decoders | ONE record type, `_z_network_message_t`, a tag and a union, slices aliasing the `zbuf` | 2,449 | 2,449 |
+| the one sink | `vendor/zenoh-pico/src/session/rx.c` @ `z_result_t _z_handle_network_message(` | `switch (msg->_tag)`: `case _Z_N_DECLARE:` `_z_handle_declare`, `case _Z_N_PUSH:` `_z_trigger_push`, `case _Z_N_REQUEST:`, `case _Z_N_RESPONSE:`, `case _Z_N_RESPONSE_FINAL:`, `case _Z_N_INTEREST:`, `case _Z_N_OAM:` ignored | 659 | 773 |
+| push | `vendor/zenoh-pico/src/session/subscription.c` @ `z_result_t _z_trigger_subscriptions_impl(` | key resolved, matching subscriptions taken under the lock, each called after it | 678 | 738 |
+| request, replies | `vendor/zenoh-pico/src/session/rx.c` @ `static z_result_t _z_handle_request(`, `_z_trigger_queryables`, `_z_trigger_reply_partial` | a query to the queryables, a reply to its get | 415 | 1,025 |
+| the group's walk | `vendor/zenoh-pico/src/transport/multicast/rx.c` @ `z_result_t _z_multicast_handle_transport_message(` and its read task | the same walk over a member's datagram | 20 | 3,986 |
+| buffer kept or replaced, the rest | section 4.5's rows not repeated here | | 453 | 608 |
+| **receive** | | | **5,966** | **10,871** |
+
+What the code is: one record type every receiver reads; one walk per transport message and one
+per frame; one switch on the record's tag that is the session's only dispatch; each case one call
+into one plane. There is no event type a record travels in, no second record type a record is
+converted to, no per-plane re-match of the kind, and no ingress policy (a client has none).
+
+## 2. wz's receive, priced body by body
+
+Readings: the API twin's per-body map of 2026-11-29 11:30 (`ts10-api`) and the client's of 12:14
+(`tt7-client`), whole-body bytes summed over areas. These maps collapse a method's type path to
+`<>::`; a body whose owner the name does not fix is marked (owner to confirm) and is priced, not
+deleted, here. The control read (`read_control_in_place`, 5,083 / 2,431) and the fragment read
+(`fragment_in_place`, 3,137 / 3,242) are `base-transport.md` T3 and T4 and are not counted.
+
+| class | body | client B | twin B | what it is |
+|---|---|---:|---:|---|
+| read and walk | `UnicastRx::dispatch_datagram` | 2,051 | 2,108 | the batch walk: unit split, SN, frame header, the walk's call |
+| read and walk | `drive::dispatch_copied` | 681 | 675 | the in-place control read's entry |
+| read and walk | `drive::walk_records_in_place` and its record closure | 338 | (in `take_record`) | `RecordCarrier` unpacked, the walk's consumer |
+| read and walk | `CoopEngine::drive_link` | 1,268 | 8,862 | the link's life carried out; the twin's inlines its peers' and the group's steps |
+| read and walk | `read_direct` | 591 | (inlined) | the read's step over a face |
+| read and walk, group | `GroupRun::step`'s `{closure#2}` | 0 | 14,522 | the group's second walk (B2's, `twin-sessions.md` 6.6) |
+| read and walk, group | `FaceId::of_group_member` | 0 | 1,153 | a member's face (B2's) |
+| conversion | `report_lent_record` + `lent_in_place` (inlined in the walk's consumer) | in 338 | in 5,311 | `WalkedRecord` matched per kind and made an `InPlaceRecord` holding a second enum of the same kinds (`LentRecord`) |
+| conversion, group | `scope_lent_record` (inlined in `take_record`) | 0 | in 5,311 | a member's lent Declare re-made under its column (B2's) |
+| walk consumer | `<closure as EachRecord>::take_record` (owner to confirm) | - | 5,311 | the walk's per-record body in the twin: conversion, member scope, the sink's `record` |
+| decode | `network_message::read_push` | 2,905 | 3,008 | Push read into `PushRead` |
+| decode | `network_message::read_declare` | 3,011 | 2,920 | Declare read into `lent::Declare` (the eager lent form) |
+| decode | `read_interest`, `read_oam`, `read_response`, `read_request`, `read_response_final` | 1,800 | 5,358 | the other kinds |
+| ext judging | `body_read::read_chain` | 1,348 | 2,190 | a chain walked and judged |
+| ext judging | `ext_admit::judge_entry`, `judge_entries` | 969 | 1,535 | the per-entry verdict |
+| ext judging | `chain::read_chain_into`, `ExtEntryIn<Lent>::read_into` | 467 | 394 | the lent Declare's eager chain (RD3 deletes) |
+| per-kind dispatch | `DirectSink::event` (`hand` inlined) | 2,299 | 7,564 | the session's sink: `lent_push(&event)`, then a chain of guards each re-matching the record's kind (`response()`, `is_reply()`, `request()`, `declare()`), the group's notes and lock let go of and taken again |
+| per-kind dispatch | `dispatch_iteration_event_with_local` (five registries) | 1,102 | 4,792 | each registry matching the event again: `InPlace` vs `Poll(FramePayload)`, then the kind |
+| per-kind dispatch | `Subscribers::take_control_of_event` | 1,008 | 956 | the subscribers' control side over an `IterationEvent` |
+| per-kind dispatch | `dispatch_network_message_in` (owner to confirm) | 898 | 1,120 | an owned message's dispatch in `session_actions` |
+| per-kind handlers | `hand_lent_reply`, `hand_lent_query`, `hand_lent_declare` | 0 | 8,968 | the planes' work for one kind each (pico: request + replies 1,025) |
+| delivery | `CoopEngine::deliver`'s `{closure#0}` | 752 | 6,275 | what the record's dispatch left to hand out, after each record that is not a Push |
+| delivery | `hand_row_by_row`'s `{closure#0}` | 750 | 535 | a Push's rows pinned, each called with the session let go of |
+| stats | `count_rx_record`, `RecordClass::of_lent` | 0 | 0 | not in these cases (`transport-stats` off) |
+| rejoined | `lend_rejoined`, `end_rejoined` | 0 | 0 | defaults, empty |
+
+The receive's sum in section 4.5's stages (15,274 / 38,479) stands; the rows above split it by
+what each body does, and add the dispatch and handler bodies section 4.5 left out of its stages.
+
+What the split shows: the bytes are not in one diet-able body. They are in four structures zenoh-pico
+does not have: (a) a record travels inside an event (`IterationEvent::InPlace`) and every
+consumer re-matches the event and then the kind; (b) two enums of the same kinds (`WalkedRecord`,
+`LentRecord`) and the conversion between them; (c) the group's second walk and second sink
+(B2); (d) a delivery pass after each record that is not a Push.
+
+## 3. The target structure
+
+Per `twin-budget.md` section 3.0, L3:
+
+1. **One record view.** `RecordView`, one enum of the lent kinds, made by the one pull
+   (`network_message::pull::hand_records`) where the bytes lie; the walk hands it as
+   `WalkedRecord::Lent(view)` and the sink receives it as `InPlaceRecord` = the view plus the
+   frame's place (reliability, SN, priority, sender), with no per-kind conversion. The kind is data:
+   `InPlaceRecord::kind()` answers a `RecordKind` every build has, as `msg->_tag` is zenoh-pico's.
+   Declare enters the view as `DeclareView` (the codec lane's RD3, `codec-forge.md`), which deletes
+   the eager lent Declare's chain read.
+2. **One walk.** `pull::hand_records` is the record walk of every face: a link's frame, a rejoined
+   message, a group member's frame (B2 folds the group's walk into it). Each record is handed before
+   the next is read, as `_z_unicast_handle_frame`'s loop does.
+3. **One sink keyed by kind.** The session's sink takes a record through `EventSink::record` and
+   switches on `record.kind()` once: Push to the subscribers row by row, Response and Final to the
+   gets, Request to the queryables, Declare and Interest to the control tables. A record is no
+   `IterationEvent`; the event type carries what is not a record (a link's life, its lease, a
+   handshake, a wake). The registries take the record by kind (`dispatch_record`) and not an event,
+   so the per-registry re-match (`dispatch_iteration_event_with_local`, `take_control_of_event`)
+   loses its in-place arms.
+4. **Shared state holds data only.** The face (`HeldFace`) and a group member's sender are the
+   call's context, passed with the record, so receive stays parallel across faces.
+5. **No copying receive.** Once the tokio runtime reads in place (ingress (3), then steps 4a to 4d of
+   `capi-c-engine.md` section 4.4), `dispatch_link_event_in`, `dispatch_unit`,
+   `dispatch_unit_in`, `read_unit_in`, `decode_unit_in`, `UnicastRx::dispatch_frame`,
+   `parse_frame_payload_out_of_line` and every `owned_records` site are deleted, and with them the
+   owned arms of the registries' dispatch.
+
+## 4. What the structure deletes, and the steps
+
+Each step compiles alone and carries its red-making test; bytes are the step's expected move, Ir is
+the receive's of one Push (client). "In" means the body is inlined into the named caller.
+
+| step | deleted | client B | twin B | Ir |
+|---|---|---:|---:|---:|
+| S1 one record view | `LentRecord` (becomes `RecordView`, the one type) and `WalkedRecord`'s six lent arms (become `Lent`); `lent_in_place`'s per-kind match (in the walk's consumer) | -100 to -300 | -150 to -400 | -5 to -15 |
+| S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink | -150 to -400 | -300 to -800 | -10 to -30 |
+| S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind | -400 to -800 | -1,500 to -3,000 | -20 to -60 |
+| S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read; needs the codec lane's RD2 (de02b4e718) merged first | -300 to -450 | -250 to -400 | 0 |
+| S5 tokio in place, copying receive deleted | the chain of section 3 item 5 and nineteen `owned_records` sites; the registries' owned arms | 0 to -300 | 0 to -300 | 0 |
+| **this lane** | | **-950 to -2,250** | **-2,200 to -4,900** | **not up** |
+
+## 5. Target bytes per case, and what cannot reach zenoh-pico in this lane
+
+| case | today | after this lane | zenoh-pico | the rest, and whose |
+|---|---:|---:|---:|---|
+| client receive | 15,274 | 13,000 to 14,300 | 5,966 | decode 6,383 vs 2,449: `read_push` and `read_declare` are the codec's (codec lane, one generated codec); read and walk 5,090 vs 1,745: `dispatch_datagram`, `drive_link`, `read_direct` are `base-transport.md` B-steps; the in-place control read is T3 |
+| twin receive | 38,479 | 33,500 to 36,300 | 10,871 | the group's walk 14,522 and `of_group_member` 1,153 are B2's (`twin-sessions.md`, one session with face rows); `deliver`'s closure 6,275 is the delivery pass after a record, which S3's per-kind planes leave to each plane's own hand-out (named, not taken here) |
+
+What no step can take: a behaviour zenoh-pico lacks. Two are on this path: the ingress admit (a
+policy a client has none of: its fast path must cost nothing where none is stated) and the session's
+lock let go of before each callback (`hand_row_by_row`: zenoh-pico takes the subscription list under
+its lock and calls after it too, so this one is parity, not excess).
+
+## 6. Verification for the main session
+
+Each step names its measurement point in its commit report: build
+`pico-client-coop-nostd` and `pico-api-coop-nostd` at the step's SHA, the receive Ir of one Push
+on the client, and the unit tests of the crates the step touched (`wz-session-core`, and
+`wz-capi-coop` from S2). No budget or ratchet is raised by any step.

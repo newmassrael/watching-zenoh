@@ -285,9 +285,12 @@ impl InterceptorContext for HeldFaceContext<'_> {
 
     /// A literal Push's key, and `None` for anything else, which a governed kind is denied on: no
     /// alias table is read, because none of this face's aliases can name what a held route sends.
-    fn full_keyexpr(&self, msg: MessageRef<'_>) -> Option<String> {
-        match msg {
-            MessageRef::Push(push) => literal_key(push).map(str::to_owned),
+    fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
+        use wz_session_core::judged::{JudgedKey, JudgedKind};
+        match (facts.kind(), facts.key()) {
+            (JudgedKind::Push(_), Some(JudgedKey::Wire { id: 0, suffix, .. })) => {
+                suffix.map(str::to_owned)
+            }
             _ => None,
         }
     }
@@ -332,10 +335,15 @@ mod tests {
         let literal = message(build_push_literal("demo/a", b"x").expect("build literal push"));
         let aliased = message(build_push_aliased(5, None, b"x").expect("build aliased push"));
         assert_eq!(
-            context.full_keyexpr(literal.view()).as_deref(),
+            context
+                .full_keyexpr(&JudgedFacts::of_message(&literal, true))
+                .as_deref(),
             Some("demo/a")
         );
-        assert_eq!(context.full_keyexpr(aliased.view()), None);
+        assert_eq!(
+            context.full_keyexpr(&JudgedFacts::of_message(&aliased, true)),
+            None
+        );
         assert_eq!(context.subject(), Some(peer));
     }
 

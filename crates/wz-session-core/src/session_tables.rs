@@ -74,11 +74,12 @@ use crate::declare_form::RetractionKey;
 use crate::key_arena::{KeySpace, LentKeys};
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{keyexpr_intersects, KeyFacts};
+use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_marked, fire_into_memoized, past_matcher_depth,
-    row_reaches, scan_subscribers, Admission, MatchMemo, RowRef, SubscriberRows,
+    row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, PeerOf, RowRef, SubscriberRows,
 };
 #[cfg(feature = "storage-profile")]
 use crate::query::any_local_queryable;
@@ -2426,7 +2427,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
 /// peer's liveliness Interest is answered from, with no second table of them.
 #[cfg(feature = "liveliness-token")]
 impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for SessionTables<F, P> {
-    fn each_token(&self, each: &mut dyn FnMut(u64, &str)) {
+    // The table set's token rows state no links: every face may be told of each.
+    fn each_token(&self, _to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
         for (_, row) in self.tokens().iter() {
             each(u64::from(row.id), text(&row.key.key));
         }
@@ -5044,6 +5046,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
+                links: RowLinks::ANY,
                 complete: row.complete,
             };
             if !query.reaches(found) {
@@ -5536,6 +5539,7 @@ impl<
                         pattern: text(&row.key.key),
                         facts: row.facts,
                         origin: row.origin,
+                        links: RowLinks::ANY,
                     };
                     f(place, found, handle, RowAccess::InPlace(callback));
                 }
@@ -5547,6 +5551,7 @@ impl<
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                 };
                 if let Some(callback) = row.callback.samples_mut() {
                     f(place, found, handle, RowAccess::Held(callback));
@@ -5562,6 +5567,7 @@ impl<
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                 })
         })
     }
@@ -5601,7 +5607,8 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             .map_or(u64::from(u32::MAX).saturating_add(1), u64::from)
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, Locality)) {
+    /// The table set's rows state no links, so every row may be told to any face.
+    fn for_each_subscription(&self, _to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
         for (_, row) in self.subscribers.iter() {
             if row.callback.samples().is_some() {
                 f(u64::from(row.id), text(&row.key.key), row.origin);
@@ -5609,7 +5616,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         }
     }
 
-    fn any_subscription(&self, f: &mut dyn FnMut(u64, &str, Locality) -> bool) -> bool {
+    fn any_subscription(
+        &self,
+        _to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, Locality) -> bool,
+    ) -> bool {
         self.subscribers.iter().any(|(_, row)| {
             row.callback.samples().is_some() && f(u64::from(row.id), text(&row.key.key), row.origin)
         })
@@ -5634,6 +5645,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         any_local_match(&self.subscribers, key)
     }
 
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        crate::pubsub::any_local_match_any_origin(&self.subscribers, key)
+    }
+
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
@@ -5646,7 +5662,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             &mut self.memo,
             self.subscriber_epoch,
             key,
-            !local,
+            HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
             deliver,
         )
@@ -5667,8 +5683,9 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         ) {
             return 0;
         }
+        let heard = HeardFrom::Peer(how.face);
         if how.no_allocation && !P::ENFORCES_CAPACITY {
-            return scan_subscribers(&mut self.subscribers, key, true, deliver, |_| {})
+            return scan_subscribers(&mut self.subscribers, key, heard, deliver, |_| {})
                 .unwrap_or(0);
         }
         fire_into_memoized(
@@ -5676,7 +5693,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             &mut self.memo,
             self.subscriber_epoch,
             key,
-            true,
+            heard,
             how.repeats_previous,
             deliver,
         )
@@ -5687,6 +5704,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         &mut self,
         key: &str,
         class: Option<ClassId>,
+        face: FaceLink,
         mark: &mut crate::match_set::MatchEntry,
         deliver: D,
     ) -> usize {
@@ -5696,7 +5714,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             self.subscriber_epoch,
             key,
             &mut self.key_gate,
-            class,
+            PeerOf { class, face },
             deliver,
         )
     }
@@ -5802,10 +5820,11 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q>(
                         pattern: text(&row.key.key),
                         facts: row.facts,
                         origin: row.origin,
+                        links: RowLinks::ANY,
                     },
                     fan.key,
                     facts,
-                    remote,
+                    HeardFrom::remote_through(remote, FaceLink::UNNAMED),
                 )
         }
         FanReach::Tokens { historical } => {
@@ -5879,6 +5898,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                     complete: row.complete,
                 };
                 f(found, handle.tag(), RowAccess::InPlace(callback));
@@ -5892,6 +5912,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                     complete: row.complete,
                 };
                 if let Some(callback) = row.callback.queries_mut() {
@@ -5910,6 +5931,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
+                links: RowLinks::ANY,
                 complete: row.complete,
             })
         })
@@ -5925,12 +5947,17 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     type Sink = T::Sink;
     type RowId = T::RowId;
 
-    fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
+    fn fire_matching<A, D>(
         &mut self,
         _keyexpr: &str,
         _historical: bool,
+        _admits: A,
         _deliver: D,
-    ) -> usize {
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
         0
     }
 
@@ -5956,6 +5983,11 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
         any_local_queryable(self, query_keyexpr, require_complete)
     }
 
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
+    }
+
     #[cfg(feature = "alloc")]
     fn respond_to_queryable_interest(
         &self,
@@ -5963,19 +5995,20 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(self, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(self, interest_id, pattern, aggregate, staged, to)
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
         keyexpr_facts: KeyFacts,
-        is_remote: bool,
+        heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, is_remote, target, deliver)
+        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
     }
 }
 
@@ -5988,28 +6021,32 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     type Sink = F::LivelinessSubscriber;
     type RowId = LivelinessSubscriberHandle;
 
-    fn fire_matching<
-        D: FnMut(LivelinessSubscriberHandle, RowAccess<'_, F::LivelinessSubscriber>),
-    >(
+    fn fire_matching<A, D>(
         &mut self,
         keyexpr: &str,
         historical: bool,
+        mut admits: A,
         mut deliver: D,
-    ) -> usize {
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(LivelinessSubscriberHandle, RowAccess<'_, F::LivelinessSubscriber>),
+    {
+        // The table set's rows state no links: each is judged as one that admits every face.
         let mut fired: usize = 0;
         if <SubscriberCallback<F> as RowCallback>::READS_ROW_IN_PLACE {
             for (_, handle, row) in self.0.live_handles() {
                 let Some(callback) = row.callback.tokens() else {
                     continue;
                 };
-                if token_reaches(row, keyexpr, historical) {
+                if token_reaches(row, keyexpr, historical) && admits(RowLinks::ANY) {
                     deliver(handle.tag(), RowAccess::InPlace(callback));
                     fired = fired.saturating_add(1);
                 }
             }
         } else {
             for (_, handle, row) in self.0.live_handles_mut() {
-                if !token_reaches(&*row, keyexpr, historical) {
+                if !(token_reaches(&*row, keyexpr, historical) && admits(RowLinks::ANY)) {
                     continue;
                 }
                 if let Some(callback) = row.callback.tokens_mut() {

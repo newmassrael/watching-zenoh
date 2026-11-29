@@ -651,77 +651,69 @@ mod action_trace {
         );
     }
 
-    /// The pushes the namespace ingress drops are counted, and nothing else it reads: a push
-    /// under the namespace is kept and a declaration outside it is dropped, neither counted, and
-    /// a session with no namespace drops and counts nothing. Turned red by `strip_outcome`
-    /// counting a record it keeps or a dropped one that is no push, or by the session not
-    /// adding its count to the trace.
+    /// The pushes the session's namespace drops from a frame read where it lies are counted, and
+    /// nothing else it reads: a push under the namespace is kept and a declaration outside it is
+    /// dropped, neither counted, and a session with no namespace drops and counts nothing. Turned
+    /// red by `admit_namespace` counting a record it keeps or a dropped one that is no push, or by
+    /// the session not adding its count to the trace.
     #[cfg(all(
         feature = "routing-namespace",
+        feature = "codec-frame",
         feature = "codec-push",
         feature = "codec-declare"
     ))]
     #[test]
     fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
-        use alloc::boxed::Box;
-        use alloc::vec;
-
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use crate::wireexpr_build::literal_wireexpr;
+        use crate::namespace::LentIngress;
+        use crate::session_actions::NamespaceAdmit;
+        use wz_codecs::decl_subscriber::DeclSubscriberView;
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+        use wz_codecs::wireexpr_local::WireexprLocalView;
 
-        let push = |key: &str| {
-            NetworkMessage::Push(Box::new(
-                crate::push_build::build_push_literal(key, b"v").expect("a push"),
-            ))
-        };
-        let declare = |key: &str| {
-            NetworkMessage::Declare(Box::new(DeclareOwned {
-                header: 0,
-                interest_id: None,
-                extensions: None,
-                body: DV::CodecZenohDeclSubscriber(
-                    wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                        header: 0,
-                        id: 3,
-                        keyexpr: literal_wireexpr(key).expect("a key"),
-                        extensions: None,
-                    },
-                ),
-            }))
-        };
-        let frame = |messages| DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages,
-            has_ext: false,
-            extensions: vec![],
-        };
-        let kept = |outcome: &DriverLoopOutcome| match outcome {
-            DriverLoopOutcome::FramePayload { messages, .. } => messages.len(),
-            _ => panic!("a frame stays a frame"),
-        };
+        /// A literal key expression read where `key` lies.
+        fn literal(key: &str) -> WireexprView<'_> {
+            WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 0,
+                    suffix_len: Some(key.len() as u64),
+                    suffix: Some(
+                        sce_forge_runtime::codec::Bounded::new(key)
+                            .expect("a key within the bound"),
+                    ),
+                }),
+            }
+        }
 
         let (actions, _link) = bundle();
-        let mut bare = frame(vec![push("other/x")]);
-        actions.apply_namespace_ingress(&mut bare);
-        assert_eq!(kept(&bare), 1, "no namespace drops nothing");
+        assert!(
+            NamespaceAdmit(&actions).push(&mut literal("other/x")),
+            "no namespace drops nothing"
+        );
         assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
 
         actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
-        let mut outcome = frame(vec![
-            push("myns/in"),
-            push("other/out"),
-            declare("other/sub"),
-        ]);
-        actions.apply_namespace_ingress(&mut outcome);
-        assert_eq!(
-            kept(&outcome),
-            1,
-            "CONTROL: only the push under myns is kept"
+        let mut admit = NamespaceAdmit(&actions);
+        assert!(
+            admit.push(&mut literal("myns/in")),
+            "CONTROL: the push under myns is kept"
+        );
+        assert!(
+            !admit.push(&mut literal("other/out")),
+            "the push outside is dropped"
+        );
+        let mut declare = DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id: 3,
+                keyexpr: literal("other/sub"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(
+            !admit.declare(&mut declare),
+            "the declaration outside is dropped"
         );
         assert_eq!(
             actions.trace_snapshot().namespace_dropped_pushes,
@@ -759,7 +751,7 @@ mod reply_egress_gate {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{bundle, established_bundle};
-    use crate::network_message::MessageRef;
+    use crate::judged::{JudgedFacts, JudgedKind};
     use crate::response_build::build_response_reply;
     use crate::session_actions::ReplyEgressGate;
     use crate::wire::ResponseOwned;
@@ -783,9 +775,9 @@ mod reply_egress_gate {
         fn installed(&self) -> ReplyEgressGate {
             let asked = Arc::clone(&self.asked);
             let admits = Arc::clone(&self.admits);
-            Box::new(move |reply: MessageRef<'_>| {
+            Box::new(move |reply: &JudgedFacts<'_>| {
                 asked.fetch_add(1, Ordering::SeqCst);
-                matches!(reply, MessageRef::Response(_)) && admits.load(Ordering::SeqCst)
+                matches!(reply.kind(), JudgedKind::Response(_)) && admits.load(Ordering::SeqCst)
             })
         }
 
@@ -4719,28 +4711,36 @@ mod unicast_transport {
     /// link in its handshake: a build that admits its links (`link-admission`) reports it as the
     /// link refused, and one without takes it as any Close, as zenoh-pico's open takes one. Turned
     /// red by the refusal's arm compiled where the admission is not, or left out where it is.
-    #[cfg(all(feature = "alloc", feature = "codec-close"))]
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted() {
         use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
-        let close = alloc::vec![
+        let close = [
             wz_codecs::wire_const::T_MID_CLOSE,
             crate::close_reason::CloseReason::MaxLinks as u8,
         ];
-        let outcome = crate::drive::dispatch_link_event(
-            LinkEvent::Rx(RxFrame::new(close)),
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut refused = false;
+        let _ = crate::drive::dispatch_datagram(
+            &close,
             &*actions,
             &mut engine,
+            &mut reader,
+            0,
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    refused = true;
+                }
+            },
         );
         assert!(!actions.is_established(), "no handshake ran");
         assert_eq!(
-            matches!(outcome, DriverLoopOutcome::LinkRefused),
+            refused,
             cfg!(feature = "link-admission"),
-            "{outcome:?}"
+            "the Close reads as a refused link exactly where links are admitted"
         );
     }
 
@@ -4775,52 +4775,15 @@ mod unicast_transport {
         );
     }
 
-    /// The copying receive stamps each message it reads at the time it is handed: the first
-    /// message of a unit at the time the unit was handed with, and the rest of the unit, parked,
-    /// at the time of the turn that reads it. The session's clock stands at 0 here. Turned red by
-    /// a copying decode, or the read of a parked rest, that stamps a reading of its own.
-    #[cfg(all(feature = "alloc", feature = "codec-keep-alive"))]
-    #[test]
-    fn the_copying_receive_stamps_each_message_at_the_time_it_is_handed() {
-        use crate::link::{LinkEvent, RxFrame};
-        use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
-
-        let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
-        let unit = alloc::vec![T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE];
-        let _ = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(unit)),
-            &*actions,
-            &mut engine,
-            7_000,
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the unit's first message is stamped at the time it was handed with"
-        );
-        assert!(
-            crate::drive::dispatch_pending_at(&*actions, &mut engine, 9_000).is_some(),
-            "the second KeepAlive was parked"
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(9_000),
-            "the parked rest is stamped at the time of the turn that reads it"
-        );
-    }
-
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
-    /// its turn, on the copying receive and on the one in place, so the lease's expiry counts from
-    /// it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
+    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
     /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
     /// line is busy with data, and so sends no KeepAlive, is expired.
-    #[cfg(feature = "transport-lowlatency")]
+    #[cfg(all(feature = "transport-lowlatency", feature = "rx-in-place"))]
     #[test]
     fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
-        use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
+        use crate::drive::DatagramPath;
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
@@ -4839,54 +4802,34 @@ mod unicast_transport {
             ..Default::default()
         }
         .encode_to_vec();
-        let outcome = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(oam.clone())),
-            &*actions,
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let path = transport.on_datagram(
+            &oam,
             &mut engine,
-            7_000,
+            &*actions,
+            9_000,
+            &mut |_: IterationEvent<'_, '_>| {},
         );
-        assert!(
-            matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
-            "CONTROL: the unit is read as a lean batch: {outcome:?}"
+        assert_eq!(
+            path,
+            DatagramPath::LowLatencyInPlace,
+            "CONTROL: the lean unit is read in place"
         );
         assert_eq!(
             actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the copying receive stamps the lean unit at its turn's time"
+            Some(9_000),
+            "the receive in place stamps the lean unit at its turn's time"
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(7_000 + 1 + lease),
+            Some(9_000 + 1 + lease),
             "the lease counts from the lean unit's receipt"
         );
-        #[cfg(feature = "rx-in-place")]
-        {
-            use crate::drive::DatagramPath;
-
-            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
-            let transport =
-                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
-                    slot.write(())
-                })
-                .expect("built");
-            let path = transport.on_datagram(
-                &oam,
-                &mut engine,
-                &*actions,
-                9_000,
-                &mut |_: IterationEvent<'_, '_>| {},
-            );
-            assert_eq!(
-                path,
-                DatagramPath::LowLatencyInPlace,
-                "CONTROL: the lean unit is read in place"
-            );
-            assert_eq!(
-                actions.link.fact_last_inbound_at(|slot| *slot),
-                Some(9_000),
-                "the receive in place stamps the lean unit at its turn's time"
-            );
-        }
     }
 
     /// A datagram its link keeps is read on from where the last turn stopped, which the receive
@@ -5126,7 +5069,7 @@ mod group_tx_tests {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
-    use crate::transport_tx::{GroupTx, GroupTxLimits, GroupTxMessage};
+    use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
     use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
@@ -5232,12 +5175,19 @@ mod group_tx_tests {
     }
 
     /// A reliable message that waits for room, of two bytes.
-    const PUT: GroupTxMessage = GroupTxMessage {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        droppable: false,
-        express: false,
-        worst_case_payload: 2,
+    const PUT: Outbound = Outbound {
+        conduit: Conduit {
+            priority: Priority::DEFAULT,
+            reliable: true,
+            #[cfg(feature = "transport-batching")]
+            held: false,
+        },
+        qos: crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        ),
+        size: 2,
     };
 
     fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
@@ -5430,8 +5380,11 @@ mod group_tx_tests {
             0,
             "data is no barrier"
         );
-        let control = GroupTxMessage {
-            priority: Priority::Control,
+        let control = Outbound {
+            conduit: Conduit {
+                priority: Priority::Control,
+                ..PUT.conduit
+            },
             ..PUT
         };
         assert!(matches!(
@@ -5513,8 +5466,8 @@ mod group_tx_tests {
         group: &GroupTx<PlainRuntime>,
         link: &Fillable,
     ) -> (Option<PushOutcome>, Option<PushOutcome>) {
-        let droppable = GroupTxMessage {
-            droppable: true,
+        let droppable = Outbound {
+            qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
             ..PUT
         };
         let waited = core::cell::Cell::new(None);
@@ -5617,4 +5570,82 @@ mod group_tx_tests {
             [conf.wait_before_close_us, conf.wait_before_drop_us]
         );
     }
+}
+
+/// `reset_for_reopen` clears the session's namespace correlation (the ids it blocked) but keeps
+/// the namespace itself: on reopen the peer re-handshakes with empty declaration tables and a
+/// restarted id space, so a block from before must not swallow the re-handshaked peer's id-only
+/// withdrawal, and the node's namespace still strips after it. Read on the records of a frame
+/// read where it lies. CONTROL: the block holds before the reopen. Turned red by a reopen that
+/// keeps the blocked ids, or one that drops the namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "session-reconnect",
+    feature = "codec-frame",
+    feature = "codec-declare"
+))]
+#[test]
+fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
+    use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+    use crate::namespace::LentIngress;
+    use crate::session_actions::NamespaceAdmit;
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+    use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+
+    /// A subscriber declared under `id` on the literal `key`, read where `key` lies.
+    fn declared(id: u64, key: &str) -> DeclareView<'_> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id,
+                keyexpr: WireexprView {
+                    body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                        id: 0,
+                        suffix_len: Some(key.len() as u64),
+                        suffix: Some(
+                            sce_forge_runtime::codec::Bounded::new(key)
+                                .expect("a key within the bound"),
+                        ),
+                    }),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    /// The withdrawal of the subscriber declared under `id`, by its id alone.
+    fn withdrawn(id: u64) -> DeclareView<'static> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                id,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    let (actions, _link) = bundle();
+    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        !admit.declare(&mut declared(5, "other/x")),
+        "a declaration out of the namespace is dropped and its id blocked"
+    );
+    assert!(
+        !admit.declare(&mut withdrawn(5)),
+        "CONTROL: before the reopen the blocked id's withdrawal is dropped"
+    );
+
+    actions.reset_for_reopen();
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        admit.declare(&mut withdrawn(5)),
+        "the reopen cleared the block: the re-handshaked id's withdrawal passes"
+    );
+    assert!(
+        admit.declare(&mut declared(6, "myns/foo")),
+        "the namespace survived the reopen: a declaration under it is kept"
+    );
 }

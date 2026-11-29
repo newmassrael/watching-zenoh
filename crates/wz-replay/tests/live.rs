@@ -34,8 +34,9 @@ use tokio::net::TcpListener;
 
 use wz::runtime_tokio::runtime_impl::TokioTime;
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, DriverLoopOutcome, IterationEvent, NetworkMessage,
-    SessionInitParams, SessionTimeouts, SigningKey, WhatAmI,
+    drive_session_until_terminal_with_extra_deadline, DriverLoopOutcome, ExtraDeadline,
+    IterationEvent, LoopStages, NetworkMessage, OwnedRecords, SessionInitParams, SessionTimeouts,
+    SigningKey, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
     accept_and_open_session, DialedLink, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
@@ -96,7 +97,7 @@ async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
 
         let mut driver = inbound;
         let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal(
+        let _ = drive_session_until_terminal_with_extra_deadline(
             &mut driver,
             &actions,
             &mut engine,
@@ -113,6 +114,15 @@ async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
                         recorder.lock().expect("not poisoned").push(sample);
                     }
                 }
+            },
+            ExtraDeadline {
+                next_ms: || None,
+                revised: None,
+            },
+            // The peer reads the messages its transport decoded, each record owned.
+            LoopStages {
+                intake: OwnedRecords,
+                after_dispatch: || core::future::ready(()),
             },
         )
         .await;
@@ -223,7 +233,7 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
 
         let mut driver = inbound;
         let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal(
+        let _ = drive_session_until_terminal_with_extra_deadline(
             &mut driver,
             &actions,
             &mut engine,
@@ -240,6 +250,15 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
                         recorder.lock().expect("not poisoned").push(sample);
                     }
                 }
+            },
+            ExtraDeadline {
+                next_ms: || None,
+                revised: None,
+            },
+            // The peer reads the messages its transport decoded, each record owned.
+            LoopStages {
+                intake: OwnedRecords,
+                after_dispatch: || core::future::ready(()),
             },
         )
         .await;
@@ -423,7 +442,7 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
 
         let mut driver = inbound;
         let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal(
+        let _ = drive_session_until_terminal_with_extra_deadline(
             &mut driver,
             &actions,
             &mut engine,
@@ -440,6 +459,15 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
                         recorder.lock().expect("not poisoned").push(sample);
                     }
                 }
+            },
+            ExtraDeadline {
+                next_ms: || None,
+                revised: None,
+            },
+            // The peer reads the messages its transport decoded, each record owned.
+            LoopStages {
+                intake: OwnedRecords,
+                after_dispatch: || core::future::ready(()),
             },
         )
         .await;

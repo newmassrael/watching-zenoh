@@ -129,7 +129,13 @@ pub fn wireexpr_is_empty<S: WireexprStorage>(body: &WireexprOwnedVariant<S>) -> 
 /// answered here.
 pub fn wireexpr_names_a_declaration<S: WireexprStorage>(body: &WireexprOwnedVariant<S>) -> bool {
     let (id, suffix_opt) = id_and_suffix(body);
-    id != 0 && suffix_opt.is_none_or(str::is_empty)
+    parts_name_a_declaration(id, suffix_opt)
+}
+
+/// [`wireexpr_names_a_declaration`] over the parts a wireexpr carries, read off it before: the
+/// one rule, whichever form carried them.
+pub fn parts_name_a_declaration(id: crate::wire_id::ExprId, suffix: Option<&str>) -> bool {
+    id != 0 && suffix.is_none_or(str::is_empty)
 }
 
 /// The TWO id spaces a Wireexpr's mapping bit can name.
@@ -815,10 +821,21 @@ pub fn resolve_wireexpr_in<S: WireexprStorage, P: Storage, O: Storage>(
     // codec's `WireexprLocal` is `M=1` (the SENDER's space — the peer's, on an
     // inbound message) and `WireexprNonlocal` is `M=0` (the RECEIVER's = ours).
     let (id, suffix_opt) = id_and_suffix(body);
-    let arm = match body {
-        WireexprOwnedVariant::WireexprLocal(_) => Space::Peer,
-        WireexprOwnedVariant::WireexprNonlocal(_) => Space::Own,
-    };
+    let senders = matches!(body, WireexprOwnedVariant::WireexprLocal(_));
+    resolve_parts_in(senders, id, suffix_opt, spaces)
+}
+
+/// [`resolve_wireexpr_in`] over the parts a wireexpr carries, read off it before: its id, its
+/// suffix, and whether the id names the sender's space (`M=1`). What a reader that keeps the
+/// parts of a key and resolves them later (the judged facts of a message) asks, by the one rule.
+#[cfg(feature = "alloc")]
+pub fn resolve_parts_in<P: Storage, O: Storage>(
+    senders: bool,
+    id: crate::wire_id::ExprId,
+    suffix_opt: Option<&str>,
+    spaces: MappingSpaces<'_, P, O>,
+) -> Option<String> {
+    let arm = if senders { Space::Peer } else { Space::Own };
     if id == 0 {
         // id 0 names no mapping at all — the suffix IS the keyexpr, so it
         // resolves identically on either arm and consults no table. This is
@@ -846,6 +863,24 @@ pub fn resolve_wireexpr_in<S: WireexprStorage, P: Storage, O: Storage>(
         }
         None => base,
     })
+}
+
+/// The key a retraction's `ext_keyexpr` names, from its parts (`declare_ext_keyexpr`): an id of
+/// 0 is the suffix whatever it is, the empty one included, and any other id is the PEER's literal
+/// with the suffix after it, since the extension carries no mapping bit. The rule
+/// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr`] reads the extension by.
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+pub fn resolve_ext_parts_in<P: Storage, O: Storage>(
+    id: crate::wire_id::ExprId,
+    suffix: &str,
+    spaces: MappingSpaces<'_, P, O>,
+) -> Option<String> {
+    if id == 0 {
+        return Some(String::from(suffix));
+    }
+    let mut out = String::from(spaces.peer_literal(id)?);
+    out.push_str(suffix);
+    Some(out)
 }
 
 /// Where a keyexpr is composed when it cannot be lent: a mapping's literal with
@@ -1089,12 +1124,8 @@ pub fn resolve_wireexpr_view_held_over<
 
 /// The `(id, suffix)` a wireexpr read as its view (`WireexprView`) carries, as
 /// [`id_and_suffix_view`] reads them, and whether its id names the sender's space (`M=1`, the
-/// codec's `WireexprLocal` arm): what a Request lent by the in-place receive is kept by.
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
+/// codec's `WireexprLocal` arm): what a Request lent by the in-place receive is kept by, and
+/// what the judged facts of any record read where its frame lies hold its key as.
 pub fn id_suffix_and_space_viewed<'f>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
 ) -> (crate::wire_id::ExprId, Option<&'f str>, bool) {
@@ -1111,10 +1142,20 @@ pub fn id_suffix_and_space_viewed<'f>(
 /// (`WireexprView`): the same two arms, which the view holds as the codec's own arm types (a
 /// wireexpr has no list, so each arm is its own view). The arm is copied into the codec's variant
 /// (an id and a reference to the suffix, a few words) and the rule is the one rule.
-#[cfg(any(feature = "codec-request", feature = "codec-response"))]
 pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
+    out: &'k mut dyn KeyexprOut,
+) -> Result<Option<&'k str>, KeyexprPastBound> {
+    resolve_wireexpr_viewed_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+}
+
+/// [`resolve_wireexpr_viewed`] with our own space given apart from the pair
+/// ([`resolve_wireexpr_view_over`]): what an Interest read as its view is answered by.
+pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+    spaces: MappingSpaces<'k, P, O>,
+    own: Option<OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1122,7 +1163,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
         V::WireexprLocal(arm) => WireexprVariantIn::WireexprLocal(arm.clone()),
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
-    resolve_wireexpr_view(&body, spaces, out)
+    resolve_wireexpr_view_over(&body, spaces, own, out)
 }
 
 /// [`resolve_wireexpr_viewed`], with the key of the session's key arena the answer is the whole
@@ -1290,9 +1331,9 @@ pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage
     resolve_parts(arm, id, suffix, spaces, own, out)
 }
 
-/// [`resolve_wireexpr_view`] over the parts [`crate::plain_push`] reads out of a
-/// record: `sender_mapping` is the `M` flag (the id is in the sender's space), and the
-/// rule and the answer are the same as for the codec's own forms.
+/// [`resolve_wireexpr_view`] over the parts a reader took out of a record before: `sender_mapping`
+/// is the `M` flag (the id is in the sender's space), and the rule and the answer are the same as
+/// for the codec's own forms.
 pub fn resolve_plain_parts<'k, P: Storage, O: Storage>(
     sender_mapping: bool,
     id: crate::wire_id::ExprId,
@@ -1547,6 +1588,23 @@ pub fn resolve_declared_keyexpr_view_over<
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
     resolve_declared_parts(id, suffix_opt, spaces, own, out)
+}
+
+/// [`resolve_declared_keyexpr_view_over`] over a wireexpr read as its view (`WireexprView`):
+/// the arm copied into the codec's variant, as [`resolve_wireexpr_viewed_over`] copies it, and
+/// the one rule. What a Declare read as its view binds its keyexpr under.
+pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+    spaces: MappingSpaces<'k, P, O>,
+    own: Option<OwnSpace<'_, T>>,
+    out: &'k mut dyn KeyexprOut,
+) -> Result<Option<&'k str>, KeyexprPastBound> {
+    use wz_codecs::wireexpr::WireexprViewVariant as V;
+    let body = match body {
+        V::WireexprLocal(arm) => WireexprVariantIn::WireexprLocal(arm.clone()),
+        V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
+    };
+    resolve_declared_keyexpr_view_over(&body, spaces, own, out)
 }
 
 /// The rule of [`resolve_declared_keyexpr`] over the parts of a wireexpr,

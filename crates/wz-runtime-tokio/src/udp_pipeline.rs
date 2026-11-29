@@ -175,7 +175,7 @@ pub struct DatagramWriteFault {
 /// A receiver kept for the link's life rather than made at each poll: the poll
 /// is the receive path, which `runtime-zero-copy` holds free of allocation, and
 /// a receiver is made once.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DatagramWriteWatch {
     tripped: watch::Receiver<bool>,
 }
@@ -204,6 +204,11 @@ impl DatagramWriteFault {
 }
 
 impl DatagramWriteWatch {
+    /// Whether a write on this link has failed: what a reader that does not await asks.
+    pub fn has_tripped(&self) -> bool {
+        *self.tripped.borrow()
+    }
+
     /// Resolves once a write on this link has failed, at once if one already
     /// has. Cancel-safe.
     pub async fn tripped(&mut self) {
@@ -1000,6 +1005,32 @@ impl UdpReadDriver {
             },
             write_fault,
         }
+    }
+
+    /// Give the link's read to a thread of its own (`crate::face_pump::DatagramLink`): its
+    /// socket, a duplicate of the descriptor of the dial's connected socket, and the watch on
+    /// its writer's latch, which that thread asks as this driver races it. An accepted link,
+    /// whose datagrams come through the listener's demux, and one read through the ring are
+    /// kept here (`None`); so is one whose descriptor cannot be duplicated. The driver is not
+    /// polled again once its read is handed over, and is let go of with the session.
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the descriptor duplicated is the one the link was
+    // wired with, whose options the seam already applied; a duplicate shares the socket.
+    #[cfg(unix)]
+    pub fn hand_over(&mut self) -> Option<(std::net::UdpSocket, DatagramWriteWatch)> {
+        use std::os::fd::AsFd;
+        #[cfg(all(
+            feature = "runtime-tokio-uring",
+            feature = "transport-link-tcp",
+            target_os = "linux"
+        ))]
+        if matches!(self.ring, DatagramRing::Ring(_)) {
+            return None;
+        }
+        let UdpRxSource::Socket(socket) = &self.source else {
+            return None;
+        };
+        let owned = socket.as_fd().try_clone_to_owned().ok()?;
+        Some((std::net::UdpSocket::from(owned), self.write_fault.clone()))
     }
 
     /// The same driver over a reactor the caller owns, for a witness that must

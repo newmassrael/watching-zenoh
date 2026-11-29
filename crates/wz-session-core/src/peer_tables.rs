@@ -155,6 +155,20 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
+#[cfg(feature = "shared-application-half")]
+impl<P: Storage> PeerTables<P> {
+    /// Say which link this face came in on: the rows of an application half that several faces
+    /// share are reached through it, and told to it, by their links
+    /// ([`crate::link_restriction::RowLinks::admits`]).
+    pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
+        self.subscribers.set_face_link(face);
+        self.queries.set_face_link(face);
+        self.tokens.set_face_link(face);
+        #[cfg(feature = "liveliness-token")]
+        self.token_answers.set_face_link(face);
+    }
+}
+
 impl PeerTables<Static> {
     /// Empty tables of the static policy, for a peer that has said nothing yet.
     /// `const`, so a session slot that holds them can be a `static`.

@@ -4233,7 +4233,66 @@ pub enum InboundLink {
     AppDatagram(crate::app_link::AppDatagramReadDriver),
 }
 
+/// A link's read given over to a face's own thread ([`InboundLink::hand_over`]): what that
+/// thread's link (`crate::face_pump::FaceLink`) is made of.
+#[cfg(all(unix, feature = "transport-unicast", feature = "transport-link-tcp"))]
+pub enum HandedLink {
+    /// A TCP link's socket and the bytes its driver read past the last unit it handed.
+    Stream(std::net::TcpStream, Vec<u8>),
+    /// A UDP dial link's connected socket and the watch on its writer's latch.
+    #[cfg(feature = "transport-link-udp")]
+    Datagram(std::net::UdpSocket, crate::udp_pipeline::DatagramWriteWatch),
+}
+
+#[cfg(all(unix, feature = "transport-unicast", feature = "transport-link-tcp"))]
+impl HandedLink {
+    /// The link a face's own thread reads over what was handed: a stream link holding the bytes
+    /// read before, or a datagram link lost at the wait after its writer failed. Fails only where
+    /// the link's waker cannot be made.
+    pub fn into_face_link(self) -> io::Result<crate::face_pump::FaceLink> {
+        use crate::face_pump::{FaceLink, StreamLink};
+        match self {
+            Self::Stream(stream, held) => {
+                StreamLink::with_held(stream, &held).map(FaceLink::Stream)
+            }
+            #[cfg(feature = "transport-link-udp")]
+            Self::Datagram(socket, watch) => crate::face_pump::DatagramLink::new(socket)
+                .map(|link| FaceLink::Datagram(link.watching(move || watch.has_tripped()))),
+        }
+    }
+}
+
 impl InboundLink {
+    /// The link's read given over to a face's own thread: a TCP link and a UDP dial link whose
+    /// drivers give it (`StreamReadDriver::hand_over`, `UdpReadDriver::hand_over`). `None` for
+    /// any other link, and for one its driver keeps: the link is then read here as before. A link
+    /// whose read was handed over is not polled again.
+    #[cfg(all(unix, feature = "transport-unicast", feature = "transport-link-tcp"))]
+    pub fn hand_over(&mut self) -> Option<HandedLink> {
+        match self {
+            InboundLink::Tcp(driver) => driver
+                .hand_over()
+                .map(|(stream, held)| HandedLink::Stream(stream, held)),
+            #[cfg(feature = "transport-link-udp")]
+            InboundLink::Udp(driver) => driver
+                .hand_over()
+                .map(|(socket, watch)| HandedLink::Datagram(socket, watch)),
+            // Every other kind of link, where the build has one.
+            #[cfg(any(
+                feature = "transport-link-serial",
+                feature = "transport-link-tls",
+                feature = "transport-link-ws",
+                feature = "transport-link-unixsock",
+                all(feature = "transport-link-vsock", target_os = "linux"),
+                feature = "transport-link-unixpipe",
+                feature = "transport-link-quic",
+                feature = "transport-link-quic-datagram",
+                feature = "transport-link-app"
+            ))]
+            _ => None,
+        }
+    }
+
     /// For a link whose reads are about to be polled by a thread that has a reactor of its own
     /// (a face's thread): register the link's socket with that reactor, so that the thread
     /// sleeps in its own wait and is woken by the socket, not by another thread's reactor

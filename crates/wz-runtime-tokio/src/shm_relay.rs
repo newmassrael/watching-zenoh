@@ -140,6 +140,16 @@ impl ShmRelay {
         self.open_message(Routed::Push(push), may_hold)
     }
 
+    /// The pass of a message that carries no shared-memory slice: it holds nothing, asks nothing
+    /// and takes no lock, and owes nothing to the face the message came from.
+    pub fn unheld(&self) -> RelayPass<'_> {
+        RelayPass {
+            relay: self,
+            start: 0,
+            slices: 0,
+        }
+    }
+
     /// [`Self::open`] for a message of any kind a forwarder routes.
     pub fn open_message(
         &self,
@@ -148,11 +158,7 @@ impl ShmRelay {
     ) -> Option<RelayPass<'_>> {
         let slices = message.shm_slices();
         if slices.is_empty() {
-            return Some(RelayPass {
-                relay: self,
-                start: 0,
-                slices: 0,
-            });
+            return Some(self.unheld());
         }
         if !may_hold() {
             return None;

@@ -853,13 +853,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
                         match &declare.body {
-                            wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
                             }
                             #[cfg(not(wz_round))]
-                            wz_codecs::lent::DeclareVariant::CodecZenohUndeclSubscriber(gone) => {
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
+                                gone,
+                            ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
                             _ => {}
@@ -868,7 +870,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
                             && matches!(
                                 &declare.body,
-                                wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_)
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)
                             )
                         {
                             let at = seen.declares;
@@ -877,10 +879,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         #[cfg(any(wz_interest_answer, feature = "listen"))]
                         if let Some(interest) = declare.interest_id {
                             match &declare.body {
-                                wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(_) => {
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) => {
                                     seen.subscriber_answers.push(interest);
                                 }
-                                wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_) => {
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) => {
                                     seen.interest_finals.push(interest);
                                 }
                                 _ => {}

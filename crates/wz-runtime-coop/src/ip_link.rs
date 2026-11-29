@@ -295,10 +295,6 @@ where
         on_variant!(self, link => link.write_owed_now())
     }
 
-    fn takes_input(&self) -> bool {
-        on_variant!(self, link => link.takes_input())
-    }
-
     fn keeps_input(&self) -> bool {
         on_variant!(self, link => link.keeps_input())
     }
@@ -626,10 +622,6 @@ impl<E: SessionDatagramLink + 'static, N: CountKind> SessionDatagramLink for Clo
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.0.write_owed_now();
-    }
-
-    fn takes_input(&self) -> bool {
-        self.0.takes_input()
     }
 
     fn keeps_input(&self) -> bool {

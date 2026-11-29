@@ -69,8 +69,8 @@ fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
 
 /// What the registry fed the owned form is handed for a record: the frame of owned messages
 /// `frame` where this build's tables read owned messages ([`OWNED_RECORDS`]), and the lent record
-/// `lent` where they do not. The build that lends every record (`rx-lent-only` with
-/// `rx-lent-control`: the cooperative C library's and the MCU kit's) raises no frame that carries
+/// `lent` where they do not. The build that lends every record (`rx-lent-only`:
+/// the cooperative C library's and the MCU kit's) raises no frame that carries
 /// a message, and its tables read none; a frame of messages is no event that build can see. There
 /// both registries read the one form the build has, and each test's claim is what it pins of the
 /// lent result.
@@ -98,9 +98,10 @@ fn both_declare(
         .try_as_borrowed()
         .expect("a borrowed view")
         .encode_to_vec();
-    let view = wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::declare_of_frame(
-        &view,
+    let view =
+        wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Declare(&view),
         true,
         0,
         Priority::DEFAULT,
@@ -446,10 +447,10 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let view =
-            wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-        let record = IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-            &view,
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
@@ -475,11 +476,12 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
         .try_as_borrowed()
         .expect("a borrowed view")
         .encode_to_vec();
-    let view = wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
     pending.answer_iteration_event(
         &registry,
-        IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-            &view,
+        IterationEvent::InPlace(InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
@@ -531,10 +533,10 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let view =
-            wz_codecs::lent::ResponseFinal::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-        let record = IterationEvent::InPlace(InPlaceRecord::response_final_of_frame(
-            &view,
+        let view = wz_codecs::response_final::ResponseFinalView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::ResponseFinal(&view),
             true,
             0,
             Priority::DEFAULT,
@@ -599,9 +601,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         .try_as_borrowed()
         .expect("a borrowed view")
         .encode_to_vec();
-    let view = wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-        &view,
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Interest(&view),
         true,
         0,
         Priority::DEFAULT,
@@ -624,9 +627,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         .try_as_borrowed()
         .expect("a borrowed view")
         .encode_to_vec();
-    let view = wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-        &view,
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Interest(&view),
         true,
         0,
         Priority::DEFAULT,

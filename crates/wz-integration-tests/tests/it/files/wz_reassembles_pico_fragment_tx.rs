@@ -39,7 +39,7 @@
 //!
 //! ## Fragmentation is PROVEN, not inferred (R311nj/R311nl lesson)
 //!
-//! Both tests count `DriverLoopOutcome::Fragment` events on the wz RX drive
+//! Both tests count `IterationEvent::InPlaceFragment` events on the wz RX drive
 //! loop and assert a multi-chunk chain (>=2). This is the structural
 //! guarantee: wz's RX read is NOT bounded by the negotiated batch (a single
 //! un-fragmented frame would also be received), so `negotiated_batch_mtu()`
@@ -250,16 +250,14 @@ async fn run_pico_put_against_wz_acceptor(payload: &str, expect_match: bool) -> 
             &opened.clock,
             &timeouts,
             move |event| {
-                if let IterationEvent::Poll(outcome) = &event {
-                    match outcome {
-                        DriverLoopOutcome::Fragment { .. } => {
-                            fragment_chunks.fetch_add(1, Ordering::SeqCst);
-                        }
-                        DriverLoopOutcome::ParseError(_) => {
-                            parse_errors.fetch_add(1, Ordering::SeqCst);
-                        }
-                        _ => {}
+                match &event {
+                    IterationEvent::InPlaceFragment(_) => {
+                        fragment_chunks.fetch_add(1, Ordering::SeqCst);
                     }
+                    IterationEvent::Poll(DriverLoopOutcome::ParseError(_)) => {
+                        parse_errors.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
                 }
                 observer.dispatch_event(event)
             },

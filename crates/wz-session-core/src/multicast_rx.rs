@@ -28,7 +28,7 @@
 //!
 //! # What a build reads in place
 //!
-//! A build with no allocator, and a heap build whose every record is lent (`rx-lent-control`)
+//! A build with no allocator, and a heap build whose every record is lent
 //! and that reads a unicast frame where it lies (`session-unicast`), read a group's `Frame` and a
 //! completed chain where they lie and lend each record, as the unicast receive does: nothing of
 //! the batch is decoded into an owned message. A heap build that keeps the counters of
@@ -52,7 +52,6 @@ use core::net::SocketAddr;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -65,7 +64,6 @@ use crate::driver_loop::IterationEvent;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -86,7 +84,6 @@ use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -103,7 +100,6 @@ use wz_codecs::whatami::WhatAmI;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -116,7 +112,6 @@ use crate::multicast_dispatch::count_received_network_messages;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -130,7 +125,6 @@ use crate::multicast_dispatch::ingest_multicast_fragment_counted;
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -145,7 +139,6 @@ use crate::multicast_stats::MulticastStatsRecorder;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -163,7 +156,6 @@ const WHOLE_WALK_LENDS: bool = cfg!(any(
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -539,7 +531,6 @@ where
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -689,7 +680,6 @@ where
             not(feature = "alloc"),
             all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -711,7 +701,6 @@ where
             feature = "alloc",
             not(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -875,7 +864,6 @@ where
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -911,7 +899,6 @@ struct FrameRead {
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -964,7 +951,6 @@ where
         on_event.event(IterationEvent::MulticastSource(member));
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
-    let mut record = crate::network_message::new_record_buf();
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut counted = |record: &crate::network_message::RecordClass<'_>| {
         if let Some(member) = &member {
@@ -973,7 +959,6 @@ where
     };
     let walk = crate::driver_loop::LentWalk::new(
         bytes.get(records_at..).unwrap_or_default(),
-        &mut record,
         reliable,
         sn,
         priority,
@@ -985,7 +970,6 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1279,7 +1263,6 @@ fn reassembling_tail<
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "transport-stats"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -1307,7 +1290,6 @@ fn reassembling_tail<
                 not(feature = "alloc"),
                 all(
                     feature = "session-unicast",
-                    feature = "rx-lent-control",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
@@ -1340,7 +1322,6 @@ fn reassembling_tail<
                 feature = "alloc",
                 not(all(
                     feature = "session-unicast",
-                    feature = "rx-lent-control",
                     not(feature = "transport-stats"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -1431,7 +1412,6 @@ fn retract_departed<
 {
     #[cfg(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1442,7 +1422,6 @@ fn retract_departed<
     }
     #[cfg(not(all(
         feature = "session-unicast",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1538,7 +1517,6 @@ where
         feature = "alloc",
         not(all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1561,7 +1539,6 @@ where
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1609,7 +1586,6 @@ where
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1811,17 +1787,14 @@ fn sweep_reassembling<
     test,
     feature = "session-multicast",
     feature = "codec-join",
-    all(
-        feature = "alloc",
-        not(all(
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            not(feature = "transport-stats"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        ))
-    )
+    feature = "alloc",
+    not(all(
+        feature = "session-unicast",
+        not(feature = "transport-stats"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))
 ))]
 mod batch_walk_tests {
     use super::*;

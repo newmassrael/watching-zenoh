@@ -51,10 +51,6 @@ use crate::reliability::Reliability;
 use crate::sample::{QosLevel, SourceInfo};
 use crate::sample_kind::SampleKind;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
-#[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-use crate::wireexpr_resolve::resolve_plain_parts_over;
-#[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-use crate::wireexpr_resolve::KeyexprBuf;
 use crate::wireexpr_resolve::{
     resolve_viewed_parts_held_over, ComposeRoom, KeyexprPastBound, ViewedParts,
 };
@@ -220,14 +216,27 @@ impl<Q: Storage> SubscriberPeer<Q> {
         };
         let reliability = Reliability::from_reliable_bool(record.reliable());
         let sender = record.sender();
-        match self.deliver_lent(subs, cx, push, reliability, sender) {
+        let origin = PushOrigin {
+            reliability,
+            sender,
+            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+            qos: record.effective_qos(),
+        };
+        match self.deliver_lent(subs, cx, push, origin) {
             Ok(taken) => usize::from(!taken),
             // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
             Err(why) => {
                 why.count_in(&mut self.in_place_fallbacks);
                 #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
                 {
-                    self.dispatch_owned_projection(subs, cx, push, reliability, sender)
+                    self.dispatch_owned_projection(
+                        subs,
+                        cx,
+                        push,
+                        reliability,
+                        sender,
+                        record.effective_qos(),
+                    )
                 }
                 #[cfg(not(all(feature = "alloc", not(feature = "rx-lent-only"))))]
                 {
@@ -273,6 +282,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             PushOrigin {
                 reliability,
                 sender: record.sender(),
+                #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+                qos: record.effective_qos(),
             },
             room,
         )
@@ -298,7 +309,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             let reliability = Reliability::from_reliable_bool(record.reliable());
             // The wire profile is unbounded (`Heap`, or the AP's shared frame ranges), so this
             // projection cannot refuse a Push its view read.
-            let owned = crate::wire::push_of_view(push).ok()?;
+            let mut owned = crate::wire::push_of_view(push).ok()?;
+            if let Some(qos) = record.effective_qos() {
+                crate::declare_ext_qos::set_push_qos(&mut owned, qos).ok()?;
+            }
             self.project_push(subs, &owned, reliability, true, record.sender())
         }
         #[cfg(feature = "rx-lent-only")]
@@ -316,13 +330,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         push: &PushRead<'_>,
-        reliability: Reliability,
-        sender: u64,
+        origin: PushOrigin,
     ) -> Result<bool, Fallback> {
+        let sender = origin.sender;
         let SubscriberPeer {
             naming,
             compose,
             class,
+            face,
             matches,
             ..
         } = self;
@@ -330,18 +345,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // The wireexpr is read once: for the key the sample names, and for the memory of what it
         // reached, which a key the peer declared and names by its id alone is kept under.
         let parts = ViewedParts::of(&push.view.keyexpr.body);
-        let Some(sample) = Self::lend_sample(
-            naming,
-            compose,
-            &*subs,
-            push,
-            &parts,
-            PushOrigin {
-                reliability,
-                sender,
-            },
-            &mut room,
-        )?
+        let Some(sample) =
+            Self::lend_sample(naming, compose, &*subs, push, &parts, origin, &mut room)?
         else {
             return Ok(false);
         };
@@ -356,15 +361,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
             None => None,
         };
         let reached = match mark {
-            Some(mark) => subs.deliver_from_peer_marked(sample.keyexpr, *class, mark, |id, row| {
-                cx.deliver_ref(id, row, &sample, turn);
-                turn = FanOut::later();
-            }),
+            Some(mark) => {
+                subs.deliver_from_peer_marked(sample.keyexpr, *class, *face, mark, |id, row| {
+                    cx.deliver_ref(id, row, &sample, turn);
+                    turn = FanOut::later();
+                })
+            }
             None => subs.deliver_from_peer(
                 sample.keyexpr,
                 *class,
                 PeerDelivery {
                     no_allocation: true,
+                    face: *face,
                     ..PeerDelivery::default()
                 },
                 |id, row| {
@@ -393,6 +401,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let PushOrigin {
             reliability,
             sender,
+            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+                qos: effective_qos,
         } = origin;
         let Some(body) = lent_body(push)? else {
             return Ok(None);
@@ -423,7 +433,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-        #[cfg(feature = "pubsub-qos")]
+        // The QoS the host's ingress gave the record, else the one its chain carries.
+        #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+        let qos: Option<QosLevel> =
+            effective_qos.or_else(|| crate::sample::extract_qos_in(push.exts.qos.as_ref()));
+        #[cfg(all(not(feature = "alloc"), feature = "pubsub-qos"))]
         let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.exts.qos.as_ref());
         #[cfg(not(feature = "pubsub-qos"))]
         let qos: Option<QosLevel> = None;
@@ -480,174 +494,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
         push: &PushRead<'_>,
         reliability: Reliability,
         sender: u64,
+        effective_qos: Option<QosLevel>,
     ) -> usize {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a Push its view read.
-        match crate::wire::push_of_view(&push.view) {
-            Ok(owned) => self.dispatch_push(subs, cx, &owned, reliability, true, sender),
-            Err(_) => 1,
-        }
-    }
-}
-
-#[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-impl<Q: Storage> SubscriberPeer<Q> {
-    /// Deliver the plain `Put`s of one frame
-    /// ([`DriverLoopOutcome::FramePlainPuts`](crate::driver_loop::DriverLoopOutcome::FramePlainPuts)),
-    /// in the order they lie in it: what [`Self::dispatch_push`] delivers for the owned
-    /// projection of each, without building one. A plain Put has no timestamp, no
-    /// encoding, no attachment and no source, so none of those is read and the self-echo
-    /// rule, which needs a source, has nothing to test.
-    ///
-    /// A key the peer never declared (or the empty key) is dropped, as the owned path
-    /// drops it, and one record's key never affects another's.
-    ///
-    /// How many of the frame's Puts no subscription took, a dropped one among them.
-    pub(super) fn dispatch_plain_puts<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
-        &self,
-        subs: &mut L,
-        cx: &mut X,
-        reliable: bool,
-        frame: &crate::link::RxBytes,
-        puts: &[crate::plain_push::PlainPut],
-    ) -> usize {
-        let reliability = Reliability::from_reliable_bool(reliable);
-        let mut keys = PlainPutKeys::new(frame);
-        let mut untaken: usize = 0;
-        for put in puts {
-            let Some(repeats) = self.plain_put_key(&*subs, &mut keys, put) else {
-                untaken = untaken.saturating_add(1);
-                continue;
-            };
-            let sample = keys.sample(put, reliability, repeats);
-            let mut turn = FanOut::begin();
-            let reached = subs.deliver_from_peer(
-                keys.key(),
-                self.class,
-                PeerDelivery {
-                    repeats_previous: repeats,
-                    ..PeerDelivery::default()
-                },
-                |id, row| {
-                    cx.deliver_plain(id, row, &sample, turn);
-                    turn = FanOut::later();
-                },
-            );
-            untaken = untaken.saturating_add(usize::from(reached == 0));
-        }
-        // The frame is done with this table: a sink that gathered its samples hands over.
-        subs.end_plain_frame(cx);
-        untaken
-    }
-
-    /// Read the key of `put`, the next plain `Put` of the frame `keys` reads, against this peer's
-    /// aliases and `subs`' own: whether it names the key of the record read before it, the key
-    /// then being [`PlainPutKeys::key`] either way; `None` for a record that is dropped (a key the
-    /// peer never declared, the empty key, a range not in the frame), as the owned path drops it.
-    /// One record's key never affects another's.
-    pub fn plain_put_key<L: LocalSubscribers>(
-        &self,
-        subs: &L,
-        keys: &mut PlainPutKeys<'_>,
-        put: &crate::plain_push::PlainPut,
-    ) -> Option<bool> {
-        // The reader says when a record names the same key as the one before it
-        // ([`PlainPut::repeats_key`](crate::plain_push::PlainPut::repeats_key)), and then the key
-        // read last is the key: it is not composed again.
-        if put.repeats_key && keys.current_is_set {
-            return Some(true);
-        }
-        keys.current_is_set = false;
-        let suffix = match put.suffix {
-            Some((from, to)) => {
-                // The reader took the range and validated its text from this frame; one that is
-                // not in it, or not text, is a frame that changed under the reader, dropped.
-                let frame = keys.frame;
-                let bytes = frame.as_slice().get(from as usize..to as usize)?;
-                match keys.last_suffix {
-                    Some((held, text)) if held == bytes => Some(text),
-                    _ => {
-                        let text = core::str::from_utf8(bytes).ok()?;
-                        keys.last_suffix = Some((bytes, text));
-                        Some(text)
-                    }
-                }
+        let Ok(mut owned) = crate::wire::push_of_view(&push.view) else {
+            return 1;
+        };
+        // The projection is delivered with the QoS the host's ingress gave the record.
+        if let Some(qos) = effective_qos {
+            if crate::declare_ext_qos::set_push_qos(&mut owned, qos).is_err() {
+                return 1;
             }
-            None => None,
-        };
-        let mut composed = KeyexprBuf::new();
-        let keyexpr = match resolve_plain_parts_over(
-            put.sender_mapping,
-            put.id,
-            suffix,
-            self.mapping_spaces(),
-            subs.own_space(),
-            &mut composed,
-        ) {
-            Ok(Some(keyexpr)) => keyexpr,
-            // Undeclared id or empty key; the growable backing never answers past-bound.
-            Ok(None) | Err(KeyexprPastBound) => return None,
-        };
-        keys.current.clear();
-        keys.current.push_str(keyexpr);
-        keys.current_is_set = true;
-        Some(false)
-    }
-}
-
-/// The keys of a frame's plain `Put`s, read one record at a time in their order against the
-/// sending peer's aliases ([`SubscriberPeer::plain_put_key`]): what the delivery of each names,
-/// whether the frame's dispatch hands the records out or a walk of one subscriber at a time does.
-/// It keeps the key of the record read last as text, which the next record of a stream repeats.
-#[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-pub struct PlainPutKeys<'f> {
-    frame: &'f crate::link::RxBytes,
-    /// The text of the suffix just read, which the next record of a stream repeats: its bytes are
-    /// compared with the last ones instead of being checked as UTF-8 again.
-    last_suffix: Option<(&'f [u8], &'f str)>,
-    /// The key of the record read last.
-    current: alloc::string::String,
-    /// Whether `current` is the key of the record read last: not until a record's key was read,
-    /// nor after a record that was dropped, so a repeat never rests on a key that was not.
-    current_is_set: bool,
-}
-
-#[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-impl<'f> PlainPutKeys<'f> {
-    /// The keys of the plain `Put`s of `frame`, none read yet.
-    pub fn new(frame: &'f crate::link::RxBytes) -> Self {
-        Self {
-            frame,
-            last_suffix: None,
-            current: alloc::string::String::new(),
-            current_is_set: false,
         }
-    }
-
-    /// The key of the record read last ([`SubscriberPeer::plain_put_key`]).
-    pub fn key(&self) -> &str {
-        &self.current
-    }
-
-    /// The sample of `put`, the record whose key was read last, over the frame: marked as
-    /// repeating the key of the record before it when `repeats`, as the read of its key said.
-    pub fn sample(
-        &self,
-        put: &crate::plain_push::PlainPut,
-        reliability: Reliability,
-        repeats: bool,
-    ) -> crate::sink::PlainSample<'_> {
-        #[cfg(feature = "pubsub-qos")]
-        let qos = put.qos.map(QosLevel::from_raw);
-        #[cfg(not(feature = "pubsub-qos"))]
-        let qos: Option<QosLevel> = None;
-        let sample =
-            crate::sink::PlainSample::new(&self.current, self.frame, put.payload, reliability, qos);
-        if repeats {
-            sample.repeating_the_previous_key()
-        } else {
-            sample
-        }
+        self.dispatch_push(subs, cx, &owned, reliability, true, sender)
     }
 }
 
@@ -755,7 +615,12 @@ mod tests {
     ) -> (Vec<Seen>, Vec<Seen>, InPlaceFallbacks) {
         let (mut lent, lent_seen) = recording(pattern);
         prepare(&mut lent);
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         lent.dispatch_iteration_event(IterationEvent::InPlace(record));
 
         let (mut owned, owned_seen) = recording(pattern);
@@ -791,6 +656,35 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
         }
+    }
+
+    /// A Put the host's ingress gave a QoS is delivered with it, not with the one its chain
+    /// carries. Red on a lent delivery that reads the chain alone (`lend_sample`'s QoS).
+    #[cfg(feature = "pubsub-qos")]
+    #[test]
+    fn a_put_the_ingress_gave_a_qos_is_delivered_with_it() {
+        let built =
+            crate::push_build::build_push_literal_with_meta("demo/a", b"payload", &meta(&hints()))
+                .expect("build");
+        let wire = wire_of(&built);
+        let push = view_of(&wire);
+        let given = QosLevel::from_parts(
+            crate::qos::Priority::RealTime,
+            crate::qos::CongestionControl::Block,
+            true,
+        );
+        let (mut lent, seen) = recording("demo/*");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        )
+        .with_effective_qos(given);
+        lent.dispatch_iteration_event(IterationEvent::InPlace(record));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "the Put is delivered");
+        assert_eq!(seen[0].qos, Some(given), "with the QoS the ingress gave it");
     }
 
     #[test]
@@ -1249,7 +1143,12 @@ mod tests {
     ) -> Vec<String> {
         let (mut registry, seen) = recording(pattern);
         let (table, _) = registry.split_mut();
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         table.dispatch_iteration_event(side, IterationEvent::InPlace(record));
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
@@ -1389,7 +1288,12 @@ mod tests {
     fn a_lent_push_is_the_sample_the_fan_out_hands_and_a_key_past_the_row_is_owed() {
         let wire = own_space_wire();
         let push = own_space_push(&wire);
-        let record = InPlaceRecord::push_of_frame(&push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         let (mut registry, _) = recording("**");
         let (table, _) = registry.split_mut();
 
@@ -1516,7 +1420,12 @@ mod tests {
         push: &PushRead<'_>,
     ) -> Vec<(u32, String)> {
         let mut heard = KeysHeard::default();
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         peer.dispatch_iteration_event(tables, &mut heard, IterationEvent::InPlace(record));
         heard.0
     }
@@ -1577,4 +1486,7 @@ mod tests {
 struct PushOrigin {
     reliability: Reliability,
     sender: u64,
+    /// The QoS the host's ingress gave the record ([`InPlaceRecord::effective_qos`]).
+    #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+    qos: Option<QosLevel>,
 }

@@ -5242,7 +5242,7 @@ const UNLENT: &str = "a task of the session dispatched outside a pass that lends
 /// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
 /// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
-#[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+#[cfg(all(wz_round, wz_interest_answer, not(feature = "interest-answer")))]
 fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -5252,6 +5252,7 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
 
 /// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
 /// a link's dispatch hands it there and to no other plane (`Registry::dispatch_push`).
+#[cfg(wz_round)]
 fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -7339,9 +7340,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         }
                     }
                     if let Some(ended) = self.transport.group_at_mut(at) {
-                        // A change of a member untold outlives the join that ended.
-                        #[cfg(feature = "connectivity")]
-                        joined.keep_untold_of(ended);
+                        // A change of a member untold outlives the join that ended in the
+                        // group's member table where the read slot keeps it, which the next
+                        // join's session renews; a task's table goes with its task.
                         #[cfg(feature = "resource-snapshot")]
                         self.retired_groups.retire(&ended.message_reading());
                         *ended = joined;
