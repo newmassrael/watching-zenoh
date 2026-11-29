@@ -18,4 +18,43 @@
 //! the struct (gated on `codec-push` next to the always-present
 //! `codec-declare` module gate in wz-session-core; the C1g lane runs it).
 
-pub use wz_session_core::observer::ApplicationLayerObserver;
+pub use wz_session_core::observer::{ApplicationLayerObserver, HalfLock};
+
+use std::sync::Arc;
+use wz_session_core::slot_observer::SlotObserver;
+
+/// The lock the faces of one node share their application half behind
+/// ([`ApplicationLayerObserver::sharing`]): a [`crate::sync::PlainMutex`], whose debug build
+/// checks that every thread takes it after the face's observer it holds (`sync::lock_order`).
+impl HalfLock for crate::sync::PlainMutex<SlotObserver> {
+    fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+        self.with(|half| f(half));
+    }
+}
+
+/// A new application half, nothing registered, for the faces of one node to be opened over
+/// ([`ApplicationLayerObserver::sharing`]).
+pub fn shared_half() -> Arc<dyn HalfLock> {
+    Arc::new(crate::sync::PlainMutex::new(SlotObserver::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two observers opened over one half made here hold one set of registrations, and one made
+    /// alone holds its own. Red on a `shared_half` whose lock hands each caller a half of its own.
+    #[test]
+    fn faces_opened_over_one_shared_half_hold_one_registration() {
+        let limits = wz_session_core::limits::SessionLimits::defaults();
+        let half = shared_half();
+        let mut first = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+        let second = ApplicationLayerObserver::sharing(half, &limits);
+        let alone = ApplicationLayerObserver::with_limits(&limits);
+        first
+            .with_app(|app| app.subscribers.register("demo/shared", |_| {}))
+            .expect("a table of the build's bound has room");
+        assert_eq!(second.read_app(|app| app.subscribers.len()), 1);
+        assert_eq!(alone.read_app(|app| app.subscribers.len()), 0);
+    }
+}

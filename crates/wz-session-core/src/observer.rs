@@ -130,18 +130,16 @@ use crate::switchboard::{EventInjector, SwitchboardRegistry};
 /// ([`Requesters`]). See the module-level docs for the dispatch flow.
 pub struct ApplicationLayerObserver {
     /// What the program registers: its subscribers, queryables, tokens and liveliness
-    /// subscribers, the statechart switchboard and the listeners on what a peer declares.
-    app: SlotObserver,
+    /// subscribers, the statechart switchboard and the listeners on what a peer declares. The
+    /// observer's own, or a half the faces of one node share ([`Self::sharing`]).
+    app: AppHalf,
     /// What this session's peer declared, asked and is owed: its key aliases and interests, its
     /// subscribers, queryables and tokens, the replies and `Final`s staged for its queries and the
     /// answers staged for its liveliness interests.
     peers: PeerTables,
     /// The session's own gets pending on the peer: its queries, each reply passed through its
     /// consolidation, and its liveliness snapshots.
-    requesters: Requesters<
-        crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>,
-        crate::reply_sink::BoxedReplySink,
-    >,
+    requesters: ObserverRequesters,
     /// `QUERIER_MAX_PENDING_QUERIES` as the session's creator stated it: how many queries one
     /// querier declared on the session has in flight at once. The runtime that declares a querier
     /// reads it here ([`Self::querier_max_pending_queries`]) and holds the querier's places to it
@@ -175,6 +173,119 @@ pub struct ApplicationLayerObserver {
     /// on lives on the subscriber plane and the observers listen on all three.
     #[cfg(feature = "declarations-synced-event")]
     declarations_final: crate::decl_sink::SyncedSinks,
+}
+
+/// A lock that holds the application half the faces of one node share, taken while a face's
+/// observer is held and let go before it (`docs/c-abi-l3-tables.md`, section 7: the face's
+/// observer first, the shared half second, never the reverse). The runtime that opens the faces
+/// implements it on its own lock.
+#[cfg(feature = "shared-application-half")]
+pub trait HalfLock: Send + Sync {
+    /// Run `f` once over the half, held for the call.
+    fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver));
+}
+
+/// Where an observer keeps its application half: its own, or behind the lock the faces of one
+/// node share.
+// The own half stays in place: boxed, every session alone would take an allocation at its open
+// and an indirection at each dispatch to spare the shared form a few words.
+#[cfg(feature = "shared-application-half")]
+#[allow(clippy::large_enum_variant)]
+enum AppHalf {
+    Own(SlotObserver),
+    Shared(alloc::sync::Arc<dyn HalfLock>),
+}
+
+#[cfg(feature = "shared-application-half")]
+impl AppHalf {
+    fn own() -> Self {
+        Self::Own(SlotObserver::new())
+    }
+
+    /// Run `f` over the half, held for the call where it is shared.
+    fn with<R>(&mut self, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
+        match self {
+            Self::Own(app) => f(app),
+            Self::Shared(lock) => hold_once(&**lock, f),
+        }
+    }
+
+    /// Run `f` over the half, to read.
+    fn read<R>(&self, f: impl FnOnce(&SlotObserver) -> R) -> R {
+        match self {
+            Self::Own(app) => f(app),
+            Self::Shared(lock) => hold_once(&**lock, |app| f(app)),
+        }
+    }
+}
+
+/// `f` run over the half `lock` holds, its result handed back through the lock's call.
+#[cfg(feature = "shared-application-half")]
+fn hold_once<R>(lock: &dyn HalfLock, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    lock.hold(&mut |app| {
+        if let Some(f) = f.take() {
+            out = Some(f(app));
+        }
+    });
+    out.expect("a half lock runs its closure once")
+}
+
+/// Where an observer keeps its application half: its own, in a build that shares none.
+#[cfg(not(feature = "shared-application-half"))]
+struct AppHalf(SlotObserver);
+
+#[cfg(not(feature = "shared-application-half"))]
+impl AppHalf {
+    fn own() -> Self {
+        Self(SlotObserver::new())
+    }
+
+    fn with<R>(&mut self, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
+        f(&mut self.0)
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&SlotObserver) -> R) -> R {
+        f(&self.0)
+    }
+}
+
+/// The tests read an observer's own half in place; a shared one is reached through its lock.
+#[cfg(test)]
+impl core::ops::Deref for AppHalf {
+    type Target = SlotObserver;
+
+    fn deref(&self) -> &SlotObserver {
+        #[cfg(feature = "shared-application-half")]
+        {
+            match self {
+                Self::Own(app) => app,
+                Self::Shared(_) => panic!("a test reads a shared half through its lock"),
+            }
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            &self.0
+        }
+    }
+}
+
+#[cfg(test)]
+impl core::ops::DerefMut for AppHalf {
+    fn deref_mut(&mut self) -> &mut SlotObserver {
+        #[cfg(feature = "shared-application-half")]
+        {
+            match self {
+                Self::Own(app) => app,
+                Self::Shared(_) => panic!("a test reads a shared half through its lock"),
+            }
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            &mut self.0
+        }
+    }
 }
 
 /// The application half of an [`ApplicationLayerObserver`], to change: what the program registers
@@ -358,6 +469,56 @@ pub struct ObserverFaceRef<'a> {
     pub liveliness_gets: &'a LivelinessGetRegistry<crate::reply_sink::BoxedReplySink>,
 }
 
+/// The session's own gets pending on its peer, as an observer keeps them.
+type ObserverRequesters = Requesters<
+    crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>,
+    crate::reply_sink::BoxedReplySink,
+>;
+
+/// The face half over a session's peer tables and requesters.
+fn face_of<'a>(
+    peers: &'a mut PeerTables,
+    requesters: &'a mut ObserverRequesters,
+) -> ObserverFace<'a> {
+    ObserverFace {
+        subscribers: &mut peers.subscribers,
+        queries: &mut peers.queries,
+        #[cfg(feature = "declare-subscriber")]
+        remote_subscribers: &mut peers.remote_subscribers,
+        #[cfg(feature = "declare-queryable")]
+        remote_queryables: &mut peers.remote_queryables,
+        #[cfg(feature = "liveliness-subscriber")]
+        tokens: &mut peers.tokens,
+        #[cfg(feature = "liveliness-token")]
+        token_answers: &mut peers.token_answers,
+        replies: &mut requesters.replies,
+        #[cfg(feature = "liveliness-get")]
+        liveliness_gets: &mut requesters.liveliness_gets,
+    }
+}
+
+/// The face half over a session's peer tables and requesters, to read.
+fn face_ref_of<'a>(
+    peers: &'a PeerTables,
+    requesters: &'a ObserverRequesters,
+) -> ObserverFaceRef<'a> {
+    ObserverFaceRef {
+        subscribers: &peers.subscribers,
+        queries: &peers.queries,
+        #[cfg(feature = "declare-subscriber")]
+        remote_subscribers: &peers.remote_subscribers,
+        #[cfg(feature = "declare-queryable")]
+        remote_queryables: &peers.remote_queryables,
+        #[cfg(feature = "liveliness-subscriber")]
+        tokens: &peers.tokens,
+        #[cfg(feature = "liveliness-token")]
+        token_answers: &peers.token_answers,
+        replies: &requesters.replies,
+        #[cfg(feature = "liveliness-get")]
+        liveliness_gets: &requesters.liveliness_gets,
+    }
+}
+
 impl Default for ApplicationLayerObserver {
     fn default() -> Self {
         Self::new()
@@ -369,8 +530,25 @@ impl ApplicationLayerObserver {
     /// creator of the session (an open, a node) resolved for it. A table reads its bound here and
     /// never from the build.
     pub fn with_limits(limits: &crate::limits::SessionLimits) -> Self {
-        let mut observer = Self::new();
-        observer.app.limit_to(limits);
+        Self::new().limited(limits)
+    }
+
+    /// A face's observer over `half`, the application half the faces of one node share, its own
+    /// tables held to `limits` as [`Self::with_limits`] holds them: what each face of the node is
+    /// opened with, so a program's entity is registered once for all of them. The half is taken
+    /// after this observer whenever both are held.
+    #[cfg(feature = "shared-application-half")]
+    pub fn sharing(
+        half: alloc::sync::Arc<dyn HalfLock>,
+        limits: &crate::limits::SessionLimits,
+    ) -> Self {
+        Self::over(AppHalf::Shared(half)).limited(limits)
+    }
+
+    /// This observer, each of its tables held to `limits`.
+    fn limited(self, limits: &crate::limits::SessionLimits) -> Self {
+        let mut observer = self;
+        observer.app.with(|app| app.limit_to(limits));
         observer.peers.limit_to(limits);
         observer.requesters.limit_to(limits);
         observer.querier_max_pending_queries = limits.querier_max_pending_queries_held();
@@ -401,14 +579,15 @@ impl ApplicationLayerObserver {
     }
 
     /// Run `f` over the application half ([`ObserverApp`]), with this observer held: the one way
-    /// a caller changes what the program registered on the session.
+    /// a caller changes what the program registered on the session. A half the faces of one node
+    /// share is held for the call, after this observer.
     pub fn with_app<Rt>(&mut self, f: impl FnOnce(ObserverApp<'_>) -> Rt) -> Rt {
-        f(self.parts_mut().0)
+        self.with_parts(|app, _| f(app))
     }
 
     /// Run `f` over the application half, to read ([`Self::with_app`]).
     pub fn read_app<Rt>(&self, f: impl FnOnce(ObserverAppRef<'_>) -> Rt) -> Rt {
-        f(self.parts_ref().0)
+        self.read_parts(|app, _| f(app))
     }
 
     /// Run `f` over both halves at once: what a call that hands the peer's tables to a method of
@@ -417,8 +596,43 @@ impl ApplicationLayerObserver {
         &mut self,
         f: impl FnOnce(ObserverApp<'_>, ObserverFace<'_>) -> Rt,
     ) -> Rt {
-        let (app, face) = self.parts_mut();
-        f(app, face)
+        let face = face_of(&mut self.peers, &mut self.requesters);
+        #[cfg(feature = "declarations-synced-event")]
+        let declarations_final = &mut self.declarations_final;
+        #[cfg(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        let matching_listeners = self.matching_listeners.get();
+        self.app.with(|app| {
+            f(
+                ObserverApp {
+                    subscribers: &mut app.tables.subscribers,
+                    #[cfg(feature = "switchboard")]
+                    switchboard: &mut app.switchboard,
+                    #[cfg(feature = "query-queryable")]
+                    queryables: &mut app.tables.queryables,
+                    #[cfg(feature = "declare-subscriber")]
+                    remote_subscribers: &mut app.remote_subscribers,
+                    #[cfg(feature = "declare-queryable")]
+                    remote_queryables: &mut app.remote_queryables,
+                    #[cfg(feature = "liveliness-token")]
+                    liveliness: &mut app.liveliness,
+                    #[cfg(feature = "liveliness-token")]
+                    local_tokens: &mut app.tables.local_tokens,
+                    #[cfg(feature = "liveliness-subscriber")]
+                    liveliness_subscribers: &mut app.tables.liveliness_subscribers,
+                    #[cfg(feature = "declarations-synced-event")]
+                    declarations_final,
+                    #[cfg(all(
+                        feature = "session-matching",
+                        any(feature = "declare-subscriber", feature = "declare-queryable")
+                    ))]
+                    matching_listeners,
+                },
+                face,
+            )
+        })
     }
 
     /// Run `f` over both halves at once, to read ([`Self::with_parts`]).
@@ -426,18 +640,43 @@ impl ApplicationLayerObserver {
         &self,
         f: impl FnOnce(ObserverAppRef<'_>, ObserverFaceRef<'_>) -> Rt,
     ) -> Rt {
-        let (app, face) = self.parts_ref();
-        f(app, face)
+        let face = face_ref_of(&self.peers, &self.requesters);
+        #[cfg(feature = "declarations-synced-event")]
+        let declarations_final = &self.declarations_final;
+        self.app.read(|app| {
+            f(
+                ObserverAppRef {
+                    subscribers: &app.tables.subscribers,
+                    #[cfg(feature = "switchboard")]
+                    switchboard: &app.switchboard,
+                    #[cfg(feature = "query-queryable")]
+                    queryables: &app.tables.queryables,
+                    #[cfg(feature = "declare-subscriber")]
+                    remote_subscribers: &app.remote_subscribers,
+                    #[cfg(feature = "declare-queryable")]
+                    remote_queryables: &app.remote_queryables,
+                    #[cfg(feature = "liveliness-token")]
+                    liveliness: &app.liveliness,
+                    #[cfg(feature = "liveliness-token")]
+                    local_tokens: &app.tables.local_tokens,
+                    #[cfg(feature = "liveliness-subscriber")]
+                    liveliness_subscribers: &app.tables.liveliness_subscribers,
+                    #[cfg(feature = "declarations-synced-event")]
+                    declarations_final,
+                },
+                face,
+            )
+        })
     }
 
     /// The face half ([`ObserverFace`]), the observer's own in every session.
     pub fn face(&mut self) -> ObserverFace<'_> {
-        self.parts_mut().1
+        face_of(&mut self.peers, &mut self.requesters)
     }
 
     /// The face half, to read ([`Self::face`]).
     pub fn face_ref(&self) -> ObserverFaceRef<'_> {
-        self.parts_ref().1
+        face_ref_of(&self.peers, &self.requesters)
     }
 
     /// Register a local subscription on `keyexpr_pattern` that hears what `allowed_origin`
@@ -451,12 +690,12 @@ impl ApplicationLayerObserver {
         allowed_origin: crate::locality::Locality,
         sink: crate::sink::BoxedSink,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
-        self.app.tables.subscribers.register_sink_for(
-            &mut self.peers.subscribers,
-            keyexpr_pattern,
-            allowed_origin,
-            sink,
-        )
+        let peers = &mut self.peers.subscribers;
+        self.app.with(|app| {
+            app.tables
+                .subscribers
+                .register_sink_for(peers, keyexpr_pattern, allowed_origin, sink)
+        })
     }
 
     /// [`Self::register_subscriber`] for a callback, heard from every origin: what a program that
@@ -488,101 +727,9 @@ impl ApplicationLayerObserver {
     /// [`SubscriberTable::unregister_for`](crate::pubsub::SubscriberTable::unregister_for) does.
     /// Whether it was registered.
     pub fn unregister_subscriber(&mut self, id: crate::pubsub::SubscriptionId) -> bool {
+        let peers = &mut self.peers.subscribers;
         self.app
-            .tables
-            .subscribers
-            .unregister_for(&mut self.peers.subscribers, id)
-    }
-
-    /// Both halves, borrowed apart.
-    fn parts_mut(&mut self) -> (ObserverApp<'_>, ObserverFace<'_>) {
-        let app = &mut self.app;
-        let peers = &mut self.peers;
-        let requesters = &mut self.requesters;
-        (
-            ObserverApp {
-                subscribers: &mut app.tables.subscribers,
-                #[cfg(feature = "switchboard")]
-                switchboard: &mut app.switchboard,
-                #[cfg(feature = "query-queryable")]
-                queryables: &mut app.tables.queryables,
-                #[cfg(feature = "declare-subscriber")]
-                remote_subscribers: &mut app.remote_subscribers,
-                #[cfg(feature = "declare-queryable")]
-                remote_queryables: &mut app.remote_queryables,
-                #[cfg(feature = "liveliness-token")]
-                liveliness: &mut app.liveliness,
-                #[cfg(feature = "liveliness-token")]
-                local_tokens: &mut app.tables.local_tokens,
-                #[cfg(feature = "liveliness-subscriber")]
-                liveliness_subscribers: &mut app.tables.liveliness_subscribers,
-                #[cfg(feature = "declarations-synced-event")]
-                declarations_final: &mut self.declarations_final,
-                #[cfg(all(
-                    feature = "session-matching",
-                    any(feature = "declare-subscriber", feature = "declare-queryable")
-                ))]
-                matching_listeners: self.matching_listeners.get(),
-            },
-            ObserverFace {
-                subscribers: &mut peers.subscribers,
-                queries: &mut peers.queries,
-                #[cfg(feature = "declare-subscriber")]
-                remote_subscribers: &mut peers.remote_subscribers,
-                #[cfg(feature = "declare-queryable")]
-                remote_queryables: &mut peers.remote_queryables,
-                #[cfg(feature = "liveliness-subscriber")]
-                tokens: &mut peers.tokens,
-                #[cfg(feature = "liveliness-token")]
-                token_answers: &mut peers.token_answers,
-                replies: &mut requesters.replies,
-                #[cfg(feature = "liveliness-get")]
-                liveliness_gets: &mut requesters.liveliness_gets,
-            },
-        )
-    }
-
-    /// Both halves, borrowed apart, to read.
-    fn parts_ref(&self) -> (ObserverAppRef<'_>, ObserverFaceRef<'_>) {
-        let app = &self.app;
-        let peers = &self.peers;
-        let requesters = &self.requesters;
-        (
-            ObserverAppRef {
-                subscribers: &app.tables.subscribers,
-                #[cfg(feature = "switchboard")]
-                switchboard: &app.switchboard,
-                #[cfg(feature = "query-queryable")]
-                queryables: &app.tables.queryables,
-                #[cfg(feature = "declare-subscriber")]
-                remote_subscribers: &app.remote_subscribers,
-                #[cfg(feature = "declare-queryable")]
-                remote_queryables: &app.remote_queryables,
-                #[cfg(feature = "liveliness-token")]
-                liveliness: &app.liveliness,
-                #[cfg(feature = "liveliness-token")]
-                local_tokens: &app.tables.local_tokens,
-                #[cfg(feature = "liveliness-subscriber")]
-                liveliness_subscribers: &app.tables.liveliness_subscribers,
-                #[cfg(feature = "declarations-synced-event")]
-                declarations_final: &self.declarations_final,
-            },
-            ObserverFaceRef {
-                subscribers: &peers.subscribers,
-                queries: &peers.queries,
-                #[cfg(feature = "declare-subscriber")]
-                remote_subscribers: &peers.remote_subscribers,
-                #[cfg(feature = "declare-queryable")]
-                remote_queryables: &peers.remote_queryables,
-                #[cfg(feature = "liveliness-subscriber")]
-                tokens: &peers.tokens,
-                #[cfg(feature = "liveliness-token")]
-                token_answers: &peers.token_answers,
-                replies: &requesters.replies,
-                #[cfg(feature = "liveliness-get")]
-                liveliness_gets: &requesters.liveliness_gets,
-            },
-        )
+            .with(|app| app.tables.subscribers.unregister_for(peers, id))
     }
 
     /// New observer with empty tables, held to the build's limits. Callers register through the
@@ -590,8 +737,13 @@ impl ApplicationLayerObserver {
     /// the session loop; a registration a table's quota refuses comes back as
     /// [`RegisterError`](crate::registry_error::RegisterError).
     pub fn new() -> Self {
+        Self::over(AppHalf::own())
+    }
+
+    /// An observer with empty face tables over `app`.
+    fn over(app: AppHalf) -> Self {
         Self {
-            app: SlotObserver::new(),
+            app,
             peers: PeerTables::new(),
             requesters: Requesters::new(),
             querier_max_pending_queries: crate::limit_binding::Limited::build_default(),
@@ -724,8 +876,9 @@ impl ApplicationLayerObserver {
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
+        let (peers, requesters) = (&mut self.peers, &mut self.requesters);
         self.app
-            .dispatch_event(&mut (), &mut self.peers, &mut self.requesters, event);
+            .with(|app| app.dispatch_event(&mut (), peers, requesters, event));
         // A peer's QUERYABLE Interest is answered from the queryables this
         // session holds (see `QueryableRegistry::respond_to_queryable_interest`).
         // Staged here and drained with the other interest-response chains, so no
@@ -744,12 +897,16 @@ impl ApplicationLayerObserver {
         {
             for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
                 if let crate::network_message::NetworkMessage::Interest(interest) = message {
-                    Self::stage_queryable_interest(
-                        &self.app.tables.queryables,
-                        &mut self.pending_queryable_replies,
-                        interest,
-                        self.peers.subscribers.mapping_spaces(),
-                    );
+                    let staged = &mut self.pending_queryable_replies;
+                    let spaces = self.peers.subscribers.mapping_spaces();
+                    self.app.read(|app| {
+                        Self::stage_queryable_interest(
+                            &app.tables.queryables,
+                            staged,
+                            interest,
+                            spaces,
+                        )
+                    });
                 }
             }
         }
@@ -763,15 +920,20 @@ impl ApplicationLayerObserver {
         ))]
         if let IterationEvent::InPlace(record) = event {
             if let Some(interest) = record.interest() {
-                Self::stage_queryable_interest_view(
-                    &self.app.tables.queryables,
-                    &mut self.pending_queryable_replies,
-                    interest,
-                    self.peers
-                        .subscribers
-                        .mapping_spaces()
-                        .from_sender(record.sender()),
-                );
+                let staged = &mut self.pending_queryable_replies;
+                let spaces = self
+                    .peers
+                    .subscribers
+                    .mapping_spaces()
+                    .from_sender(record.sender());
+                self.app.read(|app| {
+                    Self::stage_queryable_interest_view(
+                        &app.tables.queryables,
+                        staged,
+                        interest,
+                        spaces,
+                    )
+                });
             }
         }
     }
@@ -788,8 +950,9 @@ impl ApplicationLayerObserver {
     /// A no-op when `liveliness-subscriber` is compiled out — there is no
     /// registry to flush and no subscriber to tell.
     pub fn flush_liveliness_on_link_loss(&mut self) -> usize {
+        let peers = &mut self.peers;
         self.app
-            .flush_liveliness_on_link_loss(&mut (), &mut self.peers)
+            .with(|app| app.flush_liveliness_on_link_loss(&mut (), peers))
     }
 
     /// R311y799 — the DECLARATION plane's twin of
@@ -815,7 +978,9 @@ impl ApplicationLayerObserver {
     /// `true` by a LOCAL subscriber or queryable must not be flipped by a
     /// remote link dying.
     pub fn flush_declarations_on_link_loss(&mut self) -> usize {
-        self.app.flush_declarations_on_link_loss(&mut self.peers)
+        let peers = &mut self.peers;
+        self.app
+            .with(|app| app.flush_declarations_on_link_loss(peers))
     }
 
     /// R311gi gc-2c — fan an [`IterationEvent`] into the statechart
@@ -839,7 +1004,9 @@ impl ApplicationLayerObserver {
         event: IterationEvent<'_, '_>,
         injector: &mut dyn EventInjector,
     ) -> usize {
-        self.app.dispatch_switchboard(&self.peers, event, injector)
+        let peers = &self.peers;
+        self.app
+            .read(|app| app.dispatch_switchboard(peers, event, injector))
     }
 
     /// Phase 2 — drain the pending reply / final buffers through the
@@ -986,7 +1153,8 @@ impl ApplicationLayerObserver {
     /// replies under the lock and defers the finals past the deferred-fire
     /// drain, so the two halves are separate primitives.
     fn drain_query_replies<S: ResponseSink>(&mut self, sink: &S) {
-        self.app.drain_query_replies(&mut self.peers, sink);
+        let peers = &mut self.peers;
+        self.app.with(|app| app.drain_query_replies(peers, sink));
     }
 
     /// R311lq — drain the staged queryable ResponseFinal rids
@@ -995,7 +1163,8 @@ impl ApplicationLayerObserver {
     /// last so every data Reply for rid R precedes the matching
     /// ResponseFinal for R.
     fn drain_query_finals<S: ResponseSink>(&mut self, sink: &S) {
-        self.app.drain_query_finals(&mut self.peers, sink);
+        let peers = &mut self.peers;
+        self.app.with(|app| app.drain_query_finals(peers, sink));
     }
 
     /// R311lq — drain the declarer-side interest-response staging buffer
@@ -1010,7 +1179,8 @@ impl ApplicationLayerObserver {
         any(feature = "declare-subscriber", feature = "liveliness-token")
     ))]
     fn drain_declare_replies<S: DeclareReplySink>(&mut self, sink: &S) {
-        self.app.drain_declare_replies(&mut self.peers, sink);
+        let peers = &mut self.peers;
+        self.app.with(|app| app.drain_declare_replies(peers, sink));
         // The QUERYABLE interest-response chains, in stage order: each chain's
         // `Declared` items precede its `Final`.
         #[cfg(all(
@@ -1043,7 +1213,8 @@ impl ApplicationLayerObserver {
     /// reconnect. The sink no-ops when `session-reconnect` is off, so the
     /// drain is unconditional within the gate.
     fn drain_get_prunes<S: LivelinessGetPrune>(&mut self, sink: &S) {
-        self.app.drain_get_prunes(&mut self.requesters, sink);
+        let requesters = &mut self.requesters;
+        self.app.with(|app| app.drain_get_prunes(requesters, sink));
     }
 
     /// R311li — take the staged queryable ResponseFinal rids out of the
@@ -3251,5 +3422,116 @@ mod accessor_tests {
         assert!(registered);
         assert_eq!(pending, 0);
         assert_eq!(observer.app.tables.subscribers.len(), 1);
+    }
+}
+
+// Faces of one node opened over one application half (`ApplicationLayerObserver::sharing`): what
+// one face registers the others hold, and what several faces' peers declare is told as the
+// session's one view of it.
+#[cfg(all(
+    test,
+    feature = "shared-application-half",
+    feature = "liveliness-subscriber",
+    feature = "liveliness-token",
+    feature = "alloc"
+))]
+mod shared_half_tests {
+    use super::*;
+    use crate::declare::liveliness_sample::{BoxedLivelinessSampleSink, LivelinessSampleKind};
+    use crate::driver_loop::DriverLoopOutcome;
+    use crate::network_message::NetworkMessage;
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+    use wz_session_core_test_support as fx;
+
+    /// A half behind a lock of the test's own, as a runtime's lock holds one.
+    struct TestHalf(Mutex<SlotObserver>);
+
+    impl HalfLock for TestHalf {
+        fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+            f(&mut self.0.lock().unwrap());
+        }
+    }
+
+    fn half() -> Arc<dyn HalfLock> {
+        Arc::new(TestHalf(Mutex::new(SlotObserver::new())))
+    }
+
+    fn token(id: u64) -> DriverLoopOutcome {
+        DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: vec![NetworkMessage::Declare(Box::new(
+                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
+            ))],
+            has_ext: false,
+            extensions: Vec::new(),
+        }
+    }
+
+    /// A liveliness subscriber registered through one face is the other face's too, and a key
+    /// both faces' peers hold is told once: its `Put` at the first declaration, nothing at the
+    /// first face's loss, its `Delete` at the second's. Red on observers that keep a half each
+    /// (`ApplicationLayerObserver::sharing` building its own), where the second face holds no
+    /// subscriber, and on a half that tells each face's token as it comes, where the first loss
+    /// tells `Delete`.
+    #[test]
+    fn two_faces_over_one_half_tell_a_key_they_both_hold_once() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let half = half();
+        let mut first = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+        let mut second = ApplicationLayerObserver::sharing(half, &limits);
+        let told: Arc<Mutex<Vec<LivelinessSampleKind>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        first
+            .with_parts(|app, face| {
+                app.liveliness_subscribers.register(
+                    &*face.tokens,
+                    9,
+                    "t/a",
+                    false,
+                    BoxedLivelinessSampleSink::new(move |sample| {
+                        sink.lock().unwrap().push(sample.kind);
+                    }),
+                )
+            })
+            .expect("a table of the build's bound has room");
+        assert_eq!(
+            second.read_app(|app| app.liveliness_subscribers.slot_count()),
+            1,
+            "the subscriber one face registered is the other's"
+        );
+        crate::driver_loop::deliver_frame(&token(5), |event| first.dispatch_event(event));
+        crate::driver_loop::deliver_frame(&token(7), |event| second.dispatch_event(event));
+        assert_eq!(*told.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+        assert_eq!(first.flush_liveliness_on_link_loss(), 1);
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![LivelinessSampleKind::Put],
+            "the second face still holds the key"
+        );
+        assert_eq!(second.flush_liveliness_on_link_loss(), 1);
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![LivelinessSampleKind::Put, LivelinessSampleKind::Delete]
+        );
+    }
+
+    /// An observer made alone keeps a half of its own: nothing registered on another is seen.
+    /// Red on `new` handing out a half another observer shares.
+    #[test]
+    fn an_observer_made_alone_shares_no_half() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut shared = ApplicationLayerObserver::sharing(half(), &limits);
+        let alone = ApplicationLayerObserver::with_limits(&limits);
+        shared
+            .with_app(|app| app.subscribers.register("demo/a", |_| {}))
+            .expect("a table of the build's bound has room");
+        assert_eq!(shared.read_app(|app| app.subscribers.len()), 1);
+        assert_eq!(alone.read_app(|app| app.subscribers.len()), 0);
     }
 }
