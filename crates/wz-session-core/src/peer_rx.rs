@@ -123,6 +123,20 @@ impl<W: WordCell> PeerRx<W> {
             .is_ok_and(crate::extpatch::has_fragmentation_markers)
     }
 
+    /// The first millisecond at which [`Self::lapsed`] answers `true` as the peer was last heard,
+    /// its lease capped at `cap_ms`; `None` for a row that holds no peer. A host holds it as the
+    /// peer's lease due and reads it anew when that due comes: a receipt since only moves it later.
+    pub fn lapse_due_ms(&self, cap_ms: u64) -> Option<u64> {
+        self.zid?;
+        let lease_ms = self.lease_ms.load(Ordering::Relaxed).min(cap_ms);
+        Some(
+            self.heard_ms
+                .load(Ordering::Relaxed)
+                .saturating_add(lease_ms)
+                .saturating_add(1),
+        )
+    }
+
     /// Whether the peer's lease, capped at `cap_ms`, has wholly passed at `now_ms` since the
     /// millisecond it was last heard in: a reading names the millisecond that has begun, so the
     /// window runs from its end, and a peer is never lost before a whole lease has passed. A row
@@ -168,6 +182,32 @@ mod tests {
         peer.heard(50);
         assert!(!peer.lapsed(150, u64::MAX), "the receipt started it again");
         assert!(peer.lapsed(151, u64::MAX));
+    }
+
+    /// The lease due is the first millisecond the peer is judged lapsed, read as it was last heard:
+    /// one before it the peer stands, at it the peer has lapsed, and a receipt moves it. A row that
+    /// holds no peer has none. Turned red by a due one millisecond off `lapsed` either way.
+    #[test]
+    fn the_lease_due_is_the_first_millisecond_the_peer_has_lapsed() {
+        let peer = admitted(100, 10);
+        let due = peer.lapse_due_ms(u64::MAX).expect("a peer is held");
+        assert!(
+            !peer.lapsed(due - 1, u64::MAX),
+            "CONTROL: the peer stands before it"
+        );
+        assert!(peer.lapsed(due, u64::MAX));
+        assert_eq!(
+            peer.lapse_due_ms(40),
+            Some(10 + 40 + 1),
+            "the cap is the shorter"
+        );
+        peer.heard(50);
+        assert_eq!(
+            peer.lapse_due_ms(u64::MAX),
+            Some(151),
+            "a receipt moves it later"
+        );
+        assert_eq!(row().lapse_due_ms(u64::MAX), None);
     }
 
     /// The lease a peer states is held to the transport's own when that is shorter, and a row that
