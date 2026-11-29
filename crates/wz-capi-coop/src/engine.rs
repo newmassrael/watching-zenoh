@@ -406,7 +406,6 @@ use replay::{Replay, Retract, SendTo, TurnEnd};
 mod faces_added;
 
 mod transport;
-#[cfg(feature = "group")]
 use transport::TransportState;
 
 #[cfg(feature = "ticker")]
@@ -2650,6 +2649,22 @@ const fn probes(droppable: bool, tx_pool_short: bool) -> bool {
 #[cfg(all(feature = "listen", not(feature = "tx-probe")))]
 const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
     false
+}
+
+/// The place the take that decides a put is made at where each face's leg is sent apart
+/// (`CoopEngine::put_on_faces`), which a droppable put that finds the session held is answered by
+/// (`LinkRooms::for_held`): the groups' place (`direct::GROUPS_LEG`) on a session that joined a
+/// group, whose sends on its groups hold the session as a face's send holds its place, so a
+/// droppable put behind one is refused and told, whatever the state of the session's faces; the
+/// deciding place (`direct::DECIDING`) elsewhere, which is refused behind no send, each face's
+/// leg being dropped, if at all, on that face's own place after the take.
+#[cfg(all(wz_face_places, feature = "group"))]
+const fn put_take_place(joins_groups: bool) -> usize {
+    if joins_groups {
+        direct::GROUPS_LEG
+    } else {
+        direct::DECIDING
+    }
 }
 
 #[cfg(all(test, feature = "listen"))]
@@ -6707,12 +6722,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.settle_links(tx);
         #[cfg(not(feature = "interest-answer"))]
         let _ = tx;
-        // What a group's records owe its members is sent through its stage at once.
+        // What a group's records owe its members is sent through its stage at once, by the drain
+        // a read settles every face's records by: where the read steps each face itself, a group's
+        // sink is handed as the one type the read answers a face's records through, so the drain
+        // is one body for links and groups.
         #[cfg(feature = "group")]
         for group in self.transport.groups().filter(|group| !group.has_ended()) {
+            #[cfg(not(wz_round))]
+            let replies =
+                &wz_session_core::response_sink::FaceSink::<&LinkActions<C, SinkOf<L>>, _>::Group(
+                    group.replies(),
+                );
+            #[cfg(wz_round)]
+            let replies = group.replies();
             self.session
                 .registry
-                .settle(HeldFace::new(group.at(), group.id()), group.replies());
+                .settle(HeldFace::new(group.at(), group.id()), replies);
         }
     }
 
@@ -10524,7 +10549,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTx<'_, C, SinkOf<L>> = direct::FaceTx::deciding();
-        let core = match self.live_to_publish(droppable, deciding.leg_place()) {
+        // The place the take is made at follows the put's destinations, never its faces' state
+        // (`put_take_place`).
+        #[cfg(feature = "group")]
+        let leg_place = Some(put_take_place(self.joins_groups));
+        #[cfg(not(feature = "group"))]
+        let leg_place = deciding.leg_place();
+        let core = match self.live_to_publish(droppable, leg_place) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => return Ok(0),
             ToPublish::DroppedOn { told } => {
@@ -15045,6 +15076,35 @@ mod leg_outcome_tests {
 mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
     use super::{Holder, SendingOn};
+
+    /// A droppable put on a session that joined a group takes the session at the groups' place,
+    /// whatever the state of its faces, since the place is read off whether a group is joined
+    /// alone: behind a send on a group it is refused and told, and behind a send on a face it
+    /// tries the session again (CONTROL). A session that joined no group takes it at the deciding
+    /// place, refused behind no send. Turned red by a take whose place follows anything but the
+    /// put's destinations (`put_take_place`), or by the deciding place on a session that joined a
+    /// group, which tries again behind a group's send.
+    #[cfg(all(feature = "group", wz_face_places))]
+    #[test]
+    fn a_droppable_put_behind_a_send_on_a_group_is_refused_whatever_its_faces() {
+        use wz_session_core::face_send::Room;
+        let group_send = Holder::Sending(super::mark_of_place(super::direct::GROUPS_LEG));
+        let face_send = Holder::Sending(super::mark_of_place(1));
+        let joined = Some(super::put_take_place(true));
+        assert!(
+            matches!(face_send.room::<()>(joined), Room::Free),
+            "CONTROL: behind a send on a face the session is tried again"
+        );
+        assert!(
+            matches!(group_send.room::<()>(joined), Room::Held(_)),
+            "behind a send on a group the put is refused"
+        );
+        let alone = Some(super::put_take_place(false));
+        assert!(
+            matches!(group_send.room::<()>(alone), Room::Free),
+            "a session of no group takes the session at the deciding place"
+        );
+    }
     use core::sync::atomic::Ordering;
     use portable_atomic::AtomicU64;
 
