@@ -1451,8 +1451,7 @@ fn an_established_faces_row_holds_its_links_due() {
 /// The face table is one table: the session's record of each face lies in that face's row of the
 /// read's table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
-/// (`ReservedRows` for the build's `Places`, `engine::transport`). Run under each seed of
-/// `SEEDS`.
+/// (`OwnRows` for the build's `Places`, `engine::transport`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn each_faces_record_lies_in_its_row() {

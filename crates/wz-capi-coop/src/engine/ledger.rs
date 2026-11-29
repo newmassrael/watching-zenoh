@@ -125,6 +125,19 @@ impl Ledger {
         self.next_due_us
     }
 
+    /// Whether the bookkeeping is owed whatever the time and the counts (`Self::owe`, or no
+    /// service yet): what the session's due word reads beside the due time
+    /// (`Core::quiet_due_ms`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline]
+    pub(super) fn owed(&self) -> bool {
+        self.owed
+    }
+
     /// A service ran, leaving the bookkeeping due by `due` and the counts at `seen`.
     pub(super) fn settle(&mut self, due: Due, seen: Seen) {
         #[cfg(feature = "query")]
