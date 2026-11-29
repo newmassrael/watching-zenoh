@@ -53,15 +53,16 @@ use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, DynLink, LinkOpenError, LinkWait,
-    OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
-    SessionRole, SharedPump, WaitOn,
+    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
+    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
+    SharedPump, WaitOn,
 };
 use crate::session_runtime::{EntropyCount, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
+use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 
@@ -74,6 +75,9 @@ type LinkRuntime<T> =
 /// stack's own type where its set of links is closed, the driver's trait where it is open
 /// (`SharedPump::Sink`).
 type SinkOf<T> = <PumpOf<T> as SharedPump<CountOf<T>>>::Sink;
+
+/// The word a link's due lies in, over the transport of `T` (`wz_session_core::due_word`).
+pub type DueWordOf<T> = <<T as TransportFaces>::Lock as LockKind>::Word;
 
 /// What the pump of a link's session over the transport of `T` is built of, reading the link
 /// through `P` and sending through the type of the link's sink.
@@ -140,7 +144,7 @@ pub type LinkOf<T> = CellRc<StackLinkOf<T>, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
 /// on, and the engine's records of the session's half of a link, of a face and of a group it
-/// joined (`group`).
+/// joined (`group`), each group held at the place of its row in the face table.
 pub trait TransportFaces {
     /// The clock the session's links run on.
     type Clock: ClockSource + 'static;
@@ -226,6 +230,10 @@ impl TransportRouter for () {
     fn abort_peer_chains(&mut self, _zid: &[u8]) {}
 }
 
+/// The engine's record of a group the session over the transport of `T` joined (`group`).
+#[cfg(feature = "group")]
+pub type GroupOf<T> = <T as TransportFaces>::Group;
+
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
 /// What the drive loop pumps for a link over the network of `T`.
@@ -258,9 +266,12 @@ pub struct TransportState<T: TransportFaces> {
     /// into rows of the transport's storage (`TransportFaces::Policy`): a dial and a port name
     /// their endpoint by its row, and the config's copies went with the open.
     pub endpoints: EndpointTexts<T::Policy>,
-    /// The multicast groups the session joined, each a face of its own (`group`).
+    /// The multicast groups the session joined, each by the place of its row in the face table,
+    /// in the order of their joins (`group`). The row at that place holds no link of the faces';
+    /// the group is a value apart from the face records, so no face record carries a group's
+    /// place, and a session's walks of its faces read no group (`Self::group_at`).
     #[cfg(feature = "group")]
-    pub groups: Vec<T::Group>,
+    pub groups: Vec<(usize, T::Group)>,
     /// The zid in its wire form, which every handshake of the session announces.
     pub wire_zid: SessionZid,
     /// The session's say on a link to a node it holds a link to, asked while the link's handshake
@@ -344,6 +355,9 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// the face the link serves, which no other face's pump looks in, so a pump reaches its own
     /// face's Router alone while another thread steps another face's.
     pub lend: RouterLend<RouterOf<T>, T::RouterPlace>,
+    /// The word of the owner's row the link keeps its due in, where the owner reads its links'
+    /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
+    pub due: Option<DueLend<DueWordOf<T>>>,
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): the
@@ -409,8 +423,7 @@ impl<T: TransportFaces> TransportState<T> {
         if !remote {
             return None;
         }
-        self.groups
-            .iter()
+        self.groups()
             .filter(|group| group.asks_queries())
             .map(GroupRecord::id)
             .filter(|id| match after {
@@ -425,8 +438,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// which the session finds by its own record of the face.
     #[cfg(all(feature = "queryable", feature = "group"))]
     pub fn group_answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
-        self.groups
-            .iter()
+        self.groups()
             .find_map(|group| group.answer_sink(generation))
     }
 
@@ -472,6 +484,7 @@ impl<T: TransportFaces> TransportState<T> {
         clock: LinkTime<T>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
+        due: Option<DueLend<DueWordOf<T>>>,
     ) -> Result<LinkHandle<T>, TransportRefusal> {
         let write = |at: *mut ActionsCellOf<T>| {
             // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing, so
@@ -487,6 +500,11 @@ impl<T: TransportFaces> TransportState<T> {
                     params,
                     clock,
                     |halves| {
+                        // The link keeps its due in its owner's row where the owner lends one.
+                        let halves = match due {
+                            Some(due) => halves.lend_due(due),
+                            None => halves,
+                        };
                         halves.write(link, kernel);
                         Ok::<_, core::convert::Infallible>((
                             PlacedRef::of_place(NonNull::new_unchecked(link)),
@@ -593,11 +611,54 @@ impl<T: TransportFaces> TransportState<T> {
         Ok(GroupHalves { transport, receive })
     }
 
-    /// Hold the group the session joined as the face whose id was the next (`group`).
+    /// The groups the session joined, in the order of their joins (`group`).
     #[cfg(feature = "group")]
-    pub fn add_group(&mut self, group: T::Group) {
-        self.links.advance_face_id();
-        self.groups.push(group);
+    pub fn groups(&self) -> impl Iterator<Item = &GroupOf<T>> {
+        self.groups.iter().map(|(_, group)| group)
+    }
+
+    /// The groups the session joined, each with the place of its row (`group`).
+    #[cfg(feature = "group")]
+    pub fn placed_groups(&self) -> impl Iterator<Item = (usize, &GroupOf<T>)> {
+        self.groups.iter().map(|(at, group)| (*at, group))
+    }
+
+    /// Whether the session joined a group (`group`).
+    #[cfg(feature = "group")]
+    pub fn joins_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// The group whose row lies at place `at` of the face table (`group`).
+    #[cfg(feature = "group")]
+    pub fn group_at(&self, at: usize) -> Option<&GroupOf<T>> {
+        self.placed_groups()
+            .find_map(|(place, group)| (place == at).then_some(group))
+    }
+
+    /// The group whose row lies at place `at`, to change it (`group`): a group holds nothing
+    /// the supervisor's counts follow, so its change counts no move of the links.
+    #[cfg(feature = "group")]
+    pub fn group_at_mut(&mut self, at: usize) -> Option<&mut GroupOf<T>> {
+        self.groups
+            .iter_mut()
+            .find_map(|(place, group)| (*place == at).then_some(group))
+    }
+
+    /// Hold `group`, joined at the place `at` of the face table, whose row the engine placed
+    /// there with no link of the faces' (`group`).
+    #[cfg(feature = "group")]
+    pub fn hold_group(&mut self, at: usize, group: GroupOf<T>) {
+        self.groups.push((at, group));
+    }
+
+    /// Let go of every group the session joined, then of its row, its place free from then
+    /// (`group`): what the close does once each group's session left its group.
+    #[cfg(feature = "group")]
+    pub fn drop_groups(&mut self) {
+        for (at, _) in core::mem::take(&mut self.groups) {
+            self.links.drop_face(at);
+        }
     }
 
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:
@@ -613,7 +674,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// of it succeeds again.
     pub fn holds_transport(&self) -> bool {
         #[cfg(feature = "group")]
-        if !self.groups.is_empty() {
+        if self.joins_groups() {
             return true;
         }
         #[cfg(feature = "listen")]
@@ -692,6 +753,15 @@ impl<T: TransportFaces> TransportState<T> {
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
+        // A group's row holds no link of the faces': its life is never given an input, and its
+        // session is moved by the group's own step.
+        #[cfg(feature = "group")]
+        if self.group_at(at).is_some() {
+            return FaceStep {
+                role: LinkRole::Taken,
+                effects: Effects::default(),
+            };
+        }
         let FaceRead { role, input } = self.links.read_face(at, id, now_us, answer, dialled);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
@@ -738,12 +808,17 @@ impl<T: TransportFaces> TransportState<T> {
         K::Dispatch: EventSink + 'static,
     {
         let local = making.local;
-        let built = self.build_wire(calls, face, opened, role, endpoint, making)?;
+        let opened_as = OpenedAs {
+            face,
+            role,
+            endpoint,
+        };
+        let built = self.build_wire(calls, opened, opened_as, making, None)?;
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
         Ok(Wire::new(
             built.session,
             task,
-            <K::Link as DynLink>::into_dyn(built.link),
+            built.link,
             built.input_wait,
             built.room_wait,
         ))
@@ -767,13 +842,13 @@ impl<T: TransportFaces> TransportState<T> {
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
         let runtime = making.local.runtime().retyped();
-        let OpenedAs {
-            face,
-            role,
-            endpoint,
-        } = opened_as;
-        let built = self.build_wire(calls, face, opened, role, endpoint, making)?;
-        let PumpPlace { place, end, lend } = place;
+        let PumpPlace {
+            place,
+            end,
+            lend,
+            due,
+        } = place;
+        let built = self.build_wire(calls, opened, opened_as, making, due)?;
         let pump = self
             .place_link(place, runtime, built.fields, lend)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
@@ -781,7 +856,7 @@ impl<T: TransportFaces> TransportState<T> {
             wire: Wire::new(
                 built.session,
                 end,
-                <K::Link as DynLink>::into_dyn(built.link),
+                built.link,
                 built.input_wait,
                 built.room_wait,
             ),
@@ -797,12 +872,16 @@ impl<T: TransportFaces> TransportState<T> {
     fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
-        face: FaceId,
         opened: OpenedOf<T>,
-        role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
+        opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
+        due: Option<DueLend<DueWordOf<T>>>,
     ) -> Result<WireBuilt<T, K>, TransportRefusal> {
+        let OpenedAs {
+            face,
+            role,
+            endpoint,
+        } = opened_as;
         let OpenedLink { sink, pump } = opened;
         let WireMaking {
             params,
@@ -813,7 +892,7 @@ impl<T: TransportFaces> TransportState<T> {
         } = making;
         // The link's actions and their halves lie in one cell of the session's table: a link made
         // after the open takes no memory of the heap for them.
-        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint)?;
+        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint, due)?;
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a
         // source that is dry now is not a link to accept. One that holds each accept itself
@@ -914,14 +993,14 @@ impl<T: TransportFaces> TransportState<T> {
     /// once, its task taking one a step.
     #[cfg(feature = "group")]
     pub fn group_took_input(&self) -> bool {
-        self.groups.iter().any(GroupRecord::took_input)
+        self.groups().any(GroupRecord::took_input)
     }
 
     /// Whether a group took a datagram this step reads, leaving the mark for the read that asks
     /// [`Self::group_took_input`] (`group`).
     #[cfg(feature = "group")]
     pub fn group_holds_input(&self) -> bool {
-        self.groups.iter().any(GroupRecord::holds_input)
+        self.groups().any(GroupRecord::holds_input)
     }
 
     /// When a group's session is next due with nothing arriving, in whole milliseconds of the
@@ -929,8 +1008,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// it, its join again.
     #[cfg(feature = "group")]
     pub fn groups_due_ms(&self) -> Option<u64> {
-        self.groups
-            .iter()
+        self.groups()
             .filter_map(GroupRecord::due_us)
             .min()
             .map(|due_us| due_us.div_ceil(1_000))
@@ -940,7 +1018,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// (`group`).
     #[cfg(feature = "group")]
     pub fn group_unwaited(&self) -> bool {
-        self.groups.iter().any(GroupRecord::unwaited)
+        self.groups().any(GroupRecord::unwaited)
     }
 
     /// What a read waits on for at most `most` milliseconds: the input of every link and port, and
@@ -954,7 +1032,10 @@ impl<T: TransportFaces> TransportState<T> {
         beside: Option<LinkWait>,
     ) -> IdleWait {
         #[cfg(feature = "group")]
-        let others = self.groups.iter().filter_map(GroupRecord::input);
+        let others = self
+            .groups
+            .iter()
+            .filter_map(|(_, group)| GroupRecord::input(group));
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty();
         self.links.idle_wait(most, now_us, others, beside)
@@ -964,9 +1045,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// the group's link go; whether the session joined any (`group`).
     #[cfg(feature = "group")]
     pub fn stop_groups(&self) -> bool {
-        for group in &self.groups {
+        for group in self.groups() {
             group.stop();
         }
-        !self.groups.is_empty()
+        self.joins_groups()
     }
 }

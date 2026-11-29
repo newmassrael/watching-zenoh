@@ -102,11 +102,10 @@
 // no-alloc MCU composition keeps them).
 #[cfg(all(feature = "reassembly", feature = "alloc"))]
 use crate::driver_loop::{reassembled_chain_outcome, DriverLoopOutcome};
-// The event surface and the drop reason are the slot profile's too: a build with no
-// allocator reports a dropped chain and fans the records of a completed one, where it
-// has no owned outcome to report. `driver_loop` is the storage profile's, so a build
-// with neither profile (the dispatcher and the chain-key helpers alone) has none of it.
-#[cfg(all(feature = "reassembly", feature = "storage-profile"))]
+// The event surface and the drop reason of the owned ingest; the in-place ingest of a build
+// with no allocator, or of one that lends a group's records, tells them through the one
+// fragment stage (`driver_loop::rejoin_fragment`).
+#[cfg(all(feature = "reassembly", feature = "alloc", feature = "storage-profile"))]
 use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
 use crate::multicast_peer::{
     MulticastPeerActions, MulticastPeerEvent, MulticastPeerPolicy, MulticastPeerState,
@@ -2836,7 +2835,34 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         not(feature = "multicast-ingress-gate")
     ))]
     let scope = dispatcher.member_scope(src);
-    let ingest_outcome = reasm.ingest(
+    // A completed chain that does not decode ends its walk where it fails, and nothing more is
+    // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
+    // read whole, so no record buffer is kept for it across fragments.
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut count = |record: &crate::network_message::RecordClass<'_>| {
+        if let Some(member) = &member {
+            counted(member.as_slice(), record);
+        }
+    };
+    let face = crate::driver_loop::ChainFace::new(
+        member,
+        false,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut count,
+    );
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    let face = face.with_member(scope);
+    crate::driver_loop::rejoin_fragment(
+        reasm,
         ReassemblyFragment {
             peer_key: &key,
             reliable,
@@ -2848,54 +2874,10 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         },
         sn_mask,
         now_ms,
-        |chain| {
-            if let Some(member) = member {
-                on_event.event(IterationEvent::MulticastSource(member));
-            }
-            // A completed chain that does not decode ends its walk where it fails,
-            // and nothing more is owed to the sender of a datagram on a group. A chain is
-            // read whole: what its fragments were staged into is not kept for a later step.
-            let mut record = crate::network_message::new_record_buf();
-            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            let mut count = |record: &crate::network_message::RecordClass<'_>| {
-                if let Some(member) = &member {
-                    counted(member.as_slice(), record);
-                }
-            };
-            let walk = crate::driver_loop::LentWalk::new(
-                chain,
-                &mut record,
-                reliable,
-                sn,
-                priority,
-                false,
-                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                &mut count,
-            );
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "session-unicast",
-                feature = "rx-lent-control",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
-            ))]
-            let walk = walk.with_member(scope);
-            let _ = on_event.walk_lent(walk);
-        },
+        face,
+        None,
+        on_event,
     );
-    // The chain this fragment ended besides its own, which the records lent
-    // above have already walked past.
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        on_event.event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
-    }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        on_event.event(IterationEvent::ReassemblyDropped(reason));
-    }
 }
 
 /// R2848 — hand every network message of a delivered batch to `count`, with the

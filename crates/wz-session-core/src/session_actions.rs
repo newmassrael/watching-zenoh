@@ -1752,6 +1752,8 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
+use crate::due_word::{DueLend, DueWord};
+
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
 /// of the former flat `SessionLinkActions`: `tx` is the link's transmit half
@@ -1801,12 +1803,18 @@ pub struct LinkState<R: SessionRuntime> {
     /// at every step of the link. Reached through [`Self::stamps()`], the `fact_*` doors and
     /// the deadlines' read while their duty is armed.
     stamps: StampWords<R::Word>,
-    /// How many writes may have brought this link's lease or keep-alive deadline earlier: a stamp
-    /// changed through a door or cleared, a lease adopted, the watch of the peer's declarations
-    /// begun. The session's timers keep the deadlines they read and read them again only once one
-    /// falls due or this count moves (`TransportTimers::fire_due`), so what moves a deadline only
-    /// later (a receipt, a frame sent, a tick ended) costs a step no reading of them.
-    deadlines_moved: R::Word,
+    /// The link's lease and keep-alive due, the column a drive loop's one wait reads: the first
+    /// instant either is to be judged, as the session's timers last read it
+    /// (`TransportTimers::fire_due`), `u64::MAX` while neither duty is armed. A write that may
+    /// bring a deadline earlier (a stamp changed through a door or cleared, a lease adopted, a duty
+    /// armed or lowered, the watch of the peer's declarations begun) re-arms it to be read anew at
+    /// the next step ([`Self::rearm`]); what moves a deadline only later (a receipt, a frame sent,
+    /// a tick ended) writes nothing here and is found when the held due comes, which reads the
+    /// deadlines again: the lazy re-arm of a deferred timer, so a receipt costs one store. The word
+    /// is the row's of the driver's table of links where the driver lends one
+    /// (`HalvesMaking::lend_due`, `crate::due_word`), so the table's wait reads it with nothing
+    /// of the link held; the link's own elsewhere.
+    due_ms: DueWord<R::Word>,
     /// The send limits this link was established with.
     #[cfg(any(
         feature = "codec-push",
@@ -2108,7 +2116,7 @@ macro_rules! link_stamp_doors {
                         answer
                     });
                     if changed {
-                        self.note_deadlines_moved();
+                        self.rearm();
                     }
                     answer
                 }
@@ -2169,26 +2177,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 }
 
 impl<R: SessionRuntime> LinkState<R> {
-    /// Count a write that may have brought a deadline of this link earlier, once it is written: a
-    /// reader that sees the count sees the write.
+    /// Have the link's due read anew at the next step, once a write that may have brought a
+    /// deadline earlier is written: a reader that sees the re-arm sees the write.
     #[inline]
-    pub(crate) fn note_deadlines_moved(&self) {
-        crate::runtime_cell::WordCell::fetch_add(
-            &self.deadlines_moved,
-            1,
-            core::sync::atomic::Ordering::AcqRel,
-        );
+    pub(crate) fn rearm(&self) {
+        self.due_ms.rearm();
     }
 
-    /// The count of writes that may have brought a deadline of this link earlier: the timers read
-    /// the deadlines again when it is not the count they last read them under.
-    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    /// The link's due as the timers last read it (`u64::MAX`: no duty armed), `None` where it is
+    /// to be read anew: re-armed, or being read.
     #[inline]
-    pub(crate) fn deadlines_moved(&self) -> u64 {
-        crate::runtime_cell::WordCell::load(
-            &self.deadlines_moved,
-            core::sync::atomic::Ordering::Acquire,
-        )
+    pub(crate) fn held_due_ms(&self) -> Option<u64> {
+        self.due_ms.held()
+    }
+
+    /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
+    /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The reads after
+    /// it see every write a re-arm before it covered.
+    pub(crate) fn begin_due_read(&self) {
+        self.due_ms.begin_read();
+    }
+
+    /// Hold `due_ms` as the link's due, read since [`Self::begin_due_read`], unless a re-arm came
+    /// in between.
+    pub(crate) fn hold_due(&self, due_ms: u64) {
+        self.due_ms.hold(due_ms);
+    }
+
+    /// Arm or lower the link's lease monitor, and have the due read anew.
+    pub fn set_lease_armed(&self, armed: bool) {
+        self.lease_armed
+            .store(armed, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
+    }
+
+    /// Lower the link's keepalive worker, and have the due read anew.
+    #[cfg(feature = "transport-keepalive")]
+    pub fn stop_keepalive(&self) {
+        self.keepalive_armed
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
     }
 
     /// Stamp the receipt of a transport message at `now_ms`, with one store. A receipt moves the
@@ -2212,6 +2240,7 @@ impl<R: SessionRuntime> LinkState<R> {
             .store(false, core::sync::atomic::Ordering::Relaxed);
         self.keepalive_armed
             .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
     }
 
     /// R2943 — the reliability class egress selection matches this link on:
@@ -3576,10 +3605,19 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     params: SessionInitParams,
     clock: T,
     seed: LinkSeed,
+    /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
+    due: Option<DueLend<R::Word>>,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
+    /// Keep the link's due in `lend`'s word, a row's of the table that holds the link
+    /// (`crate::due_word`), rather than in a word of its own.
+    pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
+        self.due = Some(lend);
+        self
+    }
+
     /// Write the link's half at `link` and the session's kernel at `core`, each field by field.
     ///
     /// # Safety
@@ -3593,11 +3631,12 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             params,
             clock,
             seed,
+            due,
         } = self;
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, driver, &seed);
+            SessionLinkActions::<R, T>::init_link(link, driver, &seed, due);
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3702,6 +3741,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             params,
             clock,
             seed,
+            due: None,
         })?;
         Ok(Self {
             link,
@@ -3746,7 +3786,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let seed = LinkSeed::open::<R>(&driver);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(core::ptr::addr_of_mut!((*at).link), driver, &seed);
+            Self::init_link(core::ptr::addr_of_mut!((*at).link), driver, &seed, None);
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3777,9 +3817,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// # Safety
     ///
     /// `at` is valid for writes of a `LinkState` and holds no live value.
-    unsafe fn init_link(at: *mut LinkState<R>, driver: R::LinkSink, seed: &LinkSeed) {
+    unsafe fn init_link(
+        at: *mut LinkState<R>,
+        driver: R::LinkSink,
+        seed: &LinkSeed,
+        due: Option<DueLend<R::Word>>,
+    ) {
         #[cfg(not(feature = "transport-stats"))]
         let _ = seed;
+        let due = DueWord::of(due);
         write_fields!(
             at,
             LinkState {
@@ -3790,7 +3836,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "alloc")]
                 pending_batch: R::new_mutex(None::<crate::link::RxBytes>),
                 stamps: StampWords::new(),
-                deadlines_moved: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                due_ms: due,
                 #[cfg(any(
                     feature = "codec-push",
                     feature = "codec-request",
@@ -8917,7 +8963,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // is after the cookie is judged.
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
             // A shorter lease adopted brings both deadlines earlier.
-            self.link.note_deadlines_moved();
+            self.link.rearm();
         });
     }
 
@@ -9062,7 +9108,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // unicast/transport.c:193).
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
             // A shorter lease adopted brings both deadlines earlier.
-            self.link.note_deadlines_moved();
+            self.link.rearm();
             OpenAckAdmission::Taken
         })
     }
@@ -9515,9 +9561,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// them all off its keepalive service before it spends the time the closes take.
     pub fn stop_keepalives(&self) {
         #[cfg(feature = "transport-keepalive")]
-        self.link
-            .keepalive_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link.stop_keepalive();
     }
 
     /// Close this session because the node that holds it can no longer serve it: it is one of
@@ -10371,27 +10415,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage == DispatchStage::Probe;
         #[cfg(all(feature = "alloc", not(feature = "tx-probe")))]
         let probing = false;
-        let deadline = core::cell::Cell::new(if covered {
+        let deadline = if covered {
             PushDeadline::covered(droppable, &self.params.tx_queue)
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
-        });
+        };
         #[cfg(feature = "tx-probe")]
-        if probing {
-            deadline.set(PushDeadline::probe(droppable));
-        }
+        let deadline = if probing {
+            PushDeadline::probe(droppable)
+        } else {
+            deadline
+        };
         // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
-        // lock.
-        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-        let congested = || {
-            let mut left = deadline.get();
-            let full =
-                self.route()
-                    .congested_within(wire_reliability, priority, reserved, &mut left);
-            deadline.set(left);
-            full
-        };
+        // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
         // before it and the data staged after. With the link's writer pulling what the conduits
         // stage, each conduit's open frame leaves on its own: a data frame that fills leaves at
@@ -10455,97 +10492,68 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let held = conduit.held;
         #[cfg(not(feature = "transport-batching"))]
         let held = false;
-        let stage_and_emit = |batch: &mut crate::transport_tx::BatchTx| {
-            self.route().write(
-                batch,
-                held,
-                priority,
-                reserved,
-                crate::transport_tx::FrameEmit {
-                    ext_qos,
-                    sn: 0,
-                    reliable,
-                    mtu,
-                    sn_mask,
-                    max_reassembly_bytes,
-                    deadline: deadline.get(),
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload,
-                },
-                encode_body,
-            )
-        };
-        // The lock is this conduit's own, and a sender holds it across its wait for room, up to
-        // `wait_before_close` for a blocking message. A probe asked once and without waiting for
-        // room, and does not wait for the lock either, which would be the same wait by another
-        // name (measured: the registration of a face on a node whose own puts kept the link
-        // full took 4.9 s, all of it in the flood of link state, and no wait for room was seen):
-        // a lane that is held has no room for it, and the message is the caller's to send again.
+        // The conduit's lock is taken as the message's class asks, in the body a group's send takes
+        // it in too (`TxRoute::push`). A probe asked once and without waiting for room, and does
+        // not wait for the lock either, which would be the same wait by another name (measured:
+        // the registration of a face on a node whose own puts kept the link full took 4.9 s, all
+        // of it in the flood of link state, and no wait for room was seen): a lane that is held has
+        // no room for it, and the message is the caller's to send again.
         //
         // A droppable message waits `wait_before_drop` in all, and the wait for its conduit is
         // part of it (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`): taken
         // by waiting, the lock would hold it behind a blocking sender for that sender's whole
         // `wait_before_close`, and deliver it once the link drained. Upstream's pipeline does
         // queue it so, behind the stage lock a blocking push keeps across its wait
-        // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`);
-        // zenoh-pico's dropping send tries its lock and returns (`vendor/zenoh-pico/src/transport/common/tx.c`
-        // @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So
-        // it takes the lock only when the lock is free, and while it is held it waits for room
-        // out of its own deadline, without the lock: no room within it is a congestion drop, and
-        // room means the holder is about to let go. A sender under a reservation holds room
-        // already and waits for the lock as before. Whether a droppable message behind a held
-        // conduit waits for room at all is the queue profile's (`HeldDrop`): the pico profile
-        // drops it at once and asks the link nothing, as pico's try-lock does, and tells the
-        // sender so (`SendWireError::HeldConduit`), as pico's put does. A build without the wait
-        // (`tx-held-wait`) drops it so whatever the profile.
+        // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+        // So it tries the lock, and behind another sender waits for room out of its own deadline
+        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop
+        // is told to the sender (`SendWireError::HeldConduit`), as pico's put tells it. A sender
+        // under a reservation holds room already and waits for the lock. A build without the heap
+        // waits for it whatever the message.
         #[cfg(feature = "alloc")]
-        let mut held_dropped = false;
-        #[cfg(feature = "alloc")]
-        let push = if probing {
-            match R::try_with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit) {
-                Some(push) => push,
-                None => return Ok(Dispatched::NoRoom),
-            }
-        } else if droppable && !reserved {
-            let mut stage = Some(stage_and_emit);
-            loop {
-                let taken = R::try_with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
-                    stage.take().map(|stage_and_emit| stage_and_emit(batch))
-                });
-                match taken {
-                    Some(Some(push)) => break push,
-                    // The stage runs in the one call that takes the lock, which leaves the loop
-                    // with what it sent: a call that finds it gone has nothing to send.
-                    Some(None) => break Ok(crate::transport_tx::UnicastPush::Congested),
-                    None => {}
-                }
-                #[cfg(feature = "tx-held-wait")]
-                if self.params.tx_queue.held_drop
-                    == crate::session_init_params::HeldDrop::WaitForRoom
-                {
-                    if congested() {
-                        break Ok(crate::transport_tx::UnicastPush::Congested);
-                    }
-                    core::hint::spin_loop();
-                    continue;
-                }
-                // Dropped only behind another SENDER, as pico's try-lock fails only on a lock
-                // another send holds; a holder that is not one (the writer's flush of what is
-                // staged) lets go once it has written, and is waited for.
-                if crate::runtime_cell::FlagCell::load(
-                    self.tx.conduits.sender_flag(priority),
-                    core::sync::atomic::Ordering::Relaxed,
-                ) {
-                    held_dropped = true;
-                    break Ok(crate::transport_tx::UnicastPush::Congested);
-                }
-                core::hint::spin_loop();
-            }
+        let take = if droppable && !reserved {
+            crate::transport_tx::ConduitTake::Try(self.params.tx_queue.held_drop)
         } else {
-            R::with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit)
+            crate::transport_tx::ConduitTake::Wait
+        };
+        #[cfg(feature = "tx-probe")]
+        let take = if probing {
+            crate::transport_tx::ConduitTake::Once
+        } else {
+            take
         };
         #[cfg(not(feature = "alloc"))]
-        let push = R::with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit);
+        let take = crate::transport_tx::ConduitTake::Wait;
+        let pushed = self.route().push(
+            take,
+            crate::transport_tx::PushOn {
+                priority,
+                held,
+                reserved,
+            },
+            crate::transport_tx::FrameEmit {
+                ext_qos,
+                sn: 0,
+                reliable,
+                mtu,
+                sn_mask,
+                max_reassembly_bytes,
+                deadline,
+                #[cfg(not(feature = "tx-lend-only"))]
+                worst_case_payload,
+            },
+            encode_body,
+        );
+        #[cfg(feature = "alloc")]
+        let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
+        let push = match pushed {
+            crate::transport_tx::Pushed::Written(push) => push,
+            #[cfg(feature = "tx-probe")]
+            crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
+            crate::transport_tx::Pushed::NotTaken => {
+                Ok(crate::transport_tx::UnicastPush::Congested)
+            }
+        };
         // The window is the link's (`set_auto_batching`): a frame may now be open in
         // a conduit, and the link's writer flushes it when it has nothing else to
         // write. Told here, once the conduit's lock is released, because the writer's
@@ -16013,7 +16021,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the duties
             // that read them are lowered (`StampWords`).
             self.link.stamps.clear();
-            self.link.note_deadlines_moved();
+            self.link.rearm();
             // The replacement's handshake is written bare, and its establishment settles the
             // compression anew from what that handshake negotiates.
             #[cfg(feature = "transport-compression")]
@@ -16153,7 +16161,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .is_ok()
         };
         if begun {
-            self.link.note_deadlines_moved();
+            self.link.rearm();
         }
     }
 
@@ -17383,18 +17391,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             .note_action(|t| t.start_lease_monitor = t.start_lease_monitor.saturating_add(1));
         // The monitor is the drive loop's lease deadline; arming it is what
         // gives this link one (`drive::lease_wake_deadline`).
-        self.link()
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(true);
     }
 
     #[inline]
     fn stop_lease_monitor(&mut self) {
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
-        self.link()
-            .lease_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(false);
     }
 
     #[inline]
@@ -17421,9 +17425,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             self.inner.note_action(|t| {
                 t.stop_keepalive_worker = t.stop_keepalive_worker.saturating_add(1)
             });
-            self.link()
-                .keepalive_armed
-                .store(false, core::sync::atomic::Ordering::SeqCst);
+            self.link().stop_keepalive();
         }
     }
 

@@ -264,6 +264,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             admission: core::mem::size_of::<crate::engine::Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
+            #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+            face_place: CoopEngine::<L, C>::FACE_PLACE_BYTES,
         },
     )?;
     Ok(plan)
@@ -3285,6 +3287,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_admission(64);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     plan.lay_direct_faces(64);
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    plan.lay_face_places(64);
     plan.settled()
         .expect("the build's limits lay the planes' and the admission's places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
@@ -4265,6 +4269,34 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
     assert!(
         direct.is_none(),
         "no row is laid out for a face's read slot"
+    );
+}
+
+/// Where the links are tasks of the session (`wz_round`), the session's record of a face is the
+/// only row the face has, so the face table keeps its places in rows of its own, lent from the
+/// arena: a row of one face's place for each place of the table, the dial role's among them, and
+/// no table of read slots. Turned red by a plan that lays out no such row (`lay_out_open` without
+/// `ArenaPlan::lay_face_places`), or one of another count than the places or of another place's
+/// bytes (`ArenaPlan::lay_face_places`, `CoopEngine::FACE_PLACE_BYTES`).
+#[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
+#[test]
+fn the_round_forms_face_table_is_lent_a_row_for_each_place() {
+    let config = CoopConfig {
+        max_faces: BESIDE_DIAL,
+        ..client_config()
+    };
+    let plan = sim_plan(&config).expect("lays an arena out");
+    let sets = plan.peers().sets();
+    assert!(
+        sets > 1,
+        "CONTROL: the face table has places past the dial role's"
+    );
+    let places = row(&plan, "face places");
+    assert_eq!(places.count, sets, "a row for each place");
+    assert_eq!(places.entry_bytes, SimEngine::FACE_PLACE_BYTES);
+    assert!(
+        plan.rows().all(|laid| laid.part() != "direct faces"),
+        "no table of read slots where the links are tasks"
     );
 }
 

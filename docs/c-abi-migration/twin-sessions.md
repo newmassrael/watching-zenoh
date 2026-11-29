@@ -691,6 +691,82 @@ unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its re
 300 to 450 bytes, which may or may not take it below MC4's 656,201; main's explain should show one
 `walk_lent_payload` instance, `DirectSink`'s. Not measured.
 
+### 6.8 The fragment stage and the work form's sink: what one instance asks
+
+Read at `c43e2423de` (main's `cbdfcef433` merged into this lane). Nothing of this section is written in
+code: each of the two steps meets a cost the budget's rule refuses unless it is ruled or done in
+the order below.
+
+**(a) A group's fragments through the links' stage.** The two stages differ in data, not in kind:
+
+| | a link's (`drive.rs` `fragment_in_place`) | a member's (`multicast_dispatch.rs` `ingest_multicast_fragment_in_place`) |
+|---|---|---|
+| gate | `admit_head_in_place` on the session's words | `ingest_fragment_by_src_qos` on the member's row |
+| armed by | the session's facts (markers, caps, zid), `set_max_message_bytes` | the member's markers, its row's ring |
+| chain key | the peer's zid (`P::KEYED`) | `multicast_chain_key(peer_idx)` |
+| hand | `ingest_keeping`, `lend_rejoined` / `end_rejoined` | `ingest` (borrowed) |
+| walk | `walk_records_in_place` (no column; a rejoined record counts nothing) | `walk_lent` with the member's column and its count |
+| before the records | nothing | `MulticastSource(member)` |
+| a chain that does not decode | reported (`ParseError`) | dropped |
+
+Each row is a column the arm fills before one stage body (the hand can be `ingest_keeping` for both:
+the sinks a group reaches take the default `lend_rejoined` / `end_rejoined`, so a kept chain is let go
+as the walk ends; the decode error the body returns, and only the link's arm reports it). What decides
+whether one body is one instance is the delivery closure: the Router's `ingest_delivering`, `judge`,
+`drive_open_chain` and `finish` are generic over it, and it holds the sink. A link's sink is a type
+parameter from the read (`ReadSink<DirectSink>` in the twin); a member's is `&mut dyn EventSink`
+since `8985169f4d`. A stage generic over the sink keeps two instances and only moves today's two
+bodies: no shrink. Two ways to one instance:
+
+- (i) The link's cold fragment arm hands its sink as an object where the build has a member's stage:
+  `ReadSink::new(false, on_event)` is `Sized` over a `?Sized` sink and forwards every method,
+  `walk_lent` included, so `&mut read as &mut dyn EventSink` needs no bound changed up the public
+  `dispatch_datagram_reassembling` and `RxReassembly::dispatch_in_place`. The stage is then one
+  instance over `dyn EventSink` for both faces, with `cfg_attr` out of line there and inlined in a
+  build of links alone, whose code stays as it is (the client: 0). Receive Ir: a link's fragment pays
+  the indirect calls of the stage (its events, the rejoined lend and end, `walk_lent`): about two a
+  fragment and four a completed chain; a member's none more; a `Frame` none.
+- (ii) The stage as a provided `EventSink` method, as `walk_lent` is, with the Router behind a table:
+  one instance in every build, but the client pays the Router's table and an indirect delivery with
+  nothing taken out. Refused by the rule.
+
+(i) has one precondition. The one-walk form (`walk_records_in_place` over `walk_lent`) is off
+without `rx-lent-control` and where `alloc` meets `test` or `routing-namespace`, while a member's
+stage is on in a test build with `alloc` and in a build with no allocator whatever it lends; there a
+link's rejoined chain is walked by the old walk, which needs the link's actions a member has none
+of. So the first step makes the one walk the walk of every build a member's stage is on in (the
+namespace build with an allocator keeps its owned walk, and its member stage is off already), and
+the second folds the stage. Expected for the fold: the client 0; the twin lower by the member's stage body and its
+own `judge` / `drive_open_chain` / `finish` instance, less one table of the read's sink (about
+-1,000 to -2,500, to be priced by an explain: `ReassemblyDispatcher::judge::<{closure}>` instances).
+
+**(b) One sink type for the work form.** `FaceDispatch<C, D>` (a link's task; its cell is reserved at
+`FaceDispatch<C, dyn BoxedLinkDriver>`'s size by `link_task_bytes`) and `GroupSink<F, K, C>` (the
+closure of `group::dispatch`, `answer_asks` and `note_members`; the stage, the round and the room)
+become one type as `DirectSink` did: a face column, `Link { actions, admission }` or
+`Group { shared, replies }` (the stage inside the replies), the registry, face, plane, generation,
+lane and room shared. What it costs and changes:
+
+- With `group` the column is an enum of two two-word variants, with no niche for its tag: every link's
+  task cell grows by a word in the work form (a build without `group` keeps one variant, no tag).
+  The alternative, the group's column found through its face row, needs the engine's group table
+  reachable from the registry's lend, which it is not today.
+- A group's records take the link's Push and reply paths (`dispatch_push`, `dispatch_reply`, the
+  drains once a frame at `end_records`), which the direct form's group already takes
+  (`DirectSink::hand`): a behaviour change in the work form's group.
+- `takes_another`: the link's round and admission; the group's stage (`sending`) and the round's
+  lends. `group::dispatch` (both forms) and `GroupSink` go; `GroupFace::join` takes the registry's
+  lend and the plane in place of a closure.
+- Size: one `walk_lent_payload` instance and one table less in a work-form build that joins groups.
+  Neither C1cs case builds the work form (`wz_round`): both 0. Needs main's word on the cell's word.
+
+**(c) The second session's rest.** Section 3.1 of `twin-budget.md` prices bodies of a build before
+MC4b; the fold goes largest first by an explain of this lane's tree. Asked of main: the explain of
+`c43e2423de` for `pico-api-coop-nostd`, the group's bodies by whole-body bytes (`Core::join_group`,
+`GroupRun::step` and its closures, `poll_groups`, `step_group_row`, `GroupPlace::build`, the
+`multicast_dispatch` owner, `multicast_rx`, `multicast_tx`, `multicast_reply_sink`, the group's
+`drain_declare_replies`), with the `judge` instances (a).
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
@@ -723,6 +799,8 @@ unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its re
 | seam 3 walk | `ac5f3aead4` | `EventSink::walk_lent` (out of line, over the sink's type) is the one walk of a lent payload; a link's walk (every record lent) and the group's Frame and Fragment arms call it, the group through its table; `ReadSink` again, forwarding the walk to the session's sink; `report_lent_record` takes the member's column; `DirectSink::takes_another` only with `group` | `multicast_member_scope::tests::a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says` (new: red if the walk stops other than on the session's sink's answer, `walk_lent_payload` @ `Ok(!may_stop \|\| on_event.takes_another())`, or `ReadSink::takes_another`); `a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag` through `walk_lent`; step 2's `a_read_stops_where_the_sessions_sink_takes_no_further_record` again | below 656,365 (expected) | a group record one indirect call less; a link record one compare and one load more |
 | test wait fixed | `53a0a62a0c` | `a_member_joined_again_asks_for_keyexprs_behind_its_first_join` clears the datagrams once the first declared its key, so its wait before the cut reads the first join's answer and not the first's own declaration | the test itself: red if the cut comes before the first join's answer (the wait's `carries` met only by an answer), or if the new join's ask goes unanswered | 0 | none |
 | stopped step sink | `d97af4315d` | `driver_loop::Unread`: events let go of, `walk_lent` answers the payload read whole with nothing lent; `GroupPump::leave` hands it to the stopped step in place of a closure, whose table entry was a second `walk_lent_payload` | `multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload` (new: red if `Unread::walk_lent` walks the payload, `Ok((walk.payload.len(), false))` replaced by the provided walk, which counts two records; CONTROL a closure sink counts both) | -300 to -450 in the twin (one walk instance); client 0 | none: a stopped step reads nothing |
+| precondition | `e9c65c2ebc` | both record walks of `drive.rs` take columns, not `SessionLinkActions`: the old walk an extensions column, the owned-outcome hook (`OWNED`) and the count (`stats` and `alloc`), the one-walk the count; a Frame's sites pass the count, a rejoined chain's the namespace strip; `RecordSource` goes. No member column in the old walk: a build with a member stage lends every record (`rx-lent-control`), so a member never reaches it | the walks' existing tests unchanged (`drive::tests`, `session_actions::bundle_tests`): red if a column is dropped on the way (an owned outcome unhooked, a record uncounted) | 0 (neither case compiles the old walk or `transport-stats`) | none |
+| one fragment stage | `1a2d074644` | `driver_loop::rejoin_fragment` with `ChainFace` (source, decode-error report, member, count, owned): one `ingest_keeping`, one walk, one drop report for a link's chain and a member's; out of line where a link and a member both stage, inlined elsewhere; a link's arm hands `ReadSink` as an object there. A member's chain is handed `Kept` when the arena can | `multicast_member_scope::tests::one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed` (new: red if the stage names no source ahead of a member's records, `if let Some(sender) = source` in `rejoin_fragment`, or reports a decode error whatever the face, `filter(\|_\| reports_decode_error)`) | client 0; twin lower by the member stage copy in `GroupRun::step` `{closure#2}` less a `ReadSink` vtable (not priced) | none on a link's Frame; a member's chain one call where it was inlined |
 
 ## 8. Verification (main's)
 
@@ -867,3 +945,11 @@ unchanged (no group); the twin lower than `657f71f7e1`'s by that walk and its re
   (count `ran=`: 1); `wz-capi-coop` tests with `group,app-transport,threads` (`tests::group`, `place_tests`);
   clippy of `wz-session-core` with that feature set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`;
   clippy of `wz-capi-coop` with `group`. Layer C1cs: the client unchanged; the twin below `657f71f7e1`'s 656,576.
+- `e9c65c2ebc`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control`
+  and the same without `rx-lent-control` (the old walk); clippy of `wz-session-core` with both sets and with
+  `transport-stats` added. Layer C1cs: both cases unchanged.
+- `1a2d074644`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control multicast_member_scope::tests::one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed`
+  (count `ran=`: 1; the test's cfg wants neither `routing-namespace`, `multicast-declarations` nor
+  `multicast-ingress-gate`); `wz-capi-coop` tests with `group,app-transport,threads`; clippy of
+  `wz-session-core` with that set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame,reassembly`.
+  Layer C1cs: the client unchanged; the twin below `d97af4315d`'s reading.

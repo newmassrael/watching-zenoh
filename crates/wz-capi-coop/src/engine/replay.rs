@@ -534,14 +534,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> bool {
         let place = self.place_of(declared);
         let registry = &self.session.registry;
-        announce_on(
+        let taken = announce_on(
             self.transport.links.places_mut(),
             place,
             on_refusal,
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(registry), actions, declared),
             undo,
             tx,
-        )
+        );
+        // A group's row is told it once the faces took it, from the same row, as the group's
+        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
+        #[cfg(feature = "group")]
+        if taken {
+            let tables = super::tables(registry);
+            for group in self.transport.groups() {
+                tell_group(tables, group, declared);
+            }
+        }
+        taken
     }
 
     /// Tell each face that is up of the declaration `declared` names ([`Self::announce_row`]),
@@ -595,6 +605,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         retract: Option<Retract<'_>>,
         tx: super::LinkTx<'_, C, SinkOf<L>>,
     ) {
+        // A group's row is told it as the group was told what went (`Retract::tell_group`).
+        #[cfg(feature = "group")]
+        if let Some(retract) = retract {
+            for group in self.transport.groups() {
+                retract.tell_group(group);
+            }
+        }
         for face in self.transport.links.faces_mut() {
             // The wire and the replay are fields apart: the replay's cursor moves while the wire
             // is held.
@@ -822,6 +839,58 @@ impl Retract<'_> {
             }
         }
     }
+
+    /// Tell it to `group`, as the group was told what went: an entity's retraction by the id the
+    /// group announced it under, and a key expression's; an Interest's Final is told no group, a
+    /// liveliness subscriber's ask of the groups being ended apart.
+    #[cfg(feature = "group")]
+    fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+        self,
+        group: &super::group::GroupFace<K, C>,
+    ) {
+        match self {
+            Self::Keyexpr(id) => group.retract_keyexpr(id),
+            Self::Interest(_) => {}
+            Self::Subscriber { id, .. } => group.retract(id),
+            #[cfg(feature = "queryable")]
+            Self::Queryable { id, .. } => group.retract(id),
+            #[cfg(feature = "liveliness")]
+            Self::Token { id, .. } => group.retract(id),
+        }
+    }
+}
+
+/// Tell `group` of the declaration `declared` names, read off its row in `tables`, as the group's
+/// declarations tell it: a key expression's declaration, or an entity's (a subscriber's, a
+/// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
+/// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
+#[cfg(feature = "group")]
+fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    tables: &super::CoopTables,
+    group: &super::group::GroupFace<K, C>,
+    declared: DeclaredRow,
+) {
+    if declared.table == DeclaredTable::Keyexprs {
+        if let Some(row) =
+            Handle::from_bits(declared.row).and_then(|handle| tables.keyexprs().get(handle))
+        {
+            group.announce_keyexpr(row.id(), row.key());
+        }
+        return;
+    }
+    let Some(declaration) = tables.declaration_of(declared) else {
+        return;
+    };
+    let wire = super::group::wire_key_of(tables.wire_of(declaration.key));
+    let retraction = tables.retraction_of(declaration.key);
+    group.announce(super::group::GroupEntity {
+        what: declaration.what,
+        entity: declaration.id,
+        keyexpr: declaration.key.as_str(),
+        wire: &wire,
+        retraction: retraction.as_ref(),
+        allowed_origin: declaration.origin,
+    });
 }
 
 /// Tell `retract` to the peer of the face whose record holds `wire`: through the held face's
