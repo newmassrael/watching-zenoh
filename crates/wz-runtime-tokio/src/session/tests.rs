@@ -10253,6 +10253,107 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert!(!first.has_pending_fires(), "the one queue was drained");
 }
 
+/// A registration through one face of a node over a shared half runs, before it returns, the fire
+/// its own registration staged and not the one another face's dispatch staged on the half's queue
+/// before it, which that face's drain runs. Red on a `stage` that keeps no job for the open
+/// registration (`DeferredFireQueue::stage`), or on a registration drain that takes the whole
+/// queue (`Session::drain_registration_fires` over a shared half).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_registration_over_a_shared_half_runs_its_own_fires_and_no_faces() {
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (registrar, _registrar_driver) = face(&half);
+    let (carrier, _carrier_driver) = face(&half);
+    let _subscriber = carrier
+        .register_subscriber_row_shared("demo/own/half", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    carrier.drain_deferred_fires();
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let staged_by_face = Arc::clone(&told);
+    half.fires().stage(Box::new(move || {
+        staged_by_face.lock().unwrap().push("the face's sample");
+    }));
+    let heard = Arc::clone(&told);
+    let _row = registrar
+        .declare_publisher("demo/own/half", PublishOptions::put())
+        .register_matching_row(move |status| {
+            heard.lock().unwrap().push(if status.matching {
+                "matching"
+            } else {
+                "not matching"
+            });
+        })
+        .expect("the half has room for the watch");
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["matching"],
+        "the registration told its own listener and ran no face's fire"
+    );
+    assert!(
+        carrier.has_pending_fires(),
+        "the face's fire waits for a face's drain"
+    );
+    assert_eq!(carrier.drain_deferred_fires(), 1);
+    assert_eq!(*told.lock().unwrap(), vec!["matching", "the face's sample"]);
+}
+
+/// A registration's staging dropped unfinished, as on a registration's early return, runs what the
+/// thread staged while it was open, and a job staged after it closed is any face's again. Red on a
+/// `RegistrationStaging` whose drop leaves its jobs on the queue, or one that does not put the
+/// thread's staging back when it closes.
+#[test]
+fn a_registration_staging_dropped_unfinished_runs_its_own_fires() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let (actions, _driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::sharing(half.lock(), &limits),
+    ));
+    let face =
+        TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(&half);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let staging = face.registration_staging();
+    let own = Arc::clone(&ran);
+    half.fires().stage(Box::new(move || {
+        own.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "nothing runs while the registration stages"
+    );
+    drop(staging);
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the dropped staging ran its own fire"
+    );
+    assert!(!face.has_pending_fires());
+    let later = Arc::clone(&ran);
+    half.fires().stage(Box::new(move || {
+        later.fetch_add(10, Ordering::SeqCst);
+    }));
+    let other = face.registration_staging();
+    assert_eq!(
+        face.drain_registration_fires(other),
+        0,
+        "a job staged before the staging opened is not its own"
+    );
+    assert_eq!(face.drain_deferred_fires(), 1);
+    assert_eq!(ran.load(Ordering::SeqCst), 11);
+}
+
 /// A matching row one face of a node registers hears a subscriber another face registers in the
 /// half they share, and its going: the registering face's row path re-judges the half's watches.
 /// A row that counts as zenoh's session does also hears a subscriber that hears peers alone, which

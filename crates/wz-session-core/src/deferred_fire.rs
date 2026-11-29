@@ -85,6 +85,12 @@
 //! - **Late fires.** A fire staged before an undeclare but drained
 //!   after it is suppressed by the dead-marked cell — the callback
 //!   never observes a post-undeclare event.
+//! - **Origins.** A queue made [`DeferredFireQueue::with_origin`] keeps
+//!   apart the jobs a call staged while its host named it the origin:
+//!   only [`DeferredFireQueue::drain_origin`] runs those, on the thread
+//!   of that call, and no other drain takes them. A registration on an
+//!   application half the faces of a node share runs its own fires so,
+//!   and never a batch a face's drive staged beside them.
 //!
 //! ## Gating
 //!
@@ -134,6 +140,19 @@ impl<R: Runtime, G: Send + 'static> Serializer for ByMutex<'_, R, G> {
     }
 }
 
+/// The call a job was staged for, on a queue that tells calls apart
+/// ([`DeferredFireQueue::with_origin`]): that call runs it, and no other drain does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin(u64);
+
+impl Origin {
+    /// The origin numbered `number`. The host keeps the numbers of the calls staging at one time
+    /// apart.
+    pub const fn new(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// Per-session staging queue for deferred callback fires. Cheap-`Clone`
 /// handle (an `Arc` over the queue's state); the session keeps one end,
 /// every deferred sink installed in a registry keeps another.
@@ -143,12 +162,28 @@ pub struct DeferredFireQueue<R: Runtime> {
 
 /// What every handle on one queue shares.
 struct QueueState<R: Runtime> {
-    jobs: R::Mutex<Vec<FireJob>>,
+    jobs: R::Mutex<Jobs>,
     /// How many jobs `jobs` holds: written with its lock held, at every change of it, and read
     /// with no lock. A dispatch that makes its subscribers' calls itself stages nothing for most
     /// frames, and its drain, and a sink asking whether anything waits, read this one word.
     staged: AtomicUsize,
     batches: R::Mutex<Batches>,
+    /// Which call a stage made now is for, read at each stage; none for a queue whose host does
+    /// not tell calls apart, where every job is any drainer's.
+    origin: Option<fn() -> Option<Origin>>,
+}
+
+/// The staged jobs: those any drainer takes, in the order staged, and those a call staged for
+/// itself, each under its origin.
+struct Jobs {
+    any: Vec<FireJob>,
+    owned: Vec<(Origin, FireJob)>,
+}
+
+impl Jobs {
+    fn len(&self) -> usize {
+        self.any.len().saturating_add(self.owned.len())
+    }
 }
 
 /// The batches the drainers have taken: how many, and which are still running.
@@ -212,11 +247,26 @@ impl<R: Runtime> Default for DeferredFireQueue<R> {
 impl<R: Runtime> DeferredFireQueue<R> {
     /// New empty queue.
     pub fn new() -> Self {
+        Self::made(None)
+    }
+
+    /// New empty queue whose host tells its calls apart: a job staged while `origin` names a
+    /// call is that call's, run by its [`Self::drain_origin`] alone; a job staged while it names
+    /// none is any drainer's, as on a queue made [`Self::new`].
+    pub fn with_origin(origin: fn() -> Option<Origin>) -> Self {
+        Self::made(Some(origin))
+    }
+
+    fn made(origin: Option<fn() -> Option<Origin>>) -> Self {
         Self {
             state: Arc::new(QueueState {
-                jobs: R::new_mutex(Vec::new()),
+                jobs: R::new_mutex(Jobs {
+                    any: Vec::new(),
+                    owned: Vec::new(),
+                }),
                 staged: AtomicUsize::new(0),
                 batches: R::new_mutex(Batches::default()),
+                origin,
             }),
         }
     }
@@ -227,9 +277,16 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// swaps the batch out under the queue lock and runs it after
     /// release, so no path holds the queue lock and then wants the
     /// observer).
+    ///
+    /// On a queue made [`Self::with_origin`], a job staged while the host names a call is kept
+    /// for that call ([`Self::drain_origin`]).
     pub fn stage(&self, job: FireJob) {
+        let origin = self.state.origin.and_then(|origin| origin());
         R::with_mutex_mut(&self.state.jobs, |jobs| {
-            jobs.push(job);
+            match origin {
+                None => jobs.any.push(job),
+                Some(origin) => jobs.owned.push((origin, job)),
+            }
             self.state.staged.store(jobs.len(), Ordering::Relaxed);
         });
     }
@@ -248,13 +305,38 @@ impl<R: Runtime> DeferredFireQueue<R> {
     pub(crate) fn take_batch(&self) -> Vec<FireJob> {
         // An empty list is left where it is: taking it would take the room the next stage
         // pushes into.
+        // The jobs a call staged for itself stay for that call.
         R::with_mutex_mut(&self.state.jobs, |jobs| {
-            if jobs.is_empty() {
+            if jobs.any.is_empty() {
                 Vec::new()
             } else {
-                self.state.staged.store(0, Ordering::Relaxed);
-                core::mem::take(jobs)
+                self.state.staged.store(jobs.owned.len(), Ordering::Relaxed);
+                core::mem::take(&mut jobs.any)
             }
+        })
+    }
+
+    /// Take the jobs staged for `origin`, in the order staged, leaving every other job where it
+    /// is.
+    fn take_owned(&self, origin: Origin) -> Vec<FireJob> {
+        R::with_mutex_mut(&self.state.jobs, |jobs| {
+            let mut batch = Vec::new();
+            if !jobs
+                .owned
+                .iter()
+                .any(|(staged_for, _)| *staged_for == origin)
+            {
+                return batch;
+            }
+            for (staged_for, job) in core::mem::take(&mut jobs.owned) {
+                if staged_for == origin {
+                    batch.push(job);
+                } else {
+                    jobs.owned.push((staged_for, job));
+                }
+            }
+            self.state.staged.store(jobs.len(), Ordering::Relaxed);
+            batch
         })
     }
 
@@ -264,8 +346,8 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// already.
     fn restore_storage(&self, mut ran: Vec<FireJob>) {
         R::with_mutex_mut(&self.state.jobs, |jobs| {
-            if jobs.capacity() == 0 {
-                core::mem::swap(jobs, &mut ran);
+            if jobs.any.capacity() == 0 {
+                core::mem::swap(&mut jobs.any, &mut ran);
             }
         });
     }
@@ -379,6 +461,27 @@ impl<R: Runtime> DeferredFireQueue<R> {
             match self.run_batch(serializer) {
                 Taken::Ran(ran) => fired = fired.saturating_add(ran),
                 Taken::Empty(mark) => return (fired, mark),
+            }
+        }
+    }
+
+    /// Run the jobs staged for `origin` on this thread, in the order staged, until none is left
+    /// (a job may stage more for it): how many ran. No other job is taken, so a call runs what
+    /// it staged and never a batch another drainer's dispatch staged beside it.
+    ///
+    /// Taken under no serializer and counted in no batch: only the call `origin` names stages
+    /// for it, on this thread, and it drains once its staging windows are closed, so there is no
+    /// window to split, and no other drainer's [`Self::is_settled`] waits on this call's jobs.
+    pub fn drain_origin(&self, origin: Origin) -> usize {
+        let mut fired = 0usize;
+        loop {
+            let batch = self.take_owned(origin);
+            if batch.is_empty() {
+                return fired;
+            }
+            for job in batch {
+                job();
+                fired = fired.saturating_add(1);
             }
         }
     }

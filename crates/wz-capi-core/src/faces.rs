@@ -6694,6 +6694,8 @@ impl SharedSession {
         retraction: Option<RetractionKey>,
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
+        // Opened before the lock, so an early return runs what was staged after the lock is gone.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
         let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
         wz_runtime_tokio::route_trace(format_args!(
@@ -6764,7 +6766,7 @@ impl SharedSession {
         drop(guard);
         // The row re-judged the half's matching watches as it was registered: the listeners
         // that count the session's own subscribers hear it on this thread.
-        self.local.drain_registration_fires();
+        self.local.drain_registration_fires(staging);
         Ok(wz_capi_port::Declared { id, key: lent })
     }
 
@@ -7370,6 +7372,7 @@ impl SharedSession {
     /// replays it, and drop every face's wz subscriber for it (each emitting
     /// its wire undeclare).
     pub fn undeclare_subscriber(&self, id: SubId) {
+        let staging = self.local.registration_staging();
         let mut released = None;
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
@@ -7453,7 +7456,7 @@ impl SharedSession {
             self.release_named(entry.held);
         }
         // The row's going re-judged the half's matching watches; the listeners hear it here.
-        self.local.drain_registration_fires();
+        self.local.drain_registration_fires(staging);
         // The port's contract: the undeclare returns once the callback has been let go of, unless
         // this thread delivers for this session.
         if let Some(released) = released {
@@ -7617,6 +7620,8 @@ impl SharedSession {
         retraction: Option<RetractionKey>,
         sink: QueryableSink,
     ) -> Result<wz_capi_port::Declared<QblId>, wz_capi_port::Refusal> {
+        // Opened before the lock, as a subscriber's is.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
         let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
 
@@ -7675,7 +7680,7 @@ impl SharedSession {
         drop(guard);
         // The row re-judged the half's matching watches as it was registered: the listeners
         // that count the session's own queryables hear it on this thread.
-        self.local.drain_registration_fires();
+        self.local.drain_registration_fires(staging);
         Ok(wz_capi_port::Declared { id, key: lent })
     }
 
@@ -7684,6 +7689,7 @@ impl SharedSession {
     /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
     /// including the drop-outside-the-lock discipline.
     pub fn undeclare_queryable(&self, id: QblId) {
+        let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
@@ -7718,7 +7724,7 @@ impl SharedSession {
             self.release_named(entry.held);
         }
         // The row's going re-judged the half's matching watches; the listeners hear it here.
-        self.local.drain_registration_fires();
+        self.local.drain_registration_fires(staging);
     }
 }
 

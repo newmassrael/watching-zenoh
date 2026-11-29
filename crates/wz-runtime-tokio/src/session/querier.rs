@@ -802,6 +802,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
+            let staging = self.session.registration_staging();
             let (id, cell) = self.register_matching_watch(callback, false)?;
             // R311y771 — the QUERYABLE-plane twin of the emit in
             // `Publisher::declare_matching_listener`; read its comment for
@@ -873,7 +874,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             // registering thread; see `Publisher::declare_matching_listener`
             // for the pico contract this mirrors and why the drain is
             // unconditional and placed after the handle exists.
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
@@ -967,6 +968,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
             let (callback, let_go) = super::matching_listener::latched(callback);
+            let staging = self.session.registration_staging();
             let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
             let row = MatchingListenerRow::new(
                 self.session.observer.clone(),
@@ -976,7 +978,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                 cell,
                 let_go,
             );
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]

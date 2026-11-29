@@ -330,6 +330,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
+            let staging = self.session.registration_staging();
             let (id, cell) = self.register_matching_watch(callback, false)?;
             // R311y771 — ASK THE PEER FOR THE DECLARATIONS THIS WATCH IS FED
             // BY. Without it the watch is registered against a registry the
@@ -444,12 +445,12 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             // drain is placed AFTER the handle is built so a callback that
             // reaches for session APIs sees a fully-formed listener.
             //
-            // Unconditional rather than gated on the initial verdict: this
-            // thread may also drain fires staged by the drive loop, which is
-            // harmless (that is the drive loop's own contract) and keeps the
-            // call from having to re-derive a verdict the registry already
-            // consumed.
-            self.session.drain_registration_fires();
+            // Unconditional rather than gated on the initial verdict, which
+            // keeps the call from re-deriving a verdict the registry already
+            // consumed. Over a shared half it runs only what this registration
+            // staged; on a session alone it may also run fires the drive loop
+            // staged, which is that loop's own contract.
+            self.session.drain_registration_fires(staging);
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
@@ -541,6 +542,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
             let (callback, let_go) = super::matching_listener::latched(callback);
+            let staging = self.session.registration_staging();
             let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
             let row = MatchingListenerRow::new(
                 self.session.observer.clone(),
@@ -550,7 +552,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
                 cell,
                 let_go,
             );
-            self.session.drain_registration_fires();
+            self.session.drain_registration_fires(staging);
             Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]

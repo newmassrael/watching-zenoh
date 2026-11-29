@@ -393,6 +393,65 @@ impl Drop for Draining {
     }
 }
 
+/// The staging of one registration a thread makes through a session over an application half the
+/// faces of a node share ([`Session::registration_staging`]): while it is open, what this thread
+/// stages on the half's queue is the registration's, and finishing it runs exactly that, on this
+/// thread, and none of the fires a face's drive staged beside it, which that face's drain runs.
+/// Dropped unfinished, on a registration's early return, it runs what was staged all the same;
+/// while the thread unwinds it only closes.
+#[must_use = "a registration's fires run when its staging is finished or dropped"]
+pub struct RegistrationStaging<R: wz_runtime_core::Runtime> {
+    own: Option<OwnStaging<R>>,
+}
+
+/// An open staging and the queue its jobs are kept on.
+struct OwnStaging<R: wz_runtime_core::Runtime> {
+    fires: wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    origin: wz_session_core::deferred_fire::Origin,
+    previous: Option<wz_session_core::deferred_fire::Origin>,
+}
+
+impl<R: wz_runtime_core::Runtime> OwnStaging<R> {
+    /// Close the staging and run what it staged: how many ran. Closed first, so what the
+    /// callbacks stage is left to the drains it would have gone to without the registration.
+    fn run(self) -> usize {
+        crate::observer::close_staging(self.previous);
+        let _draining = Draining::enter();
+        self.fires.drain_origin(self.origin)
+    }
+}
+
+impl<R: wz_runtime_core::Runtime> RegistrationStaging<R> {
+    /// The staging of a registration whose fires are staged on `fires`, a shared half's queue.
+    fn open(fires: &wz_session_core::deferred_fire::DeferredFireQueue<R>) -> Self {
+        let (origin, previous) = crate::observer::open_staging();
+        Self {
+            own: Some(OwnStaging {
+                fires: fires.clone(),
+                origin,
+                previous,
+            }),
+        }
+    }
+
+    /// Close the staging and run what the registration staged: how many ran.
+    fn finish(mut self) -> usize {
+        self.own.take().map_or(0, OwnStaging::run)
+    }
+}
+
+impl<R: wz_runtime_core::Runtime> Drop for RegistrationStaging<R> {
+    fn drop(&mut self) {
+        if let Some(own) = self.own.take() {
+            if std::thread::panicking() {
+                crate::observer::close_staging(own.previous);
+            } else {
+                own.run();
+            }
+        }
+    }
+}
+
 /// How one query's selector is spelled, on the wire and for the legs that stay in
 /// this process: the `(mapping_id, suffix)` pair the wire carries (`0` and the whole
 /// literal when nothing was declared), and the LITERAL expression the loopback leg and
@@ -2743,17 +2802,35 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         }
     }
 
-    /// Run the fires a registration staged on the registering thread, as the policy of the session
+    /// Open the staging of a registration this thread is about to make through this session, to
+    /// be handed to [`Self::drain_registration_fires`] once the host's own locks are let go of.
+    /// On a session over a shared application half ([`Self::over_shared_half`]) what the
+    /// registration stages until then is kept apart from what the faces' drives stage on the
+    /// half's one queue; on a session alone it marks nothing.
+    pub fn registration_staging(&self) -> RegistrationStaging<R> {
+        if self.shared_half.is_some() {
+            RegistrationStaging::open(&self.fires)
+        } else {
+            RegistrationStaging { own: None }
+        }
+    }
+
+    /// Run the fires a registration staged on the registering thread (`staging`, opened before
+    /// it with [`Self::registration_staging`]). On a session over a shared half: those fires and
+    /// none other, so a face's batch staged beside them is never run inside the registering call
+    /// and the call waits for no face's batch. On a session alone, as the policy of the session
     /// has the staging calls of a host do: settled under [`LocalDeliveryDrain::Caller`], which
     /// promises the callback has run when the registration returns, and as before under
     /// [`LocalDeliveryDrain::DriveTask`], whose host may be holding a lock the drive task's
     /// callbacks want. A host that registers or retires a row of the half through one session
     /// calls it once its own locks are let go of, so that the matching listeners the row moved
     /// are told before the call returns.
-    pub fn drain_registration_fires(&self) -> usize {
-        match self.local_delivery {
-            LocalDeliveryDrain::Caller => self.drain_deferred_fires_settled(),
-            LocalDeliveryDrain::DriveTask => self.drain_deferred_fires(),
+    pub fn drain_registration_fires(&self, staging: RegistrationStaging<R>) -> usize {
+        let own = staging.finish();
+        match (&self.shared_half, self.local_delivery) {
+            (Some(_), _) => own,
+            (None, LocalDeliveryDrain::Caller) => self.drain_deferred_fires_settled(),
+            (None, LocalDeliveryDrain::DriveTask) => self.drain_deferred_fires(),
         }
     }
 

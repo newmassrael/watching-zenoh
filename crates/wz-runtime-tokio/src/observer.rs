@@ -20,9 +20,10 @@
 
 pub use wz_session_core::observer::{ApplicationLayerObserver, HalfLock};
 
+use std::cell::Cell;
 use std::sync::Arc;
 use wz_runtime_core::Runtime;
-use wz_session_core::deferred_fire::DeferredFireQueue;
+use wz_session_core::deferred_fire::{DeferredFireQueue, Origin};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::slot_observer::SlotObserver;
 
@@ -38,7 +39,9 @@ unsafe impl HalfLock for crate::sync::PlainMutex<SlotObserver> {
 
 /// The application half the faces of one node share, and the one deferred queue it owns: every
 /// face stages its fires on that queue, each staging window under the half's lock, and a drain from
-/// any face takes its batch under the same lock, so the queue's order is the half's.
+/// any face takes its batch under the same lock, so the queue's order is the half's. What a
+/// registration stages while its staging is open on its thread is kept for that registration,
+/// which runs it on that thread, and no face's drain takes it.
 pub struct SharedHalf<R: Runtime = crate::runtime_impl::TokioRuntime> {
     lock: Arc<dyn HalfLock>,
     fires: DeferredFireQueue<R>,
@@ -68,12 +71,47 @@ impl<R: Runtime> SharedHalf<R> {
     }
 }
 
+thread_local! {
+    /// The registration this thread is staging for on a shared half's queue, if any
+    /// (`session::RegistrationStaging`).
+    static STAGING: Cell<Option<Origin>> = const { Cell::new(None) };
+}
+
+/// The numbers of the registrations' origins, one for each staging opened in the process.
+#[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
+static NEXT_ORIGIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Which call a stage on a shared half's queue is for: the registration this thread has open, or
+/// none, which leaves the job to whichever face drains.
+fn staging_origin() -> Option<Origin> {
+    STAGING.with(Cell::get)
+}
+
+/// Open a registration's staging on this thread: until it is closed, what this thread stages on a
+/// shared half's queue is that registration's. The registration's origin, and the one it was
+/// opened inside of, which closing it puts back.
+#[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
+pub(crate) fn open_staging() -> (Origin, Option<Origin>) {
+    let origin = Origin::new(NEXT_ORIGIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    (
+        origin,
+        STAGING.with(|staging| staging.replace(Some(origin))),
+    )
+}
+
+/// Close the registration's staging this thread has open, putting back the one it was opened
+/// inside of ([`open_staging`]).
+#[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
+pub(crate) fn close_staging(previous: Option<Origin>) {
+    STAGING.with(|staging| staging.set(previous));
+}
+
 /// A new application half, nothing registered and nothing staged, for the faces of one node to be
 /// opened over ([`ApplicationLayerObserver::sharing`], `Session::over_shared_half`).
 pub fn shared_half() -> SharedHalf {
     SharedHalf {
         lock: Arc::new(crate::sync::PlainMutex::new(SlotObserver::new())),
-        fires: DeferredFireQueue::new(),
+        fires: DeferredFireQueue::with_origin(staging_origin),
     }
 }
 
@@ -84,7 +122,7 @@ pub fn shared_half_limited(limits: &SessionLimits) -> SharedHalf {
     half.limit_to(limits);
     SharedHalf {
         lock: Arc::new(crate::sync::PlainMutex::new(half)),
-        fires: DeferredFireQueue::new(),
+        fires: DeferredFireQueue::with_origin(staging_origin),
     }
 }
 
