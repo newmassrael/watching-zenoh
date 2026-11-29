@@ -966,6 +966,16 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     }
 }
 
+/// What one receive of a group's joined socket took (`HostGroupReceive::receive_one`).
+enum Took {
+    /// A member's datagram, its length and source, in the buffer.
+    Member(usize, SocketAddr),
+    /// A datagram the group's own send socket sent, dropped.
+    Own,
+    /// Nothing: none queued, the half released, or the receive failed.
+    Nothing,
+}
+
 impl<S: MulticastSocket> HostGroupReceive<S> {
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent.
     fn of(
@@ -1046,48 +1056,55 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     }
 
     /// Lend the next datagram a member sent to `f`, where it lies in the buffer: the one kept
-    /// first, then one queued on the joined socket. A datagram the group's own send socket sent
-    /// is dropped, and the receive goes on past it where `past_own` says so, and answers `false`
-    /// otherwise. `false` when none is queued, the half was released, or the receive failed.
-    // Out of line: the transport's receive, its half's and the read of a ready socket share the
-    // one body, a system call each, where a copy in each caller was the body three times.
-    #[inline(never)]
-    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr), past_own: bool) -> bool {
+    /// first, then one queued on the joined socket, past every datagram the group's own send
+    /// socket sent. `false` when none is queued, the half was released, or the receive failed.
+    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         // A datagram kept lies in the receive buffer still: it is lent again from there.
-        if let Some((len, from)) = self.kept.take() {
-            f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
-            self.lent = Some((len, from));
-            return true;
-        }
-        let Some(socket) = &self.read else {
-            return false;
+        let (len, from) = match self.kept.take() {
+            Some(kept) => kept,
+            None => loop {
+                match self.receive_one() {
+                    Took::Member(len, from) => break (len, from),
+                    Took::Own => {}
+                    Took::Nothing => return false,
+                }
+            },
         };
-        // Dropped here, as zenoh-pico's link drops it too.
-        let own = self.own;
-        loop {
-            match socket.try_recv(self.rx.as_mut_slice()) {
-                Ok(Some((_, from))) if own.is_some_and(|own| sent_by_own(own, from)) => {
-                    // The buffer no longer holds what the last receive lent.
-                    self.lent = None;
-                    if !past_own {
-                        return false;
-                    }
+        f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
+        self.lent = Some((len, from));
+        true
+    }
+
+    /// One receive of the joined socket into the buffer: a datagram the group's own send socket
+    /// sent is dropped there, as zenoh-pico's link drops it. A receive that fails marks the half
+    /// failed. The one body of every receive of the half, the read that goes on past its own
+    /// datagrams and the read of a ready socket that does not.
+    // Out of line: the half's two reads would each carry the receive, its source's check and its
+    // failure whole, and a call is nothing beside the system call.
+    #[inline(never)]
+    fn receive_one(&mut self) -> Took {
+        let Some(socket) = &self.read else {
+            return Took::Nothing;
+        };
+        match socket.try_recv(self.rx.as_mut_slice()) {
+            Ok(Some((len, from))) => {
+                // The buffer no longer holds what the last receive lent.
+                self.lent = None;
+                if self.own.is_some_and(|own| sent_by_own(own, from)) {
+                    Took::Own
+                } else {
+                    Took::Member(len, from)
                 }
-                Ok(Some((len, from))) => {
-                    f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
-                    self.lent = Some((len, from));
-                    return true;
-                }
-                // Nothing queued, or a signal cut the read short: the next step reads again.
-                Ok(None) => return false,
-                Err(e) => {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {e:?}",
-                        AddrText(self.group)
-                    );
-                    self.failed = true;
-                    return false;
-                }
+            }
+            // Nothing queued, or a signal cut the read short: the next step reads again.
+            Ok(None) => Took::Nothing,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a receive: {e:?}",
+                    AddrText(self.group)
+                );
+                self.failed = true;
+                Took::Nothing
             }
         }
     }
@@ -1119,16 +1136,19 @@ wz_runtime_coop::with_heap_link_seams! {
         /// A receive that fails marks the half failed and is left to the step to read.
         pub fn read_once(&mut self) -> wz_runtime_coop::group_transport::ReadyRead {
             use wz_runtime_coop::group_transport::ReadyRead;
-            if self.kept.is_none() && self.failed {
+            if self.kept.is_some() {
+                return ReadyRead::Kept;
+            }
+            if self.failed {
                 return ReadyRead::Unread;
             }
-            if self.receive(&mut |_, _| {}, false) {
-                self.keep_lent();
-                ReadyRead::Kept
-            } else if self.failed {
-                ReadyRead::Unread
-            } else {
-                ReadyRead::Nothing
+            match self.receive_one() {
+                Took::Member(len, from) => {
+                    self.kept = Some((len, from));
+                    ReadyRead::Kept
+                }
+                Took::Nothing if self.failed => ReadyRead::Unread,
+                Took::Own | Took::Nothing => ReadyRead::Nothing,
             }
         }
     }
@@ -1245,7 +1265,7 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         match &mut self.receive {
-            Some(receive) => receive.receive(f, true),
+            Some(receive) => receive.receive(f),
             None => false,
         }
     }
@@ -1254,7 +1274,7 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 wz_runtime_coop::with_heap_link_seams! {
     impl<S: MulticastSocket> wz_runtime_coop::group_transport::GroupReceive for HostGroupReceive<S> {
         fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            self.receive(f, true)
+            self.receive(f)
         }
 
         fn keeps_input(&self) -> bool {
@@ -1478,10 +1498,7 @@ wz_runtime_coop::with_heap_link_seams! {
             assert_eq!(ready.read_once(), ReadyRead::Kept, "kept: no receive");
             assert_eq!(script.receives.get(), 3);
             let mut seen = None;
-            assert!(ready.receive(
-                &mut |bytes, from| seen = Some((bytes.to_vec(), from)),
-                true
-            ));
+            assert!(ready.receive(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
             assert_eq!(seen, Some((b"member".to_vec(), member())));
             assert_eq!(script.receives.get(), 3, "lent from where it was kept");
         }
@@ -1646,10 +1663,7 @@ mod tests {
                 half.await_member(left_us, 0, &mut || 0),
                 "the member's datagram, queued before the wait"
             );
-            assert!(
-                half.receive(&mut |_, _| {}, true),
-                "lent by the next receive"
-            );
+            assert!(half.receive(&mut |_, _| {}), "lent by the next receive");
             half.armed_ms
         };
         assert_eq!(
