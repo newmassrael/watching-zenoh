@@ -483,6 +483,64 @@ record one indirect call less; a link's none (`report_lent_record` keeps its bod
 group's Frame and Fragment arms and the record walk out of the 18,265, about -5,000 to -8,000,
 the estimate of 6.1's MC5 row narrowed to what the reading shows can move.
 
+### 6.7 Seam 2 measured, reverted, and where its answers go
+
+**What main measured** at `8db714746c` against main's base (client 182,670, twin 658,075): the
+client 182,874, +204 B. The client is the direct form (`os-host` names the host's lock, so the
+build keeps no round and puts no gate before a link: `wz_round` is off, `build.rs`
+`value_locks`). Of the two steps, `be26c23970` adds nothing there (the round is not instantiated
+where no gate reads it); `a8dc3aa127` is the growth: every link of the client lends its words
+through the link's table (`read_words`, one entry and one body per link type behind
+`CellRc<dyn SessionDatagramLink>`), and the record walk, out of line and generic over the read's
+sink, reads the words' room and admission at each place it asks for another record, words no
+gate of the direct form ever fills. By the rule of the budget (a step that does not shrink is
+reverted or restructured) both are reverted: `a2dde42880` (the links' half) and `a1d0130ac4`
+(the round's words, which no reader is left for, and whose judge at every write the work form
+would pay for nothing).
+
+**What the measure shows of the structure.** Only two gates answer a link's `takes_input`
+otherwise than `true`: the round's (`RoundGate`) and the admission's (`AdmissionGate`), both
+built only in the work form (`wz_round`). No link type has an answer of its own (each forwards, or
+is uninhabited). So the per-record answer is not the link's: it is the session's, and its form
+decides it. In the direct form it is the session's end alone (`DirectSink::takes_another`, the
+closed word); in the work form, the round's room for one record and, for a link not yet admitted,
+its admission. The words a read is handed belong in the session's sink, which the engine's form
+defines with its cfg in view, not in the link's table, which every form compiles.
+
+**The design this gives seam 2 (not written):**
+
+- One sink type in `wz-session-core` (`driver_loop`): the read's sink holds whether the datagram
+  stays where it lies (the receive half's `keeps_input`, read once for the datagram) and the
+  session's sink; it answers `takes_another` from the session's sink alone. The links' walk and
+  the group's both hand it the same session sink, so the record walk is one instance (seam 3).
+- The direct form: the session's sink is `DirectSink`, whose answer is the closed word, one load,
+  inlined since the sink is a type parameter. The link's `takes_input` is no longer asked at each
+  record, which takes the client's indirect call at each record out of its walk.
+- The work form: each link task's sink is a sink of the engine's (it builds it with `wz_round`
+  in view), answering the round's room for one record (asked under the session's lock, as the
+  gates ask it now) and the link's admission; the group's task the same, with the round's lends
+  and the stage's conduits (`GroupTxStage::sending`) beside them, in place of the closure
+  (`GroupInputGate`). The gates keep answering `takes_input` between datagrams.
+- Order: the work form's link-task sink first (it holds what the gates answer per record now), then
+  the one sink type replacing `LinkSink` and the group's direct `DirectSink`, in one step, so no
+  step holds both the link's per-record ask and the session's.
+
+**A closed session, one rule for every face row.** A session closed by a callback stops its read at
+the next record boundary on a link as on the group: before the next message of a datagram the
+receive half keeps, and inside a `Frame` before its next record. Today only the group's walk
+asks it (`DirectSink` is the group's sink directly); a link's walk asks the link and reads on,
+its records then refused one by one by `CoopEngine::live`. The design above gives the links the
+rule with no word of its own: the session's sink answers it. The deterministic test that holds it
+comes with that step: a datagram of two messages (`[T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE]`, the
+receive's own test of a kept datagram), a sink that closes on the first, one event handed and the
+datagram noted to be resumed; red if the read's sink answers from anything but the session's
+sink.
+
+**Expected.** The client: lower than base by the indirect `takes_input` at each record site of
+its walk, less one load each (not measured). The twin: the same on its links, and the group's walk
+one instance with the links' once seam 3 folds the record walk. Receive Ir: a link's record one
+indirect call less, one load more.
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
@@ -503,6 +561,9 @@ the estimate of 6.1's MC5 row narrowed to what the reading shows can move.
 | MC5c dead-code | `a9ce850af7` | the record walk (`walk_lent_payload`), its member column (`scope_lent_record`, `member_scope`, `hand_member_retractions`, `sent_by`, `past_sender_bound`) and what only it reads of `MemberDeclarations` and `Retraction` (`scope_lent`, `tag`, `PastBound`, `declare`/`undeclare`, `lent`, `sender`) built only where the group's receive (`multicast_rx`: `codec-frame`, `codec-join`, `codec-close`, `storage-profile`) is, which holds every caller; `ingest_multicast_fragment_in_place` gated as its one caller | the member-scope tests and `a_members_keyexpr_binds_under_its_tag_and_one_past_its_bound_is_counted` under the same features | 0 | none |
 | MC5c seam 2a | `be26c23970` | the round's room a word its owner writes: the state word tells a filling table with the room of one more gated record (`FILLING`) from one without (`FULL`), judged by the room the gates were told (`Round::gate_reads`) as each record is written or refused; `seal` takes either; `RoomWords` (state and owed) and `ReadWords` (room, admission) are what a read asks before each record | `round::tests::the_gates_words_answer_what_the_round_answers` (red if a write leaves the state filling whatever the room, or a full round is left unsealed), `the_gates_words_read_the_room_the_gates_were_told` (red if the words ignore the told room or it is not judged again) | 0 to +200 (a judge of the room at each write) | none per record yet (nothing reads the words) |
 | MC5c seam 2b | `a8dc3aa127` | `SessionDatagramLink::read_words` (forwarded by every wrapper that forwards `takes_input`); `LinkSink` holds the words and whether the link keeps the datagram, taken once for the datagram, and no link: `takes_another` reads the round's state and owed words, and the admitted word, asking the session's establishment (`Established`, the gate) only while the link is not admitted; `RoundGate` lends its round's words and tells the round its room at `new`, `AdmissionGate` its admitted word | `tests::round::a_gate_lends_the_read_its_rounds_words` (red if the gate lends its link's words alone); `admission_gate::tests::a_link_gives_the_session_nothing_between_its_handshake_and_its_admission` (now reads the words before the handshake, between it and the admission, and after; red if the gate's words leave out its admission) | -100 to -400 (the chain of forwarded `takes_input` calls through the link's table at each record goes) | a link's record: the indirect `takes_input` chain (three forwards) replaced by two atomic loads and a cell read |
+| MC5c clippy fix | `89cbad11ce` | a fragment's ingest hands its member's column into the callback that runs once (`ReassemblyDispatcher::ingest` takes an `FnOnce`), not a reborrow of it; the bound's trait needs no import | no branch is new: the member-scope tests | 0 | none |
+| MC5c seam 2b reverted | `a2dde42880` | reverts `a8dc3aa127`: the client grew 204 B (6.7); a link's gates are asked again (`takes_input`, `keeps_input`) | the tests of `a8dc3aa127` go with it; the gates' tests before it hold | -204 (the client back to its base) | as before `a8dc3aa127` |
+| MC5c seam 2a reverted | `a1d0130ac4` | reverts `be26c23970`: its words have no reader, and the work form would judge the room at each write for none | the tests of `be26c23970` go with it | 0 | none |
 
 ## 8. Verification (main's)
 
@@ -612,3 +673,9 @@ the estimate of 6.1's MC5 row narrowed to what the reading shows can move.
   `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std tests::round` and
   `... --features std,listen admission_gate::tests`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`
   with and without `rx-in-place`.
+- MC5c clippy fix and the reverts: `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`,
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport` and the API twin's size build
+  (the two warnings of `multicast_dispatch.rs` gone); `round::tests::the_gates_words` and `tests::round::a_gate_lends_the_read_its_rounds_words`
+  no longer exist; `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std tests::round` and
+  `... --features std,listen admission_gate::tests` as before `a8dc3aa127`; clippy of `wz-runtime-coop` with and without
+  `rx-in-place`, of `wz-session-core` with `--features alloc`. Layer C1cs: the client at its base 182,670.
