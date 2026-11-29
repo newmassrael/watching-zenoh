@@ -939,7 +939,8 @@ ROOTLESS_TOTAL_BUDGET = 465
 #: 311 -> 309: two line citations of pico sources went with the code they annotated.
 #: 309 -> 308: the write-filter citations of the peer tables written as anchors.
 PICO_LINE_BUDGET = 308
-PICO_BARE_BUDGET = 126
+#: 126 -> 125: a bare pico path went with the door bodies the merged lanes deleted.
+PICO_BARE_BUDGET = 125
 #: The basename axis, held both ways. MEASURED with the same grep: 2079
 #: `BASENAME_LINE_CITE` tokens over `tracked_files()`, of which 1187 name a file
 #: no `git ls-files` path ends in (530 `.c`, 280 `.h`, 378 `.rs`). Tracking a
