@@ -953,12 +953,12 @@ impl ReadChain<'_> {
 }
 
 /// What the one walk of a handshake chain read where it lies answers for the readers every build
-/// links (`ext_chain::read_handshake_chain`), found while the walk judges the chain: of each
+/// links (`ext_chain::HandshakeChain`), found while the read judges the chain: of each
 /// extension the last entry, as the readers of a held chain take the last and as upstream's
 /// decoder does, whose arm for an extension assigns each entry it meets
 /// (`commons/zenoh-codec/src/transport/init.rs` @ `ext_patch = p;`).
-// Built only by the walk of a handshake chain (`ext_chain::read_handshake_chain`), so it is
-// compiled where that walk is.
+// Built only by the read of a handshake chain (`ext_chain::HandshakeChain`), so it is compiled
+// where that read is.
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
@@ -1008,30 +1008,73 @@ impl<'a> ChainAnswers<'a> {
         _unit: core::marker::PhantomData,
     };
 
-    /// Take what `entry`, the next entry of the walk, answers, in place of what an entry before it
-    /// of the same extension answered.
-    pub(crate) fn note(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
-        #[cfg(feature = "codec-init-body")]
+    /// Take what `entry`, the bytes of the next entry the read showed, answers of the patch level
+    /// and the remote bound, in place of what an entry before it of the same extension answered.
+    /// Each is a z64 of one identity, so an entry of another is passed by its header and only one
+    /// that answers is decoded.
+    pub(crate) fn note_shown(&mut self, entry: &[u8]) {
+        #[cfg(any(
+            feature = "codec-init-body",
+            all(feature = "codec-open-body", feature = "handshake-regions")
+        ))]
         {
-            if let Some(patch) = crate::extpatch::patch_of_entry(entry) {
+            if !entry
+                .first()
+                .is_some_and(|&header| Self::answers(crate::ext_header::ext_eid(header)))
+            {
+                return;
+            }
+            let Ok(view) = wz_codecs::ext_entry::ExtEntryView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(entry),
+            ) else {
+                return;
+            };
+            #[cfg(feature = "codec-init-body")]
+            if let Some(patch) = crate::extpatch::patch_of_entry(&view) {
                 self.patch = Some(patch);
             }
-            #[cfg(feature = "handshake-regions")]
-            if crate::extregion::is_region_entry(entry) {
-                if let Some(region) = crate::ext_view::ExtEntryBytes::plain_zbuf_in(entry) {
-                    self.region = Some(region);
-                }
+            #[cfg(all(feature = "codec-open-body", feature = "handshake-regions"))]
+            if let Some(bound) = crate::extbound::bound_of_entry(&view) {
+                self.bound = Some(bound);
             }
-        }
-        #[cfg(all(feature = "codec-open-body", feature = "handshake-regions"))]
-        if let Some(bound) = crate::extbound::bound_of_entry(entry) {
-            self.bound = Some(bound);
         }
         #[cfg(not(any(
             feature = "codec-init-body",
             all(feature = "codec-open-body", feature = "handshake-regions")
         )))]
         let _ = entry;
+    }
+
+    /// Whether an entry of the identity `eid` answers the patch level or the remote bound.
+    #[cfg(any(
+        feature = "codec-init-body",
+        all(feature = "codec-open-body", feature = "handshake-regions")
+    ))]
+    const fn answers(eid: u8) -> bool {
+        #[cfg(feature = "codec-init-body")]
+        if eid
+            == crate::ext_header::ext_eid(
+                crate::extpatch::PATCH_EXT_ID | crate::ext_header::EXT_ENC_Z64,
+            )
+        {
+            return true;
+        }
+        #[cfg(all(feature = "codec-open-body", feature = "handshake-regions"))]
+        if eid == crate::ext_header::ext_eid(crate::extbound::REMOTE_BOUND_EXT_HEADER) {
+            return true;
+        }
+        false
+    }
+
+    /// Take the region name `entry` carries, an entry of the chain's view, which the region's
+    /// bytes outlive the read in.
+    #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+    pub(crate) fn note_region(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
+        if crate::extregion::is_region_entry(entry) {
+            if let Some(region) = crate::ext_view::ExtEntryBytes::plain_zbuf_in(entry) {
+                self.region = Some(region);
+            }
+        }
     }
 }
 
@@ -2377,14 +2420,17 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     let header = *bytes.first().ok_or(InboundParseError::Empty)?;
     let mut cursor = SceCursor::new(bytes);
     // Each arm names the message's facts, the chain the judgement reads beside them and the
-    // admission of the chain the message carried: one walk of that chain answers its refusals,
-    // its admission and what the readers of an Init's or an Open's chain take of it.
+    // admission of the chain the message carried: the message's one read shows each entry of that
+    // chain to the hook that answers its refusals, its admission and what the readers of an Init's
+    // or an Open's chain take of it.
     let none = ReadChain::EMPTY;
     let (facts, chain, admission): (ControlFacts<'_>, ReadChain<'_>, ExtAdmission) =
         match header & 0x1F {
             #[cfg(feature = "codec-init-body")]
             wire_const::T_MID_INIT => {
-                let view = TransportInitView::decode(&mut cursor)?;
+                let mut chain = crate::ext_chain::HandshakeChain::new(wire_const::T_MID_INIT);
+                let mut view = TransportInitView::default();
+                TransportInitView::decode_with(&mut cursor, &mut view, &mut chain)?;
                 // The fixed profile refuses a body its storage cannot hold, the cookie past its
                 // capacity; the view holds any, so the decoder's storing is asked for its verdict.
                 #[cfg(feature = "session-slot")]
@@ -2393,10 +2439,11 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
                 refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
-                let (admission, answers) = crate::ext_chain::read_handshake_chain(
-                    wire_const::T_MID_INIT,
-                    crate::ext_view::walked(view.extensions.as_ref()),
-                )?;
+                #[cfg(feature = "handshake-regions")]
+                let (admission, answers) =
+                    chain.finish_init(crate::ext_view::walked(view.extensions.as_ref()))?;
+                #[cfg(not(feature = "handshake-regions"))]
+                let (admission, answers) = chain.finish()?;
                 let list = view.extensions.as_ref().map(|list| *list.inner());
                 // A zid that is no zid is refused, after the chain as the decoder refuses it
                 // (`refuse_unnamed_zid`), and the one it is goes on in the facts.
@@ -2417,17 +2464,16 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-open-body")]
             wire_const::T_MID_OPEN => {
-                let view = TransportOpenView::decode(&mut cursor)?;
+                let mut chain = crate::ext_chain::HandshakeChain::new(wire_const::T_MID_OPEN);
+                let mut view = TransportOpenView::default();
+                TransportOpenView::decode_with(&mut cursor, &mut view, &mut chain)?;
                 #[cfg(feature = "session-slot")]
                 view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
                 // A cookie past the build's bound is refused as the slot profile's storing refuses
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
                 refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
-                let (admission, answers) = crate::ext_chain::read_handshake_chain(
-                    wire_const::T_MID_OPEN,
-                    crate::ext_view::walked(view.extensions.as_ref()),
-                )?;
+                let (admission, answers) = chain.finish()?;
                 let list = view.extensions.as_ref().map(|list| *list.inner());
                 (
                     ControlFacts::Open(OpenFacts {
@@ -2449,11 +2495,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             // reader.
             #[cfg(feature = "codec-close")]
             wire_const::T_MID_CLOSE => {
-                let view = TransportCloseView::decode(&mut cursor)?;
-                let (admission, _) = crate::ext_chain::read_handshake_chain(
-                    wire_const::T_MID_CLOSE,
-                    crate::ext_view::walked(view.extensions.as_ref()),
-                )?;
+                let mut chain = crate::ext_chain::HandshakeChain::new(wire_const::T_MID_CLOSE);
+                let mut view = TransportCloseView::default();
+                TransportCloseView::decode_with(&mut cursor, &mut view, &mut chain)?;
+                let (admission, _) = chain.finish()?;
                 (
                     ControlFacts::Close {
                         reason: view.body.reason,
@@ -2465,11 +2510,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-keep-alive")]
             wire_const::T_MID_KEEP_ALIVE => {
-                let view = TransportKeepAliveView::decode(&mut cursor)?;
-                let (admission, _) = crate::ext_chain::read_handshake_chain(
-                    wire_const::T_MID_KEEP_ALIVE,
-                    crate::ext_view::walked(view.extensions.as_ref()),
-                )?;
+                let mut chain = crate::ext_chain::HandshakeChain::new(wire_const::T_MID_KEEP_ALIVE);
+                let mut view = TransportKeepAliveView::default();
+                TransportKeepAliveView::decode_with(&mut cursor, &mut view, &mut chain)?;
+                let (admission, _) = chain.finish()?;
                 (ControlFacts::KeepAlive, none, admission)
             }
             // A JOIN is refused whatever it says, but it is read to its end with the decoder's
@@ -4117,6 +4161,72 @@ mod control_read_tests {
             assert_eq!(message.chain().remote_bound(), read);
             let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
             assert_eq!(frame.control_chain().remote_bound(), read);
+        }
+    }
+
+    /// The region name an Init's chain carries is read at the last region entry the read showed,
+    /// counted over every entry it showed, and the patch level beside it from the bytes shown: a
+    /// region, a unit, a second region, a unit and a patch level answer the second region and the
+    /// level. A build without `handshake-regions` answers the region as none. Turned red if the
+    /// count of shown entries (`self.shown += 1` in `HandshakeChain::show`) moves under the
+    /// region's test, or if `ChainAnswers::answers` stops naming the patch level's identity.
+    #[cfg(feature = "codec-init-body")]
+    #[test]
+    fn the_region_is_read_at_the_last_region_entry_the_read_showed() {
+        let wire = [
+            wire_const::T_MID_INIT | wire_const::FLAG_T_Z,
+            0x09,
+            0x01,
+            0xAA,
+            0xC8,
+            0x01,
+            b'a',
+            0x82,
+            0xC8,
+            0x01,
+            b'b',
+            0x82,
+            0x27,
+            0x03,
+        ];
+        let (message, used) = read_control(&wire).expect("an InitSyn with a chain");
+        assert_eq!(used, wire.len());
+        let region = if cfg!(feature = "handshake-regions") {
+            Ok(Some(
+                crate::extregion::RegionName::new("b").expect("a region name"),
+            ))
+        } else {
+            Ok(None)
+        };
+        assert_eq!(message.chain().patch_and_region(), (3, region));
+        let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
+        assert_eq!(
+            message.chain().patch_and_region(),
+            frame.control_chain().patch_and_region()
+        );
+    }
+
+    /// The lent form of an entry the view read holds it whole, whatever its body: a unit, a z64, a
+    /// ZBuf of no bytes and of 300, an encoding no extension names. So a lend refuses nothing a
+    /// read admitted, which is why the handshake chain's hook lends nothing. Turned red if the
+    /// lent form of an entry gains a bound the view's read does not apply.
+    #[test]
+    fn an_entry_the_view_reads_is_lent_whole() {
+        let mut long = vec![0x42, 0xAC, 0x02];
+        long.extend(core::iter::repeat_n(0x5A, 300));
+        let entries: [&[u8]; 5] = [&[0x02], &[0x21, 0x7F], &[0x42, 0x00], &long, &[0x62]];
+        for wire in entries {
+            let mut cursor = SceCursor::new(wire);
+            let view =
+                wz_codecs::ext_entry::ExtEntryView::decode(&mut cursor).expect("an entry reads");
+            assert_eq!(cursor.remaining(), 0, "{:02x?}: read whole", &wire[..1]);
+            let mut lent = wz_codecs::lent::ExtEntry::default();
+            assert_eq!(
+                view.into_builder(&mut lent),
+                Ok(()),
+                "{:02x?}: lent whole",
+                &wire[..1]
+            );
         }
     }
 
