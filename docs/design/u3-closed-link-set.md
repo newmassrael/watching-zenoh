@@ -248,6 +248,31 @@ link keep alike are one view (`link_storage::LinkStores`), which `IpLink` takes 
 Test: `a_closed_link_answers_its_stores_as_its_variant` (`ip_stack`). Measured: twin 578,799 B
 (-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin.
 
+**The rest of C1, read against the twin's bodies.** After C1a the closed link's tag tests that
+remain are the read (`recv_with` 1,076 B for a stream, 552 B for a datagram, `service`, `lost`) and
+the write (`tx_slot_send` 828 and 364 B, `wait_for_room`, `close_blocking`, the stream's owed
+writes), each a body of one carriage that the other has no form of: the stream reassembles a batch
+across reads and owes the rest of a frame, the datagram binds its peer and sends whole. Three
+answers still differ by carriage for a reason of their own and are not merged: `tx_slot_abort` (a
+stream takes its send half first, since a send on another thread may hold it; a datagram's send never
+keeps a slot past its call), `link_mtu` and `link_rx_capacity` (a stream's framing takes the length's
+room out of the slot and the buffer). Folding the two drivers into one type with a carriage field
+would move no byte the twin pays for that C1a has not: C1 is closed at C1a.
+
+**C3, read before it is written.** Neither the twin nor the client builds a `ws/`, `serial/` or
+`unixpipe/` link, so C3 moves no byte either measures; it closes the set of the builds that do
+(`transport-link-ws`, `-serial`, `-unixpipe` of wz-capi-pico, where `ReadSocketLinks` is the open
+set). The wrappers (`WsLinks`, `SerialLinks`, `UnixpipeLinks`) each make their driver in a cell of
+the session's table and hand it behind the tables (`OpenedLink::behind_tables`, pump `HeapLink<N>`).
+To close them the IP stack's added kind becomes a sum of every kind the build adds (the group's
+driver and each wrapper's), `IpLink::Added` holds it, and each wrapper writes its driver in place as
+its member of the sum in a cell of the session's table (the `Added` variant is today written on the
+heap alone, `HoldsLink`); each wrapper's `Pump` becomes `S::Pump` and its listener and dial hand the
+closed handle. The sum's members are told apart at the type level (one injection per member, keyed by
+a marker, so two members of one type do not overlap). Three crates (wz-runtime-coop, wz-capi-coop's
+`ComposedLinks`, wz-capi-pico's composition in `session.rs`), the three wrappers' tests rewritten
+over the closed handle.
+
 **TL1, read against the holders of a link's cells.** The step as twin-areas 9.5 lays it (a face's
 link by value in the face, every other handle a pointer that counts nothing) is sound only if every
 holder of such a pointer is let go of before the face drops its link. Read on this tree, three
