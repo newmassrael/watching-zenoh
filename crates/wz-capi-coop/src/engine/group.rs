@@ -576,18 +576,27 @@ type FaceLinkCell = GroupLinkCell<alloc::boxed::Box<dyn GroupTransport>>;
 /// receives held apart from it, so a reply the session answers inside a read reaches the socket
 /// as zenoh-pico's read task sends one without the receive's lock
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
-pub(super) struct GroupSide {
+/// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The receive half is of the type `R`
+/// the session holds it as, held by value.
+pub(super) struct GroupSide<R> {
     link: FaceLink,
-    rx: alloc::boxed::Box<dyn GroupReceive>,
+    rx: R,
 }
 
-/// The group's transport as its session holds it.
-type SessionLink = GroupSide;
+/// The receive half as the group's session holds it: the stack's, where the read steps the
+/// session itself; where the session is a task, the stack's within the half that lends it to the
+/// session's round of deliveries ([`RoundReceive`]).
+#[cfg(not(wz_round))]
+type SessionReceive = alloc::boxed::Box<dyn GroupReceive>;
+#[cfg(wz_round)]
+type SessionReceive = RoundReceive;
 
-impl GroupSide {
+/// The group's transport as its session holds it.
+type SessionLink = GroupSide<SessionReceive>;
+
+impl<R: GroupReceive> GroupSide<R> {
     /// The session's side of `link`, receiving through `rx`, the half split out of the transport.
-    fn new(link: FaceLink, rx: alloc::boxed::Box<dyn GroupReceive>) -> Self {
+    fn new(link: FaceLink, rx: R) -> Self {
         Self { link, rx }
     }
 }
@@ -682,7 +691,7 @@ impl GroupReceive for RoundReceive {
     }
 }
 
-impl GroupTransport for GroupSide {
+impl<R: GroupReceive> GroupTransport for GroupSide<R> {
     fn open(&mut self) -> bool {
         self.link.open()
     }
@@ -1143,11 +1152,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             })
         }?;
         #[cfg(wz_round)]
-        let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
+        let receive = RoundReceive {
             inner: receive,
             cells: shared,
             lane,
-        });
+        };
         let parts = GroupParts {
             config,
             link: GroupSide::new(link, receive),
@@ -2908,14 +2917,14 @@ mod split_tests {
 
     /// The face's link, opened, in a cell of its own, the session's side of it over a half that
     /// failed or not, and what the link sent.
-    fn joined(failed: bool) -> (Box<FaceLinkCell>, FaceLink, GroupSide, Sent) {
+    fn joined(failed: bool) -> (Box<FaceLinkCell>, FaceLink, GroupSide<Half>, Sent) {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let transport: Box<dyn GroupTransport> = Box::new(Socket(Rc::clone(&sent)));
         let cell = Box::new(GroupLinkCell::new(transport));
         // SAFETY: the cell is boxed, so it does not move, and the test holds it past every handle.
         let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
         assert!(link.open());
-        let side = GroupSide::new(link, Box::new(Half { failed }));
+        let side = GroupSide::new(link, Half { failed });
         (cell, link, side, sent)
     }
 
@@ -3391,7 +3400,10 @@ mod place_tests {
         let plain = seed(&wire, &shared);
         place.build(GroupSessionSeed {
             config: plain.config,
-            transport: GroupSide::new(link, alloc::boxed::Box::new(Waits)),
+            transport: GroupSide::new(
+                link,
+                alloc::boxed::Box::new(Waits) as alloc::boxed::Box<dyn GroupReceive>,
+            ),
             params: plain.params,
             shared: plain.shared,
             stage: plain.stage,
