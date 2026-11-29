@@ -1421,6 +1421,7 @@ pub struct z_moved_queryable_t {
 }
 
 impl z_owned_queryable_t {
+    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -1664,21 +1665,10 @@ static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     background: Some(crate::pubsub::let_go_subscriber),
 };
 
-/// Undeclare a queryable (pico `z_undeclare_queryable`): drops every face's wz
-/// queryable (undeclare on the wire) and the callback (→ C `drop(context)`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_queryable(queryable: *mut z_moved_queryable_t) -> ZResult {
-    guarded(|| {
-        if queryable.is_null() {
-            return Z_OK;
-        }
-        let handle = (*queryable)._this.handle;
-        if !handle.is_null() {
-            (*queryable)._this = z_owned_queryable_t::null_value();
-            crate::pubsub::free_subscriber(handle);
-        }
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Undeclare a queryable (pico `z_undeclare_queryable`): its drop, which retracts it (undeclared
+    /// on the wire) and lets the callback go (the C `drop(context)`).
+    z_undeclare_queryable(z_moved_queryable_t => z_owned_queryable_t) -> ZResult;
 }
 
 /// Borrow a queryable's keyexpr (pico `z_queryable_keyexpr`).

@@ -1868,6 +1868,7 @@ pub struct z_moved_publisher_t {
 }
 
 impl z_owned_publisher_t {
+    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -2051,6 +2052,7 @@ pub struct z_moved_subscriber_t {
 }
 
 impl z_owned_subscriber_t {
+    #[cfg(test)]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -3756,20 +3758,9 @@ pub unsafe extern "C" fn z_publisher_put(
     publisher_write(publisher, payload, PublisherWrite::Put(options))
 }
 
-/// Undeclare a publisher (pico `z_undeclare_publisher`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_publisher(publisher: *mut z_moved_publisher_t) -> ZResult {
-    guarded(|| {
-        if publisher.is_null() {
-            return Z_OK;
-        }
-        let handle = (*publisher)._this.handle;
-        if !handle.is_null() {
-            free_publisher(handle);
-            (*publisher)._this = z_owned_publisher_t::null_value();
-        }
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Undeclare a publisher (pico `z_undeclare_publisher`): its drop, which retracts it.
+    z_undeclare_publisher(z_moved_publisher_t => z_owned_publisher_t) -> ZResult;
 }
 
 // --- closure ---------------------------------------------------------------
@@ -4009,21 +4000,10 @@ unsafe fn declare_subscriber_in(
 )))]
 const _: fn(wz_capi_port::EntityOrder) = |order| drop(order.into_subscriber());
 
-/// Undeclare a subscriber (pico `z_undeclare_subscriber`): drops the wz
-/// subscriber (undeclare on the wire) and the callback (→ C `drop(context)`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_subscriber(subscriber: *mut z_moved_subscriber_t) -> ZResult {
-    guarded(|| {
-        if subscriber.is_null() {
-            return Z_OK;
-        }
-        let handle = (*subscriber)._this.handle;
-        if !handle.is_null() {
-            (*subscriber)._this = z_owned_subscriber_t::null_value();
-            free_subscriber(handle);
-        }
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Undeclare a subscriber (pico `z_undeclare_subscriber`): its drop, which retracts the
+    /// subscription (undeclared on the wire) and lets the callback go (the C `drop(context)`).
+    z_undeclare_subscriber(z_moved_subscriber_t => z_owned_subscriber_t) -> ZResult;
 }
 
 // --- sample accessors ------------------------------------------------------

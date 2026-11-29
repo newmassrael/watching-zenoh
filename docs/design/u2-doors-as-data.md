@@ -137,13 +137,17 @@ queryable's undeclare call the same release their `impl_handle_ownership7!` row 
 in a door of its own and `None` in their facts; R1 gives each its release in the facts, so the drop and the
 undeclare of each are two rows of one body.
 
-- `abi::obj_drop` answers `Z_OK` and nulls the block BEFORE it calls the type's release, the order the
-  closure family's drop already has: a release that waits for a running callback (P11) can be reached again
-  from that callback through the same block, which then finds it null and lets nothing go twice. The
-  subscriber's, queryable's, querier's and matching listener's undeclare already null first; the publisher's,
-  the token's and the advanced ones released first.
+- `abi::obj_drop` answers `Z_OK` on every path. Its order stays the type's release, then the block nulled,
+  as zenoh-pico's undeclare retracts the entity and then clears its value (`vendor/zenoh-pico/src/api/api.c` @
+  `z_result_t ret = _z_undeclare_subscriber(&sub->_this._val);`, then `_z_subscriber_clear`). The subscriber's, queryable's, querier's and matching listener's undeclare
+  nulled the block first; they now take the order their own `z_*_drop` already had, so the undeclaration and
+  the drop of one type are one path.
 - `abi::retire_doors!` is the generator: a row `name(Moved => Owned) -> ZResult;` emits the undeclare that
   answers the body's code, a row without `-> ...` the drop that answers nothing.
+- The token's, the matching listener's and the two event listeners' releases (`undeclare_token`,
+  `retract_handle`, `release_listener_handle`) become their facts' `drop`, so `undeclare_listener` and the
+  hand-written undeclare and drop doors go; `z_owned_querier_t::null_value` and
+  `z_owned_liveliness_token_t::null_value`, which only those doors read, go with them.
 - What stays hand-written: `ze_undeclare_sample_miss_listener` (its row is in the block's second word, which
   no facts describe), `z_undeclare_keyexpr` (it takes the session the key was declared on).
 
@@ -207,7 +211,7 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 | step | commit | test, and the line whose change turns it red |
 |---|---|---|
 | U2-0 | this note | |
-| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_drop_nulls_the_block_before_the_types_release_runs` (moving the block's zeroing after `free(handle)` in `obj_drop` reds it: the release sees the live handle); `abi::tests::a_retire_row_answers_ok_and_its_drop_row_nothing` (a generated undeclare row that does not answer the body's code, or frees twice, reds it); the existing `obj_drop_frees_once_and_leaves_the_block_null` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
+| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_ok` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it); `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
 | D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
 | A1 | `refactor(capi-pico)`: a marshal's fields read by one body per view kind | `pubsub::tests` over a marshal filled with `0xAA`: each row reads its own offset |
 | W1, G1, D2, K1 | after U1 P1 and K | written with U1's steps |

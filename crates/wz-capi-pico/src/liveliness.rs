@@ -96,25 +96,15 @@ pub struct z_moved_liveliness_token_t {
     pub(crate) _this: z_owned_liveliness_token_t,
 }
 
-impl z_owned_liveliness_token_t {
-    #[inline]
-    pub(crate) fn null_value() -> Self {
-        Self {
-            handle: core::ptr::null_mut(),
-            _pad: [core::ptr::null_mut(); 2],
-        }
-    }
-}
-
 /// Behind a `z_owned_liveliness_token_t` handle: the registry entry to retract. It lies in a place
 /// of its session's, whose lender holds the session's engine
 /// (`crate::object_slot::entity_engine`).
 ///
 /// Letting go of it UNDECLARES on every face, which is what makes
 /// [`z_liveliness_token_drop`] notify subscribers (pico's contract, above). The
-/// retraction is made by [`z_liveliness_undeclare_token`] alone, which the
-/// implicit `z_drop` calls, so the two take the identical path and cannot
-/// diverge.
+/// retraction is made by `undeclare_token` alone, the token's release in its facts, which
+/// both [`z_liveliness_undeclare_token`] and the implicit `z_drop` call, so the two take the
+/// identical path and cannot diverge.
 ///
 /// The session's record of the token holds the whole-key declaration pico makes for it until the
 /// token is retracted, so its retraction follows the token's; the door keeps no copy of the key.
@@ -264,31 +254,33 @@ unsafe fn declare_token_row(
     Ok(state.cast::<c_void>())
 }
 
-/// Retract a liveliness token, notifying subscribers (pico
-/// `z_liveliness_undeclare_token`). Consumes the moved value.
-#[no_mangle]
-pub unsafe extern "C" fn z_liveliness_undeclare_token(
-    token: *mut z_moved_liveliness_token_t,
-) -> ZResult {
-    guarded(|| {
-        if token.is_null() {
-            return Z_OK;
-        }
-        let handle = (*token)._this.handle;
-        if !handle.is_null() {
-            // `z_liveliness_token_drop` takes this same path — deliberately, so an explicit
-            // undeclare and an implicit one cannot drift apart.
-            let state = handle as *mut TokenState;
-            crate::object_slot::entity_engine(state).undeclare_entity((*state).row);
-            crate::object_slot::release_entity(state);
-            (*token)._this = z_owned_liveliness_token_t::null_value();
-        }
-        Z_OK
-    })
+/// What lets go of a live token's handle, for its undeclaration and its drop alike: the token
+/// retracted, which tells every subscriber it is gone, and its place given back.
+///
+/// # Safety
+/// `handle` is a live token's state, let go of once.
+unsafe fn undeclare_token(handle: *mut c_void) {
+    let state = handle.cast::<TokenState>();
+    crate::object_slot::entity_engine(state).undeclare_entity((*state).row);
+    crate::object_slot::release_entity(state);
 }
 
-// A token's drop is its undeclaration, a door of its own.
-crate::abi::impl_type_facts!(z_owned_liveliness_token_t, None);
+crate::abi::impl_type_facts!(
+    z_owned_liveliness_token_t,
+    Some(undeclare_token as unsafe fn(*mut c_void))
+);
+
+crate::abi::retire_doors! {
+    /// Retract a liveliness token, notifying subscribers (pico `z_liveliness_undeclare_token`).
+    /// Consumes the moved value.
+    z_liveliness_undeclare_token(z_moved_liveliness_token_t => z_owned_liveliness_token_t)
+        -> ZResult;
+    /// Drop a liveliness token (pico `z_liveliness_token_drop`): the same path as its
+    /// undeclaration. This UNDECLARES (see the module docs): upstream's `z_liveliness.c` never
+    /// calls the explicit undeclare, so a drop that only freed memory would leave every
+    /// subscriber believing the token is still alive.
+    z_liveliness_token_drop(z_moved_liveliness_token_t => z_owned_liveliness_token_t);
+}
 
 /// Zero an owned token in place (pico `z_internal_liveliness_token_null`).
 #[no_mangle]
@@ -340,16 +332,6 @@ pub unsafe extern "C" fn z_liveliness_token_take(
         src.cast(),
         <z_owned_liveliness_token_t>::facts(),
     );
-}
-
-/// Drop a liveliness token (pico `z_liveliness_token_drop`).
-///
-/// This UNDECLARES — see the module docs. Upstream's `z_liveliness.c` never
-/// calls the explicit undeclare, so a drop that only freed memory would leave
-/// every subscriber believing the token is still alive.
-#[no_mangle]
-pub unsafe extern "C" fn z_liveliness_token_drop(obj: *mut z_moved_liveliness_token_t) {
-    let _ = z_liveliness_undeclare_token(obj);
 }
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico

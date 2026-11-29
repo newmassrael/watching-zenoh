@@ -716,14 +716,11 @@ crate::abi::impl_handle_ownership7!(
     ze_advanced_publisher_drop
 );
 
-/// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
-/// answering `Z_OK` on every path as pico's does.
-#[no_mangle]
-pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
-    pub_: *mut ze_moved_advanced_publisher_t,
-) -> ZResult {
-    crate::abi::obj_drop(pub_.cast(), ze_owned_advanced_publisher_t::facts());
-    Z_OK
+crate::abi::retire_doors! {
+    /// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
+    /// answering `Z_OK` on every path as pico's does.
+    ze_undeclare_advanced_publisher(ze_moved_advanced_publisher_t => ze_owned_advanced_publisher_t)
+        -> ZResult;
 }
 
 /// Publish through an advanced publisher (pico `ze_advanced_publisher_put`).
@@ -1652,14 +1649,12 @@ crate::abi::impl_handle_ownership7!(
     ze_advanced_subscriber_drop
 );
 
-/// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's drop,
-/// answering `Z_OK` on every path as pico's does.
-#[no_mangle]
-pub unsafe extern "C" fn ze_undeclare_advanced_subscriber(
-    subscriber: *mut ze_moved_advanced_subscriber_t,
-) -> ZResult {
-    crate::abi::obj_drop(subscriber.cast(), ze_owned_advanced_subscriber_t::facts());
-    Z_OK
+crate::abi::retire_doors! {
+    /// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's
+    /// drop, answering `Z_OK` on every path as pico's does.
+    ze_undeclare_advanced_subscriber(
+        ze_moved_advanced_subscriber_t => ze_owned_advanced_subscriber_t
+    ) -> ZResult;
 }
 
 // --- the sample-miss listener ----------------------------------------------
