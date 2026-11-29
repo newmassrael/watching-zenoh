@@ -1181,8 +1181,7 @@ where
     fn chain_admits(staging: &S, chain: &S::Chain, len: usize, max_message_bytes: usize) -> bool {
         staging.fits(chain, len)
             && staging
-                .bytes(chain)
-                .len()
+                .staged_len(chain)
                 .checked_add(len)
                 .is_some_and(|total| total <= max_message_bytes)
     }
@@ -1629,7 +1628,7 @@ where
             // at all: the handle is the arena's again the moment after.
             let (staged, reliable, priority) = match slot.open.as_ref() {
                 Some(open) if now_ms >= open.deadline_ms => (
-                    staging.bytes(&open.chain).len() as u64,
+                    staging.staged_len(&open.chain) as u64,
                     open.key.reliable,
                     open.key.priority,
                 ),
@@ -1793,7 +1792,9 @@ where
     ///
     /// `false` when the arena refuses the bytes, which it said would fit
     /// before the machine was driven: an arena whose `fits` and `append`
-    /// disagree. The caller ends the chain.
+    /// disagree. The caller ends the chain. The room was judged then
+    /// (`Self::chain_admits`), so the arena is not asked it again
+    /// ([`ChainStaging::append_fitted`]).
     ///
     /// Out of line: the drive's paths for a first fragment and for a continuation part after the
     /// machine's answer, and each would carry its own copy of the arena's append, on the
@@ -1804,7 +1805,7 @@ where
         let Some(open) = slots.get_mut(idx).and_then(|slot| slot.open.as_mut()) else {
             return false;
         };
-        if staging.append(&mut open.chain, payload).is_err() {
+        if staging.append_fitted(&mut open.chain, payload).is_err() {
             return false;
         }
         open.last_sn = sn;
@@ -1830,8 +1831,10 @@ where
         let last_sn = open.last_sn;
         // A payload the chain cannot hold is a codec error for the machine,
         // decided before the chunk is sent: once a final chunk has driven the
-        // slot to `Complete` no abort arm is left to take.
-        let staged = self.staging.bytes(&open.chain).len();
+        // slot to `Complete` no abort arm is left to take. The one room test of
+        // the fragment: the payload is staged after the machine's answer
+        // without another (`Self::stage`).
+        let staged = self.staging.staged_len(&open.chain);
         let fits = Self::chain_admits(
             &self.staging,
             &open.chain,
@@ -2836,6 +2839,40 @@ mod tests {
         staging.release(chain);
     }
 
+    /// A lent chain stages a payload its room was judged for as `append` stages it, counts what
+    /// it staged off the handle, and `append` still judges the room itself. Turned red by a
+    /// `staged_len` that is not the staged bytes' length, or an `append` that no longer refuses
+    /// past the capacity.
+    #[test]
+    fn a_lent_chain_stages_a_fitted_payload_and_counts_it_off_the_handle() {
+        use crate::chain_staging::{ChainStaging, LentStaging, StagingError};
+
+        let cells = lent_cells(8, 1);
+        let mut staging = LentStaging::<1, 64>::over(&cells, 1);
+        let mut chain = staging.acquire().expect("a buffer");
+        assert_eq!(staging.staged_len(&chain), 0, "nothing staged yet");
+        assert!(staging.fits(&chain, 3), "CONTROL: three fit in eight");
+        staging
+            .append_fitted(&mut chain, b"abc")
+            .expect("within the buffer");
+        staging
+            .append(&mut chain, b"de")
+            .expect("within the capacity");
+        assert_eq!(staging.bytes(&chain), b"abcde");
+        assert_eq!(staging.staged_len(&chain), 5);
+        assert_eq!(
+            staging.append(&mut chain, b"fghi"),
+            Err(StagingError::ChainCapExceeded),
+            "nine past the capacity of eight"
+        );
+        assert_eq!(
+            staging.staged_len(&chain),
+            5,
+            "a refused append staged nothing"
+        );
+        staging.release(chain);
+    }
+
     /// A staging whose chains take their own buffers takes one of its table when a chain starts
     /// and gives it back when the chain ends: none is held while no chain is open, no more chains
     /// than its count are open at once, each refusal is counted and a served chain counts nothing,
@@ -3794,6 +3831,117 @@ mod duty_tests {
     }
 
     type Refusing = ReassemblyDispatcher<1, 64, RefusingStaging<1, 64>>;
+
+    /// An arena that counts the room tests it is asked: the heap arena, whose `append` asks
+    /// `fits` first, as the lent and own arenas' do, and whose `append_fitted` asks nothing.
+    struct CountingStaging<const SLOTS: usize, const CAP: usize> {
+        inner: HeapStaging<SLOTS, CAP>,
+        fits_asked: core::cell::Cell<usize>,
+    }
+
+    impl<const SLOTS: usize, const CAP: usize> BuildsOwnStorage<SLOTS, CAP>
+        for CountingStaging<SLOTS, CAP>
+    {
+        fn new() -> Self {
+            Self {
+                inner: <HeapStaging<SLOTS, CAP> as BuildsOwnStorage<SLOTS, CAP>>::new(),
+                fits_asked: core::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP>
+        for CountingStaging<SLOTS, CAP>
+    {
+        type Chain = crate::chain_staging::HeapChain<CAP>;
+
+        fn acquire(&mut self) -> Option<Self::Chain> {
+            self.inner.acquire()
+        }
+
+        fn release(&mut self, chain: Self::Chain) {
+            self.inner.release(chain)
+        }
+
+        fn append(
+            &mut self,
+            chain: &mut Self::Chain,
+            payload: &[u8],
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            if !self.fits(chain, payload.len()) {
+                return Err(crate::chain_staging::StagingError::ChainCapExceeded);
+            }
+            self.inner.append(chain, payload)
+        }
+
+        fn append_fitted(
+            &mut self,
+            chain: &mut Self::Chain,
+            payload: &[u8],
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            self.inner.append(chain, payload)
+        }
+
+        fn fits(&self, chain: &Self::Chain, len: usize) -> bool {
+            self.fits_asked.set(self.fits_asked.get().saturating_add(1));
+            self.inner.fits(chain, len)
+        }
+
+        fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
+            self.inner.bytes(chain)
+        }
+
+        fn buf<'a>(
+            &'a mut self,
+            chain: &'a mut Self::Chain,
+            want: usize,
+        ) -> Result<&'a mut [u8], crate::chain_staging::StagingError> {
+            self.inner.buf(chain, want)
+        }
+
+        fn commit(
+            &mut self,
+            chain: &mut Self::Chain,
+            filled: usize,
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            self.inner.commit(chain, filled)
+        }
+
+        fn available(&self) -> usize {
+            self.inner.available()
+        }
+    }
+
+    /// Each staged fragment's room is judged once: before the slot machine is driven, and not
+    /// again when its payload is staged after the machine's answer. CONTROL: the chain is
+    /// delivered whole. Turned red by `ReassemblyDispatcher::stage` staging through `append`,
+    /// which judges the room a second time for each fragment.
+    #[test]
+    fn a_staged_fragments_room_is_judged_once() {
+        let mut d: ReassemblyDispatcher<1, 64, CountingStaging<1, 64>> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        assert_eq!(
+            d.ingest(frag(1, 1, b"aa"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        let mut got = None;
+        assert_eq!(
+            d.ingest(frag(2, 0, b"bb"), MASK, 0, |message| {
+                got = Some(message.to_vec())
+            }),
+            IngestOutcome::Reassembled
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some(&b"aabb"[..]),
+            "CONTROL: delivered whole"
+        );
+        assert_eq!(
+            d.staging.fits_asked.get(),
+            2,
+            "one room test for each of the two fragments"
+        );
+    }
 
     /// The arena refuses a first fragment it said would fit: the chain ends as
     /// a capacity overflow, its staging back in the arena and its machine at
