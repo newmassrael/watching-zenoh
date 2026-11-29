@@ -283,3 +283,16 @@ The ruling's L0 (one closed set of concrete link types, stream and datagram apar
 is met by the IP stack's closed set once no table reaches its links (L1) and the group's socket is
 a link of the set (the group lane's MC4). L2 is not taken; the lane's next steps are D3 and the
 read and supervisor as one turn (sections 4 and 6).
+
+## 13. D1 measured, and reworked
+
+Main measured `2bea5d1ea6`: `pico-api-coop-nostd` 611,850 (-792), `pico-client-coop-nostd`
+178,667 (+169). The client's 63 sites carried little beside the C library's call (985 B, about 16 a
+site: a layout known at build folds the test away), so four bodies out of line cost it more than
+its sites gave back. The rework (`23248f4144`) keeps every method in line and puts only what
+`malloc` does not promise out of line, one cold body each: an over-aligned block
+(`aligned_alloc`, zeroed or not; `take_aligned` on Windows) and a resize that must move to keep
+its alignment (`moved`). A site whose layout is known keeps what it had; a site whose layout is
+not (a growing vector) carries one call in place of the aligned branch. Expected: no case grows;
+the twin's figure lies between the base and D1's -792. The tests are the module's own
+(`os::no_std_host::tests`), the over-aligned and resized layouts among them.
