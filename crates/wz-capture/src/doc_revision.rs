@@ -4454,6 +4454,23 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: &[],
     },
+    // Revision 7 ADDS `released_with_containers`, a group beside `held` and
+    // `dropped_by_limits`, and retires nothing: what the handle let go of when
+    // it was told the oldest containers of its capture are gone. `containers`
+    // is how many were released so far, and `messages` and `scouting` (two
+    // names `held` already uses, here under their own parent) what went with
+    // them, cumulative. Every value is a count; no word moves. A consumer pinned
+    // to revision 6 loses nothing: a release is a front trim to what `held`
+    // counts, and not a loss `dropped_by_limits` counts.
+    DocumentShape {
+        document: RETENTION,
+        revision: 7,
+        keys: RETENTION_R7_KEYS,
+        retiring: &[],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
     // What a live handle has lost or doubted, in the summary's own words.
     //
     // A document of its own because the summary is the only other place the
@@ -22810,6 +22827,40 @@ pub const RETENTION_R6_KEYS: &[&str] = &[
     "messages",
     "name",
     "oldest_ts_ns",
+    "revision",
+    "scout_askers",
+    "scouting",
+    "serial_frames",
+    "skipped",
+    "skipped_packets",
+    "stream_bytes",
+    "stream_bytes_per_direction",
+    "stream_bytes_total",
+    "stream_flows",
+];
+
+/// The keys the `retention` document carries at revision 7: revision
+/// 6's PLUS `released_with_containers` and the `containers` inside it. The
+/// group's other two keys, `messages` and `scouting`, were in the set.
+pub const RETENTION_R7_KEYS: &[&str] = &[
+    "caps",
+    "chain_bytes",
+    "containers",
+    "datagram_flows",
+    "document",
+    "dropped_by_limits",
+    "flows",
+    "frames",
+    "frames_per_flow",
+    "frames_total",
+    "fullest_window",
+    "held",
+    "max_flows_per_table",
+    "max_scout_askers",
+    "messages",
+    "name",
+    "oldest_ts_ns",
+    "released_with_containers",
     "revision",
     "scout_askers",
     "scouting",
@@ -57054,7 +57105,9 @@ mod tests {
             // flow: one key, no word moves and nothing retires.
             // To 5 when `caps` gained `chain_bytes`.
             // To 6 when `dropped_by_limits.caps` gained `stream_bytes_total`.
-            (RETENTION, 6),
+            // To 7 when it gained `released_with_containers`: what went with the
+            // containers the handle was told are gone.
+            (RETENTION, 7),
             // What a live handle has lost or doubted: the summary's `health`
             // object and the count of flows its stream counters are over.
             // To 2 when it gained `datagram_sequence`, the sequence group over

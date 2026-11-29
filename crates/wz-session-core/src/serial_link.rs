@@ -378,6 +378,14 @@ impl SerialFrameReader {
         Ok(None)
     }
 
+    /// Whether a frame has begun and not ended: bytes are held that the
+    /// next `0x00` EOP closes into a frame. A reader of a tapped line reads
+    /// it before a chunk to know whether the first frame the chunk completes
+    /// began in an earlier one.
+    pub fn mid_frame(&self) -> bool {
+        !self.buf.is_empty()
+    }
+
     /// Push a chunk of received bytes, collecting every complete frame
     /// they contain. A framing error on any single frame is returned
     /// immediately (the reader has already resynchronised past it).

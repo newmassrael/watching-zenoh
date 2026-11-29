@@ -501,6 +501,12 @@ pub struct LiveDissection {
     /// [`Self::from_capture`] leaves it at the end of the file it read, which
     /// is what lets a replayed handle be followed as the writer appends more.
     cursor: CaptureCursor,
+    /// The number the first packet of each container not yet released took,
+    /// oldest first: the front is the container numbered
+    /// `Dissection::containers_released`, the back the one followed now. What
+    /// [`Self::release_containers`] turns a container's number into, since the
+    /// dissection lets go of what it keeps by packet.
+    container_starts: VecDeque<usize>,
     /// The keys this handle decrypts TLS and QUIC with (the capture's own
     /// Decryption Secrets Blocks as the feed meets them, and every key log
     /// [`Self::add_keylog`] was handed) and one opener per flow it began. Shown
@@ -712,10 +718,67 @@ impl LiveDissection {
         let first_packet = self.dissection.next_packet_index();
         if self.cursor.consumed() > 0 {
             self.cursor = self.cursor.next_container(first_packet);
+            self.container_starts.push_back(first_packet);
             self.fields_memory.forget_container();
             self.facts_memory.forget_container();
         }
         first_packet
+    }
+
+    /// THE CONTAINERS NUMBERED BELOW `below` ARE GONE: the tool writing the
+    /// capture deleted them. The handle lets go of everything it kept from them
+    /// and returns how many messages and scouting datagrams went, or `None`,
+    /// changing nothing, when `below` is past the container followed now.
+    ///
+    /// Containers are numbered as [`Self::oldest_container`] numbers them, and
+    /// what goes is what came in a packet numbered below the first packet of
+    /// container `below` (see [`wz_capture::Dissection::release_containers`]).
+    /// A `below` at or under what was released before lets go of nothing.
+    ///
+    /// To every other door it is a front trim, as a ceiling's is: a drain hands
+    /// out no record of a message that went, and the documents read what is
+    /// held. It is not a loss by this reader, so [`Self::lost`] does not move:
+    /// every list is settled first, so what a ceiling took before this call is
+    /// counted there, and the drain's watermarks then step over what this call
+    /// took. Afterwards the handle reads no container numbered below `below`.
+    pub fn release_containers(&mut self, below: usize) -> Option<u64> {
+        if below > self.cursor.container() {
+            return None;
+        }
+        let released = self.dissection.containers_released().containers;
+        if below <= released {
+            return Some(0);
+        }
+        let first_packet = *self.container_starts.get(below - released)?;
+        self.drain(&mut []);
+        let now = self.dissection.release_containers(below, first_packet);
+        self.step_over_released();
+        self.container_starts.drain(..below - released);
+        Some(now.messages + now.scouting)
+    }
+
+    /// Bring every drain watermark up to the oldest message its list still
+    /// holds, counting nothing as lost: the step [`Self::release_containers`]
+    /// takes after the lists were settled, so the next drain neither hands out
+    /// what went nor reads it as taken by a ceiling.
+    fn step_over_released(&mut self) {
+        let Self {
+            dissection,
+            marks,
+            scouting_marks,
+            ..
+        } = self;
+        for (flow, origin, list) in dissection.message_lists_with_origin() {
+            if let Some(mark) = marks.get_mut(&(flow, origin)) {
+                mark.drained = mark.drained.max(list.produced() - list.len() as u64);
+            }
+        }
+        for flow in dissection.datagram_flows() {
+            if let Some(mark) = scouting_marks.get_mut(&flow.flow) {
+                let list = flow.scouting();
+                mark.drained = mark.drained.max(list.produced() - list.len() as u64);
+            }
+        }
     }
 
     /// WHICH CONTAINERS THE HANDLE STILL NEEDS: `(oldest, current)`, where
@@ -728,8 +791,9 @@ impl LiveDissection {
     /// A container numbered below `oldest` is never read again: a message is
     /// kept where the container being followed holds it, so no later message
     /// can be kept in an earlier one. A handle that copied a container reads
-    /// nothing from it, and its number never holds `oldest` back. The answer
-    /// is a pass over the places the handle keeps.
+    /// nothing from it, and its number never holds `oldest` back. After
+    /// [`Self::release_containers`], `oldest` is never below the number it was
+    /// given. The answer is a pass over the places the handle keeps.
     pub fn oldest_container(&self) -> (usize, usize) {
         let current = self.cursor.container();
         let oldest = self
@@ -770,6 +834,7 @@ impl LiveDissection {
             progress: None,
             lost: 0,
             cursor: CaptureCursor::new(),
+            container_starts: VecDeque::from([0]),
             keys: wz_tls_record::pass::LiveDecryptor::new(),
         }
     }

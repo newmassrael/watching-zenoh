@@ -1223,6 +1223,15 @@ impl TlsFlowState {
                 .sum::<usize>()
     }
 
+    /// Let go of the kept records of direction `index` that begin before
+    /// stream offset `offset`: their first bytes are being released, and a
+    /// record whose bytes are gone cannot be opened. Not counted in
+    /// `dropped`, which is the bound's own count.
+    pub(crate) fn release_records_before(&mut self, index: usize, offset: usize) {
+        let cut = self.kept[index].partition_point(|record| record.stream_offset < offset);
+        self.kept[index].drain(..cut);
+    }
+
     /// The offset of `direction`'s stream that nothing before may be given up
     /// from: the oldest kept record's first byte, or, where none is kept, the
     /// first byte of the record still arriving (which a record kept later will

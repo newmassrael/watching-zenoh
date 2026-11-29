@@ -771,11 +771,14 @@ impl StreamAssembler {
         }
     }
 
-    /// The lowest capture offset among the bytes this assembler reads from the
-    /// capture its holder lends, its runs and the segments it holds behind a
-    /// gap together, or `None` when it reads none from there. A pass over the
-    /// runs held.
-    pub fn oldest_lent_place(&self) -> Option<usize> {
+    /// The lowest capture offset at or above `from` among the bytes this
+    /// assembler reads from the capture its holder lends, its runs and the
+    /// segments it holds behind a gap together, or `None` when it reads none
+    /// from there. A pass over the runs held.
+    ///
+    /// `from` is the first byte of the oldest container the holder still lends:
+    /// a place before it reads nothing, so it holds no container back.
+    pub fn oldest_lent_place(&self, from: usize) -> Option<usize> {
         let runs = self
             .runs
             .iter_from(0)
@@ -784,7 +787,27 @@ impl StreamAssembler {
             .pending
             .iter()
             .filter_map(|held| held.payload.in_container());
-        runs.chain(held).min()
+        runs.chain(held).filter(|at| *at >= from).min()
+    }
+
+    /// One past the last byte this stream retains from a packet numbered below
+    /// `packet`, or `None` when it retains none: where a holder letting go of
+    /// every packet before `packet` trims the stream to. A pass over the runs
+    /// held, since a retransmission that filled a gap can put an earlier packet's
+    /// run after a later one's.
+    pub(crate) fn end_of_packets_before(&self, packet: usize) -> Option<usize> {
+        self.runs
+            .iter_from(0)
+            .filter(|run| run.packet_index < packet as u64)
+            .map(|run| run.end())
+            .max()
+    }
+
+    /// Let go of the segments held behind a gap that came in a packet numbered
+    /// below `packet`. The gap stays open: the bytes those segments carried
+    /// are gone, and the patience the gap waits on counts as before.
+    pub(crate) fn release_held_before_packet(&mut self, packet: usize) {
+        self.pending.retain(|held| held.packet_index >= packet);
     }
 
     /// One past the last byte of the run that holds stream offset `offset`: the
@@ -1528,6 +1551,36 @@ mod tests {
             "the hole is not closed by concatenation"
         );
         assert_eq!(s.held_segments(), 1);
+    }
+
+    /// Letting go of every packet before a number: the stream's bytes from
+    /// those packets end where the returned offset says, a segment held behind
+    /// a gap from one of them goes, and one from a later packet stays.
+    #[test]
+    fn the_bytes_and_held_segments_of_earlier_packets_are_found_and_let_go_of() {
+        let mut s = StreamAssembler::new();
+        s.push(&seg(100, 0x02, b"", 0));
+        s.push(&seg(101, 0x18, b"AAA", 1));
+        s.push(&seg(104, 0x18, b"BBB", 2));
+        // Two segments ahead of a gap at 107, from packets 3 and 5.
+        s.push(&seg(110, 0x18, b"DDD", 3));
+        s.push(&seg(113, 0x18, b"EEE", 5));
+        assert_eq!(s.held_segments(), 2, "the fixture must hold two segments");
+        assert_eq!(s.end_of_packets_before(0), None, "no packet is below 0");
+        assert_eq!(
+            s.end_of_packets_before(2),
+            Some(3),
+            "packet 1's run ends at 3"
+        );
+        assert_eq!(s.end_of_packets_before(9), Some(6), "every run retained");
+
+        s.release_held_before_packet(4);
+        assert_eq!(s.held_segments(), 1, "packet 3's segment went");
+        s.release_held_before_packet(4);
+        assert_eq!(s.held_segments(), 1, "a second call takes nothing more");
+        s.release_held_before_packet(6);
+        assert_eq!(s.held_segments(), 0);
+        assert_eq!(stream(&s), b"AAABBB", "the delivered stream is untouched");
     }
 
     /// R311y609 — a gap that stays open past its patience is STEPPED OVER,

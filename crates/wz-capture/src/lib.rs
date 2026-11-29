@@ -1795,8 +1795,59 @@ pub struct QuicStreamDissection {
     /// the call that hands them in, so this is the smallest form of them the
     /// dissection can own, and the messages are read again from it.
     plaintext: [Plaintext; 2],
+    /// When each direction's plaintext was recovered, as the packets read by
+    /// then: what a release of containers lets a message go by.
+    recovered: [Recovered; 2],
     /// How [`Self::frames`] keeps its messages.
     keep: Keep,
+}
+
+/// When each stretch of one direction of a recovered QUIC stream came out of
+/// the capture, counted in the packets the dissection had read by then.
+///
+/// The opener hands a stream's bytes on once they are contiguous, so a stretch
+/// is tied to the packets read when it was handed on and not to the packet
+/// that carried each byte: every byte of it came in a packet numbered below
+/// that count, and a byte that waited behind a hole is tied to the count when
+/// the hole was filled.
+#[derive(Debug, Default)]
+struct Recovered {
+    /// `(stream offset, packets read)`, oldest first: from that offset to the
+    /// next entry's, every byte came in a packet numbered below the count.
+    stretches: Vec<(usize, usize)>,
+}
+
+impl Recovered {
+    /// Note `len` bytes from stream offset `at`, handed on once the packets
+    /// numbered below `read` were read. A count no later than the last one's
+    /// extends its stretch.
+    fn note(&mut self, at: usize, len: usize, read: usize) {
+        if len == 0 {
+            return;
+        }
+        match self.stretches.last() {
+            Some(&(_, last)) if last >= read => {}
+            _ => self.stretches.push((at, read)),
+        }
+    }
+
+    /// How many packets had been read when the byte at stream offset `at` was
+    /// handed on, or `None` for a byte before every stretch held.
+    fn read_by(&self, at: usize) -> Option<usize> {
+        let after = self.stretches.partition_point(|&(from, _)| from <= at);
+        self.stretches
+            .get(after.checked_sub(1)?)
+            .map(|&(_, read)| read)
+    }
+
+    /// Let go of the stretches that end at or before stream offset `at`.
+    fn release_before(&mut self, at: usize) {
+        let cut = self
+            .stretches
+            .partition_point(|&(from, _)| from <= at)
+            .saturating_sub(1);
+        self.stretches.drain(..cut);
+    }
 }
 
 /// One direction of a recovered stream's plaintext, from absolute stream offset
@@ -1910,6 +1961,60 @@ impl QuicStreamDissection {
         }
         left
     }
+
+    /// Let go of each direction's plaintext in front of the oldest message the
+    /// list still holds on it, and of when those bytes were recovered: no
+    /// message reads them any more.
+    fn release_plaintext_behind_held(&mut self) {
+        let oldest = [Direction::A, Direction::B].map(|direction| {
+            self.frames()
+                .heads_from(0)
+                .find(|head| head.direction == direction)
+                .map(|head| head.stream_offset)
+        });
+        for (seat, oldest) in oldest.into_iter().enumerate() {
+            if let Some(oldest) = oldest {
+                self.plaintext[seat].release_before(oldest);
+                self.recovered[seat].release_before(oldest);
+            }
+        }
+    }
+
+    /// How many packets had been read when the first byte of the oldest
+    /// message held was recovered, or `None` when the list is empty. A first
+    /// byte no stretch is held for reads as `0`, as a TCP message nothing can
+    /// place reads as packet `0`.
+    fn oldest_message_read_by(&self) -> Option<usize> {
+        let head = self.frames().heads_from(0).next()?;
+        Some(
+            self.recovered[dir_index(head.direction)]
+                .read_by(FlowDissection::first_byte(&head))
+                .unwrap_or(0),
+        )
+    }
+
+    /// Let go of the messages at the front of this stream's list whose first
+    /// byte was recovered by the time the packets numbered below `packet` were
+    /// read, each receipt folded into `census`, and of the plaintext before
+    /// the oldest message each direction then holds, as the ceiling where the
+    /// stream is fed lets go of it. Returns how many messages went.
+    fn release_before_packet(&mut self, packet: usize, census: &mut DroppedFrameCensus) -> u64 {
+        let mut released = 0u64;
+        while self
+            .oldest_message_read_by()
+            .is_some_and(|read| read <= packet)
+        {
+            let Some(receipt) = self.frames.discard_oldest(&Plaintexts(&self.plaintext)) else {
+                break;
+            };
+            census.absorb(receipt);
+            released += 1;
+        }
+        if released > 0 {
+            self.release_plaintext_behind_held();
+        }
+        released
+    }
 }
 
 /// A datagram flow is the source of its own lists: it holds no stream, and
@@ -1973,6 +2078,59 @@ impl DatagramDissection {
             ..
         } = self;
         quic_datagrams.discard_oldest(&Self::datagrams(lent))
+    }
+
+    /// Let go of what this flow keeps from the packets numbered below
+    /// `packet`: the messages at the front of its cleartext, recovered datagram
+    /// and scouting lists that came in one, and those at the front of each
+    /// recovered QUIC stream whose first byte was recovered from them, each
+    /// transport message's receipt folded into `census`. Returns how many
+    /// transport messages and how many scouting messages went.
+    ///
+    /// Every message of the first three lists is anchored at the packet that
+    /// carried it, so the front is where the earliest packets are. A stream's
+    /// messages are offset in its bytes, and the stream says when each byte
+    /// was recovered ([`QuicStreamDissection::release_before_packet`]).
+    fn release_before_packet(
+        &mut self,
+        packet: usize,
+        census: &mut DroppedFrameCensus,
+    ) -> (u64, u64) {
+        let mut messages = 0u64;
+        while self
+            .frames()
+            .heads_from(0)
+            .next()
+            .is_some_and(|head| head.stream_offset < packet)
+        {
+            let Some(receipt) = self.discard_oldest_frame() else {
+                break;
+            };
+            census.absorb(receipt);
+            messages += 1;
+        }
+        while self
+            .quic_datagrams()
+            .heads_from(0)
+            .next()
+            .is_some_and(|head| head.stream_offset < packet)
+        {
+            let Some(receipt) = self.discard_oldest_quic_datagram() else {
+                break;
+            };
+            census.absorb(receipt);
+            messages += 1;
+        }
+        let mut scouting = 0u64;
+        while self.scouting.oldest_packet().is_some_and(|at| at < packet)
+            && self.scouting.discard_oldest()
+        {
+            scouting += 1;
+        }
+        for stream in &mut self.quic_streams {
+            messages += stream.release_before_packet(packet, census);
+        }
+        (messages, scouting)
     }
 
     /// What `direction` of this flow has been seen to do. A datagram link has
@@ -2326,6 +2484,9 @@ impl DatagramDissection {
             for plaintext in &stream.plaintext {
                 into.plaintext += wz_session_core::heap_account::vec_bytes(&plaintext.bytes);
             }
+            for recovered in &stream.recovered {
+                into.plaintext += wz_session_core::heap_account::vec_bytes(&recovered.stretches);
+            }
         }
     }
 }
@@ -2424,12 +2585,14 @@ impl ScoutingList {
         self.rows.get(0).map(|row| row.packet_index as usize)
     }
 
-    /// The lowest capture offset among the payloads this list reads from the
-    /// capture the dissection is lent, or `None` when it reads none from there.
-    fn oldest_lent_place(&self) -> Option<usize> {
+    /// The lowest capture offset at or above `from` among the payloads this
+    /// list reads from the capture the dissection is lent, or `None` when it
+    /// reads none from there.
+    fn oldest_lent_place(&self, from: usize) -> Option<usize> {
         (0..self.rows.len())
             .filter_map(|i| self.rows.get(i))
             .filter_map(|row| wz_session_core::byte_log::LogPlace::of(row.locator).in_container())
+            .filter(|at| *at >= from)
             .min()
     }
 
@@ -3585,6 +3748,59 @@ impl FlowDissection {
             }
             self.trim_stream_before(direction, from);
         }
+    }
+
+    /// The packet the first byte of the oldest message held came in, or
+    /// `None` when the list is empty. A first byte no packet can be named for
+    /// (its run map was trimmed by the byte ceiling) reads as packet `0`: it is
+    /// among the oldest of what is held, and a message nothing can place is the
+    /// one to give up first.
+    fn oldest_message_packet(&self) -> Option<usize> {
+        let head = self.frames().heads_from(0).next()?;
+        Some(
+            self.packet_for(head.direction, Self::first_byte(&head))
+                .unwrap_or(0),
+        )
+    }
+
+    /// Let go of what this flow keeps from the packets numbered below
+    /// `packet`: the messages at the front of its list whose first byte came
+    /// in one, each receipt folded into `census`, the segments held behind a
+    /// gap that came in one, and the stream's bytes from them with the
+    /// encrypted records that begin there. A message still held that reads
+    /// those bytes is kept whole first, as a byte ceiling keeps it. Returns how
+    /// many messages went.
+    fn release_before_packet(&mut self, packet: usize, census: &mut DroppedFrameCensus) -> u64 {
+        let mut released = 0u64;
+        while self
+            .oldest_message_packet()
+            .is_some_and(|first| first < packet)
+        {
+            let Some(receipt) = self.discard_oldest_frame() else {
+                break;
+            };
+            census.absorb(receipt);
+            released += 1;
+        }
+        for direction in [Direction::A, Direction::B] {
+            match direction {
+                Direction::A => self.low_to_high.release_held_before_packet(packet),
+                Direction::B => self.high_to_low.release_held_before_packet(packet),
+            }
+            let Some(end) = self.assembler(direction).end_of_packets_before(packet) else {
+                continue;
+            };
+            // A kept record is a view of the stream and holds its trim back,
+            // so the records whose first bytes go are let go of first.
+            if let Framing::Encrypted(state) = &mut self.framing {
+                state.release_records_before(dir_index(direction), end);
+            }
+            self.trim_stream_before(direction, end);
+        }
+        if released > 0 {
+            self.release_stream_behind_held_messages();
+        }
+        released
     }
 
     /// Where a stream message begins: past the framing prefix, and past
@@ -4975,11 +5191,26 @@ fn message_in_unit<'a>(
 
 /// What the serial line keeps beside each message it decoded: the envelope of
 /// the frame the message came out of ([`serial::SerialOrigin`] without the
-/// packet, which is the message's own anchor).
+/// packet, which is the message's own anchor), and the packet the frame's
+/// first byte came in.
 #[derive(Debug, Clone, Copy)]
 struct SerialEnvelope {
     interface: u32,
     header: u8,
+    /// How many packets before its anchor ([`serial::SerialFrame::packet_index`])
+    /// the frame began ([`serial::SerialFrame::first_packet_index`]): zero
+    /// unless the frame spans packets, and what a release of containers lets
+    /// the message go by.
+    ///
+    /// A distance and not the packet number, so the envelope stays the eight
+    /// bytes it was: a serial row's cost is held to a ceiling
+    /// (`memory_matrix`), and a packet number would have grown every row by
+    /// eight bytes for a figure that is zero on almost all of them. A frame
+    /// holds at most `wz_session_core::serial_link::SERIAL_MAX_COBS_BUF`
+    /// bytes and every packet carries at least one, so the distance fits; one
+    /// that did not would read `u16::MAX`, which names a LATER first packet
+    /// and keeps the message, whose bytes this dissection owns.
+    packets_back: u16,
 }
 
 /// How a flow keeps the messages it reads off its own reassembled stream or out
@@ -5475,6 +5706,10 @@ mod message_list_census {
             // The census OF discarded messages, which is the opposite of a list
             // a plane should walk: these are gone.
             dropped_frames: _,
+            // What a release of containers let go of: two counts, and the
+            // census of messages that are gone like the one above.
+            released: _,
+            released_frames: _,
             chain_bytes_lost: _,
             decryption_secrets: _,
             // R2171 — a COORDINATE, not a list: one past the highest packet
@@ -5601,6 +5836,8 @@ mod message_list_census {
             fed: _,
             // The bytes `frames` is read again from, not a list.
             plaintext: _,
+            // When those bytes were recovered: offsets and packet counts.
+            recovered: _,
             // How `frames` keeps its messages, not a list of them.
             keep: _,
         } = QuicStreamDissection {
@@ -5609,6 +5846,7 @@ mod message_list_census {
             frames: messages::MessageList::new(),
             fed: [0, 0],
             plaintext: Default::default(),
+            recovered: Default::default(),
             keep: Keep::Entries,
         };
     }
@@ -6811,6 +7049,11 @@ pub struct Dissection {
     abandoned_chains: usize,
     /// R311y713 (§B10) — what the frames the bounds discarded had said.
     dropped_frames: DroppedFrameCensus,
+    /// What [`Self::release_containers`] let go of so far.
+    released: ContainersReleased,
+    /// The receipts of the messages [`Self::release_containers`] let go of:
+    /// apart from `dropped_frames`, which is what the bounds took.
+    released_frames: DroppedFrameCensus,
     /// R311y713 (§B7) — bytes that had already arrived into chains this reader
     /// gave up on, over every cause and every flow.
     ///
@@ -6936,6 +7179,8 @@ impl Default for Dissection {
             capture_origin_ms: None,
             abandoned_chains: 0,
             dropped_frames: DroppedFrameCensus::default(),
+            released: ContainersReleased::default(),
+            released_frames: DroppedFrameCensus::default(),
             chain_bytes_lost: 0,
             decryption_secrets: Vec::new(),
             next_packet_index: 0,
@@ -6947,6 +7192,20 @@ impl Default for Dissection {
             next_row_link: 0,
         }
     }
+}
+
+/// What [`Dissection::release_containers`] let go of: in all, as
+/// [`Dissection::containers_released`] answers, or by one call, as the call
+/// returns it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContainersReleased {
+    /// Containers released: in all, every one numbered below this; by one
+    /// call, how many more that call released.
+    pub containers: usize,
+    /// Decoded transport messages let go of with them.
+    pub messages: u64,
+    /// Scouting datagrams let go of with them.
+    pub scouting: u64,
 }
 
 impl Dissection {
@@ -8542,6 +8801,8 @@ impl Dissection {
         self.settle_touched();
         self.touch(Touched::Datagram(flow));
         let cap = self.limits.quic_streams_per_flow;
+        // Every byte of this offer came in a packet numbered below this.
+        let packets_read = self.next_packet_index;
         let Some(dg) = self.datagram_flows.find_mut(&flow) else {
             feed.flow_absent += 1;
             return feed;
@@ -8559,6 +8820,7 @@ impl Dissection {
                     frames: messages::MessageList::new(),
                     fed: [0, 0],
                     plaintext: Default::default(),
+                    recovered: Default::default(),
                     keep: dg.keep,
                 });
                 dg.quic_streams.len() - 1
@@ -8582,6 +8844,7 @@ impl Dissection {
         stream.plaintext[dir_index(direction)]
             .bytes
             .extend_from_slice(bytes);
+        stream.recovered[dir_index(direction)].note(base as usize, bytes.len(), packets_read);
         stream.session.push(direction, bytes);
         let QuicStreamDissection {
             session,
@@ -8645,18 +8908,7 @@ impl Dissection {
             // The plaintext before the oldest message a direction still holds
             // is read by nothing any more, so it goes with the messages.
             if discarded {
-                let oldest = [Direction::A, Direction::B].map(|dir| {
-                    frames
-                        .read(&source)
-                        .heads_from(0)
-                        .find(|head| head.direction == dir)
-                        .map(|head| head.stream_offset)
-                });
-                for (seat, oldest) in oldest.into_iter().enumerate() {
-                    if let Some(oldest) = oldest {
-                        plaintext[seat].release_before(oldest);
-                    }
-                }
+                stream.release_plaintext_behind_held();
             }
         }
         // OFFERED here, for the same reason the TLS half offers where it does:
@@ -9355,14 +9607,18 @@ impl Dissection {
             ) else {
                 continue;
             };
-            // The two lists move together, here and nowhere else, which is what
-            // keeps the index correspondence a local invariant rather than a
-            // convention.
+            // The two lists move together, here and in a release of containers,
+            // which pops both, and nowhere else: that is what keeps the index
+            // correspondence a local invariant rather than a convention.
             self.serial_ingest.observe_unit(&unit.frames);
             for _ in &unit.frames {
                 self.serial_origins.push_back(SerialEnvelope {
                     interface: frame.interface,
                     header: frame.header,
+                    packets_back: u16::try_from(
+                        frame.packet_index.saturating_sub(frame.first_packet_index),
+                    )
+                    .unwrap_or(u16::MAX),
                 });
             }
             match self.keep {
@@ -9749,9 +10005,7 @@ impl Dissection {
     ///
     /// The order is `(packet, kind, flow)`: the packet is the capture order a
     /// document reads in, and the other two only make a tie deterministic. A stream
-    /// message whose first byte no packet can be named for (its run map was trimmed
-    /// by the byte ceiling) reads as packet `0`: it is among the oldest of what is
-    /// held, and a message nothing can place is the one to give up first.
+    /// message's packet is the one `FlowDissection::oldest_message_packet` names.
     fn oldest_budgeted_message(&self) -> Option<(usize, TotalList, usize)> {
         let mut oldest: Option<(usize, TotalList, usize)> = None;
         let mut offer = |packet: usize, list: TotalList, flow: usize| {
@@ -9763,10 +10017,7 @@ impl Dissection {
             }
         };
         for (i, flow) in self.flows.iter().enumerate() {
-            if let Some(head) = flow.frames().heads_from(0).next() {
-                let packet = flow
-                    .packet_for(head.direction, FlowDissection::first_byte(&head))
-                    .unwrap_or(0);
+            if let Some(packet) = flow.oldest_message_packet() {
                 offer(packet, TotalList::Stream, i);
             }
         }
@@ -10706,15 +10957,21 @@ impl Dissection {
 
     /// The number ([`CaptureCursor::container`]) of the oldest container of
     /// the capture this dissection still reads a kept place from, or `None`
-    /// when it reads none from any container it was lent.
+    /// when it reads none from any container it is lent.
     ///
     /// No later place can be kept in an earlier container, since a place is
     /// kept in the container being read, so every container numbered below the
     /// answer will not be read again. A pass over the places held: the runs of
     /// every TCP stream, the segments held behind a gap, and the rows of every
-    /// datagram and scouting list.
+    /// datagram and scouting list. A place in a container
+    /// [`Self::release_containers`] let go of reads nothing and is passed over.
+    ///
+    /// The serial line and the recovered QUIC streams are not in the pass:
+    /// they read only bytes the dissection owns, the frames' payloads in the
+    /// serial list's own log and the plaintext each stream keeps.
     pub fn oldest_lent_container(&self) -> Option<usize> {
         let lent = self.lent.as_deref()?;
+        let from = lent.first_byte()?;
         let mut oldest: Option<usize> = None;
         let mut take = |at: Option<usize>| {
             if let Some(at) = at {
@@ -10722,16 +10979,120 @@ impl Dissection {
             }
         };
         for flow in self.flows() {
-            take(flow.low_to_high.oldest_lent_place());
-            take(flow.high_to_low.oldest_lent_place());
-            take(flow.frames.oldest_lent_place());
+            take(flow.low_to_high.oldest_lent_place(from));
+            take(flow.high_to_low.oldest_lent_place(from));
+            take(flow.frames.oldest_lent_place(from));
         }
         for flow in self.datagram_flows() {
-            take(flow.frames.oldest_lent_place());
-            take(flow.quic_datagrams.oldest_lent_place());
-            take(flow.scouting.oldest_lent_place());
+            take(flow.frames.oldest_lent_place(from));
+            take(flow.quic_datagrams.oldest_lent_place(from));
+            take(flow.scouting.oldest_lent_place(from));
         }
         lent.ordinal_of(oldest?)
+    }
+
+    /// THE CONTAINERS OF THE CAPTURE NUMBERED BELOW `below` ARE GONE, and the
+    /// first packet of the container numbered `below` took the number
+    /// `first_packet`: let go of everything kept from them, and say how much.
+    ///
+    /// From the front of every list this dissection keeps, whatever came in a
+    /// packet numbered below `first_packet` goes: the transport messages of
+    /// each TCP flow whose first byte came in one, the datagram flows'
+    /// cleartext and recovered datagram messages and their scouting messages,
+    /// the messages of each recovered QUIC stream whose first byte was
+    /// recovered from one, the serial line's messages whose frame began in one
+    /// and the frames it holds undecoded from one, and the skipped packets.
+    /// Each TCP flow lets go of the segments it held behind a gap from those
+    /// packets and of their stream bytes, keeping whole first a message still
+    /// held that reads them; each QUIC stream lets go of its plaintext before
+    /// the oldest message it still holds. A container this
+    /// dissection was lent is lent no more, so nothing reads it again. What no
+    /// list holds stays: the sessions, the keys declared, a fragment chain
+    /// still open, and the census of what was folded.
+    ///
+    /// A front trim to every reader, as a ceiling's is, and not a loss by this
+    /// reader: [`Self::drops`] and [`Self::dropped_frame_census`] do not move.
+    ///
+    /// Returns what this call let go of. A `below` at or under what was
+    /// released before releases nothing and returns zeros.
+    pub fn release_containers(&mut self, below: usize, first_packet: usize) -> ContainersReleased {
+        if below <= self.released.containers {
+            return ContainersReleased::default();
+        }
+        let mut now = ContainersReleased {
+            containers: below - self.released.containers,
+            messages: 0,
+            scouting: 0,
+        };
+        let census = &mut self.released_frames;
+        for flow in self.flows.iter_mut() {
+            now.messages += flow.release_before_packet(first_packet, census);
+        }
+        for flow in self.datagram_flows.iter_mut() {
+            let (messages, scouting) = flow.release_before_packet(first_packet, census);
+            now.messages += messages;
+            now.scouting += scouting;
+        }
+        // A serial message is anchored where its frame ended and goes by where
+        // the frame began: one that spans the cut began in a packet that is
+        // gone. The two lists move together, as they are appended together.
+        while let Some(back) = self
+            .serial_origins
+            .front()
+            .map(|origin| usize::from(origin.packets_back))
+        {
+            // A serial row is pushed as a datagram, so its offset is the
+            // number of the packet it was anchored at.
+            let Some(anchor) = self
+                .serial_frames
+                .read(&messages::NoBytes)
+                .head(0)
+                .map(|head| head.stream_offset)
+            else {
+                break;
+            };
+            if anchor.saturating_sub(back) >= first_packet {
+                break;
+            }
+            let Some(receipt) = self.serial_frames.discard_oldest(&messages::NoBytes) else {
+                break;
+            };
+            self.serial_origins.pop_front();
+            census.absorb(receipt);
+            now.messages += 1;
+        }
+        // Frames the line holds undecoded until its direction is settled: not
+        // messages yet, so not counted, and gone with their packets.
+        self.serial_pending
+            .retain(|frame| frame.first_packet_index >= first_packet);
+        self.skipped
+            .retain(|skipped| skipped.packet_index >= first_packet);
+        // Every flow reads through one shared set, so the set without the
+        // released containers is handed to every flow, as `lend` hands one.
+        let kept = self
+            .lent
+            .as_deref()
+            .map(|held| alloc::sync::Arc::new(held.released_below(below)));
+        if let Some(lent) = kept {
+            for flow in self.flows.iter_mut() {
+                flow.lent = Some(lent.clone());
+            }
+            for flow in self.datagram_flows.iter_mut() {
+                flow.lent = Some(lent.clone());
+            }
+            self.lent = Some(lent);
+        }
+        self.released.containers = below;
+        self.released.messages += now.messages;
+        self.released.scouting += now.scouting;
+        now
+    }
+
+    /// What [`Self::release_containers`] has let go of so far: every container
+    /// numbered below `containers`, and the messages and scouting datagrams
+    /// that went with them.
+    pub fn containers_released(&self) -> ContainersReleased {
+        self.released
     }
 
     /// The walk both doors above share. `lent` is the container `bytes` are,

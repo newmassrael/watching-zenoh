@@ -2260,7 +2260,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 67
+#define WZ_DISSECT_ABI_REVISION 68
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -7869,7 +7869,9 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * `oldest` moves as the handle lets go of what it kept: a frame ceiling taking
  * a flow's oldest messages, a byte ceiling trimming a stream, a flow evicted. A
  * handle opened with no ceiling keeps every message, and every lent container
- * stays needed until the handle is closed.
+ * stays needed until the handle is closed -- or until you tell it, with
+ * wz_dissect_live_release_containers (ABI 68), that the capture tool deleted
+ * the oldest ones.
  *
  * A SEQUENCE OF CLOSED FILES is read the same way, as one capture: follow the
  * first, follow_next each one after it, then wz_dissect_live_end once the last
@@ -7926,6 +7928,67 @@ int wz_dissect_live_follow_next_lent(wz_dissect_live *h,
  * WZ_DISSECT_ERR_INVALID_ARG for a null argument. */
 int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
                                      uint64_t *current);
+
+/* (ABI 68) -- THE CAPTURE TOOL DELETED THE OLDEST CONTAINERS: let the handle go
+ * of what it kept from them.
+ *
+ * A capture helper that rotates its output keeps a ring of files and deletes
+ * the oldest when it opens a new one. A handle that follows the capture keeps
+ * what the ceilings let it keep, and some of that came in the deleted files.
+ * This door says they are gone:
+ *
+ *     uint64_t first, oldest, current, released;
+ *     wz_dissect_live_follow_next(h, piece, piece_len, &first);
+ *     wz_dissect_live_oldest_container(h, &oldest, &current);
+ *     if (current >= k)                       // the tool keeps k files
+ *         wz_dissect_live_release_containers(h, current - k + 1, &released);
+ *
+ * Number the containers as wz_dissect_live_oldest_container does. Every
+ * container numbered below `below` is gone, and the handle lets go, from the
+ * front of every list it keeps, of everything whose first packet came in one
+ * of them: the transport messages of each stream and datagram flow (a TCP
+ * message whose first byte came in one goes, and its stream's bytes from
+ * those containers with it), the messages of each decrypted QUIC stream whose
+ * first byte was recovered from them (with the stream's plaintext before the
+ * oldest message it keeps), the serial line's messages whose frame began in
+ * one (a frame that ends in a later container goes too) and the frames it
+ * holds undecoded from them, the scouting datagrams, the segments a TCP
+ * stream held behind a gap and the skipped packets. `*released` is how many
+ * messages and scouting datagrams this call let go of; a serial frame not yet
+ * decoded is neither.
+ *
+ * A QUIC stream's bytes are recovered once they are in order, so a byte is
+ * counted as coming from the containers read when it was recovered: a message
+ * whose first byte waited behind a lost packet until a later container filled
+ * the hole is kept with that later container.
+ *
+ * WHAT STAYS. Everything no list holds: the sessions and what they negotiated,
+ * the keys declared, a fragment chain still open, the session table, the
+ * census of what it already folded, the packet numbers and the decryption
+ * keys.
+ *
+ * A FRONT TRIM AND NOT A LOSS. To every other door this is what a frame
+ * ceiling's trim is: wz_dissect_live_drain hands out no record of a message
+ * that went, wz_dissect_live_fields_since keeps its history as it does AFTER
+ * A FRONT TRIM (see that door), and the whole-document doors render what is
+ * held. It is not a loss by this reader: wz_dissect_live_lost and
+ * `dropped_by_limits` do not move -- what a ceiling took before the call is
+ * still counted there. The retention document (wz_dissect_live_retention)
+ * counts what went under `released_with_containers`.
+ *
+ * AFTERWARDS no call on the handle reads a container numbered below `below`,
+ * a lent one included, and wz_dissect_live_oldest_container answers an
+ * `oldest` of at least `below`. A lent container below it is yours again when
+ * the call returns.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a NULL argument, and for a `below` past
+ * `current`: the container followed now cannot be released (to keep only it,
+ * pass `current`). Nothing changes and `*released` is not written. A `below`
+ * at or under what was released before is WZ_DISSECT_OK with `*released` 0. A
+ * handle fed only by wz_dissect_live_push has read no container and follows
+ * container 0: a `below` of 0 releases nothing and 1 is refused. */
+int wz_dissect_live_release_containers(wz_dissect_live *h, uint64_t below,
+                                       uint64_t *released);
 
 /* Take the messages decoded since the last drain into `out`, which holds
  * `cap` records; `*written` receives how many were filled.
@@ -9791,6 +9854,7 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *              "stream_bytes":B,"stream_flows":N,"datagram_flows":M,
  *              "fullest_window":{"messages":W,"stream_bytes":X},
  *              "oldest_ts_ns":T},
+ *      "released_with_containers":{"containers":C,"messages":G,"scouting":H},
  *      "dropped_by_limits":{...}}
  *
  * T is nanoseconds since 1970, about 1.7e18 on a real clock: past 2^53, so from
@@ -9832,6 +9896,13 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *     ceiling bounds it, so it is left out of fullest_window: a caption that
  *     sees frames far above fullest_window.messages has a serial line to thank.
  *   - held.skipped is the skipped-packet list, against caps.skipped_packets.
+ *   - released_with_containers (retention revision 7) is what the handle let
+ *     go of when wz_dissect_live_release_containers told it the oldest
+ *     containers of its capture are gone: `containers` is how many were
+ *     released so far, `messages` and `scouting` the transport messages and
+ *     scouting datagrams that went with them, cumulative. Not held, and not a
+ *     loss by this reader, so in neither held nor dropped_by_limits. All zero
+ *     on a handle never told so.
  *
  * oldest_ts_ns is the capture instant of the oldest retained message or
  * scouting datagram, in the unit and on the clock a drained record's ts_ns
@@ -10086,8 +10157,9 @@ int wz_dissect_pcap_replay(const unsigned char *bytes, size_t len, int limits,
  *
  * WHAT YOU PROMISE. The `len` bytes at `bytes` stay readable and unchanged
  * until the handle is closed, until a later wz_dissect_live_follow_lent names
- * the container where it then is, or until wz_dissect_live_oldest_container
- * answers an `oldest` above this container's number. The handle keeps the pointer and reads
+ * the container where it then is, until wz_dissect_live_oldest_container
+ * answers an `oldest` above this container's number, or until
+ * wz_dissect_live_release_containers was handed a number above it. The handle keeps the pointer and reads
  * through it during ANY later call on it, so it is a promise about the life of
  * the handle, not of this call -- which is why these are doors of their own and
  * not a flag on the copying ones.
