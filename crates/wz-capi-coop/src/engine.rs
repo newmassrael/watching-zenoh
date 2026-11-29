@@ -11991,6 +11991,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .is_some_and(|order| counted_locally(order.table()));
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         let mut refused = None;
+        // A token's key, kept nowhere, carried out of the lock and let go of with this frame, as
+        // every key is let go of outside it.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
         let declared = self.live_on_link(|core, tx| {
@@ -12169,8 +12171,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         drop(unmade);
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         drop(refused);
-        #[cfg(feature = "liveliness")]
-        drop(unkept);
         let declared = match declared {
             Some(Ok(declared)) => declared,
             Some(Err(why)) => return Err(why),
