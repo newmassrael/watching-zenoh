@@ -164,6 +164,8 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
 use wz_session_core::link::LostCause;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::multicast_dispatch::TablePlace;
 use wz_session_core::multicast_dispatch::{
     FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties, TableRef,
 };
@@ -2126,11 +2128,6 @@ where
     if let Some(shared) = &shared {
         pump.attach_meter(shared.clone());
     }
-    // The holder reads the members off the table between the steps, under the lock it steps the
-    // session under; the lend is withdrawn whichever way the loop ends, a drop of the task among
-    // them.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    let lent = MembersLent(shared.as_ref());
     loop {
         // A JOIN the session's holder asked for is sent at this step.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2145,38 +2142,7 @@ where
         if let Some(shared) = &shared {
             shared.publish_due(pump.next_due_us());
         }
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        lent.lend(pump.dispatcher());
         yield_now().await;
-    }
-}
-
-/// The member table a group's task lends its holder between its steps ([`GroupShared::members`]),
-/// lent again after each step and withdrawn when the task's loop ends or the task is dropped.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-struct MembersLent<'s>(Option<&'s GroupShared>);
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl MembersLent<'_> {
-    /// Lend `table`, the task's, until the next step changes it.
-    fn lend<const MAX_PEERS: usize>(&self, table: &MulticastDispatcher<MAX_PEERS>) {
-        if let Some(shared) = self.0 {
-            let table: &(dyn core::any::Any + 'static) = table;
-            // SAFETY: the table lies in the task's state, where it stays while the task lives; the
-            // next step changes it only after the holder's reads under the lock the session is
-            // stepped under, and the lend is withdrawn before the table goes (`Drop`).
-            unsafe { shared.lend_members(Some(core::ptr::NonNull::from(table))) };
-        }
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl Drop for MembersLent<'_> {
-    fn drop(&mut self) {
-        if let Some(shared) = self.0 {
-            // SAFETY: withdrawing a lend makes no table readable.
-            unsafe { shared.lend_members(None) };
-        }
     }
 }
 
@@ -2436,6 +2402,85 @@ where
     let runtime = local.runtime().clone();
     local.spawn_local_with(move || {
         multicast_session_task_seeded(runtime, seed, on_event, next_tx, should_stop)
+    })
+}
+
+/// [`multicast_session_task_seeded`] over a member table its holder keeps for as long as the group
+/// lives ([`TablePlace`]): the task builds the table there at the group's first session and renews
+/// it at each after ([`TablePlace::prepare`]), and steps it through a handle
+/// ([`MulticastPump::over`]), so the holder reads the members, and the departures held untold,
+/// off the same table between the task's steps and once the task has ended.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub async fn multicast_session_task_over<'g, C, T, F, G, H, const MAX_PEERS: usize>(
+    runtime: CoopRuntime<C>,
+    seed: MulticastSessionSeed<T, MAX_PEERS>,
+    table: alloc::rc::Rc<TablePlace<MAX_PEERS>>,
+    on_event: F,
+    next_tx: G,
+    should_stop: H,
+) -> MulticastOutcome
+where
+    C: ClockSource,
+    T: GroupTransport,
+    F: EventSink,
+    G: FnMut() -> Option<MulticastTxOffer<'g>>,
+    H: FnMut() -> bool,
+{
+    let MulticastSessionSeed {
+        config,
+        transport,
+        params,
+        policy,
+        tick_ms,
+        max_iters,
+        holding,
+    } = seed;
+    // SAFETY: the task's first step runs where its holder runs its tasks, with no other step of
+    // the table under way (the session before ended before this one was spawned) and no reader of
+    // the holder's reaching it, as the holder reads it only between the passes of its tasks.
+    unsafe { table.prepare(config) };
+    // SAFETY: the holder reads the table only between the passes of its tasks, under the lock it
+    // runs them under, and the pump changes it only between two hand-outs.
+    let Some(handle) = (unsafe { table.handle() }) else {
+        return MulticastOutcome::Stopped;
+    };
+    drive_group_session(
+        runtime,
+        handle,
+        transport,
+        params,
+        &policy,
+        tick_ms,
+        max_iters,
+        on_event,
+        next_tx,
+        should_stop,
+        holding,
+    )
+    .await
+}
+
+/// [`try_spawn_multicast_session_seeded`] over the member table `table`, which the holder keeps
+/// for as long as the group lives ([`multicast_session_task_over`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub fn try_spawn_multicast_session_over<C, T, F, G, H, const MAX_PEERS: usize>(
+    local: &CoopLocalSet<C>,
+    seed: MulticastSessionSeed<T, MAX_PEERS>,
+    table: alloc::rc::Rc<TablePlace<MAX_PEERS>>,
+    on_event: F,
+    next_tx: G,
+    should_stop: H,
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+where
+    C: ClockSource + 'static,
+    T: GroupTransport + 'static,
+    F: EventSink + 'static,
+    G: FnMut() -> Option<MulticastTxOffer<'static>> + 'static,
+    H: FnMut() -> bool + 'static,
+{
+    let runtime = local.runtime().clone();
+    local.spawn_local_with(move || {
+        multicast_session_task_over(runtime, seed, table, on_event, next_tx, should_stop)
     })
 }
 

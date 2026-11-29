@@ -95,7 +95,7 @@ use {
 #[cfg(not(wz_round))]
 use super::direct::FaceRecords;
 #[cfg(wz_round)]
-use wz_session_mcu::group_drive::{try_spawn_multicast_session_seeded, MulticastSessionSeed};
+use wz_session_mcu::group_drive::{try_spawn_multicast_session_over, MulticastSessionSeed};
 use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupSender, GroupShared, GroupTxPace, GroupTxStage, HeldFrame,
 };
@@ -137,12 +137,10 @@ type MemberTable = MulticastDispatcher<GROUP_MEMBERS>;
 /// Where a group's member table lies for as long as the group does: held by each join's face and
 /// by what steps its session, handed from the join that ended to the one that replaces it, so a
 /// departure untold outlives the session that held the member (`TablePlace`).
-#[cfg(not(wz_round))]
 type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
 
 /// A place of a group's member table that holds none yet, made where it is counted, so no frame
 /// holds the table's kilobytes on the way.
-#[cfg(not(wz_round))]
 pub(super) fn member_place() -> Rc<MemberPlace> {
     let mut place = Rc::<MemberPlace>::new_uninit();
     if let Some(slot) = Rc::get_mut(&mut place) {
@@ -533,7 +531,6 @@ pub(super) struct GroupJoining {
     #[cfg(wz_round)]
     pub(super) record_room: crate::round::ReadRoom,
     /// The group's member table, the join before's where the group is joined again.
-    #[cfg(not(wz_round))]
     pub(super) members: Rc<MemberPlace>,
     /// The session's round of deliveries, which reads what the group's transport lends where it
     /// lies and keeps the buffer it gives back while a record still reads it.
@@ -610,7 +607,6 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     join: GroupJoin,
     /// The group's member table, which this join's session is stepped over and its face reads
     /// under the session's lock.
-    #[cfg(not(wz_round))]
     members: Rc<MemberPlace>,
     /// The config's row the group is stated in: a group is found by its face's place, and named
     /// by this row where it is refused.
@@ -724,7 +720,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         };
         // Everything the group sends is pushed onto its stage, which the face and the task write
         // from: the task's pull seam yields nothing.
-        let task = try_spawn_multicast_session_seeded(local, seed, on_event, || None, should_stop)?;
+        let table = Rc::clone(&face.members);
+        let task =
+            try_spawn_multicast_session_over(local, seed, table, on_event, || None, should_stop)?;
         face.task = Some(task);
         Ok(face)
     }
@@ -792,7 +790,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             receive,
             #[cfg(wz_round)]
             record_room,
-            #[cfg(not(wz_round))]
             members,
             #[cfg(wz_round)]
             lane,
@@ -865,7 +862,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let face = Self {
             face,
             join,
-            #[cfg(not(wz_round))]
             members,
             row,
             #[cfg(wz_round)]
@@ -1313,26 +1309,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         Some((kind, self.cells().events.row_of(&member)?))
     }
 
-    /// The group's member table: where the read steps the group's session, the place this face
-    /// holds and the session is stepped over; where the session is a task, the table the task
-    /// lends between its steps (`GroupShared::lend_members`). `None` before a session built it.
+    /// The group's member table, which this face holds and the group's session is stepped over,
+    /// by the read or as a task; `None` before a session built it.
     fn table(&self) -> Option<&MemberTable> {
-        // SAFETY: a face of the group is read under the session's lock, which a step of the
-        // group's session holds whenever it changes the table's rows, and a step that hands a
-        // record out holds the table shared, so the reference made here is a shared one beside
-        // another (`TableRef`); it is let go of before this face's caller lets the lock go.
-        #[cfg(not(wz_round))]
-        {
-            unsafe { self.members.read() }
-        }
-        #[cfg(wz_round)]
-        {
-            unsafe { self.shared.members::<MemberTable>() }
-        }
+        // SAFETY: a face of the group is read under the session's lock. Where the read steps the
+        // group's session, a step holds that lock whenever it changes the table's rows, and one
+        // that hands a record out holds the table shared, so the reference made here is a shared
+        // one beside another (`TableRef`); where the session is a task, the tasks are run under
+        // the session's state, so no step of it is under way while a face is read. The reference
+        // is let go of before this face's caller lets the lock go.
+        unsafe { self.members.read() }
     }
 
     /// The group's member table, which the join that replaces this one takes over.
-    #[cfg(not(wz_round))]
     pub(super) fn members(&self) -> Rc<MemberPlace> {
         Rc::clone(&self.members)
     }
