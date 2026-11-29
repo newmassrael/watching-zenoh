@@ -238,6 +238,20 @@ constructor per kind (push, declare, interest, request, response, final, OAM) in
 the link's dispatch (`dispatch_network_message_at` takes it) and by the group's transmit state
 (`GroupTx::send` takes it; droppable and express are read off its `qos` as the link reads them). Steps:
 
+The conduit a message lands on is the transport's, not the sender's: zenoh's one pipeline, which its
+unicast and multicast transports share, maps a message by the stages its transport was built with, one
+when QoS was not negotiated (`io/zenoh-transport/src/common/pipeline.rs` @
+`// If the queue is not QoS, it means that we only have one priority with index 0.`), the message's own
+priority otherwise. So every kind takes its priority as a link gives it (a declaration, an interest and an
+OAM the Control band; a request and a reply their own `ext_qos`'s; a publication its publisher's), and each
+transport maps it by its own conduits (`GroupTx::conduit_of`, the link's `conduit_priority`). A group
+framed its declarations on DEFAULT whatever it ran; `f3babbba3b` frames them on the Control band the
+group's conduits map, which is the wire zenoh 1.10.2 sends on a group that runs QoS and the same wire as
+before on one that does not.
+
+- TR2a (built, `7ddc6afc9c`): `Conduit`, `SizeHint` and `Outbound` in `transport_tx`; `GroupTx` takes an
+  `Outbound`; `GroupTxMessage` gone. The stats class stays beside the message (a group's tally has none
+  without `transport-stats`). Before it was built the plan read:
 - TR2a: `Outbound` and its constructors; the link's `dispatch_*_at` become calls of them. Test: the
   link's frame of each kind is the bytes it was (the existing frame tests), and an `Outbound` of each kind
   names the conduit, congestion and class the old sender did.
