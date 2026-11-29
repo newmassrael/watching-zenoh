@@ -40,8 +40,8 @@ use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
 #[cfg(feature = "listen")]
 use crate::session_drive::Locator;
 use crate::session_drive::{
-    LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks,
-    SharedPump, WaitOn,
+    DynLink, LinkFacts, LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
@@ -264,13 +264,15 @@ impl LinkEnd for TaskEnd {
 }
 
 /// One link of a face: the session's half of it (`S`), how its session ends (`E`, [`LinkEnd`]),
-/// the link as the session's step reads it, and what its owner waits on for its input and its
-/// room, read off the link when it is made. It reads as the session's half (`Deref`): what the
-/// session sends over the link is that half's.
+/// the facts of the link the session's step reads ([`LinkFacts`]), and what its owner waits on for
+/// its input and its room, read off the link when it is made. It reads as the session's half
+/// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
+/// table of its facts alone: a face never steps it, so the entries only a step reaches (the
+/// copying receive among them) are not kept alive by the face.
 pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
     end: E,
-    link: CellRc<dyn SessionDatagramLink, N>,
+    link: CellRc<dyn LinkFacts, N>,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
 }
@@ -278,10 +280,10 @@ pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
 /// back (`SessionDatagramLink::waits_for_buffer`): never in a build that only dials, whose links
 /// read into buffers of their own.
-fn waits_for_buffer<L: ?Sized + SessionDatagramLink, N: CountKind>(link: &CellRc<L, N>) -> bool {
+fn waits_for_buffer<L: ?Sized + LinkFacts, N: CountKind>(link: &CellRc<L, N>) -> bool {
     #[cfg(feature = "session-unicast-accept")]
     {
-        link.waits_for_buffer()
+        link.fact_waits_for_buffer()
     }
     #[cfg(not(feature = "session-unicast-accept"))]
     {
@@ -292,20 +294,21 @@ fn waits_for_buffer<L: ?Sized + SessionDatagramLink, N: CountKind>(link: &CellRc
 
 impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
     /// The link whose session half is `session`, ended by `end`: `link` is what the session's
-    /// step reads, behind whatever gates the session put on it, and `input_wait` and `room_wait`
+    /// step reads, behind whatever gates the session put on it, as the type the stack's links are
+    /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
     /// what its owner waits on for its input and its room, read off the link without the gates
     /// ([`SessionDatagramLink::input_wait`], [`SessionDatagramLink::room_wait`]).
-    pub fn new(
+    pub fn new<L: ?Sized + DynLink>(
         session: S,
         end: E,
-        link: CellRc<dyn SessionDatagramLink, N>,
+        link: CellRc<L, N>,
         input_wait: Option<WaitOn>,
         room_wait: Option<WaitOn>,
     ) -> Self {
         Self {
             session,
             end,
-            link,
+            link: L::into_facts(link),
             input: input_wait,
             room: room_wait,
         }
@@ -323,12 +326,12 @@ impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
 
     /// Whether the link holds input it has already taken from its stack.
     pub fn holds_input(&self) -> bool {
-        self.link.holds_input()
+        self.link.fact_holds_input()
     }
 
     /// Whether the link owes its stack the rest of a frame it was handed.
     pub fn owes_write(&self) -> bool {
-        self.link.owes_write()
+        self.link.fact_owes_write()
     }
 
     /// What a wait for room on the link waits on, when its stack gives one.
@@ -383,15 +386,15 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
     }
 
     fn holds_input(&self) -> bool {
-        self.link.holds_input()
+        self.link.fact_holds_input()
     }
 
     fn owes_write(&self) -> bool {
-        self.link.owes_write()
+        self.link.fact_owes_write()
     }
 
     fn owes_write_if_free(&self) -> Option<bool> {
-        self.link.owes_write_if_free()
+        self.link.fact_owes_write_if_free()
     }
 
     fn waits_for_buffer(&self) -> bool {
@@ -408,7 +411,7 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
 
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
-        self.link.write_owed_now();
+        self.link.fact_write_owed_now();
     }
 }
 
@@ -4101,6 +4104,48 @@ mod tests {
             end.aborted.get(),
             "the wire's abort reached the end it was given"
         );
+    }
+
+    /// A wire reads its link's facts the same whether the link is handed to it as the stack's own
+    /// type, as a closed set keeps it, or behind the link's table, as an open set keeps it. Turned
+    /// red by a wire that reads a link of its own type through anything but that link: its answers
+    /// would be the provided ones, no input held and no write owed.
+    #[test]
+    fn a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table() {
+        for holds in [false, true] {
+            let own = CellRc::try_boxed(Quiet { holds }).expect("the heap has room");
+            let behind = CellRc::try_boxed(Quiet { holds })
+                .expect("the heap has room")
+                .into_link();
+            let end = Rc::new(HeldEnd::default());
+            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
+            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            assert_eq!(of_own.holds_input(), holds, "the link of its own type");
+            assert_eq!(of_table.holds_input(), holds, "the link behind its table");
+        }
+        for owes in [false, true] {
+            let own = CellRc::try_boxed(Waited {
+                on: WaitOn::Socket(3),
+                owes,
+            })
+            .expect("the heap has room");
+            let behind = CellRc::try_boxed(Waited {
+                on: WaitOn::Socket(3),
+                owes,
+            })
+            .expect("the heap has room")
+            .into_link();
+            let end = Rc::new(HeldEnd::default());
+            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
+            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            assert_eq!(of_own.owes_write(), owes, "the link of its own type");
+            assert_eq!(of_table.owes_write(), owes, "the link behind its table");
+            assert_eq!(
+                FaceWire::owes_write_if_free(&of_own),
+                Some(owes),
+                "the link of its own type, its send half free"
+            );
+        }
     }
 
     /// A link its owner waits on by `on`, owing its stack a write when `owes`.

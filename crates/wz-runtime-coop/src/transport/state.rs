@@ -53,9 +53,9 @@ use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, DynLink, LinkOpenError, LinkWait,
-    OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
-    SessionRole, SharedPump, WaitOn,
+    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
+    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
+    SharedPump, WaitOn,
 };
 use crate::session_runtime::{EntropyCount, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
@@ -743,7 +743,7 @@ impl<T: TransportFaces> TransportState<T> {
         Ok(Wire::new(
             built.session,
             task,
-            <K::Link as DynLink>::into_dyn(built.link),
+            built.link,
             built.input_wait,
             built.room_wait,
         ))
@@ -781,7 +781,7 @@ impl<T: TransportFaces> TransportState<T> {
             wire: Wire::new(
                 built.session,
                 end,
-                <K::Link as DynLink>::into_dyn(built.link),
+                built.link,
                 built.input_wait,
                 built.room_wait,
             ),

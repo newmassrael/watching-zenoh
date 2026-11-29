@@ -237,3 +237,28 @@ What the stack duplicates, and its one-row form:
 Order, by bytes against risk: the copying receive first (L1), then the one driver (L2) over the
 closed set of the IP stack, with `StreamDriver` and `UdpDriver` kept for the stacks that are not
 the IP stack (lwIP, the serial and WebSocket links) until each is read.
+
+## 11. L1 as built: a face keeps its link behind the table of its facts
+
+The type change: `wz_runtime_coop::faces::Wire`'s link is `CellRc<dyn LinkFacts, N>` (it was
+`CellRc<dyn SessionDatagramLink, N>`), and `Wire::new` takes the link as the type the stack's
+links are read as (`L: ?Sized + DynLink`), turned into its facts there (`DynLink::into_facts`).
+`LinkFacts` (`crates/wz-runtime-coop/src/session_drive.rs @ pub trait LinkFacts {`) is the five
+facts a face reads of its link with no step of it (input held, a write owed, the same with the send
+half free, a buffer waited for, the owed write made now); it is a supertrait of
+`SessionDatagramLink`, answered for every link by one blanket implementation, so a link behind
+`dyn SessionDatagramLink` becomes its facts by the upcast and a link of a closed set by its own
+type. `TransportState::make_wire` and `place_wire` hand the wire the gated link as it is, with no
+`DynLink::into_dyn`.
+
+What it takes out where the stack's set is closed (the IP stack's `ClosedSet`, both measured
+cases): the one `dyn SessionDatagramLink` table the build made of `IpLink`, and with it the
+entries only that table reached, the copying receive (`IpLink::try_recv`, each driver's
+`try_recv`, `link_storage::copied_receive`, its closure and the closure's call shim) and the
+forwarders no step calls. The session's side of the copying receive is the one-receive-walk lane's
+(its S5); this step is the link side alone, in `wz-runtime-coop`, and changes no type the engine
+names (`wz-capi-coop`'s `Wire<C, D>` alias keeps its parameters).
+
+| step | commit | test (line that turns it red) | expected |
+|---|---|---|---|
+| L1 | (this commit) | `faces::tests::a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table`: red on a `DynLink::into_facts` of a sized link that reads anything but that link (the provided answers: nothing held, nothing owed) | client and twin each -400 to -700 B est., most of it driver; receive Ir unmoved (the step reads the link as before; the face's facts are one table entry each, as before) |
