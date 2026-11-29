@@ -2099,7 +2099,9 @@ impl HandBack {
 
     /// Wait, with nothing of the session held, for a hand-back after `seen`, for at most `ms`
     /// milliseconds. A wake that comes early ends it as well: the read steps, and looks again.
-    /// Whether a hand-back ended it, rather than its bound.
+    /// Whether a hand-back ended it, rather than its bound. Out of line: a read waits behind
+    /// another only where two read at once.
+    #[inline(never)]
     fn wait(&self, seen: u64, ms: u32) -> bool {
         let handed = lock(&self.handed);
         let handed = if *handed == seen {
@@ -2117,10 +2119,18 @@ impl HandBack {
     /// behind it. A hand-back is made under the session's lock, which a read counts itself in under
     /// (`Self::enter`), so none misses it; a pass's end is not, and a read counted in as a pass
     /// ends is woken by the end of the next.
+    #[inline(always)]
     fn handed_back(&self) {
-        if self.behind.load(Ordering::SeqCst) == 0 {
-            return;
+        if self.behind.load(Ordering::SeqCst) != 0 {
+            self.wake_behind();
         }
+    }
+
+    /// Wake every read counted in behind (`Self::handed_back`): out of line, as a read waits
+    /// behind another only where two read at once.
+    #[cold]
+    #[inline(never)]
+    fn wake_behind(&self) {
         let mut handed = lock(&self.handed);
         *handed = handed.wrapping_add(1);
         drop(handed);
@@ -13457,6 +13467,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         if let Some(task) = task {
+            // The step it is in ends now, not at its wait's bound, and hands the session's buffer
+            // of waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
+            // wake, which every read waits on beside its links.
+            #[cfg(any(feature = "time-base", feature = "query"))]
+            if let Some(waker) = self
+                .live()
+                .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
+            {
+                waker.wake();
+            }
             task.thread.join();
         }
         Ok(())

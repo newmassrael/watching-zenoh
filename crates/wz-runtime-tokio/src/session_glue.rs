@@ -4907,6 +4907,156 @@ mod rx_sn_gate_tests {
         assert_eq!(rejected, 2, "each drop reported once");
     }
 
+    /// A Fragment the reassembling receive in place stages is told to its sink once, through the
+    /// sink's fragment door and not as an event: a sink that answers the door itself is handed no
+    /// `InPlaceFragment` event, and a sink that keeps the door's default is handed exactly one.
+    /// CONTROL: each fragment was staged. Turned red by a staging that tells the fragment through
+    /// `event` (`drive::fragment_in_place`), or a door whose default tells nothing.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_fragment_staged_in_place_is_told_through_the_sinks_fragment_door() {
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::{EventSink, InPlaceFragment, IterationEvent};
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        /// A sink that answers the fragment door itself.
+        #[derive(Default)]
+        struct Door {
+            told: Vec<(u64, Vec<u8>)>,
+            events: usize,
+        }
+        impl EventSink for Door {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if matches!(event, IterationEvent::InPlaceFragment(_)) {
+                    self.events += 1;
+                }
+            }
+            fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+                self.told.push((fragment.sn(), fragment.payload().to_vec()));
+            }
+        }
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut reasm: ReassemblyDispatcher<4, 4096> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut reader = DatagramReader::new();
+        // Reliable Fragments with more to come (`0x06 | R | M`) at one-byte SNs 10 and 11.
+        let mut door = Door::default();
+        dispatch_datagram_reassembling(
+            &[0x66, 10, 0xAB, 0xCD],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut door,
+        );
+        assert_eq!(
+            door.told,
+            [(10, vec![0xAB, 0xCD])],
+            "told once, through the door"
+        );
+        assert_eq!(door.events, 0, "and not as an event");
+        assert_eq!(reasm.active_chains(), 1, "CONTROL: the fragment was staged");
+        let mut events = 0usize;
+        let mut sink = |e: IterationEvent<'_, '_>| {
+            if matches!(e, IterationEvent::InPlaceFragment(_)) {
+                events += 1;
+            }
+        };
+        dispatch_datagram_reassembling(
+            &[0x66, 11, 0xEF],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut sink,
+        );
+        assert_eq!(
+            events, 1,
+            "the door's default tells the fragment as its event"
+        );
+        assert_eq!(reasm.active_chains(), 1, "CONTROL: the chain goes on");
+    }
+
+    /// A Fragment is staged under the chain-boundary rule its session's admitted Open settled,
+    /// read off the receive state and not off the facts: a session whose InitAck carried no patch
+    /// level settles no markers, and a marker-less chain start is staged even once its facts are
+    /// moved to a level with markers after the Open, into a Router built armed. CONTROL: the
+    /// facts do say markers. Turned red by a staging that reads the level off the facts again
+    /// (`drive::fragment_in_place`), which refuses the start as one missing its marker.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "session-unicast-open",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_fragment_is_staged_under_the_rule_its_open_settled() {
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+        use wz_session_wire_fixtures::craft_initack_wire;
+
+        let (actions, _driver) =
+            crate::test_fixtures::handshaking_actions_with_params(fixture_session_init_params());
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
+            let _ = wz_session_core::drive::dispatch_link_event(
+                crate::LinkEvent::Rx(crate::RxFrame::new(wire)),
+                &actions,
+                &mut engine,
+            );
+        }
+        assert_eq!(
+            engine.get_current_state(),
+            crate::session_fsm_unicast::SessionFsmUnicastState::Established,
+            "the Open was admitted"
+        );
+        assert!(
+            !actions.fragmentation_markers_negotiated(),
+            "CONTROL: an InitAck with no patch level settles no markers"
+        );
+        actions
+            .fact_negotiated_patch(|slot| *slot = Some(wz_session_core::extpatch::CURRENT_PATCH));
+        assert!(
+            actions.fragmentation_markers_negotiated(),
+            "CONTROL: the facts now say markers"
+        );
+        let mut reasm: ReassemblyDispatcher<4, 4096> = ReassemblyDispatcher::new(
+            ReassemblyConfig::new(2, 5_000).with_fragmentation_markers(true),
+        );
+        let mut reader = DatagramReader::new();
+        let mut sink = |_e: IterationEvent<'_, '_>| {};
+        // A reliable Fragment with more to come (`0x06 | R | M`) at the announced SN 5, unmarked.
+        dispatch_datagram_reassembling(
+            &[0x66, 5, 0xAB],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut sink,
+        );
+        assert!(
+            !reasm.fragmentation_markers(),
+            "the receive state's rule is the one written into the Router"
+        );
+        assert_eq!(
+            reasm.active_chains(),
+            1,
+            "an unmarked start is staged under a rule of no markers"
+        );
+    }
+
     /// The unicast reporter raises the chain an ingest evicted, beside the
     /// fragment's own admission: under oldest-wins a one-slot pool gives the
     /// slot of the open chain to the next chain start, and the observer is told
