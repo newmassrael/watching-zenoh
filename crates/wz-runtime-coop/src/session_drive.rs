@@ -275,14 +275,6 @@ pub trait SessionDatagramLink: LinkFacts {
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {}
 
-    /// Whether the session may be handed input now. A link whose owner holds its input back (the
-    /// delivery lane of a session that cannot take another message) answers `false`, and the loop
-    /// then dispatches nothing this step: no datagram, and not the rest of one already read, so
-    /// what one step delivers is never more than one message. The provided form answers `true`.
-    fn takes_input(&self) -> bool {
-        true
-    }
-
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
     /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
@@ -523,10 +515,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
-    fn takes_input(&self) -> bool {
-        (**self).takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
@@ -604,10 +592,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
-    }
-
-    fn takes_input(&self) -> bool {
-        (**self).takes_input()
     }
 
     fn keeps_input(&self) -> bool {
@@ -2984,10 +2968,6 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
         self.0.write_owed_now()
     }
 
-    fn takes_input(&self) -> bool {
-        self.0.takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         self.0.keeps_input()
     }
@@ -3356,8 +3336,6 @@ mod wake_budget_tests {
     struct Recording {
         budgets: RefCell<Vec<u64>>,
         gone: core::cell::Cell<Option<LostCause>>,
-        /// Whether the link's owner holds its input back.
-        holding: core::cell::Cell<bool>,
         /// How many times the link was asked for a datagram.
         reads: core::cell::Cell<u32>,
         /// The datagrams the link let go of that its loop has not taken yet.
@@ -3378,9 +3356,6 @@ mod wake_budget_tests {
         }
         fn lost(&self) -> Option<LostCause> {
             self.gone.get()
-        }
-        fn takes_input(&self) -> bool {
-            !self.holding.get()
         }
         fn take_rx_dropped(&self) -> usize {
             self.dropped.replace(0)
