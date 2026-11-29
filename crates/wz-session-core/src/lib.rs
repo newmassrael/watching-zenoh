@@ -762,6 +762,10 @@ pub mod credential_identity;
 /// What a handshake step does with a handshake message it does not await (the
 /// `handshake-stray-message` policy). Ungated: a pure judgement on values.
 pub mod handshake_stray;
+/// One row of what a transport keeps for one peer it receives from, a link's peer and a group's
+/// member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
+/// allocates nothing and reads only ungated modules.
+pub mod peer_rx;
 /// A session's own zid as a value that is one to sixteen bytes by construction.
 /// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 /// the fixed-memory profile keeps the same value in the session's storage.
@@ -2782,12 +2786,6 @@ pub mod session_slot_pool_mcu {
 // generated FSM engines).
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
-
-/// One peer's receive row, a link's peer's and a group member's alike: its identity, its inbound
-/// gates, its marker rule and its lease (zenoh-pico's `_z_transport_peer_common_t`). The group's
-/// member table keeps its members in it; a link's one peer is the transport lane's to move into it.
-#[cfg(feature = "session-multicast")]
-pub mod peer_rx;
 
 /// The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
 /// host lets the table grow. Crate-private; the dispatcher's own storage.
