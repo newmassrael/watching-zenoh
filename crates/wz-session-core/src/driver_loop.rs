@@ -3723,6 +3723,43 @@ mod record_view_tests {
         }
     }
 
+    /// A lent Declare made into its owned message is the declaration its frame carried, which a
+    /// host of owned messages is handed. Turned red by a `to_message` that drops a lent control
+    /// record or projects another declaration.
+    #[cfg(all(
+        feature = "rx-lent-control",
+        feature = "rx-control",
+        feature = "codec-declare",
+        feature = "codec-frame"
+    ))]
+    #[test]
+    fn a_lent_declare_made_whole_is_the_declaration_its_frame_carried() {
+        let sent = crate::declare_build::build_declare_subscriber(7, 0, Some("a/b"))
+            .expect("a subscriber declaration");
+        let wire = sent.try_as_borrowed().expect("a view").encode_to_vec();
+        let view = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("the Declare decodes where it lies");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&view),
+            true,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
+        assert_eq!(record.kind(), RecordKind::Declare);
+        match record.to_message() {
+            Some(crate::network_message::NetworkMessage::Declare(declare)) => {
+                assert_eq!(
+                    declare.try_as_borrowed().expect("a view").encode_to_vec(),
+                    wire,
+                    "the declaration the frame carried"
+                );
+            }
+            other => panic!("a lent Declare is made a Declare, not {other:?}"),
+        }
+    }
+
     /// A record's kind is the kind of the view it lends. Turned red by a `kind` arm that names
     /// another kind than its view's.
     #[test]

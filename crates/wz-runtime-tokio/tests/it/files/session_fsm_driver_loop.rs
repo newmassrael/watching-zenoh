@@ -759,7 +759,11 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
                 }
             }
         }
-        other => panic!("expected FramePayload, got {other:?}"),
+        // A receive that lends every record reads the MID as a kind it has no decoder for: the
+        // walk of the frame ends there, and nothing is handed to any reader. A build whose walk
+        // decodes owned records (the namespace strip reads them) absorbs it as the arm above.
+        DriverLoopOutcome::SideEffectOnly => {}
+        other => panic!("expected the absorbed record or nothing handed, got {other:?}"),
     }
 }
 

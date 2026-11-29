@@ -405,9 +405,9 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_
                 &mut reader,
                 0,
                 &mut |event: IterationEvent<'_, '_>| match event {
-                    IterationEvent::InPlace(_) => {
+                    IterationEvent::InPlace(record) => {
                         handed += 1;
-                        lent_puts += 1;
+                        lent_puts += usize::from(record.push().is_some());
                     }
                     IterationEvent::Poll(_) => handed += 1,
                     _ => {}
@@ -458,11 +458,11 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_
             &mut reader,
             0,
             &mut |event: IterationEvent<'_, '_>| match event {
-                IterationEvent::InPlace(lent) => got.push(
-                    lent.push()
-                        .expect("only Puts and an OAM were encoded")
-                        .encode_to_vec(),
-                ),
+                IterationEvent::InPlace(lent) => got.push(match (lent.push(), lent.oam()) {
+                    (Some(push), _) => push.encode_to_vec(),
+                    (None, Some(oam)) => oam.encode_to_vec(),
+                    _ => panic!("only Puts and an OAM were encoded"),
+                }),
                 IterationEvent::Poll(DriverLoopOutcome::FramePayload {
                     messages,
                     reliable,

@@ -4411,16 +4411,27 @@ impl SharedSession {
         // answers (a node to be told of, a list to pass on) is sent on the faces it names.
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
+        // A topology list lent where its frame lies is made its owned message for the plane,
+        // which reads owned lists; an owned batch is read as it came.
         #[cfg(feature = "gossip")]
-        if let (
-            Some(gossip),
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-        ) = (&self.gossip, &event)
-        {
-            let outbound = gossip.inbound(id, messages);
-            if !outbound.is_empty() {
-                let faces = self.lock();
-                Self::send_gossip(&faces.faces, None, outbound);
+        if let Some(gossip) = &self.gossip {
+            let lent;
+            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    &**messages
+                }
+                IterationEvent::InPlace(record) if record.oam().is_some() => {
+                    lent = record.to_message();
+                    lent.as_slice()
+                }
+                _ => &[],
+            };
+            if !messages.is_empty() {
+                let outbound = gossip.inbound(id, messages);
+                if !outbound.is_empty() {
+                    let faces = self.lock();
+                    Self::send_gossip(&faces.faces, None, outbound);
+                }
             }
         }
         // A query by an id of the shared dictionary is kept, so its replies mirror its key
