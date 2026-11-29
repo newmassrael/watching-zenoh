@@ -41,7 +41,7 @@ use wz_session_core::bounded::BoundedVec;
 #[cfg(feature = "queryable")]
 use wz_session_core::bounded::Static;
 #[cfg(wz_lent)]
-use wz_session_core::bounded::{Arena, LendRefused, RowCount, TableLender};
+use wz_session_core::bounded::{Arena, LendRefused, RowCount, RowCounts, TableLender};
 #[cfg(any(feature = "query", not(wz_round)))]
 use wz_session_core::driver_loop::InPlaceRecord;
 
@@ -763,6 +763,16 @@ impl SessionFaces for Registry {
     }
 }
 
+/// What a session's plan counts for its registry (`Registry::init_at`): the rows of the
+/// application's tables, those of each table of pending gets, and those of each face's peer's
+/// tables with how many faces the session holds at once.
+#[cfg(wz_lent)]
+pub(super) struct RegistryRows {
+    pub(super) app: wz_session_core::session_tables::TableRows,
+    pub(super) gets: GetTables,
+    pub(super) peers: FacePeers,
+}
+
 /// The application's part, one face's tables and the other faces', apart so each can be used as
 /// its call needs. A session of its dial role's face alone counts no other.
 struct Split<'a> {
@@ -773,38 +783,48 @@ struct Split<'a> {
 }
 
 impl Registry {
-    /// A session that holds nothing and has been told nothing, with its dial face, its tables
-    /// held to the session limits its open resolved and lent from `arena`: the pools of what the
-    /// peers write, `peers` counting them; the span the sets of the faces to come are built in as
-    /// each first comes (`adding::SpareSets`); every table of the registry's own, by one walk of
-    /// its description (`described`), the application's of `rows`, the sets' table and its index
-    /// of a row for each face the config admits, the tokens owed by the faces that went, and the
-    /// session's own gets where it answers its own; then the dial face's set, by the set's own
-    /// description (one of no rows for a session that dials nothing, `FacePeers::dial`). What the
-    /// peers declare keeps its keys in `keys`, the session's key arena, as the session's own
-    /// declarations do. What the application's subscribers match goes to `delivery`. Refused when
-    /// the arena has not the rows, which one reserved by the plan that counts them always has, or
-    /// when `limits` admit more declaration watchers or watches than the build.
+    /// A session that holds nothing and has been told nothing, with its dial face, written at `at`,
+    /// its tables held to the session limits its open resolved and lent from `arena`: the pools of
+    /// what the peers write, `rows.peers` counting them; the span the sets of the faces to come are
+    /// built in as each first comes (`adding::SpareSets`); every table of the registry's own, by
+    /// one walk of its description (`described`), the application's of `rows.app`, the sets'
+    /// table and its index of a row for each face the config admits, the tokens owed by the faces
+    /// that went, and the session's own gets where it answers its own; then the dial face's set, by
+    /// the set's own description (one of no rows for a session that dials nothing,
+    /// `FacePeers::dial`). What the peers declare keeps its keys in `keys`, the session's key arena,
+    /// as the session's own declarations do. What the application's subscribers match goes to
+    /// `delivery`. Refused when the arena has not the rows, which one reserved by the plan that
+    /// counts them always has, or when `limits` admit more declaration watchers or watches than
+    /// the build.
+    ///
+    /// Each field is written at its place from the value it is made of, so no registry is built in
+    /// a frame and moved to where it is kept; its tables are then lent their rows there
+    /// (`Self::lend_rows`). Refused, nothing is left at `at`: a refusal of the rows lets go of
+    /// the registry written there, with what it was lent.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a registry, which nothing else reaches during the
+    /// call. On `Ok` a whole registry lies there, the caller's to drop.
     #[cfg(wz_lent)]
-    pub(super) fn new(
+    pub(super) unsafe fn init_at(
+        at: NonNull<Self>,
         limits: &SessionLimits,
         arena: &mut Arena,
         keys: KeySpace,
-        rows: wz_session_core::session_tables::TableRows,
-        gets: GetTables,
-        peers: FacePeers,
+        rows: RegistryRows,
         delivery: RoundDelivery,
-    ) -> Result<Self, LendRefused> {
+    ) -> Result<(), LendRefused> {
         // The rows each line of the registry's description is lent: the application's tables' and
         // lists', the session's own gets', a set for each set and a mark for each past the dial
         // role's, and a table owed for each row of the session's pool of its peers' tokens.
         let counts = rows
+            .app
             .counts()
             .and(&App::list_counts(limits)?)
-            .and(&gets.rows.counts())
-            .with(RowCount::FaceSets, peers.sets())
-            .with(RowCount::HeldSets, HeldPlaces::rows_of(peers.sets()))
-            .with(RowCount::OwedTokens, peers.owed_tokens());
+            .and(&rows.gets.rows.counts())
+            .with(RowCount::FaceSets, rows.peers.sets())
+            .with(RowCount::HeldSets, HeldPlaces::rows_of(rows.peers.sets()))
+            .with(RowCount::OwedTokens, rows.peers.owed_tokens());
         // The watches hold what the peers declare in the round the application's deliveries go to,
         // where the links are read by a task or a listener; a read that steps its one link itself
         // hands it after each record from a room of the watches' own.
@@ -824,113 +844,234 @@ impl Registry {
             not(wz_round)
         ))]
         let decl_watches = DeclWatches::under(limits)?;
-        let pools = PeerPools::lent(arena, keys, peers.pools)?;
+        let pools = PeerPools::lent(arena, keys, rows.peers.pools)?;
         // One face's own spans are handed to that face's tables alone, so a plan that lends them
         // lends one set; a build without pools keeps each set's rows inline.
-        debug_assert!(!SHARES_ROWS || pools.is_shared() || peers.tables <= 1);
-        // Where faces are added beside the dial role's, the dial face's set is built at the open
-        // and the set of each other place when a face first takes it, from a span reserved here and
-        // written by nothing until then: on a host the pages of the places no face took stay
-        // unresident. Every span an arena lends starts on one alignment, so the order the open
-        // lends them in moves none of the bytes the plan counts.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let built = usize::from(peers.dial).min(peers.tables);
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let built = peers.tables;
+        debug_assert!(!SHARES_ROWS || pools.is_shared() || rows.peers.tables <= 1);
+        // The span the sets of the places no face takes at the open are built in, reserved here
+        // and written by nothing until a face first takes its place: on a host the pages of the
+        // places no face took stay unresident. Every span an arena lends starts on one alignment,
+        // so the order the open lends them in moves none of the bytes the plan counts.
         #[cfg(any(feature = "listen", feature = "group"))]
         let spares = adding::SpareSets::reserved(
             arena,
             keys,
             pools,
-            gets.rows,
-            peers.rows,
+            rows.gets.rows,
+            rows.peers.rows,
             *limits,
-            peers.tables.saturating_sub(built),
+            rows.peers
+                .tables
+                .saturating_sub(Self::built_at_open(&rows.peers)),
         )?;
-        let mut registry = Self {
-            app: ManuallyDrop::new(App::over(CoopTables::rowless())),
-            delivery,
-            sets: ManuallyDrop::new(BoundedVec::default()),
-            holders: HeldPlaces::rowless(),
+        let registry = at.as_ptr();
+        // SAFETY: the caller's: `at` is aligned and valid for writes of a registry, which nothing
+        // else reaches, so the place of each field is too; each is written once below, whole, before
+        // the registry is read, each table of no rows, as `Self::LINES` describes it to the lend.
+        unsafe {
+            addr_of_mut!((*registry).app)
+                .write(ManuallyDrop::new(App::over(CoopTables::rowless())));
+            addr_of_mut!((*registry).delivery).write(delivery);
+            addr_of_mut!((*registry).sets).write(ManuallyDrop::new(BoundedVec::default()));
+            addr_of_mut!((*registry).holders).write(HeldPlaces::rowless());
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-            owed: owed::Owed::rowless(),
+            addr_of_mut!((*registry).owed).write(owed::Owed::rowless());
             #[cfg(feature = "multicast-declarations")]
-            peer_aliases: limits.max_peer_keyexpr_aliases_held(),
+            addr_of_mut!((*registry).peer_aliases).write(limits.max_peer_keyexpr_aliases_held());
             #[cfg(any(feature = "listen", feature = "group"))]
-            spares,
+            addr_of_mut!((*registry).spares).write(spares);
             #[cfg(feature = "local-queryable")]
-            local: Gets::default(),
+            addr_of_mut!((*registry).local).write(Gets::default());
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            decl_watches,
-            faces_written: 0,
+            addr_of_mut!((*registry).decl_watches).write(decl_watches);
+            addr_of_mut!((*registry).faces_written).write(0);
             #[cfg(all(test, feature = "std"))]
-            face_lookups: 0,
+            addr_of_mut!((*registry).face_lookups).write(0);
             #[cfg(test)]
-            peer_looks: core::cell::Cell::new(0),
+            addr_of_mut!((*registry).peer_looks).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            set_reads: core::cell::Cell::new(0),
+            addr_of_mut!((*registry).set_reads).write(core::cell::Cell::new(0));
             #[cfg(all(test, feature = "std"))]
-            pushes: (0, 0, 0),
+            addr_of_mut!((*registry).pushes).write((0, 0, 0));
             #[cfg(all(test, feature = "std", feature = "query"))]
-            replies_alone: 0,
+            addr_of_mut!((*registry).replies_alone).write(0);
             #[cfg(all(test, feature = "std", feature = "queryable"))]
-            drains_within_frames: 0,
+            addr_of_mut!((*registry).drains_within_frames).write(0);
             #[cfg(all(test, feature = "std", feature = "query"))]
-            settles: 0,
+            addr_of_mut!((*registry).settles).write(0);
+        }
+        // Each field of the registry is written above, one statement each: a field added and not
+        // there fails this pattern.
+        let _every_field_is_written = |registry: &Self| {
+            let Self {
+                app: _,
+                delivery: _,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                    spares: _,
+                sets: _,
+                holders: _,
+                #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
+                    owed: _,
+                #[cfg(feature = "multicast-declarations")]
+                    peer_aliases: _,
+                #[cfg(feature = "local-queryable")]
+                    local: _,
+                #[cfg(any(
+                    feature = "remote-declaration-watch",
+                    feature = "declarations-synced-event"
+                ))]
+                    decl_watches: _,
+                faces_written: _,
+                #[cfg(all(test, feature = "std"))]
+                    face_lookups: _,
+                #[cfg(test)]
+                    peer_looks: _,
+                #[cfg(test)]
+                    set_reads: _,
+                #[cfg(all(test, feature = "std"))]
+                    pushes: _,
+                #[cfg(all(test, feature = "std", feature = "query"))]
+                    replies_alone: _,
+                #[cfg(all(test, feature = "std", feature = "queryable"))]
+                    drains_within_frames: _,
+                #[cfg(all(test, feature = "std", feature = "query"))]
+                    settles: _,
+            } = registry;
         };
-        // Lent whole and given up whole: a refused table leaves the ones after it rowless, and the
-        // registry goes at once with what it was lent.
+        // SAFETY: the registry lies whole at `at`, written above, and nothing else reaches it.
+        let written = unsafe { &mut *registry };
+        let lent = written.lend_rows(
+            arena,
+            keys,
+            &counts,
+            &rows,
+            limits,
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            pools,
+        );
+        if lent.is_err() {
+            // SAFETY: the registry lies whole at `at` and nothing reads it after this: refused, it
+            // is let go of where it lies, with every row it was lent, so nothing is left there.
+            unsafe { ptr::drop_in_place(registry) };
+        }
+        lent
+    }
+
+    /// `Self::init_at` in this frame, the registry handed back by value: what the registry's
+    /// tests hold, with an arena beside it.
+    #[cfg(all(test, wz_lent))]
+    fn new(
+        limits: &SessionLimits,
+        arena: &mut Arena,
+        keys: KeySpace,
+        rows: wz_session_core::session_tables::TableRows,
+        gets: GetTables,
+        peers: FacePeers,
+        delivery: RoundDelivery,
+    ) -> Result<Self, LendRefused> {
+        let mut place = MaybeUninit::<Self>::uninit();
+        // SAFETY: the place is this frame's, aligned and valid for writes of a registry, and
+        // nothing else reaches it; on `Ok` a whole registry lies there, read out of it once.
+        unsafe {
+            Self::init_at(
+                NonNull::from(&mut place).cast::<Self>(),
+                limits,
+                arena,
+                keys,
+                RegistryRows {
+                    app: rows,
+                    gets,
+                    peers,
+                },
+                delivery,
+            )?;
+            Ok(place.assume_init())
+        }
+    }
+
+    /// How many sets the open builds: where faces are added beside the dial role's, the dial
+    /// face's set alone, the set of each other place built when a face first takes it; otherwise
+    /// every set.
+    #[cfg(wz_lent)]
+    #[inline(always)]
+    fn built_at_open(peers: &FacePeers) -> usize {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            usize::from(peers.dial).min(peers.tables)
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            peers.tables
+        }
+    }
+
+    /// Lend the tables of the registry written rowless here the rows of its description
+    /// (`counts`), hold the application's tables to `rows.app` and every table to `limits`, mark a
+    /// place for each set, and build the sets the open builds (`Self::built_at_open`), a set of
+    /// no rows first for a session that dials nothing. Lent whole and given up whole: a refused
+    /// table leaves the ones after it rowless, and `Self::init_at` lets go of the registry with
+    /// what it was lent.
+    ///
+    /// A session that dials nothing lent its dial face no set: that face holds one of no rows,
+    /// first, and every lent set is for the faces to come. Otherwise the first lent set is the dial
+    /// face's. Either way every set is built and lent by `lend_set`, at the open or as a face
+    /// comes, so a set is built in one place; its rows keep what its peer writes in the pools the
+    /// faces to come keep theirs in (the spares'), or in the open's own (`pools`) where none comes.
+    #[cfg(wz_lent)]
+    #[inline(always)]
+    fn lend_rows(
+        &mut self,
+        arena: &mut Arena,
+        keys: KeySpace,
+        counts: &RowCounts,
+        rows: &RegistryRows,
+        limits: &SessionLimits,
+        #[cfg(not(any(feature = "listen", feature = "group")))] mut pools: PeerPools,
+    ) -> Result<(), LendRefused> {
         let mut lend = TableLender::new(arena);
         // SAFETY: the description is this type's own (`Self::places`): each line names a table of
-        // the registry, which holds no value (each made of no rows above), and states the bytes of
-        // its rows, and each key line a table's handle to the key arena, which holds no key; the
-        // registry is reached by nothing else during the call, and `keys` is the session's, which
-        // outlives it.
+        // the registry, which holds no value (each written of no rows by `Self::init_at`), and
+        // states the bytes of its rows, and each key line a table's handle to the key arena, which
+        // holds no key; the registry is reached by nothing else during the call, and `keys` is the
+        // session's, which outlives it.
         unsafe {
             lend_region(
-                NonNull::from(&mut registry).cast::<u8>(),
+                NonNull::from(&mut *self).cast::<u8>(),
                 keys,
                 &Self::LINES,
-                &counts,
+                counts,
                 &mut lend,
             );
         }
         lend.finish()?;
-        registry.app.tables.limit_to(&rows);
-        registry.app.limit_to(limits);
-        registry.holders.hold_sets(peers.sets())?;
-        // A session that dials nothing lent its dial face no set: that face holds one of no rows,
-        // first, and every lent set is for the faces to come. Otherwise the first lent set is the
-        // dial face's. Either way every set is built and lent by `lend_set`, at the open or as a
-        // face comes, so a set is built in one place; its rows keep what its peer writes in the
-        // pools the faces to come keep theirs in, or in the open's own where none comes.
-        if !peers.dial {
-            push_unpeered(&mut registry.sets, keys, limits).ok_or(LendRefused::OverCeiling {
+        self.app.tables.limit_to(&rows.app);
+        self.app.limit_to(limits);
+        self.holders.hold_sets(rows.peers.sets())?;
+        if !rows.peers.dial {
+            push_unpeered(&mut self.sets, keys, limits).ok_or(LendRefused::OverCeiling {
                 rows: 1,
                 ceiling: 0,
             })?;
         }
         #[cfg(any(feature = "listen", feature = "group"))]
-        let pools = &mut registry.spares.pools;
+        let pools = &mut self.spares.pools;
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let mut own_pools = pools;
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let pools = &mut own_pools;
-        for _ in 0..built {
+        let pools = &mut pools;
+        for _ in 0..Self::built_at_open(&rows.peers) {
             lend_set(
-                &mut registry.sets,
+                &mut self.sets,
                 arena,
                 keys,
                 pools,
-                gets.rows,
-                peers.rows,
+                rows.gets.rows,
+                rows.peers.rows,
                 limits,
             )?;
         }
-        Ok(registry)
+        Ok(())
     }
 
     /// The count [`Self::peers_declare`]'s answers are good for: one taken while this read the

@@ -28,10 +28,11 @@
 //!
 //! The lock is the port's short one ([`Lock`]) rather than the kernel's mutex: the work under it is
 //! one comparison and one store, and an MCU image then needs no kernel object per session for it.
-
-use alloc::boxed::Box;
-use core::ptr::NonNull;
-use core::sync::atomic::{fence, AtomicUsize, Ordering};
+//!
+//! Only the advanced plane holds the time beside the session, so only a build with it shares the
+//! time through a counted block of the heap. Any other build keeps it in the session's own state,
+//! in the handle's place the open lends from the session's arena, and its open takes no memory
+//! of the heap for it.
 
 use wz_capi_port::sync::Lock;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -39,11 +40,15 @@ use wz_node_time::node_clock::NodeHlc;
 
 /// Every time one session gives, and the node clock that learns them; see the module doc.
 ///
-/// Cloned into each handle of the session that stamps (the advanced publisher's plane), and every
-/// clone is the same session's: one last time given.
-#[derive(Clone)]
+/// With the advanced plane it is cloned into each handle of the session that stamps (the advanced
+/// publisher's plane), and every clone is the same session's: one last time given. Without it the
+/// session's state is its one holder.
+#[cfg_attr(feature = "advanced", derive(Clone))]
 pub(crate) struct SessionTime {
-    last: SharedLast,
+    #[cfg(feature = "advanced")]
+    last: shared::SharedLast,
+    #[cfg(not(feature = "advanced"))]
+    last: LastTimestamp,
     /// The session's node clock, which learns every time given. `None` for a session whose
     /// stamps no node clock proposes.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -52,20 +57,31 @@ pub(crate) struct SessionTime {
 
 impl SessionTime {
     /// [`Self::try_new`], on the test's heap.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "advanced"))]
     pub(crate) fn new() -> Self {
         Self::try_new().expect("the test's heap")
     }
 
     /// A session that has given no time yet, whose stamps no node clock learns, or `None` when the
-    /// heap has no room for the last time given: what a session's open answers with its
+    /// heap has no room for the block its clones share: what a session's open answers with its
     /// out-of-memory code.
+    #[cfg(feature = "advanced")]
     pub(crate) fn try_new() -> Option<Self> {
         Some(Self {
-            last: SharedLast::try_new()?,
-            #[cfg(any(feature = "advanced", feature = "clock-source"))]
+            last: shared::SharedLast::try_new()?,
             clock: None,
         })
+    }
+
+    /// A session that has given no time yet, whose stamps no node clock learns, its last time
+    /// given held where the session holds this value.
+    #[cfg(not(feature = "advanced"))]
+    pub(crate) fn new() -> Self {
+        Self {
+            last: LastTimestamp::new(),
+            #[cfg(feature = "clock-source")]
+            clock: None,
+        }
     }
 
     /// The same session, whose node clock `clock` learns every time it gives.
@@ -129,78 +145,91 @@ impl LastTimestamp {
     }
 }
 
-/// A count past which a count taken is given straight back: no program holds that many, so such
-/// a count is of holders forgotten, and the time is kept for ever rather than freed under one.
-const MOST_HOLDERS: usize = isize::MAX as usize;
+/// The time a session shares with its advanced plane: the last time given and the count of its
+/// holders in one block of the heap.
+#[cfg(feature = "advanced")]
+mod shared {
+    use alloc::boxed::Box;
+    use core::ptr::NonNull;
+    use core::sync::atomic::{fence, AtomicUsize, Ordering};
 
-/// The last time a session gave and the count of the [`SessionTime`]s that hold it, in one block of
-/// the heap.
-struct Counted {
-    holders: AtomicUsize,
-    last: LastTimestamp,
-}
+    use super::LastTimestamp;
 
-/// One holder of a session's last time given: `Arc`'s sharing, with a making that a full heap
-/// refuses rather than ends the program (`Arc` has no such making on a stable toolchain).
-struct SharedLast(NonNull<Counted>);
+    /// A count past which a count taken is given straight back: no program holds that many, so
+    /// such a count is of holders forgotten, and the time is kept for ever rather than freed under
+    /// one.
+    const MOST_HOLDERS: usize = isize::MAX as usize;
 
-// SAFETY: a holder hands out only `&LastTimestamp`, whose lock makes it shareable across threads,
-// and the last holder frees the block on whichever thread lets go last, as an `Arc` does.
-unsafe impl Send for SharedLast {}
-// SAFETY: as `Send`.
-unsafe impl Sync for SharedLast {}
+    /// The last time a session gave and the count of the [`SessionTime`](super::SessionTime)s that
+    /// hold it, in one block of the heap.
+    struct Counted {
+        holders: AtomicUsize,
+        last: LastTimestamp,
+    }
 
-impl Counted {
-    /// A session that has given no time yet, held once.
-    const fn first() -> Self {
-        Self {
-            holders: AtomicUsize::new(1),
-            last: LastTimestamp::new(),
+    /// One holder of a session's last time given: `Arc`'s sharing, with a making that a full heap
+    /// refuses rather than ends the program (`Arc` has no such making on a stable toolchain).
+    pub(super) struct SharedLast(NonNull<Counted>);
+
+    // SAFETY: a holder hands out only `&LastTimestamp`, whose lock makes it shareable across
+    // threads, and the last holder frees the block on whichever thread lets go last, as an `Arc`
+    // does.
+    unsafe impl Send for SharedLast {}
+    // SAFETY: as `Send`.
+    unsafe impl Sync for SharedLast {}
+
+    impl Counted {
+        /// A session that has given no time yet, held once.
+        const fn first() -> Self {
+            Self {
+                holders: AtomicUsize::new(1),
+                last: LastTimestamp::new(),
+            }
         }
     }
-}
 
-impl SharedLast {
-    /// A session that has given no time yet, held once, or `None` when the heap has no room for
-    /// the block.
-    fn try_new() -> Option<Self> {
-        let block = crate::bytes::try_box(Counted::first()).ok()?;
-        Some(Self(NonNull::from(Box::leak(block))))
-    }
-
-    fn counted(&self) -> &Counted {
-        // SAFETY: a holder keeps the block, so it is live for as long as the holder is.
-        unsafe { self.0.as_ref() }
-    }
-}
-
-impl Clone for SharedLast {
-    fn clone(&self) -> Self {
-        let before = self.counted().holders.fetch_add(1, Ordering::Relaxed);
-        if before > MOST_HOLDERS {
-            self.counted().holders.fetch_sub(1, Ordering::Relaxed);
+    impl SharedLast {
+        /// A session that has given no time yet, held once, or `None` when the heap has no room
+        /// for the block.
+        pub(super) fn try_new() -> Option<Self> {
+            let block = crate::bytes::try_box(Counted::first()).ok()?;
+            Some(Self(NonNull::from(Box::leak(block))))
         }
-        Self(self.0)
-    }
-}
 
-impl Drop for SharedLast {
-    fn drop(&mut self) {
-        if self.counted().holders.fetch_sub(1, Ordering::Release) == 1 {
-            // Every other holder's use of the time is ordered before the block is freed.
-            fence(Ordering::Acquire);
-            // SAFETY: the block was leaked from a `Box` by `try_new`, and no holder is
-            // left to read it.
-            drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+        fn counted(&self) -> &Counted {
+            // SAFETY: a holder keeps the block, so it is live for as long as the holder is.
+            unsafe { self.0.as_ref() }
         }
     }
-}
 
-impl core::ops::Deref for SharedLast {
-    type Target = LastTimestamp;
+    impl Clone for SharedLast {
+        fn clone(&self) -> Self {
+            let before = self.counted().holders.fetch_add(1, Ordering::Relaxed);
+            if before > MOST_HOLDERS {
+                self.counted().holders.fetch_sub(1, Ordering::Relaxed);
+            }
+            Self(self.0)
+        }
+    }
 
-    fn deref(&self) -> &LastTimestamp {
-        &self.counted().last
+    impl Drop for SharedLast {
+        fn drop(&mut self) {
+            if self.counted().holders.fetch_sub(1, Ordering::Release) == 1 {
+                // Every other holder's use of the time is ordered before the block is freed.
+                fence(Ordering::Acquire);
+                // SAFETY: the block was leaked from a `Box` by `try_new`, and no holder is
+                // left to read it.
+                drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+            }
+        }
+    }
+
+    impl core::ops::Deref for SharedLast {
+        type Target = LastTimestamp;
+
+        fn deref(&self) -> &LastTimestamp {
+            &self.counted().last
+        }
     }
 }
 
@@ -214,6 +243,7 @@ mod tests {
     /// A session's time the heap has no room for is none, and one it has room for is shared by
     /// its clones as one made by `new` is, each dropped once. Turned red by `try_new` made with
     /// `Arc::new`, which ends the process on the refusal, or by a clone that does not count.
+    #[cfg(feature = "advanced")]
     #[test]
     fn a_sessions_time_the_heap_has_no_room_for_is_none() {
         assert!(crate::test_heap::refused(SessionTime::try_new).is_none());
@@ -229,6 +259,7 @@ mod tests {
     }
 
     /// A clone of a session's times is the same session's: what one gives, the other gives after.
+    #[cfg(feature = "advanced")]
     #[test]
     fn every_clone_of_a_sessions_time_gives_after_the_others() {
         let program = SessionTime::new();
@@ -236,6 +267,18 @@ mod tests {
         assert_eq!(program.give(9), Some(9));
         assert_eq!(publisher.give(9), Some(10));
         assert_eq!(program.give(3), Some(11));
+    }
+
+    /// A build without the advanced plane makes a session's time with the heap full, and the time
+    /// gives as a shared one does. Turned red by `SessionTime::new` taking its last time given from
+    /// the heap (the block a build with the plane shares), which the refusal leaves it without.
+    #[cfg(not(feature = "advanced"))]
+    #[test]
+    fn a_sessions_time_without_the_advanced_plane_takes_nothing_of_the_heap() {
+        let time = crate::test_heap::refused(SessionTime::new);
+        assert_eq!(time.give(4), Some(4));
+        assert_eq!(time.give(4), Some(5), "the last time given is held");
+        assert_eq!(time.give(9), Some(9));
     }
 
     #[test]

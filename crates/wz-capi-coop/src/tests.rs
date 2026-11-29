@@ -4645,6 +4645,9 @@ mod one_face;
     )
 ))]
 mod one_thread;
+// The open's handshake, a turn of its own where the read steps each face itself (`direct`).
+#[cfg(not(wz_round))]
+mod open_turn;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]

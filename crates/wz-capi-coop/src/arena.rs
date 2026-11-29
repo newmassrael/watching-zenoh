@@ -1646,14 +1646,6 @@ pub(crate) struct TransportTables {
     /// memory on use, each group's own of the plan's group batch, taken as it is joined.
     #[cfg(feature = "group")]
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
-    /// Where the session's udp ports keep their peers and the datagrams sorted for them, which the
-    /// ports share (`SessionLinks::lend_ports`), as the links' kind names it
-    /// (`wz_runtime_coop::link_cells::CountKind::Ports`): the rows and the slots the arena lends,
-    /// flagged as the links' tables are, since a datagram a port holds moves with the link of its
-    /// peer; where the tables take their memory on use, the heap's, counted to the same rows and
-    /// slots. Nothing for a plan that listens on no `udp/` endpoint, whose links open no port.
-    #[cfg(feature = "udp-listen")]
-    pub(crate) ports: <crate::LinkCount as CountKind>::Ports,
     /// The cells of the links' drivers, their gates and their actions, each `None` for a plan
     /// with no such table: each cell's flag the one the session's lock kind counts a link's
     /// handles by, so a handle let go of on any thread that may hold it gives its cell back. None
@@ -1707,8 +1699,6 @@ impl TransportRows {
             links: LentBuffers::lent(self.links_from(lend)),
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
-            #[cfg(feature = "udp-listen")]
-            ports: self.ports_from(lend),
             cells: self.cells_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
@@ -1748,8 +1738,6 @@ impl TransportRows {
             links: HeapBuffers::sized(self.link_bytes, LINK_TX_SLOTS),
             #[cfg(feature = "group")]
             groups: self.groups_sized(),
-            #[cfg(feature = "udp-listen")]
-            ports: self.ports_sized(),
             reassembly,
             endpoints: EndpointTexts::counted(dials, listens),
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
