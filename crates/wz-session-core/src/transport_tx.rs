@@ -2847,7 +2847,7 @@ pub type SizeHint = usize;
         feature = "liveliness-token",
     )
 ))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeHint;
 
 /// The hint of a message `measure` sizes, measured only where a frame is sized by it.
@@ -2895,7 +2895,7 @@ pub fn size_hint(measure: impl FnOnce() -> usize) -> SizeHint {
     feature = "declare-interest",
     feature = "liveliness-token",
 ))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outbound {
     /// The conduit and channel the message rides.
     pub conduit: Conduit,
@@ -2918,6 +2918,41 @@ pub struct Outbound {
     feature = "liveliness-token",
 ))]
 impl Outbound {
+    /// A publication: on the band its publisher chose, on its channel, by its own QoS.
+    pub fn publication(
+        priority: Priority,
+        reliable: bool,
+        qos: crate::sample::QosLevel,
+        size: SizeHint,
+    ) -> Self {
+        Self {
+            conduit: Conduit::new(priority, reliable),
+            qos,
+            size,
+        }
+    }
+
+    /// A message whose own QoS names its band: a query, a reply, the final of a query's replies
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `NetworkBodyRef::Response(msg) => msg.ext_qos.get_priority(),`).
+    pub fn own_band(qos: crate::sample::QosLevel, reliable: bool, size: SizeHint) -> Self {
+        Self {
+            conduit: Conduit::new(qos.priority(), reliable),
+            qos,
+            size,
+        }
+    }
+
+    /// A control message, a declaration, an interest or an OAM: on the Control band, by its own
+    /// QoS's congestion control and express flag.
+    pub fn control(qos: crate::sample::QosLevel, reliable: bool, size: SizeHint) -> Self {
+        Self {
+            conduit: Conduit::new(Priority::Control, reliable),
+            qos,
+            size,
+        }
+    }
+
     /// Whether the message may be dropped when its conduit's link has no room within its wait:
     /// zenoh's `is_droppable`, a best-effort message or one whose congestion control drops
     /// (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).

@@ -211,7 +211,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
         }
         let outcome = inner
             .tx
-            .send(meta.outbound(message.size), message.body)
+            .send(message.outbound, message.body)
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => inner.count_sent(&message.tally),
@@ -393,13 +393,12 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
             .admits(usize::from(self.driver.holds()).saturating_add(1))
     }
 
-    /// Send a reply framed as `meta` says, whose body `body` encodes in at most `size` bytes, at
-    /// once: counted as `tally` says once sent, and in the replies' drops when the quota or the
-    /// socket refused it. A reply its codec refuses is neither.
+    /// Send `message`, a reply whose body `body` writes, at once: counted as `tally` says once
+    /// sent, and in the replies' drops when the quota or the socket refused it. A reply its codec
+    /// refuses is neither.
     fn admit_reply_body(
         &self,
-        meta: MulticastTxMeta,
-        size: usize,
+        message: wz_session_core::transport_tx::Outbound,
         body: &BodyEncoder<'_>,
         tally: MulticastTxTally,
     ) {
@@ -407,7 +406,7 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
             self.dropped.set(self.dropped.get().saturating_add(1));
             return;
         }
-        match self.tx.send_at_once(meta.outbound(size), body) {
+        match self.tx.send_at_once(message, body) {
             Ok(PushOutcome::Pushed) => self.count_sent(&tally),
             Ok(PushOutcome::Congested | PushOutcome::Held) => {
                 self.dropped.set(self.dropped.get().saturating_add(1));
@@ -471,12 +470,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
     }
 
     fn admit_reply(&self, message: &MulticastTxEncoded<'_>) {
-        self.admit_reply_body(
-            MulticastTxMeta::of_encoded(message, &self.params),
-            message.size,
-            message.body,
-            message.tally,
-        );
+        self.admit_reply_body(message.outbound, message.body, message.tally);
     }
 
     #[cfg(feature = "transport-batching")]
