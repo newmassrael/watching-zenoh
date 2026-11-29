@@ -328,3 +328,23 @@ turns (`open-next.md` sections 5 and 7), not the doors'. B1, the compiled machin
 follow-up of SCE ADR 0159 that prints each shipped machine as its transition bodies; wz's half is
 the seam that calls the printed machine where the table engine runs today
 (`docs/c-abi-migration/sce-seam.md`), and it waits on that SCE pin.
+
+### 10.5 Steps after SC-1
+
+| step | commit | what | tests |
+|---|---|---|---|
+| L4-8 | `3a49569611` | a kind takes the door's five values in registers and reads the session itself; `Declaring`, the rows' refusal hooks and `on_closed` gone (client measured 178,387, base 178,498) | `door::tests` rewritten (no session); the kinds' refusals by `both_subscriber_doors_take_the_closure_and_refuse_alike`, `querier::declare_row_tests` |
+| SC-1b | `c0142831b6` | the scouted node's locators read once into views, out of line | `unicast_endpoint_tests` |
+| SC-1c | `03c77da7db` | `HelloRow::locator`'s UTF-8 check one out-of-line body (the twin's explain at `c0142831b6` read `FirstHello::views` at 1,469 B, most of it that check inlined) | the existing `scouting_host` tests |
+| L4-9 | `21f87a35fa` | the four connectivity listener declarations rows of `door::declare` with keyless kinds; both undeclarations one body; the listeners' ownership on `TypeFacts` | `connectivity::listener_door_tests` |
+
+### 10.6 What is left in the doors area, by owner
+
+Read on the twin's bodies at `c0142831b6` (doors area, whole bodies): no door family of this lane is
+left with a body per door. The largest remaining door bodies are held work of other lanes:
+`z_open` and `open_request` (the open, L2 and open-next), `z_scout` and `ScoutConfig::read` (the scout
+window, B1 and twin-edge), `z_owned_query_t::keep_copy` and `QueryMarshal::reply` (the query object,
+B12 with B6), `Connectivity::declare` and `link_of_row` (the face rows, B2 and B14),
+`queryable_sink_at::call` and `get_callback::call` (the receive's hand-off, the one-receive-walk
+lane), `z_liveliness_get` (its snapshot's own fan; one get body with the query's once B6 makes a get
+a row of the table set), the keyexpr bodies (client-l2, ledger attribution).
