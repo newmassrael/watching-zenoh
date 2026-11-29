@@ -871,6 +871,9 @@ mod tests {
         }
     }
 
+    /// A face's callback as the faces of one subscriber share it.
+    type SharedCallback = Arc<dyn Fn(&dyn SampleView) + Send + Sync>;
+
     /// A face's callback called again while a call of it runs (here from inside the C callback,
     /// as a delivery a callback causes on its own thread is) hands the inner call a marshal of its
     /// own: both calls reach the C side and the outer one returns. Red on a callback that waits for
@@ -885,8 +888,7 @@ mod tests {
             ),
             None,
         ));
-        let callback: Arc<dyn Fn(&dyn SampleView) + Send + Sync> =
-            Arc::new(make_subscriber_callback(closure));
+        let callback: SharedCallback = Arc::new(make_subscriber_callback(closure));
         let sample = wz_session_core::sink::BorrowedSample {
             keyexpr: "wz/overlap",
             payload: b"x",
