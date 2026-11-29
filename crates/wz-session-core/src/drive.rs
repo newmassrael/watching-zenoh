@@ -3618,16 +3618,57 @@ where
     reasm.set_fragmentation_markers(actions.rx_fragment_markers());
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
     let sn_mask = actions.rx_ring();
+    // A rejoined message's records count nothing: its fragments were counted as they came. Held
+    // here, as the chain's face lends it past this statement.
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut count_none = |_: &crate::network_message::RecordClass<'_>| {};
+    // The reassembled message's copying path strips the namespace off its outcome before the
+    // fan-out; so does this one.
+    #[cfg(all(
+        all(
+            feature = "alloc",
+            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+        ),
+        not(any(
+            all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile",
+                any(
+                    all(feature = "session-slot", not(feature = "alloc")),
+                    all(
+                        feature = "session-unicast",
+                        feature = "alloc",
+                        feature = "rx-lent-control",
+                        any(not(feature = "transport-stats"), feature = "reassembly"),
+                        not(feature = "routing-namespace"),
+                        not(feature = "multicast-declarations"),
+                        not(feature = "multicast-ingress-gate")
+                    )
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile",
+                feature = "rx-lent-control",
+                not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+            )
+        ))
+    ))]
+    let mut strip_namespace = |_outcome: &mut DriverLoopOutcome| {
+        #[cfg(feature = "routing-namespace")]
+        actions.apply_namespace_ingress(_outcome);
+    };
     let face = crate::driver_loop::ChainFace::new(
         None,
         // A reassembled message that does not decode is reported and dropped; the session goes
         // on, as on the copying path.
         true,
-        // A rejoined message's records count nothing: its fragments were counted as they came.
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        &mut |_: &crate::network_message::RecordClass<'_>| {},
-        // The reassembled message's copying path strips the namespace off its outcome before the
-        // fan-out; so does this one.
+        &mut count_none,
         #[cfg(all(
             all(
                 feature = "alloc",
@@ -3662,10 +3703,7 @@ where
                 )
             ))
         ))]
-        &mut |_outcome: &mut DriverLoopOutcome| {
-            #[cfg(feature = "routing-namespace")]
-            actions.apply_namespace_ingress(_outcome);
-        },
+        &mut strip_namespace,
     );
     let fragment = ReassemblyFragment {
         peer_key: peer.get(..peer_len).unwrap_or_default(),

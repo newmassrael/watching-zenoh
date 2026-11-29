@@ -714,10 +714,11 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
     });
 }
 
-/// A listener's read turns the face that holds its client's link and passes over the dial role's
-/// face, which dials nothing and holds no link: a look at it would move nothing, and the client's
-/// face's look serves the session's own bookkeeping. With no client, the dial role's face is the
-/// one a read turns all the same. The listener is read on the test's thread, the client handed to
+/// A listener's read reads the face that holds its client's link, turned whole or, found quiet by
+/// its last look, stepped with no look, and passes over the dial role's face, which dials nothing
+/// and holds no link: a look at it would move nothing, and the client's face's look serves the
+/// session's own bookkeeping. With no client, the dial role's face is the one a read turns all the
+/// same. The listener is read on the test's thread, the client handed to
 /// the world. Turned red by a read that turns a face at rest beside another (`DirectFace::rests`
 /// in `CoopEngine::read_faces`, or a dial role that dials nothing not noted at rest by the open),
 /// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
@@ -743,12 +744,15 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
             2,
             "CONTROL: the dial role's face and the client's are both in the read's walk"
         );
-        let before = turns(&listener);
+        let reads = |engine: &IpEngine| {
+            turns(engine).saturating_add(engine.takes.quiet_steps.load(Ordering::SeqCst))
+        };
+        let before = reads(&listener);
         let _ = SessionDrive::read(&*listener, false);
         assert_eq!(
-            turns(&listener) - before,
+            reads(&listener) - before,
             1,
-            "the client's face alone is turned"
+            "the client's face alone is read, turned or stepped with no look"
         );
     });
 }
@@ -1451,8 +1455,7 @@ fn an_established_faces_row_holds_its_links_due() {
 /// The face table is one table: the session's record of each face lies in that face's row of the
 /// read's table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
-/// (`ReservedRows` for the build's `Places`, `engine::transport`). Run under each seed of
-/// `SEEDS`.
+/// (`OwnRows` for the build's `Places`, `engine::transport`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn each_faces_record_lies_in_its_row() {

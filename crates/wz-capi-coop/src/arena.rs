@@ -285,6 +285,7 @@ pub enum ArenaPart {
     RegistryLend,
     RouterLend,
     DirectFaces,
+    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -391,6 +392,7 @@ impl ArenaPart {
             Self::RegistryLend => ("registry lend", ""),
             Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
+            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -527,6 +529,11 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
+/// The places of the face table where the links are tasks of the session (`wz_round`) and the
+/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
+/// row it has there, so the table keeps its places in rows of its own. None where the tables take
+/// their memory on use, whose table takes its rows of the allocator at its making.
+const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -611,6 +618,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
+    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
@@ -3180,6 +3188,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if TAKES_FACES {
             self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
         }
+    }
+
+    /// Lay out the places of the face table where the links are tasks of the session, a row of
+    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
+    /// only row it has, so the table keeps its places in rows of its own, which the open lends
+    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
+        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the

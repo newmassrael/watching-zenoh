@@ -479,14 +479,130 @@ the table over them drops nothing. Where the tables take their memory on use, ea
 place's first face before the place takes it (`CoopEngine::make_row`, asked by `Core::take_face`
 for a connection taken off a port, by `attach_face` and by `Core::join_groups` for a group's
 row), and the face table reaches the rows through the table of their allocations
-(`OnceRows::reach`): the same one table, `ReservedRows` left to the build whose links are tasks. Test:
+(`OnceRows::reach`): the same one table. Test:
 `tests::listen::each_faces_record_lies_in_its_row`.
 
-The form whose links are tasks (`wz_round`) keeps `ReservedRows`, and it is already one table
-there: that form has no read rows (`engine::direct` is not built; each link's session runs as a
-task of the round), so the session's record of each face is the only row the face has and there is
-no second table to fold it into. What that table could still lose is its reservation on the heap
-at the open (`ReservedRows` reserves a `Vec`), a no-heap step of that form and not a second table.
+The form whose links are tasks (`wz_round`) was already one table: it has no read rows
+(`engine::direct` is not built; each link's session runs as a task of the round), so the session's
+record of each face is the only row the face has. What it still held apart was its reservation on
+the heap at the open; section 20 lends it from the arena.
 
 D3 (section 5: the pass steps a quiet face with no look, `read_quiet`'s step and hand-out gone) is
 T1 (section 16, `29ab6261d4`): the read's one turn is built.
+
+## 20. The round form's face table is lent from the arena
+
+`ReservedRows` and its heap `Vec` are gone (`wz-runtime-coop`): every build's face table that takes
+faces beside the dial role's is `LentRows`, over the read's rows where the read steps each face
+itself (`RowPlaces`, section 19) and over rows the table owns where the links are tasks of the
+session (`OwnRows`, `crates/wz-runtime-coop/src/faces.rs` @ `pub struct OwnRows<F, D, P: Storage> {`).
+`OwnRows` is a `BoundedVec<UnsafeCell<TablePlace>, MAX, P>` of the session's storage policy, a free
+place made in each row at the open (`OwnRows::free_in`) and never grown; its drop drops each face a
+place still holds, with its dial, where the `LentRows` over it drops nothing. The open lends it from
+the session's arena, a row for each place the registry lends the faces' tables at
+(`ArenaPlan::lay_face_places`, part `face places`, `CoopEngine::FACE_PLACE_BYTES`), or counts it
+of the allocator where the tables take their memory on use (`OwnTable::counted`), taking its rows
+at the table's making; a lend of fewer rows refuses the open, as any lend past the plan does
+(`engine.rs` @ `wz_runtime_coop::faces::OwnRows::free_in(rows, places).ok_or(refused)?`).
+The walk is `LentRows`'s: a face put at a far place lengthens it, a face taken out cuts it back,
+where `ReservedRows` pushed and truncated its `Vec`.
+
+Tests: `faces::tests::a_table_of_its_own_rows_makes_each_place_free_and_drops_its_faces` (a lend of
+two rows refuses three places; a face in row 0 and row 2 dropped with the rows),
+`faces::tests::a_table_of_many_faces_walks_its_places_up_to_the_last_face_held` (restated on
+`LentRows::walk`), every supervisor test of `faces.rs` over `OwnRows` of the allocator, and
+`tests::arena::the_round_forms_face_table_is_lent_a_row_for_each_place` (the plan's row, its count
+and bytes; built only where the links are tasks).
+
+Expected: the client unchanged (`OneRow`); the build whose read steps each face itself unchanged
+(`RowPlaces`, `ReservedRows` was not built there); the round form loses `ReservedRows`'s bodies
+and its `Vec` growth path for `LentRows`'s, which every other build that takes faces links already.
+
+## 21. The session's own due is one word, as a row's is
+
+A pass of the read task on its kept set took the session's lock once for the clock and the
+session's own dues (`CoopEngine::quiet_dues`), the one take a message cost each side that
+zenoh-pico's read task does not make. The session now keeps its due as a face row keeps its link's:
+one word of the session lock kind (`RowWord`), in the links' milliseconds, in the one form of a
+due (`wz_session_core::due_word`: `DUE_READ_ANEW` at once, `NO_DUE` never, read by `wait_due_ms`),
+beside the lock (`direct::SessionDue`, the second field of `CoreLock`). Every hold writes it as it
+lets go (`CoreGuard`'s drop, `Core::quiet_due_ms`, through `due_word::hold_own`, the writer of a word
+its holder lends to no link); the pass reads it and the session's clock with nothing held
+(`CoopEngine::quiet_now_us`). A word only some holds wrote would be stale after the others, so every
+hold writes it. The confined form's cell word is read under the lock as before.
+
+Tests: `tests::listen_host::a_round_trip_costs_each_side_one_wait_one_read_and_one_write` (cherry-picked
+from the rtt lane, `ONE_TRIP.takes` 3 to 2), `tests::listen_host::each_hold_leaves_the_sessions_next_due_for_the_read_task`,
+`due_word::tests::an_owned_due_word_reads_as_a_lent_one`.
+
+## 22. The wait chain and the open, read body by body (em11)
+
+Figures of the em11 images (`pico-api-coop-nostd` 534,564 B, driver area 69,423 B over 642
+bodies; `pico-client-coop-nostd` 166,591 B, driver 21,035 B over 373), by the body each line lies
+in.
+
+**The wait.** The api image's `link_wait` is 1,869 B: its own lines, `Core::idle_wait` (the
+session's dues: the gets', the replays', the jobs', the read's faces', the groups'),
+`TransportState::idle_wait` (the groups' entries, 611 B with the session's) and
+`LinkSupervisor::idle_wait` (1,258 B: each face's life wake and its link's entry, the ports', the
+wake beside them) inlined into it. These are three layers of one gather, each read once, not three
+gathers: since T3b the supervisor's walk of the faces is a walk of the read's rows (the face table's
+places are the rows' record columns), so the gather walks the one table once, under the one take
+the read makes for it. What zenoh-pico's read does instead is no gather at all: it waits on its one
+peer socket set, built at each read from the peer list
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`). The client's wait
+(`wait_on_faces` 454 + 68 B, `IdleWait::wait` 289 B) is the same gather over one face.
+
+The one thing held twice is the read task's kept set (`KeptWaits::set`, at most `QUIET_RUN`
+entries): a copy of the supervisor's buffer, kept by the read because the buffer is the session's,
+handed back under its lock after each wait (`LinkSupervisor::waited`). Folding the copy into the
+buffer means the read task holds the session's buffer across its steady passes and hands it back
+when it gathers again or ends its read; a program's read on another thread meanwhile waits behind
+it (`IdleWait::Behind`), where today it gathers a wait of its own on the same entries. That trades
+a copy of at most eight entries and its capture for a change in what a second reader does; it is
+not taken without the owner of the read semantics deciding it.
+
+**The open.** `open_links` (506 + 343 + 333 + 241 + 146 B over five owners in the api image) is the
+dial and the ports' and groups' opening inlined into the open, and its handshake loop is the read's
+own bodies (`pump_turn`, `drive_link`, `turn_replay`, `pay_site`, `link_wait`) glued by
+`open_turn` and `open_wait`: the open steps the pump before it looks and makes no wait after the
+step that established its link, which `tests::open_turn` pins. No body of it is a second copy of a
+read's body.
+
+So neither is a structural duplicate left in this lane; the lane's remaining driver bodies each do
+one job (section 14), and what they cost past zenoh-pico's is what wz does past it (several faces,
+ports, groups, the session's dues in one wait).
+
+## 23. One wait set: the read task leads, a second read waits behind it
+
+The read task holds the session's buffer of waits across its steady passes (`KeptWaits::set`, the
+buffer itself and no copy): a wait keeps its buffer whole and names the entries it found
+(`IdleWait::Input`'s `found`, `IdleWait::found`), so a pass waits on the same buffer again. The
+buffer goes back to the session where the pass gathers anew (`LinkSupervisor::give_back`, under the
+take that gathers), at a face's whole turn (`CoopEngine::hand_back_wait`), or at the end of a pass
+that is not steady. A read on another thread that finds the buffer held is a follower: counted in
+under the lock (`HandBack::enter`), it waits on `HandBack` and is woken by the next hand-back or by
+the end of the leader's next pass, which made its read, and returns reading nothing itself. The
+leader's end of a steady pass wakes followers with one atomic load where none waits. A pass on the
+kept set reads the session's own due before it waits (section 21's word, rounded down): owed now, it
+ends the read (`KeptPass::End`): the buffer goes back, and the next read's whole turn serves
+the look with no wait, so what the session owes is served by a read of its own and not inside the
+run that found it owed; else the due bounds its wait as the faces' dues do. A stop of the read task
+wakes it through the session's wake, so its run ends at once and a read behind it is handed the
+buffer, not left to its bound.
+
+Tests: `tests::listen_host::a_program_read_behind_the_read_task_is_served_by_its_next_pass`,
+`tests::listen_host::a_read_behind_the_read_task_leads_once_the_task_stops`,
+`faces::tests::a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it`.
+
+## 24. The lane at its end
+
+Section 14's two held-twice structures are one each: one face table (sections 19 and 20, every
+build's places lent) and one wait set (sections 16, 17 and 23; the publish's `owing_waits` stays a
+set of its own, in the publishing thread's frame, since several publishes wait at once). D1 is one
+body, D2 is closed with no code (section 9), D3 is T1, L1 is built and L2 is not taken (section 12).
+What the driver area still costs past zenoh-pico lies outside this lane: the group's link and drive
+(the group lane's), the hand-out's lock takes (the sessions area's, section 9), and the link stack's
+two drivers (section 10, no lane). The verdict is the main session's: both nostd cases below their
+section 5 figures and no receive Ir up.
