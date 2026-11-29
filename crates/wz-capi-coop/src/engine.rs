@@ -4593,6 +4593,16 @@ fn filter_rank(tables: &CoopTables, handle: WriteFilterHandle) -> Option<usize> 
     filters.rank_of(handle)
 }
 
+/// The session's tables whose rows hold a program's callback, which its close lets go of: those
+/// the build keeps alone, so a build without a kind walks no table of it at its close.
+const CALLED_TABLES: &[DeclaredTable] = &[
+    DeclaredTable::Subscribers,
+    #[cfg(feature = "queryable")]
+    DeclaredTable::Queryables,
+    #[cfg(feature = "liveliness")]
+    DeclaredTable::LivelinessSubscribers,
+];
+
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
 /// listener: only for one that asked them to, and in a build that delivers to them locally.
 fn counts_own(plane: FilterPlane, count_local: bool) -> bool {
@@ -11439,19 +11449,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// taken out under the session's lock, and the row let go of after the lock, one at a time, so
     /// the last holder of a callback, a C program's `drop`, never runs under it. A row a call of
     /// which runs is let go of once the call ends, as an undeclaration waits for it
-    /// ([`Self::undeclare_row`]). The kinds with a callback are walked by one loop, the kind read
-    /// off each table.
+    /// ([`Self::undeclare_row`]). The kinds with a callback the build keeps are walked by one
+    /// loop, the kind read off each table ([`CALLED_TABLES`]).
     fn let_go_of_rows(&self) {
-        for table in [
-            DeclaredTable::Subscribers,
-            DeclaredTable::Queryables,
-            DeclaredTable::LivelinessSubscribers,
-        ] {
+        for &table in CALLED_TABLES {
             loop {
                 let undeclared = {
                     let mut guard = self.core.lock();
                     let tables = tables_mut(&mut guard.0.session.registry);
-                    // A table the build keeps none of has no slot, and ends its walk at once.
                     let Some(row) = tables.slots_of(table).nth_live(0) else {
                         break;
                     };
