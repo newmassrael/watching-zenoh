@@ -686,7 +686,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             (*core::ptr::addr_of_mut!((*state).block)).declare_rest(
                 session,
                 &*core::ptr::addr_of!((*state).publisher),
-                &adv_keyexpr,
+                adv_keyexpr.prefix(),
                 cache,
                 &block_options,
                 state,

@@ -97,21 +97,35 @@ pub fn entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) -> String {
-    let mut ke = String::from(base);
-    ke.push('/');
-    ke.push_str(KE_ADV_PREFIX);
-    ke.push('/');
-    ke.push_str(kind);
-    ke.push('/');
-    write_zenoh_hex(zid, &mut ke);
-    ke.push('/');
-    match eid {
-        Some(eid) => ke.push_u64(u64::from(eid)),
-        None => ke.push_str(KE_ADV_UHLC),
-    }
-    ke.push('/');
-    ke.push_str(meta.unwrap_or(KE_EMPTY));
+    let mut ke = String::new();
+    write_entity_adv_ke(&mut ke, base, kind, zid, eid, meta);
     ke
+}
+
+/// [`entity_adv_ke`] written into `out`, with no memory of its own: the key a door that keeps its
+/// keys in fixed memory declares an advanced entity on.
+pub fn write_entity_adv_ke(
+    out: &mut dyn TextOut,
+    base: &str,
+    kind: &str,
+    zid: &[u8],
+    eid: Option<u32>,
+    meta: Option<&str>,
+) {
+    out.push_str(base);
+    out.push('/');
+    out.push_str(KE_ADV_PREFIX);
+    out.push('/');
+    out.push_str(kind);
+    out.push('/');
+    write_zenoh_hex(zid, out);
+    out.push('/');
+    match eid {
+        Some(eid) => out.push_u64(u64::from(eid)),
+        None => out.push_str(KE_ADV_UHLC),
+    }
+    out.push('/');
+    out.push_str(meta.unwrap_or(KE_EMPTY));
 }
 
 /// `<base>/@adv` and each of `chunks` after a `/`: every `@adv` key expression above, written

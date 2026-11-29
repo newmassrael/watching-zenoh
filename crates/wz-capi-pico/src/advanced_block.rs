@@ -65,6 +65,11 @@ pub(crate) struct BlockOptions<'a> {
     pub(crate) metadata: Option<&'a str>,
 }
 
+/// An advanced publisher's `@adv` key, written where its declaration keeps it for the call, with
+/// no memory of its own: as long as the longest key a session stores.
+pub(crate) type AdvKey =
+    wz_session_core::text_out::FixedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>;
+
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
     /// The session's node clock, which proposes each sample's time.
@@ -397,22 +402,31 @@ impl Block {
         options: &BlockOptions<'_>,
         hlc: NodeHlc,
         time: SessionTime,
-    ) -> Result<(PlainPublisher, Self, Option<CacheOf>, String), ZResult> {
+    ) -> Result<(PlainPublisher, Self, Option<CacheOf>, AdvKey), ZResult> {
         let zid = session.engine.session_zid();
-        // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`: the entity id is the publisher's, which does not
-        // exist before it is declared, and is digits that cannot change whether the key parses, so
-        // the check reads it with 0.
+        // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
+        // publisher's, which does not exist before it is declared, and is digits that cannot change
+        // whether the key parses, so the check reads it with the most digits an id has, and a key
+        // that fits then fits with the publisher's own.
         let adv_keyexpr_for = |eid: u32| {
-            wz_ext_pubsub::advanced_ke::entity_adv_ke(
+            let mut key = AdvKey::new();
+            wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
+                &mut key,
                 keyexpr,
                 wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
                 zid.as_slice(),
                 (options.sequencing == Sequencing::SequenceNumber).then_some(eid),
                 options.metadata,
-            )
+            );
+            key
         };
-        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&adv_keyexpr_for(0))
-            .map_err(|_| Z_ERR_INVALID)?;
+        {
+            let widest = adv_keyexpr_for(u32::MAX);
+            // A key longer than a session stores is one no session would declare.
+            let widest = widest.finish().map_err(|_| Z_ERR_GENERIC)?;
+            wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
+                .map_err(|_| Z_ERR_INVALID)?;
+        }
         let cache = match options.cache {
             Some(config) => {
                 Some(cache_of(session.engine, config).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
@@ -887,7 +901,7 @@ mod engine_tests {
             block.declare_rest(
                 session,
                 &publisher,
-                &adv_keyexpr,
+                adv_keyexpr.prefix(),
                 cache,
                 options,
                 core::ptr::null_mut(),
@@ -965,6 +979,38 @@ mod engine_tests {
                 "the cache's ring went with it (cached: {cached})"
             );
         }
+    }
+
+    /// A publisher whose `@adv` key is longer than a session stores is refused before anything is
+    /// declared: its key is written in place, as long as the longest a session stores, and checked
+    /// with the most digits an entity id has before the publisher is declared.
+    ///
+    /// # Control
+    ///
+    /// Checking the key after the publisher is declared leaves the publisher's key declared, which
+    /// reds the second assertion.
+    #[test]
+    fn a_publisher_whose_adv_key_does_not_fit_declares_nothing() {
+        let shared = shared_session();
+        let engine = shared.as_engine();
+        // Room for the publisher's own key, none for the `@adv` chunks after it.
+        let keyexpr = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES - 8);
+        let refused = declared(
+            PicoSession {
+                engine: &engine,
+                mode: WhatAmI::Peer,
+            },
+            &keyexpr,
+            &plain_options(),
+            NodeHlc::default(),
+            SessionTime::new(),
+        )
+        .err();
+        assert_eq!(refused, Some(Z_ERR_GENERIC));
+        assert!(
+            shared.keyexpr_declarations().is_empty(),
+            "nothing was declared for it"
+        );
     }
 
     /// A block of `options` on a session with no peer, whose node clock is `hlc` and whose times
