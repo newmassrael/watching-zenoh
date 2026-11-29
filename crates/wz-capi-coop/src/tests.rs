@@ -899,9 +899,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
                                 .and_then(|body| body.keyexpr.as_ref())
                         {
-                            let (id, rest) = wz_session_core::wireexpr_resolve::id_and_suffix_view(
-                                &keyexpr.body,
-                            );
+                            let (id, rest, _sender) =
+                                wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                    &keyexpr.body,
+                                );
                             seen.interest_keys.push((id, rest.map(str::to_owned)));
                         }
                     }
