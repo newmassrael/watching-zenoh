@@ -986,6 +986,46 @@ ALLOWED = [
         "flow's message list (`end_chains`), which records each as expired: a "
         "transfer, and the sweep's loss is absorbed into `chain_loss` beside it",
     ),
+    # A live handle releases the containers of a rotating capture that the
+    # capture tool deleted (wz_dissect_live_release_containers, ABI 68). The
+    # messages and scouting datagrams that go are counted in
+    # `ContainersReleased` and their receipts folded into `released_frames`
+    # beside the removal; the four sites below are what goes with them and is
+    # not a message.
+    (
+        "wz-capi-dissect/live.rs",
+        "self.container_starts.drain(..below - released);",
+        "the handle's table of the first packet number of each container it "
+        "followed: the entries of the containers just released name packets "
+        "no list holds any more, and the release's own count "
+        "(`containers_released`) says how many went",
+    ),
+    (
+        "wz-capture/lib.rs",
+        "self.stretches.drain(..cut);",
+        "a QUIC stream's map from plaintext offset to the packets read when it "
+        "was recovered: bookkeeping of where bytes came from, let go of only "
+        "behind the oldest message the stream still holds, so no held message "
+        "loses its place; the messages a release takes are counted where the "
+        "release counts them",
+    ),
+    (
+        "wz-capture/tcp.rs",
+        "self.pending.retain(|held| held.packet_index >= packet);",
+        "segments held behind a gap whose packets are in a container the "
+        "caller released because the capture tool deleted it: not messages, "
+        "so not in the message count, and not a loss by this reader (the "
+        "caller asked for it, as it asks a ceiling for nothing); the gap stays "
+        "open and its patience counts as before",
+    ),
+    (
+        "wz-capture/tls.rs",
+        "self.kept[index].drain(..cut);",
+        "the kept records whose first bytes a release of containers is letting "
+        "go of: a record whose bytes are gone cannot be opened, and the "
+        "messages read from them are counted by the release; not in "
+        "`dropped`, which is the bound's own count",
+    ),
 ]
 
 
