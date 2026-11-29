@@ -4907,6 +4907,83 @@ mod rx_sn_gate_tests {
         assert_eq!(rejected, 2, "each drop reported once");
     }
 
+    /// A Fragment the reassembling receive in place stages is told to its sink once, through the
+    /// sink's fragment door and not as an event: a sink that answers the door itself is handed no
+    /// `InPlaceFragment` event, and a sink that keeps the door's default is handed exactly one.
+    /// CONTROL: each fragment was staged. Turned red by a staging that tells the fragment through
+    /// `event` (`drive::fragment_in_place`), or a door whose default tells nothing.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_fragment_staged_in_place_is_told_through_the_sinks_fragment_door() {
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::{EventSink, InPlaceFragment, IterationEvent};
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        /// A sink that answers the fragment door itself.
+        #[derive(Default)]
+        struct Door {
+            told: Vec<(u64, Vec<u8>)>,
+            events: usize,
+        }
+        impl EventSink for Door {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if matches!(event, IterationEvent::InPlaceFragment(_)) {
+                    self.events += 1;
+                }
+            }
+            fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+                self.told.push((fragment.sn(), fragment.payload().to_vec()));
+            }
+        }
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut reasm: ReassemblyDispatcher<4, 4096> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut reader = DatagramReader::new();
+        // Reliable Fragments with more to come (`0x06 | R | M`) at one-byte SNs 10 and 11.
+        let mut door = Door::default();
+        dispatch_datagram_reassembling(
+            &[0x66, 10, 0xAB, 0xCD],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut door,
+        );
+        assert_eq!(
+            door.told,
+            [(10, vec![0xAB, 0xCD])],
+            "told once, through the door"
+        );
+        assert_eq!(door.events, 0, "and not as an event");
+        assert_eq!(reasm.active_chains(), 1, "CONTROL: the fragment was staged");
+        let mut events = 0usize;
+        let mut sink = |e: IterationEvent<'_, '_>| {
+            if matches!(e, IterationEvent::InPlaceFragment(_)) {
+                events += 1;
+            }
+        };
+        dispatch_datagram_reassembling(
+            &[0x66, 11, 0xEF],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut sink,
+        );
+        assert_eq!(
+            events, 1,
+            "the door's default tells the fragment as its event"
+        );
+        assert_eq!(reasm.active_chains(), 1, "CONTROL: the chain goes on");
+    }
+
     /// The unicast reporter raises the chain an ingest evicted, beside the
     /// fragment's own admission: under oldest-wins a one-slot pool gives the
     /// slot of the open chain to the next chain start, and the observer is told

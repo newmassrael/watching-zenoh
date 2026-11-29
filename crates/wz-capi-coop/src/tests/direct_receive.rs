@@ -827,6 +827,71 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
     });
 }
 
+/// The payload of each message of `a_stream_of_fragmented_messages_runs_no_bookkeeping`: longer
+/// than the router's batch, so the message crosses as a chain of fragments, and within the
+/// session's bound on a rejoined message.
+#[cfg(all(feature = "query", not(wz_round)))]
+static LONG: [u8; 2_500] = [0x5A; 2_500];
+
+/// A stream of messages each longer than the router's batch, so each crosses as a chain of
+/// fragments, runs the session's bookkeeping at none of them: a fragment staged where its datagram
+/// lies is no record, and nothing the bookkeeping follows changes. CONTROL: every message reaches
+/// the subscriber whole. Turned red by a fragment told to the face's tables (`DirectSink::fragment`
+/// left to its default), which counts as a write of them and owes the bookkeeping at the next look.
+#[cfg(all(feature = "query", not(wz_round)))]
+#[test]
+fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
+    const MESSAGES: usize = 20;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let whole = Arc::new(AtomicUsize::new(0));
+        let torn = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let whole = whole.clone();
+                let torn = torn.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    if sample.payload() == LONG.as_slice() {
+                        whole.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        torn.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        // One message first: whatever the declaration left owed is serviced by its reads.
+        router.send(Command::Push("demo/in", &LONG));
+        sim.reads_until(&engine, "the first long message", || {
+            whole.load(Ordering::SeqCst) >= 1
+        });
+        sim.rest(&engine);
+        let before = engine.services();
+        for sent in 2..=MESSAGES + 1 {
+            router.send(Command::Push("demo/in", &LONG));
+            sim.reads_until(&engine, "the next long message", || {
+                whole.load(Ordering::SeqCst) >= sent
+            });
+        }
+        assert_eq!(
+            torn.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a message reached the subscriber torn"
+        );
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran during a stream of fragmented messages"
+        );
+    });
+}
+
 /// A session whose lease is short, read while nothing but keep-alives crosses its link: it sends
 /// the keep-alive the router's lease of it needs at each turn of that lease, and runs its
 /// bookkeeping at none of them, since neither its keep-alive's verdict nor a lease it stamps

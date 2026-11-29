@@ -695,6 +695,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
         self.hold_again(held);
     }
 
+    // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
+    // the face's tables, it would count as a write of them and owe the session's bookkeeping at
+    // the face's next look, for every fragment of a stream of long messages.
+    fn fragment(&mut self, _fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {}
+
     /// A closed session takes no record past the one whose callback closed it.
     // Where the build joins groups, whose walk is the links' walk of this sink, the closed word
     // stops either face's walk at the next record. A build of links alone asks nothing: its walk

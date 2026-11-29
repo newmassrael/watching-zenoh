@@ -3556,8 +3556,8 @@ where
         }
         HeadAdmission::Ended => return DatagramPath::FragmentInPlace,
     }
-    on_event.event(IterationEvent::InPlaceFragment(
-        crate::driver_loop::InPlaceFragment::of_head(unit, payload_at, &head),
+    on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
+        unit, payload_at, &head,
     ));
     // The negotiated patch level (whether the Router enforces the chain markers), the peer's
     // caps (for the SN ring) and the chain key's peer half, read in one hold of the facts and
