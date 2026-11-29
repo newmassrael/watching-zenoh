@@ -6634,13 +6634,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             { caps::MAX_SUBSCRIPTIONS },
             { caps::MAX_LIVELINESS_SUBSCRIPTIONS },
         >(resolve_limits(&self.config));
-        // SAFETY: a group's transport is driven by the session's step alone, under its lock; the
-        // gate is held by the group, which the session's tasks hold, all dropped before its state
-        // (`Core`'s fields), whose round's owner changes it no more.
-        #[cfg(wz_round)]
-        let input_gate = wz_session_mcu::group_drive::GroupInputGate::new(unsafe {
-            crate::round::takes_a_group_read(self.session.lane.share(), record_room)
-        });
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock.
@@ -6661,8 +6654,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             transport: halves.transport,
             receive: halves.receive,
             #[cfg(wz_round)]
-            input_gate,
-            // SAFETY: as the input gate's.
+            record_room,
+            // SAFETY: a group's transport is driven by the session's step alone, under its lock;
+            // the round's handle is held by the group, which the session's tasks hold, all dropped
+            // before its state (`Core`'s fields), whose round's owner changes it no more.
             #[cfg(wz_round)]
             lane: unsafe { self.session.lane.share() },
             params,

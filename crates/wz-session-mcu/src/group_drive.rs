@@ -179,7 +179,6 @@ use wz_session_core::policy::SessionPolicy;
 // drops Fragment tails (pico's "fragmentation deactivated") and calls the bare
 // classify + sweep. transport-fragmentation implies reassembly, so a
 // fragmenting-TX node auto-reassembles inbound.
-#[cfg(feature = "reassembly")]
 use wz_session_core::driver_loop::EventSink;
 #[cfg(not(feature = "reassembly"))]
 use wz_session_core::multicast_rx::{dispatch_multicast_inbound, MulticastRxNext};
@@ -1208,10 +1207,6 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     resume: Option<GroupResume>,
     // Whether the last step's reads ended on its bound, where the socket may hold more.
     read_to_bound: bool,
-    // Whether the holder has room for what the group delivers; `None` for one that is always
-    // handed what arrives.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    input_gate: Option<GroupInputGate>,
     // The counters what the group receives and the pump sends are counted into; `None` for a
     // holder that keeps none.
     #[cfg(feature = "transport-stats")]
@@ -1270,15 +1265,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     ))]
     pub fn attach_tx_stage(&mut self, stage: alloc::rc::Rc<dyn GroupTxAnswers>) {
         self.staged = Some(stage);
-    }
-
-    /// Hand the session what the group delivers only while `gate` has room for it: before each
-    /// datagram, and, for a transport that keeps its datagram ([`GroupTransport::keeps_input`]),
-    /// before each further message and record of one, the walk stopping where it has none and
-    /// going on from there at a later step.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn attach_input_gate(&mut self, gate: GroupInputGate) {
-        self.input_gate = Some(gate);
     }
 
     /// Count into `stats`, which the holder keeps a clone of and reads, what the group receives:
@@ -1367,8 +1353,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             #[cfg(feature = "reassembly")]
             resume: None,
             read_to_bound: false,
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-            input_gate: None,
             #[cfg(feature = "transport-stats")]
             stats: None,
             #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
@@ -1458,7 +1442,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         should_stop: Option<&mut (dyn FnMut() -> bool + 's)>,
     ) -> Option<MulticastOutcome>
     where
-        F: FnMut(IterationEvent<'_, '_>),
+        F: EventSink + ?Sized,
         G: FnMut() -> Option<MulticastTxOffer<'g>>,
     {
         let now_us = self.runtime.clock().now_us();
@@ -1492,7 +1476,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         now_us: u64,
     ) -> Option<MulticastOutcome>
     where
-        F: FnMut(IterationEvent<'_, '_>),
+        F: EventSink + ?Sized,
         G: FnMut() -> Option<MulticastTxOffer<'g>>,
     {
         if core::mem::take(&mut self.lost_at_open) {
@@ -1527,8 +1511,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         #[cfg(feature = "reassembly")]
         let resume = &mut self.resume;
         let read_to_bound = &mut self.read_to_bound;
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        let gate = self.input_gate.as_ref();
         // A stage's counters are the group's: its sends are counted there by its walk.
         #[cfg(all(
             feature = "transport-stats",
@@ -1813,8 +1795,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         while read < most.get() {
             // Asked before each datagram: a transport that lends its datagram until its next
             // receive is not asked for another while the holder still reads the one it lent.
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-            if gate.is_some_and(|gate| !gate.takes()) {
+            // The session's sink says whether it has room for what the group delivers: before
+            // each datagram here, and before each further message and record of one the transport
+            // keeps, in the walk.
+            if !on_event.takes_another() {
                 break;
             }
             #[cfg(feature = "reassembly")]
@@ -1838,11 +1822,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                     if walked_from.is_none() {
                         stats.datagram_received(bytes.len());
                     }
-                    let mut sink = GatedEvents {
-                        on_event: &mut *on_event,
-                        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-                        gate,
-                    };
                     stopped = dispatch_multicast_inbound_kept(
                         dispatcher,
                         reasm,
@@ -1856,7 +1835,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                             resume: walked_from,
                             may_stop,
                         },
-                        &mut sink,
+                        &mut *on_event,
                         // The holder's counters, and none on an MCU image, which builds
                         // without `transport-stats`.
                         stats,
@@ -1865,15 +1844,23 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 #[cfg(all(not(feature = "reassembly"), feature = "transport-stats"))]
                 stats.datagram_received(bytes.len());
                 #[cfg(not(feature = "reassembly"))]
-                if let MulticastRxNext::Close =
-                    dispatch_multicast_inbound(dispatcher, params, bytes, src, now, on_event, stats)
-                {
+                let next = dispatch_multicast_inbound(
+                    dispatcher,
+                    params,
+                    bytes,
+                    src,
+                    now,
+                    &mut |event: IterationEvent<'_, '_>| on_event.event(event),
+                    stats,
+                );
+                #[cfg(not(feature = "reassembly"))]
+                if let MulticastRxNext::Close = next {
                     // R311y784 — the MCU twin of the AP loop's announced departure.
                     // Both loops fire the identical event so an application's
                     // membership view does not depend on which profile it runs on;
                     // that is the same argument the shared RX/TX SSOTs already make.
                     dispatcher.close_by_src_with(src, |lost| {
-                        on_event(IterationEvent::MulticastPeerLost(lost));
+                        on_event.event(IterationEvent::MulticastPeerLost(lost));
                     });
                 }
             });
@@ -1904,12 +1891,17 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // calls the bare sweep.
         if now >= *next_sweep_ms {
             #[cfg(feature = "reassembly")]
-            sweep_multicast_kept(dispatcher, reasm, now, on_event);
+            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
+                '_,
+                '_,
+            >| {
+                on_event.event(event)
+            });
             #[cfg(not(feature = "reassembly"))]
             dispatcher.sweep_with(
                 now,
                 |_| {},
-                |lost| on_event(IterationEvent::MulticastPeerLost(lost)),
+                |lost| on_event.event(IterationEvent::MulticastPeerLost(lost)),
             );
             *next_sweep_ms = now.saturating_add(tick_ms);
         }
@@ -1998,7 +1990,7 @@ where
 
 /// What the holder of a group session shares with the session's task on the heap profile: the
 /// cells of its join (the JOIN it asks for between two beacons, where the task says when it is
-/// next due, the meter), the stage its producers push onto, and its input gate. Empty on the slot
+/// next due, the meter), and the stage its producers push onto. Empty on the slot
 /// profile, whose image steps its group itself.
 #[derive(Default)]
 struct GroupHolding {
@@ -2010,8 +2002,6 @@ struct GroupHolding {
         feature = "codec-push"
     ))]
     tx_stage: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    input_gate: Option<GroupInputGate>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -2042,7 +2032,7 @@ async fn drive_group_session<'g, C, T, F, G, H, const MAX_PEERS: usize>(
 where
     C: ClockSource,
     T: GroupTransport,
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink,
     G: FnMut() -> Option<MulticastTxOffer<'g>>,
     H: FnMut() -> bool,
 {
@@ -2055,8 +2045,6 @@ where
             feature = "codec-push"
         ))]
         tx_stage,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        input_gate,
         #[cfg(all(
             feature = "alloc",
             not(feature = "session-slot"),
@@ -2090,10 +2078,6 @@ where
     ))]
     if let Some(stage) = tx_stage {
         pump.attach_tx_stage(stage);
-    }
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    if let Some(gate) = input_gate {
-        pump.attach_input_gate(gate);
     }
     #[cfg(feature = "transport-stats")]
     if let Some(stats) = stats {
@@ -2137,8 +2121,7 @@ pub struct MulticastSessionSeed<T: GroupTransport, const MAX_PEERS: usize> {
     policy: SessionPolicy,
     tick_ms: u64,
     max_iters: Option<usize>,
-    /// What the session's holder shares with it ([`Self::with_shared`], [`Self::with_tx_stage`],
-    /// [`Self::with_input_gate`]).
+    /// What the session's holder shares with it ([`Self::with_shared`], [`Self::with_tx_stage`]).
     holding: GroupHolding,
 }
 
@@ -2182,14 +2165,6 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
         self
     }
 
-    /// The session is handed what the group delivers only while `gate` has room for it
-    /// ([`MulticastPump::attach_input_gate`]).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_input_gate(mut self, gate: GroupInputGate) -> Self {
-        self.holding.input_gate = Some(gate);
-        self
-    }
-
     /// The session counts the rows `held` says the holder keeps for members that went against
     /// its cap at each new member's admission (`MulticastDispatcher::set_rows_held`): the holder
     /// keeps a clone of `held` and writes it as its rows change.
@@ -2222,52 +2197,6 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     pub fn with_tx_stage(mut self, stage: alloc::rc::Rc<dyn GroupTxAnswers>) -> Self {
         self.holding.tx_stage = Some(stage);
         self
-    }
-}
-
-/// Whether the holder of a group session has room for what the group delivers now: the group
-/// twin of a unicast link's input gate. While it answers `false` the session takes no datagram,
-/// what the members send waits in the group's socket, and the walk of a datagram the transport
-/// keeps stops before its next message or record ([`MulticastPump::attach_input_gate`]). One
-/// clone is the holder's and one the session's.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-#[derive(Clone)]
-pub struct GroupInputGate(alloc::rc::Rc<dyn Fn() -> bool>);
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl GroupInputGate {
-    /// The gate `takes` answers.
-    pub fn new(takes: impl Fn() -> bool + 'static) -> Self {
-        Self(alloc::rc::Rc::new(takes))
-    }
-
-    /// Whether the holder has room for what the group delivers now.
-    pub fn takes(&self) -> bool {
-        (self.0)()
-    }
-}
-
-/// The session's `on_event` as the walk of a datagram sees it: every event goes to it, and
-/// whether the session takes another message or record is the holder's gate's to say.
-#[cfg(feature = "reassembly")]
-struct GatedEvents<'a, F: ?Sized> {
-    on_event: &'a mut F,
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    gate: Option<&'a GroupInputGate>,
-}
-
-#[cfg(feature = "reassembly")]
-impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for GatedEvents<'_, F> {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        (self.on_event)(event);
-    }
-
-    fn takes_another(&mut self) -> bool {
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        if let Some(gate) = self.gate {
-            return gate.takes();
-        }
-        true
     }
 }
 
@@ -2311,7 +2240,7 @@ pub async fn multicast_session_task_seeded<'g, C, T, F, G, H, const MAX_PEERS: u
 where
     C: ClockSource,
     T: GroupTransport,
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink,
     G: FnMut() -> Option<MulticastTxOffer<'g>>,
     H: FnMut() -> bool,
 {
@@ -2391,7 +2320,7 @@ pub fn spawn_multicast_session_seeded<C, T, F, G, H, const MAX_PEERS: usize>(
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
-    F: FnMut(IterationEvent<'_, '_>) + 'static,
+    F: EventSink + 'static,
     G: FnMut() -> Option<MulticastTxOffer<'static>> + 'static,
     H: FnMut() -> bool + 'static,
 {
@@ -2420,7 +2349,7 @@ pub fn try_spawn_multicast_session_seeded<C, T, F, G, H, const MAX_PEERS: usize>
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
-    F: FnMut(IterationEvent<'_, '_>) + 'static,
+    F: EventSink + 'static,
     G: FnMut() -> Option<MulticastTxOffer<'static>> + 'static,
     H: FnMut() -> bool + 'static,
 {
@@ -3388,14 +3317,28 @@ mod tests {
         );
     }
 
-    /// The holder's input gate is asked before each datagram of a burst: a gate with room for two
-    /// ends the burst at the third, which waits in the socket for a later step. The CONTROL is the
-    /// same burst once the gate has room again, which reads the rest. Turned red by a burst that
-    /// asks the gate once, or not at all.
+    /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
+    /// the burst at the third, which waits in the socket for a later step. The CONTROL is the same
+    /// burst once the sink has room again, which reads the rest. Turned red by a burst that asks
+    /// the sink once, or not at all (`MulticastPump::step_reading`'s `takes_another`).
     #[test]
-    fn a_burst_ends_where_the_holders_gate_has_no_room() {
+    fn a_burst_ends_where_the_sessions_sink_has_no_room() {
         use core::cell::Cell;
         use core::num::NonZeroUsize;
+        use wz_session_core::driver_loop::EventSink;
+
+        /// A sink with the room its cell counts down, one a datagram or record asked.
+        struct Room(Rc<Cell<usize>>);
+
+        impl EventSink for Room {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn takes_another(&mut self) -> bool {
+                let has = self.0.get();
+                self.0.set(has.saturating_sub(1));
+                has > 0
+            }
+        }
 
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
@@ -3406,7 +3349,8 @@ mod tests {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut next_tx = || None::<MulticastTxItem>;
-        let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let room = Rc::new(Cell::new(2_usize));
+        let mut sink = Room(Rc::clone(&room));
         let mut pump = MulticastPump::new(
             &mut dispatcher,
             MulticastDriveConfig {
@@ -3418,23 +3362,16 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let room = Rc::new(Cell::new(2_usize));
-        let left = Rc::clone(&room);
-        pump.attach_input_gate(super::GroupInputGate::new(move || {
-            let has = left.get();
-            left.set(has.saturating_sub(1));
-            has > 0
-        }));
         let eight = NonZeroUsize::new(8).expect("eight is not zero");
 
         assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, eight, 0)
+            .step_reading(&mut sink, &mut next_tx, None, eight, 0)
             .is_none());
-        assert_eq!(inbound(&wire), 2, "two read, the room the gate had");
+        assert_eq!(inbound(&wire), 2, "two read, the room the sink had");
 
         room.set(8);
         assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, eight, 0)
+            .step_reading(&mut sink, &mut next_tx, None, eight, 0)
             .is_none());
         assert_eq!(inbound(&wire), 0, "CONTROL: room again, the rest read");
     }

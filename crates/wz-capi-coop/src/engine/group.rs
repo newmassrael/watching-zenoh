@@ -96,9 +96,7 @@ use {
 #[cfg(not(wz_round))]
 use super::direct::FaceRecords;
 #[cfg(wz_round)]
-use wz_session_mcu::group_drive::{
-    try_spawn_multicast_session_seeded, GroupInputGate, MulticastSessionSeed,
-};
+use wz_session_mcu::group_drive::{try_spawn_multicast_session_seeded, MulticastSessionSeed};
 use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupSender, GroupShared, GroupTxPace, GroupTxStage, HeldFrame,
 };
@@ -772,10 +770,10 @@ pub(super) struct GroupJoining {
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
     /// The half of the transport that receives, held apart from the half that sends.
     pub(super) receive: alloc::boxed::Box<dyn GroupReceive>,
-    /// Whether the session has room for what the group delivers: the round's room for one record
-    /// of the group's batch.
+    /// The round's room for one record of the group's batch, which the group's sink asks before
+    /// each read of the group (`GroupSink`).
     #[cfg(wz_round)]
-    pub(super) input_gate: GroupInputGate,
+    pub(super) record_room: crate::round::ReadRoom,
     /// The session's round of deliveries, which reads what the group's transport lends where it
     /// lies and keeps the buffer it gives back while a record still reads it.
     #[cfg(wz_round)]
@@ -806,7 +804,41 @@ struct GroupParts {
     #[cfg(wz_round)]
     policy: SessionPolicy,
     #[cfg(wz_round)]
-    input_gate: GroupInputGate,
+    lane: PlacedRef<Round>,
+    #[cfg(wz_round)]
+    record_room: crate::round::ReadRoom,
+}
+
+/// The sink of a group's session where each face's session is a task (`wz_round`): every event
+/// goes to `on_event`, and the session takes another datagram, message or record of the group
+/// only while no message of the session holds the group's conduits and the round takes one
+/// (`round::takes_a_group_read`). The task runs inside a message's wait for room while that
+/// message holds the conduits, and a reply its dispatch answered then could take no sequence
+/// number until the message lets them go, so the input stays in the socket.
+#[cfg(wz_round)]
+struct GroupSink<F, K: ?Sized + DynSink, C: ClockSource> {
+    on_event: F,
+    stage: GroupStage<K, C>,
+    round: PlacedRef<Round>,
+    room: crate::round::ReadRoom,
+}
+
+#[cfg(wz_round)]
+impl<F, K, C> wz_session_core::driver_loop::EventSink for GroupSink<F, K, C>
+where
+    F: FnMut(IterationEvent<'_, '_>),
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+{
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        (self.on_event)(event);
+    }
+
+    fn takes_another(&mut self) -> bool {
+        // SAFETY: a group's session is stepped by the session's step alone, under its lock, and
+        // the round's owner outlives the group (`GroupJoining::lane`).
+        !self.stage.sending() && unsafe { crate::round::takes_a_group_read(&self.round, self.room) }
+    }
 }
 
 /// One group of the session: its face, its task, its stage, its members and its stop, and its
@@ -890,12 +922,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         D: FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C>) + 'static,
     {
         let (mut face, parts) = Self::made(joining, hold).ok_or(SpawnRefusal::HeapRefused)?;
-        // The round's room for a record of the group's batch gates what the group is handed.
-        // Nothing is handed either while a message of the session holds the group's conduits: this
-        // task runs inside that message's wait for room, and a reply its dispatch answers then could
-        // take no sequence number until the message lets them go, so the input stays in the socket.
-        let (stage, room) = (face.tx.clone(), parts.input_gate);
-        let input_gate = GroupInputGate::new(move || !stage.sending() && room.takes());
         let seed = MulticastSessionSeed::<SessionLink, GROUP_MEMBERS>::new(
             parts.config,
             parts.link,
@@ -904,20 +930,26 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             u64::from(GROUP_TICK_MS),
         )
         .with_shared(face.shared.unnamed())
-        .with_tx_stage(face.tx.answers())
-        .with_input_gate(input_gate);
+        .with_tx_stage(face.tx.answers());
         #[cfg(feature = "connectivity")]
         let seed = seed.with_rows_held(face.cells().events.held.clone());
-        let on_event = {
-            let shared = face.shared.clone();
-            let replies = MulticastReplySink::new(face.tx.clone());
-            let tx = face.tx.clone();
-            let mut dispatch = dispatch;
-            move |event: IterationEvent<'_, '_>| {
-                answer_asks(&event, &shared, &tx);
-                note_members(&event, shared.host());
-                dispatch(event, &replies);
-            }
+        // The round's room for a record of the group's batch, and the group's conduits, gate what
+        // the group is handed (`GroupSink`).
+        let on_event = GroupSink {
+            on_event: {
+                let shared = face.shared.clone();
+                let replies = MulticastReplySink::new(face.tx.clone());
+                let tx = face.tx.clone();
+                let mut dispatch = dispatch;
+                move |event: IterationEvent<'_, '_>| {
+                    answer_asks(&event, &shared, &tx);
+                    note_members(&event, shared.host());
+                    dispatch(event, &replies);
+                }
+            },
+            stage: face.tx.clone(),
+            round: parts.lane,
+            room: parts.record_room,
         };
         let should_stop = {
             let shared = face.shared.clone();
@@ -989,7 +1021,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             transport,
             receive,
             #[cfg(wz_round)]
-            input_gate,
+            record_room,
             #[cfg(wz_round)]
             lane,
             params,
@@ -1053,7 +1085,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(wz_round)]
             policy,
             #[cfg(wz_round)]
-            input_gate,
+            lane,
+            #[cfg(wz_round)]
+            record_room,
         };
         let keyexpr_ask_owed = Cell::new(join.declarations.declares_keyexprs());
         let face = Self {

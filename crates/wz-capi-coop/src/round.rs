@@ -213,21 +213,17 @@ pub(crate) fn leaked(events: usize) -> PlacedRef<Round> {
     unsafe { leaked_placed(events).share() }
 }
 
-/// The group twin of [`RoundGate`]: whether the round has the room one record of a group can
-/// take (`room`, decision Q4), asked before each datagram of the group and before each further
-/// message and record of one its transport keeps, and holds nothing lent. While it has not, what
-/// the members send waits in the group's socket.
+/// The group twin of [`RoundGate`]: whether `round` has the room one record of a group can take
+/// (`room`, decision Q4) and holds nothing lent, which the group's sink asks before each datagram
+/// of the group and before each further message and record of one its transport keeps. While it
+/// has not, what the members send waits in the group's socket.
 ///
 /// # Safety
-/// The gate it answers is asked by the session's step alone, under the session's lock, as the
-/// group's transport is driven, and `round`'s owner outlives it (`Placed::share`).
+/// The caller holds the session's lock ([`Round::has_room`]).
 #[cfg(feature = "group")]
-pub(crate) unsafe fn takes_a_group_read(
-    round: PlacedRef<Round>,
-    room: ReadRoom,
-) -> impl Fn() -> bool + 'static {
-    // SAFETY: the caller's contract: the session's lock is held whenever this is asked.
-    move || !round.owes() && !round.lends_a_datagram() && unsafe { round.has_room(room) }
+pub(crate) unsafe fn takes_a_group_read(round: &Round, room: ReadRoom) -> bool {
+    // SAFETY: the caller's contract.
+    !round.lends_a_datagram() && unsafe { takes_a_record(round, room) }
 }
 
 /// Whether `round` has the room `room` of one record, and nothing a source outside the read owes

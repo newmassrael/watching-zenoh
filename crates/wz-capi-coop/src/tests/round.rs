@@ -1065,6 +1065,41 @@ fn the_gate_reads_no_link_while_retractions_are_owed() {
     assert!(gate.takes_input(), "CONTROL: nothing owed");
 }
 
+/// What a group's sink answers of the round is a record's room with no record lying in the
+/// datagram the group's receive lent: a record there holds the group back whatever room is left,
+/// and handed out the group is read again. Turned red by a group's answer that leaves out the lent
+/// datagram (`round::takes_a_group_read`).
+#[cfg(feature = "group")]
+#[test]
+fn a_groups_sink_takes_no_further_read_while_a_record_lies_in_its_datagram() {
+    use crate::round::takes_a_group_read;
+
+    let round = round(4);
+    let seen: Noted = Arc::default();
+    let first = noting(1, &seen);
+    let datagram = [1u8, 2];
+    // SAFETY (each call): this thread is the round's one writer, and the datagram outlives the
+    // round's records of it.
+    assert!(unsafe { takes_a_group_read(&round, ONE) }, "an empty round");
+    unsafe { round.set_lending(Some(&datagram[..])) };
+    unsafe { round.offer_sample(first.call(), &borrowed(&datagram[..1]), true) };
+    unsafe { round.set_lending(None) };
+    assert!(
+        round.lends_a_datagram(),
+        "the record lies in the lent datagram"
+    );
+    assert!(
+        !unsafe { takes_a_group_read(&round, ONE) },
+        "a record in the lent datagram holds the group back"
+    );
+    unsafe { round.seal() };
+    assert!(round.deliver());
+    assert!(
+        unsafe { takes_a_group_read(&round, ONE) },
+        "handed out, the group is read again"
+    );
+}
+
 /// What a link's sink answers before each further record of a datagram is the round's room for
 /// one record, as its gate's before each datagram: an empty round takes one, a round left with
 /// less than a record's room takes none, and handed out it takes one again. Turned red by an
