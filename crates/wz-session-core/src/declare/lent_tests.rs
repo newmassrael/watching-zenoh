@@ -531,8 +531,8 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let view =
-            wz_codecs::lent::ResponseFinal::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+        let view = wz_codecs::response_final::ResponseFinalView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
         let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::ResponseFinal(&view),
             true,

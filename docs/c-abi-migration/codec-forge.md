@@ -237,6 +237,21 @@ B2's owner, or after B2 has landed.
   `an_entry_the_view_reads_is_lent_whole` (red if the lent entry gains a bound the view lacks);
   the module's reader-against-decoder tests hold every wire and prefix as before.
 
+- **RD1 on the one hook: a ResponseFinal read as its view.** `network_message::read_response_final`
+  reads `ResponseFinalView::decode_with` with `ChainAdmission` (the carrier the final's space), and
+  the record lends the view (`WalkedRecord`, `LentRecord`, `InPlaceRecord::response_final`); the
+  lent decode into a list at the node's capacity and `response_final_view_admission`'s second walk
+  are gone. The hook gains the judging of a chain that is not a transport one
+  (`ChainAdmission::judge`: the entry decoded from the shown bytes, judged by `judge_entry`), compiled
+  only where a reader of such a chain reads through the hook, so the client, which reads no final,
+  links none of it. This is the reverted RD1 (`601e153d19`) on the one hook type: its +469 B in
+  the twin was the second hook type's tree (`Judging`), which the twin no longer builds.
+  Expected: client 0 (no final read); twin -100 to -400 (the lent decode and its walk, against the
+  final's view read and the judging branch). Receive Ir: a final lower (no list filled, one walk);
+  data path 0. Tests: `ext_admit::tests::the_chain_hook_gives_a_final_the_verdict_the_rule_gives_its_own_walk`
+  (red if the `self.answer.is_none()` guard in `ChainAdmission::show` goes: the fourth case
+  reports the later entry), `declare::lent_tests::a_lent_response_final_ends_the_pending_get_as_the_owned_one_does`.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -250,3 +265,7 @@ Listed per step with the commit, in section 5.
   (default features, `handshake-regions` among them), the same with `session-slot` added, and with
   `--no-default-features --features alloc,codec-frame,session-unicast,codec-init-body,codec-keep-alive`
   (no regions); clippy of `wz-session-core` with each of those `--all-targets`.
+- RD1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-response-final,rx-response,rx-lent-control,session-unicast ext_admit::tests::the_chain_hook`
+  (1 test) and `... declare::lent_tests::a_lent_response_final` (1); clippy of `wz-session-core` with
+  those features `--all-targets`, and with `--no-default-features --features session-slot,session-multicast,codec-frame,codec-response-final,rx-response,rx-lent-control`
+  (the hook without a handshake reader).

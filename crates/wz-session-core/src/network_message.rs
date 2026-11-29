@@ -551,29 +551,6 @@ fn interest_view_admission(
     crate::ext_admit::judge_chain(C::Network(N::Interest), interest.extensions.entries())
 }
 
-/// [`NetworkMessage::ext_admission`] for a ResponseFinal read where its frame
-/// lies.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-response-final",
-    feature = "rx-response",
-    feature = "rx-lent-control",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-fn response_final_view_admission(
-    response_final: &wz_codecs::lent::ResponseFinal<'_>,
-) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
-    crate::ext_admit::judge_chain(
-        C::Network(N::ResponseFinal),
-        response_final.extensions.entries(),
-    )
-}
-
 /// [`NetworkMessage::ext_admission`] for an Oam read where its frame lies.
 #[cfg(all(
     feature = "codec-frame",
@@ -2661,11 +2638,15 @@ fn read_response<'f>(
 #[inline(never)]
 fn read_response_final<'f>(
     cursor: &mut SceCursor<'f>,
-    response_final: &mut wz_codecs::lent::ResponseFinal<'f>,
+    response_final: &mut wz_codecs::response_final::ResponseFinalView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    wz_codecs::lent::ResponseFinal::decode_into(cursor, response_final)
+    // Read as its view, its chain judged in the read's one walk: the lent record held the chain
+    // at the node's capacity, filled for every final, and was walked a second time to be judged.
+    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
+    let mut hook = ChainAdmission::new(C::Network(N::ResponseFinal));
+    wz_codecs::response_final::ResponseFinalView::decode_with(cursor, response_final, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(response_final_view_admission(response_final))
+    admit_lent(hook.verdict())
 }
 
 #[cfg(all(
@@ -4411,13 +4392,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(response_final)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::ResponseFinal,
-                    response_final
-                        .extensions
-                        .as_ref()
-                        .map_or(&[][..], |chain| {
-                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                        })
-                        .iter(),
+                    crate::ext_view::walked(response_final.extensions.as_ref()),
                 ))
             }
             #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]

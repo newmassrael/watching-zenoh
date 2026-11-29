@@ -1253,7 +1253,7 @@ pub(crate) enum RecordView<'a, 'f> {
         feature = "rx-response"
     ))]
     /// A ResponseFinal, where control records are lent.
-    ResponseFinal(&'a wz_codecs::lent::ResponseFinal<'f>),
+    ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-frame",
@@ -1654,11 +1654,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         None
     }
 
-    /// The ResponseFinal, as it is decoded. `None` when the record is of another
+    /// The ResponseFinal, as its view reads it. `None` when the record is of another
     /// kind, and always in a build that does not lend its control records
     /// (`rx-lent-control`) or reads no Response off the wire (`rx-response`).
     #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
-    pub fn response_final(&self) -> Option<&'a wz_codecs::lent::ResponseFinal<'f>> {
+    pub fn response_final(&self) -> Option<&'a wz_codecs::response_final::ResponseFinalView<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-response"))]
         if let RecordView::ResponseFinal(response_final) = self.record {
             return Some(response_final);

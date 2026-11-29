@@ -184,7 +184,7 @@ enum ResponseFinalBody {}
 
 #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseFinalBody {
-    type View = wz_codecs::lent::ResponseFinal<'f>;
+    type View = wz_codecs::response_final::ResponseFinalView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
