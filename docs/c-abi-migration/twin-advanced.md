@@ -171,6 +171,33 @@ its tag (AS3), a job is a plain function over a count (AS4), the cache keeps the
 
 B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7).
 
+### 5.1 AS8 read against the code
+
+- The fan's registration needs no slot index: `CancellableFan::register` links the fan into its
+  token's list by its address, and the key the engine tags legs with is the address and a serial
+  (`crates/wz-capi-port/src/cancellation.rs` @ `pub unsafe fn register(&self, token: TokenRef)`).
+  What the slot gives the fan is an address that stands from `register` to the fan's drop.
+- What one get needs to stand until the engine drops its callback: a count of the subscriber (one
+  word), its `Finish` (an enum over `SourceTag`, a slot and a generation: three words or more)
+  and its fan (a lock, the token's handle and a link, at that standing address). A
+  `ReplyCallback` carries one context word (`ReplyCallback::raw`), so with no table in the host
+  that record needs another home of the get's lifetime: the engine's pending-get row.
+- So AS8 is a port seam, not a step inside the door: `get_on_wire` would hand the engine the get's
+  record (its fan within it), the row would lay it out where the row lies, register the fan there
+  and drop the record as the row ends, after the last call and with nothing locked (the fan's drop
+  takes its token's lock and tells its canceller). Both engines' pending-get tables change (the
+  cooperative engine's rows, `engine.rs` @ `fn tag_of`, `fn attach_after_issue`; the tokio
+  engine's get path, `faces.rs` @ `fan: Option<&CancellableFan>`), and so does every other
+  caller that owns its fan (the get door, the querier, the liveliness get).
+- The teardown's wait (`4ee6961bd8`) holds over such a fan: `CancellationToken::cancel` waits
+  for the count each registered fan's drop gives back, and the row ends after its last call; a
+  teardown inside a delivery already cancels without waiting.
+- Not written: the seam puts the record's bytes in every pending-get row of the session (each
+  get of the program's own as well), `MAX_PENDING_QUERIES` rows of about 80 B on a 64-bit host,
+  against the host's sixteen slots per advanced subscriber now. Which side of that trade the
+  ruling wants is to be decided before AS8 is written; AS9 stays on section 5's condition (the
+  queryable row's wait does not cover the old handler outside a callback) and AS7 waits on AS8.
+
 ## 6. The steps landed
 
 | step | commit | what it does | tests |
