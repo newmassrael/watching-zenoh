@@ -952,6 +952,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// frame is judged here, and a hold of the row for each was a lock taken per message. Read
     /// whole through [`Self::rx_sn()`].
     rx_sn: crate::sn::RxConduitWords<R::Word>,
+    /// Whether the peer marks its fragment chains' boundaries, the rule its fragments are staged
+    /// under: written from the negotiated patch level with the RX SN gates' seed when an Open is
+    /// admitted, and cleared with them by a reopen. A flag of the runtime's, as the gates are, so a
+    /// fragment reads it, and the ring the gates hold, under no lock.
+    #[cfg(feature = "reassembly")]
+    rx_fragment_markers: R::Flag,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
     /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
     facts: R::Mutex<SessionFacts>,
@@ -2173,6 +2179,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     /// The inbound SN gates as a row ([`crate::sn::RxConduits`]), each channel read once: a copy.
     pub fn rx_sn(&self) -> crate::sn::RxConduits {
         self.rx_sn.row()
+    }
+
+    /// The ring the inbound SN gates judge on, the one the peer's capabilities give: the ring a
+    /// fragment's chain is judged on too.
+    #[cfg(feature = "reassembly")]
+    #[inline]
+    pub(crate) fn rx_ring(&self) -> crate::sn::Sn {
+        self.rx_sn.ring()
+    }
+
+    /// Whether the peer marks its fragment chains' boundaries, as the admitted Open settled it.
+    #[cfg(feature = "reassembly")]
+    #[inline]
+    pub(crate) fn rx_fragment_markers(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(
+            &self.rx_fragment_markers,
+            core::sync::atomic::Ordering::Acquire,
+        )
     }
 }
 
@@ -3897,6 +3921,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 params: params,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 rx_sn: crate::sn::RxConduitWords::new(own_sn_mask),
+                // No Open admitted, no rule: the gates' seed writes it.
+                #[cfg(feature = "reassembly")]
+                rx_fragment_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 // Every fact under the session's one lock (`SessionFacts`).
                 facts: R::new_mutex(SessionFacts {
                     handshake: HandshakeFacts {
@@ -8900,9 +8927,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R2782 — called by the two admissions, [`Self::admit_open_syn`] and
     /// [`Self::admit_open_ack`], inside the hold in which they write the rest of what
     /// an admitted Open takes, and by nothing at parse time.
+    ///
+    /// The rule the peer's fragments are staged under is written with the seed, from the patch
+    /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
     #[cfg(feature = "codec-open-body")]
-    fn seed_rx_sn(&self, initial_sn: u64) {
+    fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
         self.rx_sn.seed(crate::sn::from_wire(initial_sn));
+        #[cfg(feature = "reassembly")]
+        crate::runtime_cell::FlagCell::store(
+            &self.rx_fragment_markers,
+            facts.handshake.fragmentation_markers(),
+            core::sync::atomic::Ordering::Release,
+        );
+        #[cfg(not(feature = "reassembly"))]
+        let _ = facts;
     }
 
     /// R2782 — everything an ADMITTED OpenSyn does to the acceptor, in one
@@ -8934,7 +8972,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.cookie_nonce = None;
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
-            self.seed_rx_sn(initial_sn);
+            self.seed_rx_sn(f, initial_sn);
             // R311kv — the peer's advertised lease (ms, R311ku boundary
             // projection) for the deadline comparator's min(); pico adopts it at
             // OpenSyn arrival (unicast/transport.c:269), which on its accept path
@@ -9081,7 +9119,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.awaiting_open_ack = false;
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
-            self.seed_rx_sn(initial_sn);
+            self.seed_rx_sn(f, initial_sn);
             // R311kv — the OpenAck mirror of the OpenSyn lease capture (pico
             // unicast/transport.c:193).
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
@@ -15906,6 +15944,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // handshake's OpenSyn/OpenAck re-seeds both channels. Its words are cleared here,
                 // beside the capabilities whose ring they judge on.
                 self.rx_sn.clear();
+                // And the fragment rule the seed wrote: none until the reopen's Open is admitted.
+                #[cfg(feature = "reassembly")]
+                crate::runtime_cell::FlagCell::store(
+                    &self.rx_fragment_markers,
+                    false,
+                    core::sync::atomic::Ordering::Release,
+                );
                 // §5.21 routing-namespace — the per-session INGRESS correlation is
                 // handshake-scoped too: on reopen the remote re-handshakes with EMPTY
                 // declaration tables + a RESTARTED id space, so a stale blocked-id

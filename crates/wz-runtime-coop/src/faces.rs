@@ -1857,10 +1857,14 @@ pub enum IdleWait {
     /// room on a link that asks for it as well, or a wake of their stack's waited on beside them,
     /// for at most `ms` milliseconds.
     Input {
-        /// The links, ports and wakes waited on.
+        /// The links, ports and wakes waited on, kept whole across the wait, which moves those it
+        /// found ready to the front.
         on: Vec<LinkWait>,
         /// The longest the wait takes; `0` is a look that waits for nothing.
         ms: u32,
+        /// How many of `on`, from its first, the wait found ready ([`IdleWait::found`]): every
+        /// entry until the wait is made, as a look that waited for nothing reads every one.
+        found: usize,
     },
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
     /// most this many milliseconds.
@@ -1872,24 +1876,43 @@ pub enum IdleWait {
 }
 
 impl IdleWait {
+    /// A wait on `on` for at most `ms` milliseconds, not made yet: every entry counts as found
+    /// until it is.
+    pub fn on(on: Vec<LinkWait>, ms: u32) -> Self {
+        let found = on.len();
+        IdleWait::Input { on, ms, found }
+    }
+
+    /// The entries the wait found ready (its `found`): every entry of a wait not
+    /// made yet, none of one on no entry.
+    pub fn found(&self) -> &[LinkWait] {
+        match self {
+            IdleWait::Input { on, found, .. } => on.get(..*found).unwrap_or(on),
+            _ => &[],
+        }
+    }
+
     /// Wait on the links and ports with `waits`, the waits of their stack
     /// ([`SessionLinks::waits`]), sleeping with `sleep` (milliseconds) where there is nothing to
-    /// wait on. The wait keeps the session's buffer it was made in, for the session to take back
-    /// ([`LinkSupervisor::waited`]): in a build with ports or groups, holding the entries the
-    /// stack found ready ([`LinkWaits::wait_ready`]), which only such a build reads; in one
-    /// without, as it was made. Out of line: a session's open and each of its reads wait.
+    /// wait on. The wait keeps the session's buffer it was made in whole, for the session to take
+    /// back ([`LinkSupervisor::waited`]) or a read to wait on again: in a build with ports or
+    /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
+    /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
+    /// a session's open and each of its reads wait.
     #[inline(never)]
     pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u32)) {
         match self {
             IdleWait::None => {}
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, found } => {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
-                    let ready = waits.wait_ready(on, *ms);
-                    on.truncate(ready);
+                    *found = waits.wait_ready(on, *ms).min(on.len());
                 }
                 #[cfg(not(any(feature = "listen", feature = "group")))]
-                waits.wait(on, *ms);
+                {
+                    waits.wait(on, *ms);
+                    *found = on.len();
+                }
             }
             IdleWait::Sleep(ms) | IdleWait::Behind(ms) => sleep(*ms),
         }
@@ -3467,7 +3490,7 @@ impl<
             put_wait(&mut waits, wake);
         }
         match ms {
-            Some(ms) if !waits.is_empty() => IdleWait::Input { on: waits, ms },
+            Some(ms) if !waits.is_empty() => IdleWait::on(waits, ms),
             // A wait that takes no buffer leaves it here.
             ms => {
                 waits.clear();
@@ -3477,38 +3500,58 @@ impl<
         }
     }
 
-    /// Take back a read's wait ([`IdleWait::wait`]), mark each port it found ready, and tell each
-    /// link its owner waits on whether it found input in its stack (`FaceSession::input_seen`,
-    /// with `listen` or `group`): the session's buffer of its waits, which the wait took whole
-    /// ([`Self::idle_wait`]), emptied here whether the wait was made or not, so the next read
-    /// waits on what it gathers alone. Out of line: the open's steps and each read hand their
-    /// wait back.
+    /// Take back a read's wait ([`IdleWait::wait`]): what it found told (`Self::seen`), and the
+    /// session's buffer of its waits, which the wait took whole ([`Self::idle_wait`]), emptied
+    /// here whether the wait was made or not, so the next read waits on what it gathers alone. Out
+    /// of line: the open's steps and each read hand their wait back.
     #[inline(never)]
     pub fn waited(&mut self, wait: IdleWait) {
+        self.seen(&wait);
+        self.give_back(wait);
+    }
+
+    /// Take back a read's wait with nothing it found told: the buffer a read held across its
+    /// passes, given back where a wait is gathered anew under the same hold, which tells what that
+    /// one finds.
+    #[inline]
+    pub fn give_back(&mut self, wait: IdleWait) {
         if let IdleWait::Input { mut on, .. } = wait {
-            // What the wait left in the buffer is what it found ready (`IdleWait::wait`).
-            // A link the wait did not look at (one that held input, or waited for a buffer) is
-            // told it found nothing all the same: what it holds is read whatever it is told,
-            // and the next wait or move reads its stack.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            for wire in self.faces().filter_map(|face| face.link().wire()) {
-                if let Some(port) = wire.input_wait() {
-                    wire.input_seen(on.iter().any(|ready| ready.on == port));
-                }
-            }
-            #[cfg(feature = "listen")]
-            for listening in &mut self.listeners {
-                if listening
-                    .on
-                    .is_some_and(|port| on.iter().any(|ready| ready.on == port))
-                {
-                    listening.ready = true;
-                    self.moves = self.moves.wrapping_add(1);
-                }
-            }
             on.clear();
             self.waits = Some(on);
         }
+    }
+
+    /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
+    /// found ready, and tell each link its owner waits on whether it found input in its stack
+    /// (`FaceSession::input_seen`, with `listen` or `group`). What a read that keeps the session's
+    /// buffer across its passes tells as each pass's wait ends, the buffer handed back later
+    /// ([`Self::waited`]); telling it again then tells the same. Out of line: one body for the
+    /// hand-back and for the read that keeps the buffer.
+    #[inline(never)]
+    pub fn seen(&mut self, wait: &IdleWait) {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let found = wait.found();
+        // A link the wait did not look at (one that held input, or waited for a buffer) is told it
+        // found nothing all the same: what it holds is read whatever it is told, and the next wait
+        // or move reads its stack.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        for wire in self.faces().filter_map(|face| face.link().wire()) {
+            if let Some(port) = wire.input_wait() {
+                wire.input_seen(found.iter().any(|ready| ready.on == port));
+            }
+        }
+        #[cfg(feature = "listen")]
+        for listening in &mut self.listeners {
+            if listening
+                .on
+                .is_some_and(|port| found.iter().any(|ready| ready.on == port))
+            {
+                listening.ready = true;
+                self.moves = self.moves.wrapping_add(1);
+            }
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = wait;
     }
 
     /// The session's links moved: each link its owner waits on reads its stack at its next step,
@@ -6446,10 +6489,10 @@ mod tests {
             )
             .expect("a port");
         match faces.idle_wait(10, &mut || 0u64, [], None) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [LinkWait::input(WaitOn::Socket(7))]);
                 assert_eq!(ms, 10);
-                faces.waited(IdleWait::Input { on, ms });
+                faces.waited(IdleWait::on(on, ms));
             }
             _ => panic!("the port's wait"),
         }
@@ -6535,7 +6578,7 @@ mod tests {
         ] {
             let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), owes)), 1);
             match faces.idle_wait(10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms } => {
+                IdleWait::Input { on, ms, .. } => {
                     assert_eq!(on, [first, group], "owes {owes}");
                     assert_eq!(ms, 10);
                 }
@@ -6593,10 +6636,7 @@ mod tests {
             (None, None, None),
             "a read that made no wait tells nothing"
         );
-        faces.waited(IdleWait::Input {
-            on: vec![LinkWait::input(WaitOn::Socket(3))],
-            ms: 10,
-        });
+        faces.waited(IdleWait::on(vec![LinkWait::input(WaitOn::Socket(3))], 10));
         assert_eq!(
             seen(),
             (Some(true), Some(false), None),
@@ -6635,7 +6675,7 @@ mod tests {
             )
             .expect("the heap holds the waits");
             match faces.idle_wait(10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms: bound } => {
+                IdleWait::Input { on, ms: bound, .. } => {
                     assert_eq!(on, waited, "room {room}");
                     assert_eq!(bound, ms, "room {room}");
                     assert_eq!(on.capacity(), room, "the buffer is not grown");
@@ -6712,10 +6752,7 @@ mod tests {
     fn a_wait_on_links_is_the_stacks_for_the_whole_time() {
         let link = LinkWait::input(WaitOn::Socket(3));
         let asked = Asked::default();
-        let mut wait = IdleWait::Input {
-            on: vec![link],
-            ms: 10,
-        };
+        let mut wait = IdleWait::on(vec![link], 10);
         wait.wait(&asked, |_| panic!("no sleep"));
         assert_eq!(asked.entries.load(Ordering::Relaxed), 1);
         assert_eq!(asked.ms.load(Ordering::Relaxed), 10);
@@ -6752,25 +6789,77 @@ mod tests {
 
         let link = LinkWait::input(WaitOn::Socket(3));
         let stack = Counted::default();
-        let mut wait = IdleWait::Input {
-            on: vec![link],
-            ms: 10,
-        };
+        let mut wait = IdleWait::on(vec![link], 10);
         wait.wait(&stack, |_| panic!("no sleep"));
+        let found = wait.found().to_vec();
         let IdleWait::Input { on, .. } = wait else {
             panic!("the wait keeps its buffer");
         };
+        assert_eq!(on, [link], "CONTROL: the buffer kept whole");
         let asked = (
             stack.plain.load(Ordering::Relaxed),
             stack.ready.load(Ordering::Relaxed),
         );
         if cfg!(any(feature = "listen", feature = "group")) {
             assert_eq!(asked, (0, 1), "the wait that tells what was ready");
-            assert!(on.is_empty(), "nothing was found ready");
+            assert!(found.is_empty(), "nothing was found ready");
         } else {
             assert_eq!(asked, (1, 0), "the plain wait");
-            assert_eq!(on, [link], "the buffer as it was made");
+            assert_eq!(found, [link], "every entry, as it was made");
         }
+    }
+
+    /// A wait keeps its buffer whole and names the entries its stack found ready, so the same
+    /// buffer serves the next wait on it whole: what a read that leads the session's reads waits on
+    /// across its passes.
+    ///
+    /// # Control
+    ///
+    /// The entry found ready is named. A wait that cut its buffer to what it found reds the
+    /// buffer's length, and the second wait would wait on one entry.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it() {
+        /// Finds the last entry ready at its first wait, and nothing after.
+        #[derive(Default)]
+        struct LastOnce {
+            waits: core::sync::atomic::AtomicU32,
+        }
+
+        impl LinkWaits for LastOnce {
+            fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+
+            fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {
+                if self.waits.fetch_add(1, Ordering::Relaxed) > 0 {
+                    return 0;
+                }
+                let last = on.len().saturating_sub(1);
+                on.swap(0, last);
+                1
+            }
+
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+        }
+
+        let first = LinkWait::input(WaitOn::Socket(3));
+        let last = LinkWait::input(WaitOn::Socket(5));
+        let stack = LastOnce::default();
+        let mut wait = IdleWait::on(vec![first, last], 10);
+        assert_eq!(wait.found(), [first, last], "every entry before the wait");
+        wait.wait(&stack, |_| panic!("no sleep"));
+        assert_eq!(wait.found(), [last], "CONTROL: the entry found ready");
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
+            "the buffer kept whole"
+        );
+        wait.wait(&stack, |_| panic!("no sleep"));
+        assert!(wait.found().is_empty(), "the next wait found nothing");
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
+            "and waited on both"
+        );
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as
@@ -6870,7 +6959,7 @@ mod tests {
         let port = LinkWait::input(WaitOn::Socket(9));
         let mut look = faces.idle_wait(0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0 } if *on == [port]),
+            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [port]),
             "a read bounded at nothing looks at the port for no time"
         );
         look.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
@@ -6933,11 +7022,11 @@ mod tests {
             "CONTROL: a sleep to the next dial"
         );
         match faces.idle_wait(10, &mut || 1_000u64, [], Some(wake)) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [wake]);
                 assert_eq!(ms, 4, "the sleep's time");
                 // The wait is handed back, as a read does, so the next read has the buffer.
-                faces.waited(IdleWait::Input { on, ms });
+                faces.waited(IdleWait::on(on, ms));
             }
             _ => panic!("a sleep beside a wake waits on it"),
         }
@@ -6958,7 +7047,7 @@ mod tests {
         let link = LinkWait::input(WaitOn::Socket(3));
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         match faces.idle_wait(10, &mut || 0u64, [], Some(wake)) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [link, wake], "the wake after the links");
                 assert_eq!(ms, 10);
             }
@@ -6978,7 +7067,7 @@ mod tests {
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         let first = faces.idle_wait(10, &mut || 0u64, [], None);
         assert!(
-            matches!(first, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(first, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "CONTROL: the first read waits on the link"
         );
         let (second, made) =
@@ -6996,7 +7085,7 @@ mod tests {
         let (third, made) =
             crate::table_tests::allocations(|| faces.idle_wait(10, &mut || 0u64, [], None));
         assert!(
-            matches!(third, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(third, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "the buffer handed back waits on the link again"
         );
         assert_eq!(made, 0, "the buffer handed back is the one reserved");
@@ -7015,13 +7104,13 @@ mod tests {
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         let bounded = faces.idle_wait(10, &mut || 0u64, [], None);
         assert!(
-            matches!(bounded, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(bounded, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "CONTROL: a bound above nothing waits on the link for that long"
         );
         faces.waited(bounded);
         let look = faces.idle_wait(0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0 } if *on == [link]),
+            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [link]),
             "a read bounded at nothing looks at the link for no time"
         );
         faces.waited(look);
