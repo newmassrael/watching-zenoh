@@ -587,7 +587,7 @@ fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Op
 /// session it is a plain queryable, and on a C session it is declared on the
 /// session's own key table and announced per peer. The ring and its answer are
 /// the same on both, so they are one type and the host brings only the
-/// declaration (`AdvancedPublisherPlane::declare_cache_queryable` of the runtime).
+/// declaration (the cache's queryable each host declares on its own session).
 ///
 /// The samples lie on the heap (`CacheStore::new`, in a build with `cache-heap`) or as records of
 /// the session's ring ([`Self::in_ring`]), memory the session reserved at its open and shares among
@@ -688,7 +688,14 @@ impl CacheStore {
         move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
             samples.with_held(&mut |held| {
-                answer_from_ring(held, view, &mut *out, now_ntp64, replies_config, read);
+                answer_from_ring(
+                    held,
+                    view,
+                    &mut *out,
+                    now_ntp64,
+                    replies_config,
+                    &TimeGrammar(read),
+                );
             });
         }
     }
@@ -771,16 +778,160 @@ impl CacheStore {
     }
 }
 
+/// Whether a sample stamped `sample_time` lies in `range`, none being no filter: zenoh's grammar's
+/// test of one sample, which the tests of the answer read on its own.
+#[cfg(test)]
+fn sample_matches_time(sample_time: u64, range: Option<TimeRange<WallTime>>) -> bool {
+    range.is_none_or(|r| contains_ntp64(&r, sample_time))
+}
+
+/// How a cache reads a query's `_time` range and asks each sample's time of it: zenoh's whole
+/// grammar ([`TimeGrammar`]), or zenoh-pico's reading ([`PicoTimeReader`]). A cache's answer is
+/// built for one of them, so a build links the reader its cache reads with and not the other.
+pub trait TimeFilter {
+    /// A range read and resolved at the query's moment.
+    type Range;
+    /// The range `value` names at `now_ntp64`; `None` is no time filter at all: a value the reader
+    /// refuses, which upstream's caches skip, or one that filters nothing.
+    fn read(&self, value: &str, now_ntp64: u64) -> Option<Self::Range>;
+    /// Whether a sample stamped `sample_ntp64` lies in `range`.
+    fn contains(range: &Self::Range, sample_ntp64: u64) -> bool;
+}
+
+/// zenoh's `_time` grammar ([`crate::time_range`]), its numbers read by the reader it holds.
+#[derive(Clone, Copy)]
+pub struct TimeGrammar(pub wz_session_core::time_range::FloatRead);
+
+impl TimeFilter for TimeGrammar {
+    type Range = TimeRange<WallTime>;
+
+    fn read(&self, value: &str, now_ntp64: u64) -> Option<Self::Range> {
+        time_range::parse_with(value, self.0)
+            .map(|range| time_range::resolve(range, ntp64_to_system_time(now_ntp64)))
+    }
+
+    fn contains(range: &Self::Range, sample_ntp64: u64) -> bool {
+        contains_ntp64(range, sample_ntp64)
+    }
+}
+
+/// zenoh-pico's reading of a `_time` selector ([`crate::pico_time_range`]), its numbers read by the
+/// reader it holds, the range resolved at the query's moment in NTP64 words.
+#[derive(Clone, Copy)]
+pub struct PicoTimeReader(pub crate::pico_time_range::HeadRead);
+
+impl TimeFilter for PicoTimeReader {
+    /// The range resolved at the query's moment, once for all its samples.
+    type Range = crate::pico_time_range::ResolvedRange;
+
+    fn read(&self, value: &str, now_ntp64: u64) -> Option<Self::Range> {
+        crate::pico_time_range::parse(value, self.0)
+            .filter(crate::pico_time_range::PicoRange::filters)
+            .map(|range| range.resolve_at(now_ntp64))
+    }
+
+    fn contains(range: &Self::Range, sample_ntp64: u64) -> bool {
+        range.contains(sample_ntp64)
+    }
+}
+
+/// A cache's records in its session's ring, as data: the id the ring knows them by, how many it
+/// keeps at most, how many bytes of records the ring holds, and the QoS its answers carry. It holds
+/// no reach of the ring and no count of anything: each call is handed the ring's bytes, so the cache
+/// is data of its publisher's row, which the publisher's put and its queryable's answer read alike,
+/// each under the one take of the ring's lock the caller makes, as zenoh-pico's cache is read under
+/// its one mutex.
+#[derive(Clone, Copy, Debug)]
+pub struct CacheRows {
+    owner: u32,
+    max_samples: usize,
+    ring_bytes: usize,
+    replies_config: RepliesConfig,
+}
+
+impl CacheRows {
+    /// A cache of `config`'s depth (one sample at least) registered in the ring `span` holds;
+    /// `None` when the bytes hold no ring: too few for one record, or not laid on a record's
+    /// alignment.
+    pub fn register(config: CacheConfig, span: &mut [u8]) -> Option<Self> {
+        let mut ring = RecordRing::over(span)?;
+        Some(Self {
+            owner: ring.register(),
+            max_samples: config.max_samples.max(1),
+            ring_bytes: ring.capacity(),
+            replies_config: config.replies_config,
+        })
+    }
+
+    /// Whether the cache can keep `body`: when its record is no longer than the whole ring, which
+    /// room the oldest records make for it, as [`CacheStore::check_room`] answers for a store in
+    /// the ring.
+    pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+        if ring::record_bytes(body).is_some_and(|bytes| bytes <= self.ring_bytes) {
+            Ok(())
+        } else {
+            Err(PublishError::ExceedsCacheRoom)
+        }
+    }
+
+    /// Keep a sample a put published, with the stamps it went out with, in the ring `span` holds,
+    /// letting the cache's oldest go past its depth.
+    pub fn keep(
+        &self,
+        span: &mut [u8],
+        body: SampleBody<'_>,
+        source_info: Option<SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        if let Some(mut ring) = RecordRing::over(span) {
+            ring.keep(self.owner, self.max_samples, body, source_info, timestamp);
+        }
+    }
+
+    /// Answer one query out of the cache's records in the ring `span` holds, as a store's
+    /// handler does ([`CacheStore::query_handler_reading`]): `now_ntp64` is the wall clock's
+    /// reading the `_time` filter resolves against, and `filter` reads a `_time` selector.
+    pub fn answer<F: TimeFilter>(
+        &self,
+        span: &mut [u8],
+        view: &dyn QueryView,
+        out: &mut dyn ReplyOut,
+        now_ntp64: u64,
+        filter: &F,
+    ) {
+        if let Some(ring) = RecordRing::over(span) {
+            let held = OwnedRecords {
+                ring: &ring,
+                owner: self.owner,
+            };
+            answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
+        }
+    }
+
+    /// How many samples the cache holds in the ring `span` holds.
+    pub fn live(&self, span: &mut [u8]) -> usize {
+        RecordRing::over(span).map_or(0, |ring| ring.live(self.owner))
+    }
+
+    /// Let the cache's records go from the ring `span` holds, so their bytes come back to the
+    /// session's other caches: what the cache's publisher does as it is retracted.
+    pub fn forget(&self, span: &mut [u8]) {
+        if let Some(mut ring) = RecordRing::over(span) {
+            ring.forget(self.owner);
+        }
+    }
+}
+
 /// Answer one inbound query from the ring: filter by the `_sn` range +
 /// `_max` cap, reply matching samples oldest-first (each under its own
 /// concrete keyexpr + timestamp).
-fn answer_from_ring<R: HeldSamples + ?Sized>(
+fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     ring: &R,
     view: &dyn QueryView,
     out: &mut dyn ReplyOut,
     now_ntp64: u64,
     replies_config: RepliesConfig,
-    read: wz_session_core::time_range::FloatRead,
+    filter: &F,
 ) {
     let params = view.parameters();
     let sn_range = param_value(params, "_sn").map(parse_sn_range);
@@ -793,13 +944,13 @@ fn answer_from_ring<R: HeldSamples + ?Sized>(
     // lies in the range are replied. Absent, or a value zenoh's own parser
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
-    let time_range = param_value(params, "_time")
-        .and_then(|value| time_range::parse_with(value, read))
-        .map(|r| time_range::resolve(r, ntp64_to_system_time(now_ntp64)));
+    let time_range = param_value(params, "_time").and_then(|value| filter.read(value, now_ntp64));
     let matches = |s: &Held<'_>| {
         sample_matches_sn(s.source_info.as_ref().map(|si| si.sn), sn_range)
             && s.timestamp.as_ref().map_or(time_range.is_none(), |ts| {
-                sample_matches_time(ts.time, time_range)
+                time_range
+                    .as_ref()
+                    .is_none_or(|range| F::contains(range, ts.time))
             })
     };
 
@@ -930,12 +1081,6 @@ fn sample_matches_sn(sample_sn: Option<u32>, range: Option<(Option<u32>, Option<
             Some(sn) => lo.is_none_or(|l| sn >= l) && hi.is_none_or(|h| sn <= h),
         },
     }
-}
-
-/// Whether a sample's NTP64 timestamp satisfies the resolved `_time` range.
-/// No range (absent, or a value zenoh's parser rejects) matches every sample.
-fn sample_matches_time(sample_time: u64, range: Option<TimeRange<WallTime>>) -> bool {
-    range.is_none_or(|r| contains_ntp64(&r, sample_time))
 }
 
 /// A ring of cached samples over bytes of the heap for the tests, laid on a record's alignment, and

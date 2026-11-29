@@ -29,6 +29,24 @@ use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 use wz_codecs::lent::{MsgPut, Push, PushVariant, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+use wz_codecs::{
+    encoding::EncodingParts,
+    ext_entry::{ExtEntryParts, ExtEntryPartsBody},
+    ext_zbuf::ExtZbufParts,
+    ext_zint::ExtZintParts,
+    msg_del::MsgDelParts,
+    msg_put::MsgPutParts,
+    push::{PushEnvelopeParts, PushWire},
+    timestamp::TimestampParts,
+    wireexpr::{WireexprParts, WireexprPartsBody},
+    wireexpr_local::WireexprLocalParts,
+};
+
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+use crate::declare_ext_qos::QOS_EXT_HEADER;
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+use crate::lent_layout::Layout;
 
 /// The `N` flag of the Push header: a keyexpr suffix rides inline.
 const FLAG_PUSH_N: u8 = 0x20;
@@ -48,10 +66,6 @@ fn plain_put(value: &[u8]) -> Result<MsgPut<'_>, CodecError> {
         ..MsgPut::default()
     })
 }
-
-/// The `M` flag of the Push header: the id is in the sender's mapping.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const FLAG_PUSH_M: u8 = 0x40;
 
 /// A Put's header with no timestamp, no encoding and no extension: the payload
 /// follows its length.
@@ -202,31 +216,28 @@ pub fn put_with_qos<'a>(
     Ok(push)
 }
 
-/// The bytes of [`put_with_qos`] written straight into `sink`, without composing the codec's
-/// `Push` and walking its variants to encode it: the Push header, the key (the id, and a suffix
-/// with its length), the QoS extension when it rides, the Put header, the payload's length and
-/// the payload. The two are the same bytes for every input (see the equality test), so the shape
-/// stays the codec's, and it refuses what [`put_with_qos`] refuses, with the same
-/// `LengthOutOfRange` and before a byte is written. It is [`write_publication`]'s writer for a
-/// Put with no body field, which takes that writer's straight path.
+/// The bytes of [`put_with_qos`] stored into `sink`, without composing the codec's lent `Push`
+/// and walking its variants: the Push header, the key (the id, and a suffix with its length),
+/// the QoS extension when it rides, the Put header, the payload's length and the payload, laid
+/// out by the codec's generated writer from the Put's parts (`lay_push`). The two are the same
+/// bytes for every input (see the equality test), and it refuses what [`put_with_qos`] refuses,
+/// with the same `LengthOutOfRange` and nothing kept in the sink. It is [`write_publication`]
+/// for a Put with no body field.
 ///
 /// Out of line: a send hands its writer to the link as a `dyn Fn`, whose vtable holds the
 /// closure twice (its call and its by-value shim), and each held this writer inlined.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[inline(never)]
-pub fn write_plain_put<S: sce_forge_runtime::codec::SceSink>(
-    sink: &mut S,
+pub fn write_plain_put(
+    sink: &mut crate::tx_buf::TxSink<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     value: &[u8],
     qos: crate::sample::QosLevel,
-) -> Result<(), CodecError>
-where
-    CodecError: From<S::Error>,
-{
+) -> Result<(), CodecError> {
     #[cfg(test)]
     WRITER_RUNS.with(|runs| runs.set(runs.get() + 1));
-    write_push(sink, mapping_id, suffix, true, value, qos, &BodyParts::NONE)
+    store_push(sink, mapping_id, suffix, true, value, qos, &BodyParts::NONE)
 }
 
 /// The bytes [`write_plain_put`] writes for the same arguments, worked out from the parts with
@@ -265,7 +276,7 @@ pub fn publication_len(
     Some(plain_push_len(mapping_id, suffix, put, value, qos))
 }
 
-/// The bytes [`write_push`] writes for a Put (`put`) or a Del with no body field, worked out from
+/// The bytes `lay_push` lays out for a Put (`put`) or a Del with no body field, worked out from
 /// the parts; zero for one it refuses.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 fn plain_push_len(
@@ -303,7 +314,7 @@ fn plain_push_len(
     len
 }
 
-/// Whether [`write_push`] refuses a Put (`put`) or a Del on `suffix` with no body field: a key
+/// Whether `lay_push` refuses a Put (`put`) or a Del on `suffix` with no body field: a key
 /// past the protocol's `u16` length, or a Put's payload past its `u32` length.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 fn refuses(suffix: Option<&str>, put: bool, value: &[u8]) -> bool {
@@ -373,7 +384,7 @@ impl<'m> BodyParts<'m> {
         stack: None,
     };
 
-    /// Whether no body field rides, which is the case the writer's straight path takes.
+    /// Whether no body field rides: a publication whose length is worked out from its parts.
     fn is_plain(&self) -> bool {
         self.timestamp.is_none()
             && self.encoding.is_none()
@@ -434,49 +445,32 @@ impl<'m> BodyParts<'m> {
             false
         }
     }
-
-    /// Whether a field is past the bound the codec holds it to, which the owned builder refuses
-    /// with `LengthOutOfRange`: a timestamp's id past 16 bytes, a schema past 255 and an
-    /// attachment past the protocol's `u32` length.
-    fn refused(&self) -> bool {
-        let long_schema = |encoding: crate::sample::EncodingRef<'_>| {
-            encoding.schema.is_some_and(|schema| schema.len() > 255)
-        };
-        self.timestamp.is_some_and(|stamp| stamp.zid.len() > 16)
-            || self.encoding.is_some_and(long_schema)
-            || self
-                .attachment
-                .is_some_and(|(_, bytes)| u32::try_from(bytes.len()).is_err())
-    }
 }
 
-/// A Put or a Del with the metadata its publisher gave it, written straight into `sink` from the
-/// caller's own text, bytes and metadata: the bytes of the owned builders
+/// A Put or a Del with the metadata its publisher gave it, stored into `sink` from the caller's
+/// own text, bytes and metadata: the bytes of the owned builders
 /// ([`crate::push_build::build_push_literal_with_meta`] and its aliased and Del twins) once
-/// encoded, with nothing built on a heap and no codec message composed (see the equality test).
-/// The key is `(mapping_id, suffix)` as [`write_plain_put`] takes it. Each field rides under the
-/// build's feature for it, as the owned builders gate them: the timestamp, a Put's encoding, the
-/// source info and the attachment in the body, a QoS byte other than the default on the outer
-/// chain. What the owned builders refuse is refused with `LengthOutOfRange` before a byte is
-/// written: a key past the protocol's `u16` length, a Put's payload past its `u32` length, and a
-/// field past its bound. The timestamp stack a publication starts rides after the QoS.
+/// encoded, with no codec message built on a heap (see the equality test). The key is
+/// `(mapping_id, suffix)` as [`write_plain_put`] takes it. Each field rides under the build's
+/// feature for it, as the owned builders gate them: the timestamp, a Put's encoding, the source
+/// info and the attachment in the body, a QoS byte other than the default on the outer chain.
+/// What the owned builders refuse is refused with `LengthOutOfRange`, nothing kept in the sink:
+/// a key past the protocol's `u16` length, a Put's payload past its `u32` length, and a field
+/// past its bound. The timestamp stack a publication starts rides after the QoS.
 ///
 /// Out of line for the reason [`write_plain_put`] is.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[inline(never)]
-pub fn write_publication<S: sce_forge_runtime::codec::SceSink>(
-    sink: &mut S,
+pub fn write_publication(
+    sink: &mut crate::tx_buf::TxSink<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
     value: &[u8],
     meta: &crate::metadata::PushMetadata,
-) -> Result<(), CodecError>
-where
-    CodecError: From<S::Error>,
-{
+) -> Result<(), CodecError> {
     let put = kind == crate::sample::SampleKind::Put;
-    write_push(
+    store_push(
         sink,
         mapping_id,
         suffix,
@@ -487,110 +481,177 @@ where
     )
 }
 
-/// The one writer of a Push of a Put or a Del from its parts, behind [`write_plain_put`] and
-/// [`write_publication`]. Out of line, so the two are one compiled writer for each sink.
-///
-/// The fixed fields are assembled on the stack and handed to the sink in one write each, not a
-/// byte at a time: every byte written through a lease is a call that checks the slot's room, and a
-/// message is five of them or more. A Put with no body field (the plain Put a stream of samples
-/// sends) is four writes at most, the head, the suffix, the tail with the payload's length, and the
-/// payload, in one pass with nothing allocated; a message with a body field writes its fields after
-/// the same head. The longest head is the header, a nine-byte id and a nine-byte suffix length (19
-/// bytes); the longest tail is the QoS extension (its header and a two-byte value), the body's
-/// header and a nine-byte length (13 bytes).
+/// A Push of a Put (`put`) or a Del laid out from its parts (`lay_push`) and stored into
+/// `sink` where its buffer offers room (`lent_layout::store_tx`); a buffer that hands
+/// out no window (a count of a transmit buffer, the fragment window) is written in turn.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-#[inline(never)]
-fn write_push<S: sce_forge_runtime::codec::SceSink>(
-    sink: &mut S,
+fn store_push(
+    sink: &mut crate::tx_buf::TxSink<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     put: bool,
     value: &[u8],
     qos: crate::sample::QosLevel,
     body: &BodyParts<'_>,
-) -> Result<(), CodecError>
-where
-    CodecError: From<S::Error>,
-{
-    if suffix.is_some_and(|text| text.len() > usize::from(u16::MAX))
-        || (put && u32::try_from(value.len()).is_err())
-        || body.refused()
-    {
-        return Err(CodecError::LengthOutOfRange);
-    }
-    let with_qos = qos_rides(qos);
-    let with_stack = body.has_stack();
-    let mut head = Head::default();
-    head.push_key(mapping_id, suffix, with_qos || with_stack)?;
-    if let Some(text) = suffix {
-        head.flush_into(sink)?;
-        sink.write_bytes(text.as_bytes())?;
-    }
-    if with_qos {
-        head.qos_extension(qos, with_stack)?;
-    }
+) -> Result<(), CodecError> {
+    crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
+        lay_push(out, mapping_id, suffix, put, value, qos, body)
+    })
+}
+
+/// The entries a Push's outer chain holds at most: the QoS, then the timestamp stack.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const OUTER_ENTRIES: usize = 2;
+
+/// The entries a Put's or a Del's chain holds at most: the source info, then the attachment.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const BODY_ENTRIES: usize = 2;
+
+/// The one layout of a Push of a Put (`put`) or a Del from its parts: the envelope as the codec's
+/// `PushEnvelopeParts` and the body as a `MsgPutParts` or a `MsgDelParts`, written by the entry
+/// of `PushWire` for that arm into `out`, which derives each header's flags and each entry's
+/// chain bit from what the parts hold. `LengthOutOfRange`,
+/// with nothing laid out, for a field past its protocol bound: the key's `u16` length, a
+/// payload's and an attachment's `u32`, a timestamp's identity past 16 bytes, a schema past 255.
+///
+/// Out of line, so the count, the store into a slot and the store in turn are one compiled body,
+/// and each arm's generated writer is compiled once, over the layout, for every sender of a Push;
+/// the writer of the arm a tag no arm names is read as is called by no sender and compiled nowhere.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[inline(never)]
+fn lay_push(
+    out: &mut Layout<'_>,
+    mapping_id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+    put: bool,
+    value: &[u8],
+    qos: crate::sample::QosLevel,
+    body: &BodyParts<'_>,
+) -> Result<(), CodecError> {
+    // The key: the id in the sender's space (the `M` flag the codec derives from the arm),
+    // and the suffix when one rides (the `N` flag).
+    let local = WireexprLocalParts {
+        id: mapping_id,
+        suffix: suffix.map(suffix_field).transpose()?,
+    };
+    let keyexpr = WireexprParts {
+        body: WireexprPartsBody::WireexprLocal(&local),
+    };
+    // The outer chain: the QoS unless it is the default byte, then the timestamp stack.
+    let qos_body = ExtZintParts {
+        value: u64::from(qos.raw),
+    };
+    let qos_entry = qos_rides(qos).then_some(ExtEntryParts {
+        header: QOS_EXT_HEADER,
+        body: ExtEntryPartsBody::CodecZenohExtZint(&qos_body),
+    });
+    // The stack's body is described as its bytes: a field of the codec is a slice, and the
+    // stack is a list of interceptions held apart.
     #[cfg(feature = "pubsub-ts-stack")]
-    if let Some(stack) = body.stack {
-        // The last extension of the outer chain, so no `Z`: its header, its length, its body.
-        head.flush_into(sink)?;
-        sink.write_u8(crate::ts_stack::TS_STACK_EXT_HEADER)?;
-        sink.write_vle_u64(stack.encoded_len() as u64)?;
-        stack.write(sink)?;
-    }
-    head.body_header(put, body)?;
-    // The straight path: no body field, so the payload's length closes the tail.
-    if body.is_plain() {
-        if put {
-            head.write_vle_u64(value.len() as u64)?;
-        }
-        head.flush_into(sink)?;
-        if put {
-            sink.write_bytes(value)?;
-        }
-        return Ok(());
-    }
-    head.flush_into(sink)?;
-    if let Some(stamp) = body.timestamp {
-        sink.write_vle_u64(stamp.time)?;
-        sink.write_vle_u64(stamp.zid.len() as u64)?;
-        sink.write_bytes(&stamp.zid)?;
-    }
-    if let Some(encoding) = body.encoding {
-        // The id's low bit says a schema follows.
-        sink.write_vle_u32((encoding.packed_id & !1) | u32::from(encoding.schema.is_some()))?;
-        if let Some(schema) = encoding.schema {
-            sink.write_vle_u64(schema.len() as u64)?;
-            sink.write_bytes(schema)?;
-        }
-    }
-    // The body chain: the source info, then the attachment, each a ZBuf entry whose header has
-    // the `Z` bit when another entry follows it.
-    if let Some(info) = body.source_info {
-        let zid = info.zid_prefix();
-        let (eid, sn) = (u64::from(info.eid), u64::from(info.sn));
-        // ENC_ZBUF(0x40) | id 0x01.
-        sink.write_u8(0x41 | if body.attachment.is_some() { 0x80 } else { 0 })?;
-        // One byte of the id's length, the id, then the entity and the sequence number. The id
-        // has one to sixteen bytes (`BodyParts::of` keeps no other), so its length less one is
-        // the byte's high nibble and the sum is a few dozen bytes.
-        let extension_len = 1usize
-            .saturating_add(zid.len())
-            .saturating_add(vle_len(eid))
-            .saturating_add(vle_len(sn));
-        sink.write_vle_u64(extension_len as u64)?;
-        sink.write_u8((zid.len() as u8).saturating_sub(1) << 4)?;
-        sink.write_bytes(zid)?;
-        sink.write_vle_u64(eid)?;
-        sink.write_vle_u64(sn)?;
-    }
-    if let Some((id, bytes)) = body.attachment {
-        sink.write_u8(0x40 | id)?;
-        sink.write_vle_u64(bytes.len() as u64)?;
-        sink.write_bytes(bytes)?;
-    }
+    let stack_bytes = body.stack.map(crate::ts_stack::TsStack::encode);
+    #[cfg(feature = "pubsub-ts-stack")]
+    let stack_body = stack_bytes
+        .as_deref()
+        .map(|bytes| {
+            Ok::<_, CodecError>(ExtZbufParts {
+                value: crate::codec_owned::sent(bytes)?,
+            })
+        })
+        .transpose()?;
+    #[cfg(feature = "pubsub-ts-stack")]
+    let stack_entry = stack_body.as_ref().map(|stack| ExtEntryParts {
+        header: crate::ts_stack::TS_STACK_EXT_HEADER,
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(stack),
+    });
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    let stack_entry = None;
+    let mut outer = [crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES];
+    let outer = crate::lent_layout::filled(&mut outer, [qos_entry, stack_entry]);
+    let timestamp = body
+        .timestamp
+        .map(|stamp| {
+            Ok::<_, CodecError>(TimestampParts {
+                time: stamp.time,
+                zid: crate::codec_owned::sent(stamp.zid_prefix())?,
+            })
+        })
+        .transpose()?;
+    // The body's chain: the source info, then the attachment.
+    #[cfg(feature = "pubsub-source-info")]
+    let identity = body
+        .source_info
+        .map(|info| {
+            crate::lent_layout::IdentityBody::new(info.zid_prefix(), info.eid, Some(info.sn))
+        })
+        .transpose()?;
+    #[cfg(feature = "pubsub-source-info")]
+    let source_info = identity
+        .as_ref()
+        .map(|identity| {
+            Ok::<_, CodecError>(ExtZbufParts {
+                value: crate::codec_owned::sent(identity.value())?,
+            })
+        })
+        .transpose()?;
+    #[cfg(feature = "pubsub-source-info")]
+    let source_info_entry = source_info.as_ref().map(|source_info| ExtEntryParts {
+        header: crate::ext_header::body_eid::SOURCE_INFO,
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(source_info),
+    });
+    #[cfg(not(feature = "pubsub-source-info"))]
+    let source_info_entry = None;
+    let attachment = body
+        .attachment
+        .map(|(id, bytes)| {
+            Ok::<_, CodecError>((
+                id,
+                ExtZbufParts {
+                    value: crate::codec_owned::sent(bytes)?,
+                },
+            ))
+        })
+        .transpose()?;
+    let attachment_entry = attachment.as_ref().map(|(id, attachment)| ExtEntryParts {
+        header: crate::ext_header::EXT_ENC_ZBUF | *id,
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(attachment),
+    });
+    let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
+    let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
+    let envelope = PushEnvelopeParts {
+        header: wz_codecs::wire_const::N_MID_PUSH,
+        keyexpr: &keyexpr,
+        // A chain of no entry is none: the bounds of a chain hold one entry or more.
+        extensions: sce_forge_runtime::codec::Bounded::new(&*outer),
+    };
     if put {
-        sink.write_vle_u64(value.len() as u64)?;
-        sink.write_bytes(value)?;
+        let encoding = body
+            .encoding
+            .map(|encoding| {
+                Ok::<_, CodecError>(EncodingParts {
+                    packed_id: encoding.packed_id,
+                    schema: encoding.schema.map(crate::codec_owned::sent).transpose()?,
+                })
+            })
+            .transpose()?;
+        let message = MsgPutParts {
+            header: PUT_HEADER,
+            timestamp: timestamp.as_ref(),
+            encoding: encoding.as_ref(),
+            extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
+                // `None` for a chain of no entry.
+                extensions: sce_forge_runtime::codec::Chain::new(&*chain),
+                payload: crate::codec_owned::sent(value)?,
+            },
+        };
+        let Ok(()) = PushWire::encode_codec_zenoh_msg_put(&envelope, &message, out);
+    } else {
+        // A Del carries no encoding.
+        let message = MsgDelParts {
+            header: DEL_HEADER,
+            timestamp: timestamp.as_ref(),
+            extensions: sce_forge_runtime::codec::Bounded::new(&*chain),
+        };
+        let Ok(()) = PushWire::encode_codec_zenoh_msg_del(&envelope, &message, out);
     }
     Ok(())
 }
@@ -602,95 +663,9 @@ std::thread_local! {
     pub(crate) static WRITER_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The fixed fields of a Push [`write_push`] gathers before it hands them to its sink in one
-/// write: a sink of its own, so a field is written by the codec's own writer (`write_vle_u64`
-/// byte for byte), and of a room past the longest head and tail (19 and 13 bytes), which it
-/// refuses to pass as `BufferOverflow` rather than write outside it.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-#[derive(Default)]
-struct Head(sce_forge_runtime::heapless::Vec<u8, 24>);
-
-// The fixed fields, each one body for every sink: the Push writer gathers them, and so does a
-// publisher's head (`PutHead::new`), which then needs no writer of a sink of its own.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-impl Head {
-    /// The Push's header and the id of its key, with the length of the suffix when the key has
-    /// one; `outer` says an outer extension chain follows the key.
-    fn push_key(
-        &mut self,
-        mapping_id: crate::wire_id::ExprId,
-        suffix: Option<&str>,
-        outer: bool,
-    ) -> Result<(), CodecError> {
-        let header = wz_codecs::wire_const::N_MID_PUSH
-            | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
-            // `M`: the id is in the sender's space, which the codec derives from its
-            // `WireexprLocal` arm at encode time.
-            | FLAG_PUSH_M
-            | if outer { 0x80 } else { 0 };
-        self.write_u8(header)?;
-        self.write_vle_u64(u64::from(mapping_id))?;
-        if let Some(text) = suffix {
-            self.write_vle_u64(text.len() as u64)?;
-        }
-        Ok(())
-    }
-
-    /// The QoS extension of `qos`, ENC_ZINT(0x20) | id_qos(0x01), with `Z` when `more` (the
-    /// timestamp stack) follows it.
-    fn qos_extension(
-        &mut self,
-        qos: crate::sample::QosLevel,
-        more: bool,
-    ) -> Result<(), CodecError> {
-        self.write_u8(0x21 | if more { 0x80 } else { 0 })?;
-        self.write_vle_u64(u64::from(qos.raw))
-    }
-
-    /// The header of the Put (`put`) or the Del, flagged with the body fields `body` holds.
-    fn body_header(&mut self, put: bool, body: &BodyParts<'_>) -> Result<(), CodecError> {
-        let extended = body.source_info.is_some() || body.attachment.is_some();
-        self.write_u8(
-            if put { PUT_HEADER } else { DEL_HEADER }
-                | if body.timestamp.is_some() { 0x20 } else { 0 }
-                | if body.encoding.is_some() { 0x40 } else { 0 }
-                | if extended { 0x80 } else { 0 },
-        )
-    }
-
-    /// Hand what is gathered to `sink` in one write and start again empty.
-    fn flush_into<S: SceSink>(&mut self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
-        sink.write_bytes(&self.0)?;
-        self.0.clear();
-        Ok(())
-    }
-}
-
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-impl SceSink for Head {
-    type Error = CodecError;
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        self.0
-            .extend_from_slice(bytes)
-            .map_err(|_| CodecError::BufferOverflow)
-    }
-
-    fn write_u8(&mut self, b: u8) -> Result<(), CodecError> {
-        self.0.push(b).map_err(|_| CodecError::BufferOverflow)
-    }
-
-    fn position(&self) -> usize {
-        self.0.len()
-    }
-}
-
 /// The bytes of a plain Put on a key a declaration names whole, up to the payload's length: what
-/// [`write_plain_put`] writes before that length for `(mapping_id, None, qos)`, written by that
-/// writer once, when a publisher's plain way is stated, so a put copies the head and writes only
+/// [`write_plain_put`] writes before that length for `(mapping_id, None, qos)`, laid out by that
+/// writer's layout once, when a publisher's plain way is stated, so a put copies the head and writes only
 /// the length and the payload. The room is the longest such head: the header, a three-byte id,
 /// the QoS extension's header and its two-byte value, and the Put's header.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
@@ -726,22 +701,21 @@ impl PutHead {
         } else {
             crate::sample::QosLevel::DEFAULT
         };
-        // The fields the Push writer writes before a plain Put's payload length, gathered by the
-        // writer's own steps where it gathers them: the head is no second compiled writer, and
-        // no sink is made for it.
-        let with_qos = qos_rides(qos);
-        let mut written = Head::default();
-        written.push_key(mapping_id, None, with_qos).ok()?;
-        if with_qos {
-            written.qos_extension(qos, false).ok()?;
-        }
-        written.body_header(true, &BodyParts::NONE).ok()?;
-        let head = &written.0[..];
+        // The Push's one layout of the Put with no payload: its last byte is the payload's
+        // length, zero, and what comes before it is the head, so the head is no second
+        // statement of the Put. A head past the room leaves the window short and is no head.
+        let mut laid = [0u8; PUT_HEAD_ROOM + 1];
+        let mut out = Layout::window(&mut laid);
+        lay_push(&mut out, mapping_id, None, true, &[], qos, &BodyParts::NONE).ok()?;
+        let left = out.left()?;
+        let head_len = laid.len().checked_sub(left)?.checked_sub(1)?;
         let mut bytes = [0u8; PUT_HEAD_ROOM];
-        bytes.get_mut(..head.len())?.copy_from_slice(head);
+        bytes
+            .get_mut(..head_len)?
+            .copy_from_slice(laid.get(..head_len)?);
         Some(Self {
             bytes,
-            len: u8::try_from(head.len()).ok()?,
+            len: u8::try_from(head_len).ok()?,
             id: mapping_id,
             qos,
         })
@@ -827,7 +801,7 @@ mod tests {
                 ] {
                     let mut want = alloc::vec::Vec::new();
                     write_plain_put(
-                        &mut sce_forge_runtime::codec::VecSink::new(&mut want),
+                        &mut crate::tx_buf::TxSink::new(&mut want),
                         id,
                         None,
                         payload,
@@ -919,45 +893,6 @@ mod tests {
         }
     }
 
-    /// The head a Push is gathered in refuses a field past its room as a value, and keeps what
-    /// it held.
-    #[test]
-    fn a_head_refuses_a_field_past_its_room() {
-        let mut head = Head::default();
-        head.write_bytes(&[0u8; 24]).expect("the head's room");
-        assert_eq!(head.write_u8(1), Err(CodecError::BufferOverflow));
-        assert_eq!(head.position(), 24);
-    }
-
-    /// The head writes a VLE in the bytes of the codec's own writer at both ends of every width,
-    /// and a VLE past its room is refused whole. Turned red by an encoding that differs from the
-    /// trait's writer in a byte, and by a writer that fills the head a byte at a time before it
-    /// refuses.
-    #[test]
-    fn a_head_writes_a_vle_as_the_codec_does_and_refuses_one_whole() {
-        let mut edges = alloc::vec![0u64, 1, u64::MAX];
-        for bits in (7..64).step_by(7) {
-            edges.push((1u64 << bits) - 1);
-            edges.push(1u64 << bits);
-        }
-        for value in edges {
-            let mut want = alloc::vec::Vec::new();
-            sce_forge_runtime::codec::VecSink::new(&mut want)
-                .write_vle_u64(value)
-                .expect("a Vec grows");
-            let mut head = Head::default();
-            head.write_vle_u64(value).expect("the head's room");
-            assert_eq!(&head.0[..], &want[..], "the VLE of {value:#x}");
-        }
-        let mut head = Head::default();
-        head.write_bytes(&[0u8; 20]).expect("the head's room");
-        assert_eq!(
-            head.write_vle_u64(u64::MAX),
-            Err(CodecError::BufferOverflow)
-        );
-        assert_eq!(head.position(), 20, "nothing of the refused VLE is kept");
-    }
-
     /// The direct writer and the codec's encoder write the same bytes: for a literal key and
     /// for an id, with and without a suffix, for the default QoS byte and for others, and for
     /// payloads whose lengths take one, two and three VLE bytes.
@@ -991,7 +926,7 @@ mod tests {
                             .expect("a Vec grows");
                         let mut got = alloc::vec::Vec::new();
                         write_plain_put(
-                            &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+                            &mut crate::tx_buf::TxSink::new(&mut got),
                             id,
                             suffix,
                             payload,
@@ -1156,8 +1091,7 @@ mod tests {
 
     /// The length a send asks its link for is the bytes the writer writes, for a literal key and
     /// for an id, with and without a suffix, with and without the QoS extension, and for payloads
-    /// whose lengths take one, two and three VLE bytes; and zero, as the counted measure gave, for
-    /// a Put the writer refuses. The encoder the send hands its link is the writer itself, so with
+    /// whose lengths take one, two and three VLE bytes; and zero for a Put the writer refuses. The encoder the send hands its link is the writer itself, so with
     /// the same length the link lends the same room and the same bytes are written into it, into
     /// a batch or a frame of their own.
     #[test]
@@ -1182,12 +1116,9 @@ mod tests {
                         &[9u8; 16_383][..],
                         &[9u8; 16_384][..],
                     ] {
-                        let mut count = sce_forge_runtime::codec::CountSink::new();
-                        write_plain_put(&mut count, id, suffix, payload, qos)
-                            .expect("within the bounds");
                         let mut written = alloc::vec::Vec::new();
                         write_plain_put(
-                            &mut sce_forge_runtime::codec::VecSink::new(&mut written),
+                            &mut crate::tx_buf::TxSink::new(&mut written),
                             id,
                             suffix,
                             payload,
@@ -1197,11 +1128,10 @@ mod tests {
                         let len = plain_put_len(id, suffix, payload, qos);
                         assert_eq!(
                             len,
-                            count.len(),
+                            written.len(),
                             "id {id} suffix {suffix:?} qos {raw:#04x} {} payload bytes",
                             payload.len()
                         );
-                        assert_eq!(len, written.len());
                         compared += 1;
                     }
                 }
@@ -1210,18 +1140,23 @@ mod tests {
         assert_eq!(compared, 7 * 5 * 5 * 6);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let qos = crate::sample::QosLevel::DEFAULT;
-        let mut count = sce_forge_runtime::codec::CountSink::new();
-        let counted = match write_plain_put(&mut count, 3, Some(&past), b"x", qos) {
-            Ok(()) => count.len(),
+        let mut written = alloc::vec::Vec::new();
+        let counted = match write_plain_put(
+            &mut crate::tx_buf::TxSink::new(&mut written),
+            3,
+            Some(&past),
+            b"x",
+            qos,
+        ) {
+            Ok(()) => written.len(),
             Err(_) => 0,
         };
-        assert_eq!(counted, 0, "the counted measure of a refused Put");
+        assert_eq!(counted, 0, "a refused Put is no bytes");
         assert_eq!(plain_put_len(3, Some(&past), b"x", qos), counted);
     }
 
-    /// Working out a Put's length runs its writer no times, where the measure it replaces ran the
-    /// writer once into a sink that only counts before the send ran it again into the slot: a
-    /// plain put is written once. The CONTROL is that measure, counted by the same seam.
+    /// Working out a Put's length runs its writer no times, so a plain put is written once, into
+    /// the slot. The CONTROL is a store, counted by the same seam.
     #[test]
     fn working_out_a_puts_length_runs_its_writer_no_times() {
         let qos = crate::sample::QosLevel::DEFAULT;
@@ -1229,15 +1164,21 @@ mod tests {
         let before = runs();
         let len = plain_put_len(0, Some("demo/thr"), b"payload", qos);
         assert_eq!(runs(), before, "no run of the writer to learn the length");
-        let mut count = sce_forge_runtime::codec::CountSink::new();
-        write_plain_put(&mut count, 0, Some("demo/thr"), b"payload", qos)
-            .expect("within the bounds");
+        let mut written = alloc::vec::Vec::new();
+        write_plain_put(
+            &mut crate::tx_buf::TxSink::new(&mut written),
+            0,
+            Some("demo/thr"),
+            b"payload",
+            qos,
+        )
+        .expect("within the bounds");
         assert_eq!(
             runs(),
             before + 1,
-            "CONTROL: the counted measure is a run of the writer"
+            "CONTROL: a store is a run of the writer"
         );
-        assert_eq!(len, count.len());
+        assert_eq!(len, written.len());
     }
 
     /// The length a group's publication is pushed with, worked out from its parts, is the bytes its
@@ -1256,9 +1197,16 @@ mod tests {
                        kind: SampleKind,
                        payload: &[u8],
                        meta: &PushMetadata<'_>| {
-            let mut count = sce_forge_runtime::codec::CountSink::new();
-            match write_publication(&mut count, id, suffix, kind, payload, meta) {
-                Ok(()) => count.len(),
+            let mut written = alloc::vec::Vec::new();
+            match write_publication(
+                &mut crate::tx_buf::TxSink::new(&mut written),
+                id,
+                suffix,
+                kind,
+                payload,
+                meta,
+            ) {
+                Ok(()) => written.len(),
                 Err(_) => 0,
             }
         };
@@ -1331,7 +1279,7 @@ mod tests {
         let mut got = alloc::vec::Vec::new();
         assert_eq!(
             write_plain_put(
-                &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+                &mut crate::tx_buf::TxSink::new(&mut got),
                 3,
                 Some(&past),
                 b"x",
@@ -1343,7 +1291,7 @@ mod tests {
         assert!(got.is_empty(), "nothing of a refused Put is written");
         assert!(literal_put(&at, b"x").is_ok());
         write_plain_put(
-            &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+            &mut crate::tx_buf::TxSink::new(&mut got),
             3,
             Some(&at),
             b"x",
@@ -1417,7 +1365,7 @@ mod tests {
                             .expect("a Vec grows");
                         let mut got = alloc::vec::Vec::new();
                         write_publication(
-                            &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+                            &mut crate::tx_buf::TxSink::new(&mut got),
                             id,
                             suffix,
                             kind,
@@ -1499,7 +1447,7 @@ mod tests {
             assert_eq!(owned.is_err(), refused, "the owned builder");
             let mut got = alloc::vec::Vec::new();
             let written = write_publication(
-                &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+                &mut crate::tx_buf::TxSink::new(&mut got),
                 3,
                 suffix,
                 SampleKind::Put,
@@ -1519,38 +1467,17 @@ mod tests {
         }
     }
 
-    /// A Put with no body field is written by `write_publication` on the straight path the plain
-    /// writer takes: the same bytes in the same writes, four at most (the head, the suffix, the
-    /// tail and the payload), whatever the QoS byte and whether a suffix rides.
+    /// A Put with no body field is stored by `write_publication` as the plain writer stores it, and
+    /// either is stored whole into the room of a slot, which keeps the Put alone, or not at all
+    /// into a slot it does not fit. Turned red by a store that keeps the room a slot handed out
+    /// past the Put, or keeps the part of a Put that fits.
     #[test]
-    fn a_plain_publication_takes_the_plain_writers_single_pass() {
+    fn a_plain_publication_is_stored_whole_into_a_slot_or_not_at_all() {
         use crate::metadata::PushMetadata;
         use crate::sample::{QosLevel, SampleKind};
+        use crate::tx_buf::TxSink;
 
-        struct Writes {
-            bytes: alloc::vec::Vec<u8>,
-            calls: usize,
-        }
-        impl sce_forge_runtime::codec::SceSink for Writes {
-            type Error = CodecError;
-            fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-                self.calls += 1;
-                self.bytes.extend_from_slice(bytes);
-                Ok(())
-            }
-            fn write_u8(&mut self, b: u8) -> Result<(), CodecError> {
-                self.calls += 1;
-                self.bytes.push(b);
-                Ok(())
-            }
-            fn position(&self) -> usize {
-                self.bytes.len()
-            }
-        }
-        let fresh = || Writes {
-            bytes: alloc::vec::Vec::new(),
-            calls: 0,
-        };
+        let mut compared = 0usize;
         for suffix in [None, Some("demo/thr")] {
             for raw in [0x05u8, 0x1a] {
                 let qos = QosLevel::from_raw(raw);
@@ -1558,11 +1485,12 @@ mod tests {
                     qos: Some(qos),
                     ..PushMetadata::default()
                 };
-                let mut plain = fresh();
-                write_plain_put(&mut plain, 3, suffix, b"payload", qos).expect("plain");
-                let mut publication = fresh();
+                let mut plain = alloc::vec::Vec::new();
+                write_plain_put(&mut TxSink::new(&mut plain), 3, suffix, b"payload", qos)
+                    .expect("plain");
+                let mut publication = alloc::vec::Vec::new();
                 write_publication(
-                    &mut publication,
+                    &mut TxSink::new(&mut publication),
                     3,
                     suffix,
                     SampleKind::Put,
@@ -1570,11 +1498,35 @@ mod tests {
                     &meta,
                 )
                 .expect("publication");
-                assert_eq!(publication.bytes, plain.bytes, "{suffix:?} {raw:#04x}");
-                assert_eq!(publication.calls, plain.calls, "{suffix:?} {raw:#04x}");
-                assert!(plain.calls <= 4, "{} writes", plain.calls);
+                assert_eq!(publication, plain, "{suffix:?} {raw:#04x}");
+                // A slot is a buffer a lending build writes.
+                #[cfg(feature = "transport-tx-lend")]
+                {
+                    use crate::tx_buf::{SliceTxBuf, TxBuf};
+                    let mut storage = [0u8; 64];
+                    let mut slot = SliceTxBuf::new(&mut storage);
+                    write_publication(
+                        &mut TxSink::new(&mut slot),
+                        3,
+                        suffix,
+                        SampleKind::Put,
+                        b"payload",
+                        &meta,
+                    )
+                    .expect("the slot holds it");
+                    assert_eq!(slot.as_slice(), &plain[..], "the Put alone");
+                    let mut short = [0u8; 8];
+                    let mut slot = SliceTxBuf::new(&mut short);
+                    assert_eq!(
+                        write_plain_put(&mut TxSink::new(&mut slot), 3, suffix, b"payload", qos),
+                        Err(CodecError::BufferOverflow)
+                    );
+                    assert_eq!(slot.len(), 0, "nothing of a Put that does not fit");
+                }
+                compared += 1;
             }
         }
+        assert_eq!(compared, 4);
     }
 
     /// The flag a sender reads to keep its owned send is the build's: a build with no key
@@ -1626,7 +1578,7 @@ mod tests {
                     .expect("a Vec grows");
                 let mut got = alloc::vec::Vec::new();
                 write_publication(
-                    &mut sce_forge_runtime::codec::VecSink::new(&mut got),
+                    &mut crate::tx_buf::TxSink::new(&mut got),
                     id,
                     suffix,
                     kind,

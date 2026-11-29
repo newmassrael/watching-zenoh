@@ -264,6 +264,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             admission: core::mem::size_of::<crate::engine::Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
+            #[cfg(all(feature = "group", not(wz_on_use)))]
+            group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
             #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
             face_place: CoopEngine::<L, C>::FACE_PLACE_BYTES,
         },
@@ -911,6 +913,34 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     assert!(groups.is_none(), "and lends none");
 }
 
+/// The rows of the groups a session joins lie in its arena, laid out with the open's holds after
+/// the rows its limits size: a row of the engine's group row for each group its config states, up
+/// to the task cells, and none for a config that states none. Turned red by a plan that lays no
+/// table of groups out (`lay_out_open`), counts other than the config's groups
+/// (`ArenaPlan::lay_group_rows`), or sizes a row other than the engine's.
+#[cfg(all(feature = "group", not(wz_on_use)))]
+#[test]
+fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
+    let groups = vec![group_join(1_024), group_join(2_048)];
+    let asked = groups.len().min(caps::MAX_TASKS);
+    let plan = sim_plan(&CoopConfig {
+        groups,
+        ..client_config()
+    })
+    .expect("lays an arena out");
+    let rows = row(&plan, "group rows");
+    assert_eq!(rows.count, asked);
+    assert_eq!(
+        rows.entry_bytes,
+        CoopEngine::<SimLinks, SetClock>::GROUP_ROW_BYTES
+    );
+    let none = sim_plan(&client_config()).expect("a plan");
+    assert!(
+        none.rows().all(|row| row.part() != "group rows"),
+        "a config that states no group lays none out: {none:?}"
+    );
+}
+
 /// A group the config names, `udp/239.7.7.7:7447` on `lan7`, sending batches of `batch_size`.
 #[cfg(feature = "group")]
 pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
@@ -987,7 +1017,6 @@ fn the_tokens_owed_apart_are_bounded_by_the_sessions_token_pool() {
     )
     .expect("lays an arena out");
     let pools = many.peers().pools;
-    assert!(pools.shared, "a session of many faces shares its pools");
     assert_eq!(many.peers().owed_tokens(), pools.remote_decls);
     assert_eq!(row(&many, "owed tokens").count, pools.remote_decls);
     let one = ArenaPlan::of(
@@ -998,10 +1027,7 @@ fn the_tokens_owed_apart_are_bounded_by_the_sessions_token_pool() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    assert!(
-        !one.peers().pools.shared,
-        "CONTROL: one face shares nothing"
-    );
+    assert_eq!(one.peers().sets(), 1, "CONTROL: the dial role's face alone");
     assert_eq!(one.peers().owed_tokens(), 0);
     assert!(
         one.rows().all(|row| row.part() != "owed tokens"),
@@ -1647,9 +1673,9 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
-/// A pool or a span names its rows by `u16`: a count past `MAX_POOL_ROWS` refuses the open by the
-/// limit that set it, the session's for a pool of many faces and the face's for a span of one,
-/// and a count at it is lent.
+/// A pool names its rows by `u16`: a count past `MAX_POOL_ROWS` refuses the open by the limit
+/// that set it, the session's for a pool of many faces and the face's for a pool of one, and a
+/// count at it is lent.
 #[test]
 fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
     use crate::arena::kind_rows;
@@ -1675,7 +1701,7 @@ fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
     assert_eq!(
         kind_rows(1, (face, MAX_POOL_ROWS + 1), (session, usize::MAX)),
         over(face),
-        "the face's bound sets a span of one"
+        "the face's bound sets a pool of one face"
     );
     assert_eq!(
         kind_rows(3, (face, 16), (session, MAX_POOL_ROWS)),
@@ -1723,6 +1749,7 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
 fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
     use crate::arena::DroppedOn;
     use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::publish_options::PublishOptions;
 
     let config = CoopConfig {
         max_faces: 2,
@@ -2667,15 +2694,15 @@ const DIRECTORY_PART: &str = "peer row directory";
 
 /// The rows a plan lays out for what the faces' peers write are the bytes lending those pools
 /// takes, the directory of where their rows lie among them, so an arena of exactly those rows lends
-/// the pools with nothing over: for a client's one face, whose tables take spans of their own, and
-/// for a listener's faces, which share pools. Turned red by a plan that leaves out a span the lend
+/// the pools with nothing over: for a client's one face and for a listener's faces, which take rows
+/// of the same pools alike. Turned red by a plan that leaves out a span the lend
 /// takes: the open's arena is then short by that span at the last place it lends, and the pico C
 /// ABI answers the open with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
 #[cfg(wz_lent)]
 #[test]
 fn the_pool_rows_of_a_plan_are_what_lending_the_pools_takes() {
     let limits = pico_preset_limits();
-    pools_lent_as_planned(&one_face_client(), &limits, false);
+    pools_lent_as_planned(&one_face_client(), &limits);
     #[cfg(feature = "listen")]
     {
         let faces = crate::arena::admitted_faces(&limits).expect("the preset is under the build");
@@ -2689,21 +2716,19 @@ fn the_pool_rows_of_a_plan_are_what_lending_the_pools_takes() {
                 ..client_config()
             },
             &limits,
-            true,
         );
     }
 }
 
 /// Lend the pools the plan of `config` under `limits` counts from an arena of exactly the plan's
-/// rows of them: those rows are what the pools take, the faces share them as `shared` says, and
-/// the lend fills the arena.
+/// rows of them: those rows are what the pools take, the session's key arena names them where the
+/// build keeps pools, and the lend fills the arena.
 #[cfg(wz_lent)]
-fn pools_lent_as_planned(config: &CoopConfig, limits: &SessionLimits, shared: bool) {
-    use wz_session_core::peer_tables::PeerPools;
+fn pools_lent_as_planned(config: &CoopConfig, limits: &SessionLimits) {
+    use wz_session_core::peer_tables::{lend_peer_pools, peer_pool_counts, SHARES_ROWS};
 
     let plan = ArenaPlan::of(config, limits).expect("the preset is under the build");
     let pools = plan.peers().pools;
-    assert_eq!(pools.shared, shared, "whether the faces share their pools");
     assert_eq!(
         row(&plan, DIRECTORY_PART).count,
         1,
@@ -2716,7 +2741,7 @@ fn pools_lent_as_planned(config: &CoopConfig, limits: &SessionLimits, shared: bo
         .sum();
     assert_eq!(
         Some(planned),
-        PeerPools::arena_bytes(pools),
+        pools.arena_bytes(),
         "the plan's rows of the pools are what lending them takes"
     );
     let mut keys_arena =
@@ -2727,12 +2752,12 @@ fn pools_lent_as_planned(config: &CoopConfig, limits: &SessionLimits, shared: bo
         .expect("the arena holds the key arena");
     let mut arena =
         SessionArena::of_bytes(planned, &AllocatorMemory).expect("the host has the memory");
-    let lent = PeerPools::lent(arena.arena_mut(), keys, pools)
+    lend_peer_pools(arena.arena_mut(), keys, pools)
         .expect("an arena of the plan's rows lends the pools");
     assert_eq!(
-        lent.is_shared(),
-        shared,
-        "the pools lent are shared as planned"
+        peer_pool_counts(keys).is_some(),
+        SHARES_ROWS,
+        "the key arena names the pools lent where the build keeps them"
     );
     assert_eq!(
         arena.arena_mut().high_water(),
@@ -3447,6 +3472,10 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
         type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
 
         type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+
+        type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+
+        type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
 
         type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
 

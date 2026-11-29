@@ -3,9 +3,8 @@
 
 //! What only a runtime session can witness of the advanced publisher: its declarations, its
 //! loopback recovery through a real `session.query`, the frames it leaves on a link, and the
-//! beacon task on the process's `net` runtime. What the composite decides on its own (the order
-//! of declaration and retraction, the beacon's tick, the knobs) is witnessed against a recording
-//! plane in `wz-ext-pubsub`.
+//! beacon task on the process's `net` runtime. What the block decides on its own (the stamps, the
+//! beacon's tick, the knobs) is witnessed on the block in `wz-ext-pubsub`.
 
 use super::*;
 use crate::advanced_cache::CacheConfig;
@@ -510,7 +509,7 @@ fn published_encoding_and_attachment_survive_recovery() {
     );
 }
 
-/// R311y562 — the LIVE half of `AdvancedPublisherOn::put_with`: the
+/// R311y562 — the LIVE half of `PublisherBlock::put_with`: the
 /// encoding and attachment reach a subscriber on the ordinary publish path,
 /// not only the recovery one.
 ///

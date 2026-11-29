@@ -739,13 +739,10 @@ mod tests {
             .expect("build");
         let wire = built.try_as_borrowed().expect("a view").encode_to_vec();
         let mut read = crate::network_message::PushRead::default();
-        let crate::network_message::PushRead { view, exts } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push_view(
-            &mut SceCursor::new(&wire),
-            view,
-            exts,
-        )
-        .expect("the reader reads it");
+        let crate::network_message::PushRead { view, exts, .. } = &mut read;
+        let _verdict =
+            crate::network_message::push_read::read_push(&mut SceCursor::new(&wire), view, exts)
+                .expect("the reader reads it");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&read),
             false,

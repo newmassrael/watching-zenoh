@@ -109,12 +109,11 @@ on:
       - "crates/wz-cdylib-build/**"
       - "crates/wz-abi-stamp/**"
       - "crates/wz-conformance-build/**"
-      # The patched copies of four crates.io packages the lane builds (THIRD_PARTY.md): a change to
+      # The patched copies of three crates.io packages the lane builds (THIRD_PARTY.md): a change to
       # one is a change to what the macOS and Windows legs compile.
       - "third-party/quinn-udp/**"
       - "third-party/ring/**"
       - "third-party/socket2/**"
-      - "third-party/tokio/**"
       - "crates/wz-codecs/**"
       - "crates/wz-codecs-test-support/**"
       - "crates/wz-codegen-build/**"

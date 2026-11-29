@@ -44,7 +44,7 @@ pub struct MsgPutExtensionsField;
 pub struct MsgPutPayloadField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<MsgPutPayloadField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<4294967295>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<4294967295, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `slices` of `MsgPut`, which a storage profile
@@ -449,7 +449,7 @@ pub struct MsgPutExtensionsHas0x12Key;
 
 impl<E: super::ext_entry::ExtEntrySource> ::sce_forge_runtime::codec::Key<E> for MsgPutExtensionsHas0x12Key {
     fn matches(entry: &E) -> bool {
-        (u64::from(super::ext_entry::ExtEntrySource::header(entry)) & 0x7F) == 18u64
+        (u64::from(super::ext_entry::ExtEntryEnvelopeSource::header(entry)) & 0x7F) == 18u64
     }
 }
 
@@ -473,7 +473,7 @@ pub trait MsgPutSource {
     /// The `encoding` field.
     fn encoding(&self) -> Option<&impl super::encoding::EncodingSource>;
     /// The fields `extensions.has(0x12)` decides, held together (docs/adr/0065 §6 R4).
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>>;
+    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>>;
 }
 
 impl<T: MsgPutSource + ?Sized> MsgPutSource for &T {
@@ -486,7 +486,7 @@ impl<T: MsgPutSource + ?Sized> MsgPutSource for &T {
     fn encoding(&self) -> Option<&impl super::encoding::EncodingSource> {
         (**self).encoding()
     }
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         (**self).extensions_has_0x12()
     }
 }
@@ -512,7 +512,7 @@ pub struct MsgPutParts<'a> {
 }
 
 impl<'a> MsgPutSource for MsgPutParts<'a> {
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.extensions_has_0x12 {
             MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: extensions.iter(), slices: slices.iter() },
             MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: extensions.as_ref().map(|_e| _e.iter()), payload: *payload },
@@ -530,7 +530,7 @@ impl<'a> MsgPutSource for MsgPutParts<'a> {
 }
 
 impl<S: MsgPutStorage> MsgPutSource for MsgPutOwned<S> {
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.extensions_has_0x12 {
             MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: extensions.list_iter(), slices: slices.list_iter() },
             MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: extensions.as_ref().map(|_e| _e.list_iter()), payload: payload.as_bytes() },
@@ -548,7 +548,7 @@ impl<S: MsgPutStorage> MsgPutSource for MsgPutOwned<S> {
 }
 
 impl<'a> MsgPutSource for MsgPutView<'a> {
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bytes<'_, 4294967295>> {
+    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
         match &self.extensions_has_0x12 {
             MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: extensions.iter(), slices: slices.iter() },
             MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: extensions.as_ref().map(|_e| _e.iter()), payload: *payload },
@@ -627,7 +627,7 @@ impl MsgPutWire {
             w.write_vle_u64(_d_payload_len)?;
         }
         if let Some(_v) = _m_payload {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         if matches!(src.extensions_has_0x12(), MsgPutExtensionsHas0x12::Has0x12 { .. }) {
             w.write_vle_u32(_d_slice_count)?;
@@ -681,6 +681,15 @@ impl MsgPutWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `MsgPutView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait MsgPutHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+
+impl<'f, H: ?Sized> MsgPutHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+
 /// How a list of `MsgPut` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -690,11 +699,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgPutWalk {
     type Entry<'b> = MsgPutView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        MsgPutView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        MsgPutView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: MsgPutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for MsgPutWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        MsgPutView::read_with(_r, _h)
+    }
 }
 
 // `MsgPutView` is what a decode of `MsgPut` learned, not a
@@ -712,6 +728,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgPutWalk {
 pub type MsgPutExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for MsgPutExtensionsChain {
+    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "msg_put", field: "extensions" };
+
     fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
         _e.z()
     }
@@ -791,7 +809,7 @@ impl<'a> MsgPutView<'a> {
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: MsgPutHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -826,10 +844,7 @@ impl<'a> MsgPutView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, MsgPutExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan {
-                site: ::sce_forge_runtime::codec::ChainSite { codec: "msg_put", field: "extensions" },
-                args: [],
-            });
+            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, MsgPutExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -893,7 +908,7 @@ impl<'a> MsgPutView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: MsgPutHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 

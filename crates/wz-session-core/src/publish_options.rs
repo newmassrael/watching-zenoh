@@ -1152,8 +1152,9 @@ mod plain_put_tests {
         assert_eq!((none, nothing), (None, None));
     }
 
-    /// Where the schema of the encoding `options` own lies.
-    #[cfg(feature = "pubsub-encoding")]
+    /// Where the schema of the encoding `options` own lies. Built with its one
+    /// reader, the test above, and not in a build that has the encoding alone.
+    #[cfg(all(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
     fn own_schema_ptr(options: &PublishOptions<'_>) -> Option<*const u8> {
         match options.encoding.as_ref() {
             Some(PublishEncoding::Owned(own)) => own.schema.as_deref().map(<[u8]>::as_ptr),

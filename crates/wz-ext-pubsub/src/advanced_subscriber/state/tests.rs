@@ -91,6 +91,48 @@ fn source_at(last_delivered: Option<u32>) -> SourceState {
     state
 }
 
+/// Put `state` in the row of the sequenced source `key` of `machine`'s table; a test's way to
+/// set the table up.
+#[cfg(feature = "advanced-recovery")]
+fn put(machine: &mut State, key: EntityGlobalId, state: SourceState) {
+    machine
+        .sources
+        .insert(SourceKey::Sequenced(key), SourceRow::Sequenced(state));
+}
+
+/// Whether `machine` has a row for the sequenced source `key`.
+#[cfg(feature = "advanced-recovery")]
+fn has(machine: &State, key: &EntityGlobalId) -> bool {
+    machine.sources.contains_key(&SourceKey::Sequenced(*key))
+}
+
+/// The state of the sequenced source `key`, which has a row.
+#[cfg(feature = "advanced-recovery")]
+fn seq<'a>(machine: &'a State, key: &EntityGlobalId) -> &'a SourceState {
+    match &machine.sources[&SourceKey::Sequenced(*key)] {
+        SourceRow::Sequenced(state) => state,
+        SourceRow::Timestamped(_) => panic!("a sequenced source's row holds a sequenced state"),
+    }
+}
+
+/// The state of the sequenced source `key`, which has a row, to change.
+#[cfg(feature = "advanced-recovery")]
+fn seq_mut<'a>(machine: &'a mut State, key: &EntityGlobalId) -> &'a mut SourceState {
+    match machine.sources.get_mut(&SourceKey::Sequenced(*key)) {
+        Some((_, SourceRow::Sequenced(state))) => state,
+        _ => panic!("a sequenced source with a row of its kind"),
+    }
+}
+
+/// The state of the timestamped source `key`, which has a row.
+#[cfg(feature = "advanced-history")]
+fn ts<'a>(machine: &'a State, key: &TimestampZid) -> &'a TimestampedState {
+    match &machine.sources[&SourceKey::Timestamped(key.clone())] {
+        SourceRow::Timestamped(state) => state,
+        SourceRow::Sequenced(_) => panic!("a timestamped source's row holds a timestamped state"),
+    }
+}
+
 /// A put on `demo/data` carrying `SourceInfo(zid 0x02, eid 7, sn)` and one payload byte.
 #[cfg(feature = "advanced-recovery")]
 fn sequenced(sn: u32, v: u8) -> Sample {
@@ -294,8 +336,8 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 #[test]
 fn periodic_requests_reask_each_source_once() {
     let mut state = silent(true);
-    state.sequenced.insert(src(&[0x01], 1), source_at(Some(4)));
-    state.sequenced.insert(src(&[0x02], 2), source_at(Some(0)));
+    put(&mut state, src(&[0x01], 1), source_at(Some(4)));
+    put(&mut state, src(&[0x02], 2), source_at(Some(0)));
 
     let mut reqs = state.periodic_requests();
     reqs.sort_by_key(|r| r.source.eid());
@@ -317,7 +359,7 @@ fn periodic_requests_reask_each_source_once() {
 
     // Retransmission OFF -> the periodic trigger is inert.
     let mut plain = silent(false);
-    plain.sequenced.insert(src(&[0x01], 1), source_at(Some(0)));
+    put(&mut plain, src(&[0x01], 1), source_at(Some(0)));
     assert!(
         plain.periodic_requests().is_empty(),
         "no retransmission -> periodic_requests is a no-op"
@@ -335,7 +377,7 @@ fn periodic_requests_come_in_the_order_the_sources_were_met() {
     for eid in 0..met {
         let eid = u8::try_from(eid).expect("at most 32 sources");
         let key = src(&[0x01, eid], u32::from(eid));
-        state.sequenced.insert(key, source_at(Some(0)));
+        put(&mut state, key, source_at(Some(0)));
     }
     let asked: Vec<u32> = state
         .periodic_requests()
@@ -357,33 +399,22 @@ fn periodic_requests_come_in_the_order_the_sources_were_met() {
 fn handle_heartbeat_requests_bounded_get_when_ahead() {
     let mut state = silent(true);
     let key = (vec![0x09u8], 4u32);
-    state
-        .sequenced
-        .insert(src(&key.0, key.1), source_at(Some(1)));
+    put(&mut state, src(&key.0, key.1), source_at(Some(1)));
 
     // Beacon last sn = 4 > last_delivered 1 -> bounded _sn=2..4.
     let req = state
-        .handle_heartbeat(key.0.clone(), key.1, 4, NOW)
+        .handle_heartbeat(&key.0, key.1, 4, NOW)
         .expect("a beacon ahead of last_delivered requests recovery");
     assert_eq!((req.from_sn, req.to_sn), (2, Some(4)));
     // A GET is now in flight -> a second beacon is a no-op.
-    assert!(state
-        .handle_heartbeat(key.0.clone(), key.1, 5, NOW)
-        .is_none());
+    assert!(state.handle_heartbeat(&key.0, key.1, 5, NOW).is_none());
     // A caught-up beacon (<= last_delivered) on a fresh source is a no-op.
-    state
-        .sequenced
-        .get_mut(&src(&key.0, key.1))
-        .unwrap()
-        .1
-        .pending_queries = 0;
-    assert!(state
-        .handle_heartbeat(key.0.clone(), key.1, 1, NOW)
-        .is_none());
+    seq_mut(&mut state, &src(&key.0, key.1)).pending_queries = 0;
+    assert!(state.handle_heartbeat(&key.0, key.1, 1, NOW).is_none());
 
     let mut plain = silent(false);
     assert!(
-        plain.handle_heartbeat(vec![0x01], 1, 9, NOW).is_none(),
+        plain.handle_heartbeat(&[0x01], 1, 9, NOW).is_none(),
         "no retransmission -> heartbeat is inert"
     );
 }
@@ -413,18 +444,18 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
     let live = src(&[0xBB], 1);
     let recent = src(&[0xCC], 1);
 
-    state.sequenced.insert(quiet, SourceState::new(now));
-    state.sequenced.get_mut(&quiet).unwrap().1.retention = Retention {
+    put(&mut state, quiet, SourceState::new(now));
+    seq_mut(&mut state, &quiet).retention = Retention {
         latest_access_ms: long_ago,
         alive: false,
     };
-    state.sequenced.insert(live, SourceState::new(now));
-    state.sequenced.get_mut(&live).unwrap().1.retention = Retention {
+    put(&mut state, live, SourceState::new(now));
+    seq_mut(&mut state, &live).retention = Retention {
         latest_access_ms: long_ago,
         alive: true,
     };
     // Recently heard from: a state is stamped with the reading it was created at.
-    state.sequenced.insert(recent, SourceState::new(now));
+    put(&mut state, recent, SourceState::new(now));
 
     let reclaimed = state.reclaim_expired_sources(now, retention);
 
@@ -433,20 +464,20 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
         "exactly the quiet, token-less source is dropped"
     );
     assert!(
-        !state.sequenced.contains_key(&quiet),
+        !has(&state, &quiet),
         "a source nothing has heard from and no token calls live is reclaimed"
     );
     assert!(
-        state.sequenced.contains_key(&live),
+        has(&state, &live),
         "a LIVE publisher must survive being quiet, or its last_delivered is \
          lost and its next sample reads as a gap"
     );
     assert!(
-        state.sequenced.contains_key(&recent),
+        has(&state, &recent),
         "a recently-heard source is not swept at all"
     );
     assert!(
-        state.sequenced[&live].retention.latest_access_ms >= now,
+        seq(&state, &live).retention.latest_access_ms >= now,
         "sparing a live source also REFRESHES its access, so it is not \
          re-examined every tick for the rest of the session"
     );
@@ -462,7 +493,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     let mut state = silent(true);
     let now: u64 = 1_000_000;
     let gone = src(&[0xAA], 1);
-    state.sequenced.insert(gone, SourceState::new(now));
+    put(&mut state, gone, SourceState::new(now));
     let old = state
         .periodic_requests()
         .pop()
@@ -475,7 +506,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     );
 
     let next = src(&[0xBB], 1);
-    state.sequenced.insert(next, SourceState::new(now));
+    put(&mut state, next, SourceState::new(now));
     let asked = state
         .periodic_requests()
         .pop()
@@ -487,12 +518,14 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     );
     state.finish_recovery(old.tag);
     assert_eq!(
-        state.sequenced[&next].pending_queries, 1,
+        seq(&state, &next).pending_queries,
+        1,
         "the old get closed nothing"
     );
     state.finish_recovery(asked.tag);
     assert_eq!(
-        state.sequenced[&next].pending_queries, 0,
+        seq(&state, &next).pending_queries,
+        0,
         "its own get closes it"
     );
 }
@@ -528,30 +561,30 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     // THE SUBJECT: never-seen source, global pull running -> skipped.
     let mut pulling = new_state(1);
     assert!(
-        pulling.handle_heartbeat(vec![0x0Au8], 7, 5, NOW).is_none(),
+        pulling.handle_heartbeat(&[0x0A], 7, 5, NOW).is_none(),
         "a beacon from a publisher the global query is already pulling must \
          not raise a second, redundant per-source GET"
     );
     // ...and the source is REMEMBERED anyway, or the next beacon would look
     // new all over again and the skip would repeat forever.
     assert!(
-        pulling.sequenced.contains_key(&src(&[0x0A], 7)),
+        has(&pulling, &src(&[0x0A], 7)),
         "the skipped source must still be recorded, as upstream records it \
          before deciding"
     );
 
     // CONTROL A: same in-flight pull, but a source already KNOWN -> recovers.
     let mut known = new_state(1);
-    known.sequenced.insert(src(&[0x0B], 7), source_at(Some(1)));
+    put(&mut known, src(&[0x0B], 7), source_at(Some(1)));
     let req = known
-        .handle_heartbeat(vec![0x0Bu8], 7, 5, NOW)
+        .handle_heartbeat(&[0x0B], 7, 5, NOW)
         .expect("the guard is about NEW sources only; a known one still recovers");
     assert_eq!((req.from_sn, req.to_sn), (2, Some(5)));
 
     // CONTROL B: never-seen source, NO global pull -> recovers.
     let mut idle = new_state(0);
     let req = idle
-        .handle_heartbeat(vec![0x0Cu8], 7, 5, NOW)
+        .handle_heartbeat(&[0x0C], 7, 5, NOW)
         .expect("with no global pull in flight a new source must recover normally");
     assert_eq!((req.from_sn, req.to_sn), (0, Some(5)));
 }
@@ -866,12 +899,15 @@ fn recovery_completing_mid_history_defers_flush() {
     // buffered sn 1, while the startup history GET is also in flight.
     let mut source = SourceState::new(NOW);
     source.pending_queries = 1;
-    state.sequenced.insert(src(&key.0, key.1), source);
-    let (slot, _) = state.sequenced.get_mut(&src(&key.0, key.1)).unwrap();
-    let tag = state.sequenced.tag(slot);
+    put(&mut state, src(&key.0, key.1), source);
+    let (slot, _) = state
+        .sources
+        .get_mut(&SourceKey::Sequenced(src(&key.0, key.1)))
+        .unwrap();
+    let tag = state.sources.tag(slot);
     let ring = state.pending.ring();
     assert!(
-        ring.is_some_and(|mut ring| ring.place(sequenced_owner(slot), &sequenced(1, 0xA1))),
+        ring.is_some_and(|mut ring| ring.place(owner(slot), &sequenced(1, 0xA1))),
         "the ring holds sn 1"
     );
 
@@ -903,13 +939,13 @@ fn handle_late_publisher_opens_one_slot_per_source() {
     let zid = vec![0x09u8];
     // First detection opens a slot.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
-    assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
     // A second detection while the GET is in flight is a no-op.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_none());
-    assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
     // A distinct publisher gets its own slot.
     assert!(state.handle_late_publisher(&zid, 5, NOW).is_some());
-    assert_eq!(state.sequenced[&src(&zid, 5)].pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 5)).pending_queries, 1);
 }
 
 /// R2553 — the TIMESTAMPED trigger's own slot arithmetic, and the property
@@ -931,27 +967,27 @@ fn handle_late_timestamped_publisher_opens_one_slot_per_zid() {
     let tag = state
         .handle_late_timestamped_publisher(&zid, NOW)
         .expect("a first detection opens a slot");
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
     assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_none());
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 
     // A SEQUENCED publisher on the SAME zid is a different source: its slot
     // is opened independently and leaves the timestamped one untouched.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
-    assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 
     // A distinct zid gets its own slot.
     assert!(state
         .handle_late_timestamped_publisher(&other, NOW)
         .is_some());
-    assert_eq!(state.timestamped[&ts_src(&other)].pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&other)).pending_queries, 1);
 
     // The GET's terminal Final closes the slot, re-opening the gate.
     state.finish_timestamped_recovery(tag);
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 0);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 0);
     assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
 /// The in-flight count of a source is 0 or 1 however often its publisher is met again, which
@@ -965,8 +1001,8 @@ fn a_source_has_at_most_one_get_in_flight() {
         state.handle_late_publisher(&zid, 4, NOW);
         state.handle_late_timestamped_publisher(&zid, NOW);
     }
-    assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
-    assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
 /// What the machine hands its callback, recorded as whether it was lent and its payload byte.
@@ -1068,19 +1104,21 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     assert!(state
         .handle_recovered(&from_publisher(rows, 0, vec![0]), NOW)
         .is_none());
-    assert!(state.sequenced.contains_key(&src(&[0x02], rows)));
+    assert!(has(&state, &src(&[0x02], rows)));
     assert!(
-        state.sequenced.contains_key(&src(&[0x02], 0)),
+        has(&state, &src(&[0x02], 0)),
         "the source met again keeps its row"
     );
     assert!(
-        !state.sequenced.contains_key(&src(&[0x02], 1)),
+        !has(&state, &src(&[0x02], 1)),
         "the source met longest ago gave its row"
     );
 
     // Every row busy: a new source has none, and its sample still goes on.
-    for (_, _, source) in state.sequenced.iter_mut() {
-        source.pending_queries = 1;
+    for (_, _, row) in state.sources.iter_mut() {
+        if let SourceRow::Sequenced(source) = row {
+            source.pending_queries = 1;
+        }
     }
     delivered.lock().unwrap().clear();
     assert!(state
@@ -1088,7 +1126,7 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
         .is_none());
     assert_eq!(*delivered.lock().unwrap(), vec![rows + 1]);
     assert!(
-        !state.sequenced.contains_key(&src(&[0x02], rows + 1)),
+        !has(&state, &src(&[0x02], rows + 1)),
         "no busy row is taken"
     );
 }
@@ -1265,5 +1303,49 @@ fn a_boxed_closure_is_called_through_the_lent_form_and_dropped_once() {
         dropped.load(Ordering::SeqCst),
         1,
         "let go of once, with the callback"
+    );
+}
+
+/// One table holds both kinds of source: a sequenced and a timestamped publisher on the same zid
+/// are two rows, each of its own kind, and the rows go to whichever kind meets the table first,
+/// so a full table refuses a new source of either kind.
+///
+/// # Control
+///
+/// Keying the timestamped kind by its zid as a sequenced entity id (`eid` 0) would make the two
+/// one row, which reds the count of rows; a table of a row count per kind reds the last
+/// assertion.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
+    let mut state = silent(false);
+    let zid = vec![0x0Du8];
+    assert!(state.handle_late_publisher(&zid, 0, NOW).is_some());
+    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
+    let kinds: Vec<(bool, bool)> = state
+        .sources
+        .iter_mut()
+        .map(|(_, key, row)| {
+            (
+                matches!(key, SourceKey::Sequenced(_)),
+                matches!(row, SourceRow::Sequenced(_)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![(true, true), (false, false)],
+        "a row of each kind, keyed and held as its kind, in the order met"
+    );
+    // Fill the rest of the table with sequenced sources, each with a get in flight.
+    let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
+    for eid in 1..rows.saturating_sub(1) {
+        assert!(state.handle_late_publisher(&zid, eid, NOW).is_some());
+    }
+    assert!(
+        state
+            .handle_late_timestamped_publisher(&[0x0E], NOW)
+            .is_none(),
+        "every row is busy, whatever its kind: a new timestamped source has none"
     );
 }

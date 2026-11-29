@@ -295,6 +295,29 @@ pub enum NetworkMessage {
 
 #[cfg(feature = "alloc")]
 impl NetworkMessage {
+    /// Whether the message answers what a peer asked, read off the message itself: a reply and
+    /// the final of a query's replies, and a declaration carrying the id of the interest it
+    /// answers. What a transport admits under a quota of answers reads this; a message a session
+    /// originates (a publication, a query, an announced declaration, an interest) is none.
+    pub fn is_reply(&self) -> bool {
+        #[cfg(feature = "codec-response")]
+        if let Self::Response(_) = self {
+            return true;
+        }
+        #[cfg(feature = "codec-response-final")]
+        if let Self::ResponseFinal(_) = self {
+            return true;
+        }
+        #[cfg(feature = "codec-declare")]
+        if let Self::Declare(declare) = self {
+            return declare.interest_id.is_some();
+        }
+        false
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl NetworkMessage {
     /// The word the documents print for this message: the dissection's
     /// `MessageName` word for each decoded arm, and `Unknown` for a MID this
     /// build has no envelope for, which is the word the transport walker gives
@@ -483,8 +506,8 @@ fn judge_put_chain<S: wz_codecs::msg_put::MsgPutStorage>(
 
 /// The verdict on the chain of a Put read as its view, its shared-memory marker included at the
 /// place it stands: the rule of `judge_put_chain` over the chain walked where the frame lies. The
-/// readers of a Push, a Request and a Response judge the chain of the Put they carry as they read
-/// it (`body_read::read_put`); this is the verdict their tests hold that one to.
+/// readers of a Push, a Request and a Response judge the chain of the Put they carry as the read
+/// shows it (`ext_admit::ChainAdmission`); this is the verdict their tests hold that one to.
 #[cfg(all(
     test,
     feature = "codec-frame",
@@ -598,24 +621,17 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
     )
 }
 
-/// [`NetworkMessage::ext_admission`] for a Request read where its frame lies: the verdict of a
-/// build that reads no Put or Del a Request carries, and the reference the tests hold the reader
-/// of one that does to (`request_read`), which judges each chain as it reads it.
+/// [`NetworkMessage::ext_admission`] for a Request read where its frame lies: the reference the
+/// tests hold the reader of a Request to (`request_read`), which judges each chain as the read
+/// shows it.
 #[cfg(all(
+    test,
     feature = "codec-frame",
     feature = "codec-request",
-    // Read by the walk of a build that reads no Put or Del a Request carries, and by the tests of
-    // the reader of one that does.
     any(
-        all(test, feature = "request-put-del"),
-        all(
-            not(feature = "request-put-del"),
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
-        )
+        feature = "alloc",
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 fn request_view_admission(
@@ -1524,6 +1540,10 @@ pub(crate) struct PushRead<'f> {
     pub(crate) view: wz_codecs::push::PushView<'f>,
     /// What the delivery reads of its chains.
     pub(crate) exts: PushExts<'f>,
+    /// The bytes after the key expression as they arrived: the Push's extensions, then its body.
+    /// Read before any namespace is stripped off the view's key, so they are the sender's.
+    #[cfg(wz_relay_wire)]
+    pub(crate) tail: &'f [u8],
 }
 
 /// The extensions of a Push its delivery reads, each the LAST entry of its identity in its chain,
@@ -1918,43 +1938,6 @@ fn admit_lent(
     }
 }
 
-/// The readers of the parts of a body that a Push, a Request and a Response carry alike: a Put's
-/// or a Del's body, a key and an extension chain. The union of the gates of their readers.
-#[cfg(any(
-    all(
-        feature = "codec-frame",
-        feature = "codec-request",
-        feature = "request-put-del",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ),
-    all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
-            )
-        )
-    ),
-    all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        feature = "rx-response",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
-))]
-pub(crate) mod body_read;
-
 /// The reader of a Push: on the walks that lend one (`lend_push`), and on the owned parse
 /// (`decode_one_record`), which a build with an allocator has.
 #[cfg(all(
@@ -1970,22 +1953,19 @@ pub(crate) mod body_read;
 ))]
 pub(crate) mod push_read;
 
-/// The reader of a Request read where its frame lies (`read_request`) in a build that reads the
-/// Put and the Del a Request carries, which it reads by the readers of a Push's body.
+/// The reader of a Request read where its frame lies (`read_request`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-request",
-    feature = "request-put-del",
     any(
-        test,
+        all(test, feature = "alloc"),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 mod request_read;
 
-/// The reader of a Response read where its frame lies (`read_response`), whose Reply's Put or Del
-/// is read by the readers of a Push's body.
+/// The reader of a Response read where its frame lies (`read_response`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",
@@ -2022,10 +2002,25 @@ fn read_push<'f>(
     // chain inline at the node's capacity, so it was filled from a template of that size for every
     // record and refused a chain past it, which the protocol bounds by nothing. The reader judges
     // the chains as it reads them, and keeps the entries the delivery reads as it decodes them.
-    let PushRead { view, exts } = push;
+    #[cfg(wz_relay_wire)]
+    let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
+    let PushRead {
+        view,
+        exts,
+        #[cfg(wz_relay_wire)]
+        tail,
+    } = push;
     *exts = PushExts::default();
-    let admission = push_read::read_push_view(cursor, view, exts)
+    let admission = push_read::read_push(cursor, view, exts)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
+    #[cfg(wz_relay_wire)]
+    {
+        let read = record.len().saturating_sub(cursor.remaining());
+        *tail = record
+            .get(..read)
+            .and_then(|record| crate::routed_push::tail_of(record, view))
+            .unwrap_or_default();
+    }
     admit_lent(admission)
 }
 
@@ -2044,18 +2039,9 @@ fn read_request<'f>(
     request: &mut wz_codecs::request::RequestView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, where the eager record is over a kilobyte (its extension vectors are
-    // inline, sized for their declared maximum). A build that reads the Put and the Del a Request
-    // carries reads them by the reader of a Push's body, judging each chain as it reads it; one
-    // that does not has no Put body reader of the codec's to share, and walks the chains after.
-    #[cfg(feature = "request-put-del")]
+    // inline, sized for their declared maximum), each chain judged as the read shows it.
     let admission = request_read::read_request_view(cursor, request)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    #[cfg(not(feature = "request-put-del"))]
-    let admission = {
-        wz_codecs::request::RequestView::decode_into(cursor, request)
-            .map_err(crate::parse_error::InboundParseError::Codec)?;
-        request_view_admission(request)
-    };
     admit_lent(admission)
 }
 
@@ -2074,8 +2060,7 @@ fn read_response<'f>(
     cursor: &mut SceCursor<'f>,
     response: &mut wz_codecs::response::ResponseView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view by a reader that judges each chain as it reads it, and reads the Reply's
-    // Put or Del by the reader of a Push's body: one reader of a Put body for both records.
+    // Read as its view, each chain judged as the read shows it.
     let admission = response_read::read_response_view(cursor, response)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
@@ -3965,6 +3950,24 @@ fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> 
         ))
         .priority(),
         key: Some((id, suffix)),
+    }
+}
+
+/// [`push_stats_class_under`] of a Push read as its view: the class of the Put a router sends a leaf
+/// under `keyexpr`, the key it resolved, read off the Push where its frame lies.
+#[cfg(all(wz_relay_wire, feature = "transport-stats"))]
+pub fn push_view_stats_class_under(
+    push: &wz_codecs::push::PushView<'_>,
+    keyexpr: &str,
+) -> crate::stats::NetworkStatsClass {
+    use crate::stats::{MessageLabel, StatMessage};
+    use wz_codecs::push::PushViewVariant as V;
+    let space = crate::stats::StatSpace::of_keyexpr(keyexpr);
+    match &push.body {
+        V::CodecZenohMsgPut(put) | V::Default { body: put, .. } => {
+            put_view_class(MessageLabel::Put, StatMessage::Put, space, put)
+        }
+        V::CodecZenohMsgDel(del) => del_view_class(MessageLabel::Del, StatMessage::Del, space, del),
     }
 }
 

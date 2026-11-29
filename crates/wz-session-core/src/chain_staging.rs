@@ -121,6 +121,10 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
     /// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`). The provided body is
     /// [`Self::append`], which asks.
+    ///
+    /// [`StagingError::ChainCapExceeded`] where the arena cannot reach the bytes. A payload
+    /// `fits` refused is the caller's error: an arena may stage it past the room `fits` holds a
+    /// chain to, within the buffer the chain holds, and never past that buffer.
     fn append_fitted(
         &mut self,
         chain: &mut Self::Chain,
@@ -149,6 +153,12 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
             .len()
             .checked_add(len)
             .is_some_and(|total| total <= CAP)
+    }
+
+    /// The length of [`Self::bytes`]: what `chain` staged so far. An arena that keeps the count
+    /// in the handle answers it without reaching the buffer.
+    fn staged_len(&self, chain: &Self::Chain) -> usize {
+        self.bytes(chain).len()
     }
 
     /// Reserve `want` bytes at the end of `chain` and hand back exactly those,
@@ -543,6 +553,10 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
         into.copy_from_slice(payload);
         chain.len = end;
         Ok(())
+    }
+
+    fn staged_len(&self, chain: &Self::Chain) -> usize {
+        chain.len
     }
 
     /// The chain's buffer, taken out of the staging with what was staged in it: the chain's place

@@ -600,6 +600,9 @@ struct Work {
     slots: usize,
     /// Faces turned whole, a look at the link's life and a step (`Takes::face_turns`).
     turns: usize,
+    /// Readings of the session's own due, which a hold that changed none of what it is read off
+    /// does not make (`CoopEngine::due_readings`).
+    dues: usize,
 }
 
 impl Work {
@@ -617,6 +620,7 @@ impl Work {
             writes: read(&takes.place_tries),
             slots: read(&takes.read_slot_takes),
             turns: read(&takes.face_turns),
+            dues: side.due_readings(),
         }
     }
 
@@ -632,6 +636,7 @@ impl Work {
             writes: self.writes - before.writes,
             slots: self.slots - before.slots,
             turns: self.turns - before.turns,
+            dues: self.dues - before.dues,
         }
     }
 }
@@ -651,7 +656,8 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
 /// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
 /// takes of its session's mutexes. The read pass reads the session's own due off the word its last
-/// hold left, with no take (`CoopEngine::quiet_now_us`).
+/// hold left, with no take (`CoopEngine::quiet_now_us`), and neither hold reads that due anew:
+/// the dispatch and the put change nothing it is read off (`Core::left_due_ms`).
 const ONE_TRIP: Work = Work {
     takes: 2,
     waits: 1,
@@ -662,6 +668,7 @@ const ONE_TRIP: Work = Work {
     writes: 1,
     slots: 1,
     turns: 0,
+    dues: 0,
 };
 
 /// The quiet waits `side`'s read task began.
@@ -697,8 +704,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
 /// (a pass that takes the lock for the session's dues, `CoopEngine::quiet_dues`, as zenoh-pico's
 /// read task does not), a run's end that takes the lock after the callback
-/// (`DirectSink::drain_pushes`), or a put held for another thread rather than written in its own
-/// call.
+/// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
+/// call, or a hold that reads the session's due whatever it changed (`Core::left_due_ms`).
 #[test]
 fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     const SETTLING: usize = 16;

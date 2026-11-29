@@ -1223,6 +1223,19 @@ impl TlsFlowState {
                 .sum::<usize>()
     }
 
+    /// Let go of the kept records of direction `index` that begin before
+    /// stream offset `offset`: their first bytes are being released, and a
+    /// record whose bytes are gone cannot be opened. Not counted in
+    /// `dropped`, which is the bound's own count: the receipt counts them.
+    pub(crate) fn release_records_before(
+        &mut self,
+        index: usize,
+        offset: usize,
+    ) -> crate::released::Released {
+        let cut = self.kept[index].partition_point(|record| record.stream_offset < offset);
+        crate::released::Released::of_records(self.kept[index].drain(..cut).len() as u64)
+    }
+
     /// The offset of `direction`'s stream that nothing before may be given up
     /// from: the oldest kept record's first byte, or, where none is kept, the
     /// first byte of the record still arriving (which a record kept later will
@@ -1367,5 +1380,48 @@ impl TlsFlowState {
         out[0].lost_bytes += self.pending_gap_bytes[0];
         out[1].lost_bytes += self.pending_gap_bytes[1];
         out
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    /// A release of containers lets go of the kept records that begin before
+    /// the offset it is given and counts them in its receipt: a record from
+    /// that offset on stays, a second release at the same offset takes and
+    /// counts nothing, and the bound's own count does not move.
+    #[test]
+    fn the_records_a_release_lets_go_of_are_counted_and_the_rest_stay() {
+        let mut state = TlsFlowState::default();
+        for (index, stream_offset) in [0usize, 30, 60].into_iter().enumerate() {
+            state.kept[0].push(EncryptedRecord {
+                index: index as u64,
+                stream_offset,
+                lost_before: 0,
+                len: 30,
+            });
+        }
+        let released = |state: &mut TlsFlowState, offset: usize| {
+            let mut account = crate::ContainersReleased::default();
+            account.fold(state.release_records_before(0, offset));
+            account.records
+        };
+        assert_eq!(released(&mut state, 60), 2, "the records at 0 and 30");
+        assert_eq!(
+            state.kept[0]
+                .iter()
+                .map(|record| record.stream_offset)
+                .collect::<Vec<_>>(),
+            [60],
+            "the record at the offset stays"
+        );
+        assert_eq!(
+            released(&mut state, 60),
+            0,
+            "a second release takes nothing"
+        );
+        assert_eq!(released(&mut state, 0), 0, "nothing begins before 0");
+        assert_eq!(state.dropped, [0, 0], "not the bound's count");
     }
 }

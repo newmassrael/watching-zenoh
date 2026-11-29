@@ -817,7 +817,7 @@ impl QuicFlowOpener {
         let reassembler = self.sequences[d]
             .entry(key)
             .or_insert_with(|| StreamReassembler::new(bound));
-        let delivered = reassembler.push(piece.offset, piece.data, piece.fin);
+        let delivered = reassembler.push(piece.offset, piece.data, piece.fin, self.origin);
         if matches!(piece.of, PieceOf::Crypto) {
             self.census[d].crypto_bytes += delivered;
             if space == PacketSpace::Initial {

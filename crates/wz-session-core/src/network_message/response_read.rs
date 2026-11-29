@@ -2,33 +2,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The reader of a Response read where its frame lies: the record as the codec's view
-//! (`wz_codecs::response::ResponseView`) and the verdict of the extension admission rule on its
-//! chains, read in one pass. The key, the chains and the Put or the Del a Reply carries are read by
-//! the readers a Push and a Request are read with (`super::body_read`), so the program holds one
-//! reader of a Put body whichever record carries it; the envelope and the Reply's own header are
-//! read here, and an Err by the codec's own reader.
+//! (`wz_codecs::response::ResponseView`), read by the generated read with the crate's one chain
+//! hook (`ChainAdmission`), which judges each chain against its own space as the read shows it:
+//! the Response's own, then a Reply's own before its Put's or Del's, or an Err's.
 //!
-//! What it reads, and how it refuses what it does not, is the generated
-//! `ResponseView::decode_into`'s, error for error, and its verdict is the one the rule gives the
-//! view it reads: the Response's own chain, then a Reply's own before its body's, or an Err's. The
-//! tests hold it to both over every shape a Response takes and over damaged and cut bytes.
+//! What it reads, and how it refuses what it does not, is the generated read's; its verdict is
+//! the one the rule gives the view it reads. The tests hold it to both over every shape a Response
+//! takes and over damaged and cut bytes.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
-use wz_codecs::err::ErrView;
-use wz_codecs::msg_del::MsgDelView;
-use wz_codecs::msg_put::MsgPutView;
-use wz_codecs::reply::{ReplyUnknownTag, ReplyView, ReplyViewVariant};
-use wz_codecs::response::{ResponseUnknownTag, ResponseView, ResponseViewVariant};
+use wz_codecs::response::ResponseView;
 
-use super::body_read::{self, InPlace, Judge, FLAG_Z, TAG_DEL, TAG_PUT};
-use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope, ZenohBody};
-
-/// The body's tag of a Response, the low five bits of its header: a Reply.
-const TAG_REPLY: u8 = 0x04;
-/// The body's tag of a Response: an Err.
-const TAG_ERR: u8 = 0x05;
-/// The Reply's `C` flag: a consolidation mode follows its header.
-const REPLY_FLAG_C: u8 = 0x20;
+use crate::ext_admit::{ChainAdmission, ExtAdmission, ExtCarrier, NetworkEnvelope};
 
 /// The Response at the cursor, read into `out`, and the verdict on its chains: its own, then its
 /// body's. The cursor is past the record on success; on an error `out` is not to be read.
@@ -36,87 +21,9 @@ pub(super) fn read_response_view<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut ResponseView<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let header = body_read::byte(cursor)?;
-    out.request_id = cursor.read_vle_u32()?;
-    body_read::read_key(cursor, header, &mut out.keyexpr.body)?;
-    let mut own = Judge::new(ExtCarrier::Network(NetworkEnvelope::Response));
-    out.extensions = if header & FLAG_Z != 0 {
-        Some(body_read::read_chain(cursor, &mut own, &mut InPlace, None)?)
-    } else {
-        None
-    };
-    out.header = header;
-    let tag = cursor.peek_u8()? & 0x1f;
-    // The Reply reader writes every field of a Reply, so a binding that holds a Reply's arm
-    // already (a view's default does) is read into as it is.
-    if !(tag == TAG_REPLY && matches!(out.body, ResponseViewVariant::CodecZenohReply(_))) {
-        out.body = match tag {
-            TAG_REPLY => ResponseViewVariant::CodecZenohReply(ReplyView::default()),
-            TAG_ERR => ResponseViewVariant::CodecZenohErr(ErrView::default()),
-            // A tag no arm names: the default arm, whose body is read as a Reply's. Five bits that
-            // are not an arm's are always such a tag.
-            other => ResponseViewVariant::Default {
-                tag: ResponseUnknownTag::new(other).ok_or(CodecError::UndeclaredEnumValue)?,
-                body: ReplyView::default(),
-            },
-        };
-    }
-    let body = match &mut out.body {
-        ResponseViewVariant::CodecZenohReply(reply)
-        | ResponseViewVariant::Default { body: reply, .. } => read_reply(cursor, reply)?,
-        ResponseViewVariant::CodecZenohErr(err) => {
-            ErrView::decode_into(cursor, err)?;
-            crate::ext_admit::judge_entries(
-                ExtCarrier::Zenoh(ZenohBody::Err),
-                err.extensions
-                    .as_ref()
-                    .map(|chain| crate::ext_view::walked(Some(chain))),
-            )
-        }
-    };
-    Ok(crate::ext_admit::then_judge(own.verdict, || body))
-}
-
-/// The Reply at the cursor, read into `reply`, and the verdict on its chains: its own, then its
-/// body's.
-#[inline(always)]
-fn read_reply<'f>(
-    cursor: &mut SceCursor<'f>,
-    reply: &mut ReplyView<'f>,
-) -> Result<ExtAdmission, CodecError> {
-    let header = body_read::byte(cursor)?;
-    reply.consolidation = if header & REPLY_FLAG_C != 0 {
-        Some(body_read::vle_u64(cursor)?)
-    } else {
-        None
-    };
-    let mut own = Judge::new(ExtCarrier::Zenoh(ZenohBody::Reply));
-    reply.extensions = if header & FLAG_Z != 0 {
-        Some(body_read::read_chain(cursor, &mut own, &mut InPlace, None)?)
-    } else {
-        None
-    };
-    reply.header = header;
-    let tag = cursor.peek_u8()? & 0x1f;
-    // The Put reader writes every field of a Put's body, as on a Push.
-    if !(tag == TAG_PUT && matches!(reply.body, ReplyViewVariant::CodecZenohMsgPut(_))) {
-        reply.body = match tag {
-            TAG_PUT => ReplyViewVariant::CodecZenohMsgPut(MsgPutView::default()),
-            TAG_DEL => ReplyViewVariant::CodecZenohMsgDel(MsgDelView::default()),
-            // A tag no arm names: the default arm, whose body is read as a Put's.
-            other => ReplyViewVariant::Default {
-                tag: ReplyUnknownTag::new(other).ok_or(CodecError::UndeclaredEnumValue)?,
-                body: MsgPutView::default(),
-            },
-        };
-    }
-    let body = match &mut reply.body {
-        ReplyViewVariant::CodecZenohMsgPut(put) | ReplyViewVariant::Default { body: put, .. } => {
-            body_read::read_put(cursor, put, &mut InPlace)?
-        }
-        ReplyViewVariant::CodecZenohMsgDel(del) => body_read::read_del(cursor, del, &mut InPlace)?,
-    };
-    Ok(crate::ext_admit::then_judge(own.verdict, || body))
+    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Response));
+    ResponseView::decode_with(cursor, out, &mut hook)?;
+    Ok(hook.verdict())
 }
 
 #[cfg(test)]
@@ -250,8 +157,8 @@ mod tests {
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
     /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or judges a chain by another carrier's rule (the Reply's `Judge::new` in
-    /// `read_reply`).
+    /// does not, or judges a chain by another carrier's rule (`REPLY_SITE` in
+    /// `ChainAdmission::carrier_at`).
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1bu8, 3, 1, 0x04, 0x01, 1, b'n'];
@@ -314,12 +221,15 @@ mod tests {
         assert!(compared > 10_000, "{compared}");
     }
 
-    /// A Reply's Put is read by the reader of a Push's body: the Put a Reply carries and the Put a
-    /// Push carries, of the same bytes, read to the same view, the body tag no arm names included.
-    /// Turned red by a Reply whose body is read by a reader of its own that reads the Put apart.
+    /// A Reply's Put is read as a Push's: the Put a Reply carries and the Put a Push carries, of
+    /// the same bytes, read to the same view, the body tag no arm names included.
     #[cfg(all(feature = "codec-push", any(feature = "alloc", feature = "rx-push")))]
     #[test]
     fn a_reply_s_put_reads_as_a_push_s_put_of_the_same_bytes() {
+        use wz_codecs::reply::{ReplyView, ReplyViewVariant};
+        use wz_codecs::response::ResponseViewVariant;
+        // The body's tag of a Put or a Del, the low five bits of its header: a Del.
+        const TAG_DEL: u8 = 0x02;
         for body in bodies() {
             if body[0] & 0x1f == TAG_DEL {
                 continue;
@@ -332,10 +242,10 @@ mod tests {
                 panic!("a Reply: {reply:02x?}");
             };
             let mut view = wz_codecs::push::PushView::default();
-            super::super::push_read::read_push_view(
+            super::super::push_read::read_push(
                 &mut SceCursor::new(&push),
                 &mut view,
-                &mut super::super::push_read::Lending,
+                &mut super::super::PushExts::default(),
             )
             .expect("the Push reads");
             let (pushed, replied) = match (&view.body, replied) {

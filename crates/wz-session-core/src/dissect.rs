@@ -1313,6 +1313,38 @@ fn walk_ext_z64_body(
     walker(value, span)
 }
 
+/// The reading of a Z64 extension its carrier OMITTED, where the protocol
+/// fixes what the omission means: the group a wire entry's reading would be
+/// filed under, holding what [`z64_body_walker`] reads out of
+/// `default_value`, then `from_default` set, all at a span of no width at
+/// `at`.
+///
+/// An absent extension is not an unknown to a receiver. Upstream starts a
+/// `DeclareQueryable` from the default and replaces it only when the entry is
+/// there (`commons/zenoh-codec/src/network/declare.rs` @
+/// `let mut ext_info = queryable::ext::QueryableInfoType::DEFAULT;`), and
+/// routes on that value. A tree that showed nothing left a reader to know the
+/// default; one that showed it as a wire reading would claim bytes nobody
+/// sent. So the walker is the one a wire entry gets, the value is the one a
+/// receiver acts on, and `from_default` says where it came from. Every field
+/// a reading emits aliases its carrier, so a span of no width leaves the
+/// tiling the wire's.
+///
+/// `None` where the carrier names no Z64 reading for `header`.
+fn defaulted_z64(
+    carrier_kind: crate::ext_name::ExtCarrier,
+    header: u8,
+    default_value: u64,
+    at: usize,
+) -> Option<Field> {
+    let name = crate::ext_name::ext_name(carrier_kind, header)?;
+    let (group_name, walker) = z64_body_walker(carrier_kind, name)?;
+    let span = Span { start: at, end: at };
+    let mut fields = walker(default_value, span)?;
+    fields.push(flag("from_default", span, true));
+    Some(group(group_name, at, at, fields))
+}
+
 /// WHICH walker a `(carrier, name)` Z64 row selects, or `None` when this build
 /// reads the value as the scalar it is.
 ///
@@ -2725,6 +2757,8 @@ fn walk_declare_body(c: &mut SpanCursor<'_>) -> Result<Field, CodecError> {
         3 => c.nested(BodyName::UndeclSubscriber.name(), |c| id_and_exts(c, true)),
         4 => c.nested(BodyName::DeclQueryable.name(), |c| {
             let mut out = id_and_keyexpr(c, true)?;
+            let info_header = crate::queryable_info::QUERYABLE_INFO_EXT_HEADER;
+            let mut carries_info = false;
             // The queryable body is the one decl arm carrying its own ext
             // chain; its Z bit is the header bit already recorded above.
             if let Some(Field {
@@ -2734,9 +2768,23 @@ fn walk_declare_body(c: &mut SpanCursor<'_>) -> Result<Field, CodecError> {
             {
                 if (*h as u8 & 0x80) != 0 {
                     out.push(c.nested("extensions", |c| {
-                        walk_ext_chain_z(c, crate::ext_name::ExtCarrier::DeclareQueryable)
+                        let chain =
+                            walk_ext_chain_z(c, crate::ext_name::ExtCarrier::DeclareQueryable)?;
+                        carries_info =
+                            chain_carries_ext_eid(&chain, crate::ext_header::ext_eid(info_header));
+                        Ok(chain)
                     })?);
                 }
+            }
+            // Matched on the eid, as upstream's reader matches it: an entry it
+            // would skip leaves the info at the default it routes on.
+            if !carries_info {
+                out.extend(defaulted_z64(
+                    crate::ext_name::ExtCarrier::DeclareQueryable,
+                    info_header,
+                    crate::queryable_info::pack(crate::queryable_info::QueryableInfo::DEFAULT),
+                    c.offset(),
+                ));
             }
             Ok(out)
         }),
@@ -9790,6 +9838,109 @@ mod tests {
             info.find("distance").map(|f| f.value.clone()),
             Some(FieldValue::Bits(300)),
         );
+        // Read off the wire, so nothing says it came from the default, and no
+        // defaulted group stands beside it.
+        assert!(info.find("from_default").is_none());
+        assert!(
+            f.find("queryable_info").is_none(),
+            "a sent extension must not also be shown as its default",
+        );
+        // The path a selector writes reads it where it reads the default.
+        let complete = crate::dissect_schema::matching(&f, &QINFO_COMPLETE_PATH);
+        assert_eq!(complete.len(), 1, "one reading at the path");
+        assert_eq!(complete[0].value, FieldValue::Flag(true));
+        assert!(
+            crate::dissect_schema::matching(
+                &f,
+                &[
+                    "Declare",
+                    "decl_queryable",
+                    "queryable_info",
+                    "from_default"
+                ],
+            )
+            .is_empty(),
+            "the path of the marker must answer absent for a sent extension",
+        );
+    }
+
+    /// The selector path of a queryable's completeness flag, which the wire's
+    /// reading and the default's must both answer to.
+    const QINFO_COMPLETE_PATH: [&str; 4] =
+        ["Declare", "decl_queryable", "queryable_info", "complete"];
+
+    /// A `Declare` carrying one `DeclareQueryable` whose body chain is `exts`,
+    /// with no chain (Z clear) when `exts` is empty, walked and tiled.
+    fn declare_queryable_with(exts: &[Vec<u8>]) -> Field {
+        let z: u8 = if exts.is_empty() { 0 } else { 0x80 };
+        let mut parts = alloc::vec![
+            alloc::vec![0x1Eu8],
+            alloc::vec![0x04u8 | 0x20 | z],
+            vle(5),
+            wireexpr(0, Some("c")),
+        ];
+        parts.extend(exts.iter().cloned());
+        let bytes = concat(&parts);
+        let mut w = SpanCursor::new(&bytes);
+        let f = group(
+            "Declare",
+            0,
+            bytes.len(),
+            walk_declare(&mut w).expect("walk"),
+        );
+        assert_tiles(&f, 0, bytes.len());
+        f
+    }
+
+    /// What an omitted `queryable_info` must show: the reading every receiver
+    /// acts on (incomplete, distance 0), marked as the default's, at no width
+    /// where the declaration ends, and at the path the wire's reading has.
+    fn assert_default_queryable_info(f: &Field) {
+        let end = f.span.end;
+        let at_end = Span { start: end, end };
+        let info = f
+            .find("queryable_info")
+            .expect("the omitted extension must be shown as its default");
+        assert_eq!(info.span, at_end, "a default spans no wire bytes");
+        for (name, want) in [
+            ("complete", FieldValue::Flag(false)),
+            ("distance", FieldValue::Bits(0)),
+            ("from_default", FieldValue::Flag(true)),
+        ] {
+            let leaf = info.find(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(leaf.value, want, "{name}");
+            assert_eq!(leaf.span, at_end, "{name} spans no wire bytes");
+        }
+        assert!(
+            info.find("undefined_bits").is_none(),
+            "the default packs to zero, so nothing is left unread",
+        );
+        let complete = crate::dissect_schema::matching(f, &QINFO_COMPLETE_PATH);
+        assert_eq!(complete.len(), 1, "one reading at the path");
+        assert_eq!(complete[0].value, FieldValue::Flag(false));
+    }
+
+    /// A `DeclareQueryable` with no extension chain: upstream's reader leaves
+    /// the info at its default and routes on that, so the tree shows it.
+    #[test]
+    fn a_declare_queryable_without_a_chain_shows_the_default_info() {
+        let f = declare_queryable_with(&[]);
+        assert!(f.find("extensions").is_none(), "the fixture sends no chain");
+        assert_default_queryable_info(&f);
+    }
+
+    /// Z set, but the chain holds only an extension this carrier does not
+    /// declare. Upstream skips it and the info stays the default, so the
+    /// default is shown exactly as for a body with no chain at all.
+    #[test]
+    fn a_declare_queryable_whose_chain_lacks_the_info_shows_the_default_info() {
+        let f = declare_queryable_with(&[ext_zint(0x02, false, 7)]);
+        let chain = f.find("extensions").expect("the chain must be walked");
+        assert!(
+            entry_named(chain, "queryable_info").is_none(),
+            "the fixture's chain must not carry the info",
+        );
+        assert_default_queryable_info(&f);
     }
 
     /// A `Push` whose routing-context `node_id` carries `packed`.

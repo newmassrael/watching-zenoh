@@ -121,7 +121,10 @@ ACCOUNTING = (
     # A COORDINATE advance. These bytes were CONSUMED rather than discarded --
     # the deframer handed them upward and stepped the stream position over them
     # -- and a position that keeps advancing is what proves nothing was quietly
-    # skipped (R311y661).
+    # skipped (R311y661). A live handle's table of where each container began
+    # (`ContainerStarts` in `wz-capi-dissect/live.rs`) advances the same way:
+    # its base is the number of the container at its front, and the release
+    # that drops entries moves it by exactly the entries dropped.
     "self.base +=",
     # R2102 (open-debt item 524) — the LIVE drain's loss tally. Same kind as
     # `self.drops.` above and it could not wear that name: the counter is
@@ -137,6 +140,15 @@ ACCOUNTING = (
     # received, and lands in the row's `ended_transfers`. A census of what went,
     # read by the gate rather than excused by an entry.
     "ended.push(",
+    # A RELEASE RECEIPT: what a release of containers took from a list, counted
+    # where the list lets go of it (the segments held behind a gap and their
+    # bytes, the kept records, the plaintext a stream read its messages from)
+    # and handed up as a `#[must_use]` `Released` (`wz-capture/released.rs`)
+    # that `ContainersReleased::fold` adds to the account the retention
+    # document renders. Each constructor takes the count of what went, so the
+    # token is a real count; a receipt that counted something and is dropped
+    # unfolded fails a debug build, so the count cannot fall out of the account.
+    "Released::of_",
 )
 
 # (crate/file, the exact source line, why it owes nothing). Matched on the
@@ -985,6 +997,19 @@ ALLOWED = [
         "a local list of the chains the age sweep ended, handed whole to the "
         "flow's message list (`end_chains`), which records each as expired: a "
         "transfer, and the sweep's loss is absorbed into `chain_loss` beside it",
+    ),
+    # A recovered QUIC stream's run map names the packet that carried each
+    # stretch of its plaintext; a release lets go of the stretches behind the
+    # oldest message held together with the plaintext they name, and the
+    # plaintext is what the release's receipt counts.
+    (
+        "wz-capture/lib.rs",
+        "let _ = self.log.pop_front();",
+        "a QUIC stream's run map from plaintext offset to the packet that "
+        "carried it: bookkeeping of where bytes came from, let go of only "
+        "behind the oldest message the stream still holds, so no held message "
+        "loses its place; the messages a release takes are counted where the "
+        "release counts them",
     ),
 ]
 

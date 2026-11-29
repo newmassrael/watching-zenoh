@@ -171,6 +171,18 @@ pub(crate) const HEAD: usize = core::mem::size_of::<BlockHead>();
 /// Set in [`BlockHead::room`] when the block holds the record of the caller's bytes.
 const ALIAS: usize = 1 << (usize::BITS - 1);
 
+/// Set in [`BlockHead::room`] when the block is a receive buffer of a session's pool, laid out
+/// behind the same head (`wz_session_core::byte_cells::CellHead`): a payload a link lent from it
+/// holds a share of it, and its last holder gives it back to its pool, never to this one.
+const RECEIVE: usize = wz_session_core::byte_cells::RECEIVE_CELL;
+
+// A receive buffer's head is read as a block's: the two are one layout.
+const _: () = assert!(
+    core::mem::size_of::<BlockHead>() == wz_session_core::byte_cells::CELL_HEAD
+        && core::mem::align_of::<BlockHead>() == wz_session_core::byte_cells::CELL_HEAD
+        && ALIAS != RECEIVE
+);
+
 /// The CALLER'S bytes, described and not copied, with the caller's promise to
 /// release them (or not to, for a static buffer) through `_release`.
 struct Alias {
@@ -315,9 +327,15 @@ impl Block {
         self.head().room & ALIAS != 0
     }
 
+    /// Whether the block is a session's receive buffer ([`RECEIVE`]), whose bytes its link writes
+    /// and no holder here.
+    fn is_receive(&self) -> bool {
+        self.head().room & RECEIVE != 0
+    }
+
     /// The bytes of the block after its head.
     fn room(&self) -> usize {
-        self.head().room & !ALIAS
+        self.head().room & !(ALIAS | RECEIVE)
     }
 
     /// How many whole words the block's own room holds: a payload's segment ends lie in them from
@@ -397,6 +415,10 @@ impl Drop for Block {
             return;
         }
         fence(Ordering::Acquire);
+        // A receive buffer is its pool's again once its count is 0, which the step above made it.
+        if self.is_receive() {
+            return;
+        }
         // The room is what the block took past its head, so the sum is the bytes it took.
         let bytes = HEAD.saturating_add(self.room());
         if self.is_alias() {
@@ -605,6 +627,27 @@ impl ByteBuf {
         }
     }
 
+    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
+    /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
+    /// The payload counts no share of its own, so it is never dropped: it is read where its marshal
+    /// holds it, as every lent payload is.
+    ///
+    /// # Safety
+    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` heads, which the read that lent
+    /// them holds until the payload is let go.
+    pub(crate) unsafe fn lent_in(
+        bytes: &[u8],
+        cell: Option<wz_session_core::byte_cells::PayloadCell>,
+    ) -> core::mem::ManuallyDrop<Self> {
+        core::mem::ManuallyDrop::new(Self {
+            start: NonNull::from(bytes).cast::<u8>(),
+            extent: bytes.len(),
+            block: cell.map(|cell| Block {
+                head: cell.head().cast::<BlockHead>(),
+            }),
+        })
+    }
+
     /// A payload of the `like` size of bytes at `start` of `block`, holding a share of it: a part
     /// of a block that holds more than one ([`Block::kept_parts`]), made for a `like` that holds no
     /// block and so keeps no segment ends. An empty one holds no block, as an empty payload does,
@@ -679,8 +722,9 @@ impl ByteBuf {
     }
 
     /// Another holder of the payload: one that SHARES its block, and the segment ends it keeps
-    /// there, as pico's `z_bytes_clone` shares the storage, or for a lent payload, whose lender's
-    /// bytes a clone may outlive, a copy.
+    /// there, as pico's `z_bytes_clone` shares the storage, the receive buffer of a lent payload
+    /// read where a link lent it among them ([`Self::lent_in`]), or for any other lent payload,
+    /// whose lender's bytes a clone may outlive, a copy.
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         match &self.block {
             Some(block) => Ok(Self {
@@ -699,7 +743,7 @@ impl ByteBuf {
         if self
             .block
             .as_ref()
-            .is_some_and(|block| block_start(block) == self.start)
+            .is_some_and(|block| !block.is_receive() && block_start(block) == self.start)
         {
             return Ok(self.block.take());
         }
@@ -731,6 +775,7 @@ impl ByteBuf {
             // holds more does not (`Self::part_of`).
             if block.is_unique()
                 && !block.is_alias()
+                && !block.is_receive()
                 && block_start(block) == self.start
                 && holds(block, need, table)
             {
@@ -2563,6 +2608,66 @@ mod block_tests {
         drop(lent);
         drop(lender);
         assert_eq!(clone.as_slice(), b"lent");
+    }
+
+    /// A lent payload read where a link lent it from a session's receive buffer clones as a share
+    /// of that buffer: the clone reads the bytes where they lie, copying none, the buffer stays out
+    /// of its pool after its link lets it go, and the clone's drop gives it back. CONTROL: the same
+    /// payload lent with no buffer named clones as a copy. Turned red by a clone that copies a
+    /// payload whose buffer is named (`ByteBuf::lent_in` keeping no block), or a drop that gives a
+    /// receive buffer to the process pool instead (`Block`'s drop not reading `RECEIVE`).
+    #[cfg(target_has_atomic = "8")]
+    #[test]
+    fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
+        use core::sync::atomic::AtomicBool;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Region([u8; ARENA_ALIGN]);
+
+        let bytes = Arena::counted_cells_bytes(64, 2).expect("a small pool");
+        let region: &'static mut [Region] =
+            std::vec![Region([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives the pool and every holder.
+        let mut arena = unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) };
+        let pool = arena
+            .lend_counted_cells_of::<AtomicBool>(64, 2)
+            .expect("the pool");
+
+        let mut link = pool.claim().expect("the link's buffer");
+        link.as_mut_slice()[10..17].copy_from_slice(b"payload");
+        let payload = &link.as_slice()[10..17];
+        let at = payload.as_ptr();
+        let cell = pool.payload_cell(at);
+        assert!(cell.is_some(), "the payload lies in the pool");
+
+        // SAFETY: `link` holds the buffer the bytes lie in while the lent payloads live.
+        let control = unsafe { ByteBuf::lent_in(payload, None) };
+        let copied = control.try_clone().expect("room for a copy");
+        assert_ne!(start_of(&copied), at, "CONTROL: no buffer named, a copy");
+
+        // SAFETY: as above.
+        let lent = unsafe { ByteBuf::lent_in(payload, cell) };
+        let clone = lent.try_clone().expect("a share takes no room");
+        assert_eq!(start_of(&clone), at, "read where the link lent it");
+        assert_eq!(clone.as_slice(), b"payload");
+
+        drop(link);
+        assert_eq!(
+            pool.in_use(),
+            1,
+            "the clone keeps the buffer its link let go"
+        );
+        assert_eq!(clone.as_slice(), b"payload", "as it lies");
+        drop(clone);
+        assert_eq!(
+            pool.in_use(),
+            0,
+            "the last holder gives it back to its pool"
+        );
+        drop(copied);
     }
 
     /// The caller's release runs once, when the last holder of its alias goes, and an alias reads

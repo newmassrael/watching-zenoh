@@ -322,8 +322,8 @@ fn regen_codecs(root: &Path) {
     // A vector sidecar this run did not generate belongs to a document that no
     // longer states a vector: left in place, the crate would compile vectors the
     // document has dropped.
-    let entries = std::fs::read_dir(&out_dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", out_dir.display()));
+    let entries =
+        std::fs::read_dir(&out_dir).unwrap_or_else(|e| panic!("read {}: {e}", out_dir.display()));
     for entry in entries {
         let entry = entry.unwrap_or_else(|e| panic!("read {}: {e}", out_dir.display()));
         let name = entry.file_name().to_string_lossy().into_owned();

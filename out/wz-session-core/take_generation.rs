@@ -20,12 +20,13 @@ use super::put_outcome;
 #[allow(unused_assignments)]
 #[inline]
 pub fn take_generation<const N0: usize, S0: ::sce_portable_bytes::MapStorage>(resets: &mut ::sce_portable_bytes::BoundedMap<reset_peer_schema::ResetPeerSchemaPayload, u64, N0, S0>, peer: reset_peer_schema::ResetPeerSchemaPayload, generation: u64) -> take_generation_result::TakeGenerationResult {
-    if ::sce_portable_bytes::map::holds(&(*resets), &(peer)) && ::sce_portable_bytes::map::held_cloned(&(*resets), &(peer)) >= generation {
-        let duplicate = take_generation_result::TakeGenerationResult::Duplicate(take_generation_duplicate::TakeGenerationDuplicatePayload { last: ::sce_portable_bytes::map::held_cloned(&(*resets), &(peer)) });
+    let mut sce_found_0 = resets.find(&peer);
+    if ::sce_portable_bytes::map::found_holds(&sce_found_0) && ::sce_portable_bytes::map::found_held_cloned(&(*resets), &sce_found_0) >= generation {
+        let duplicate = take_generation_result::TakeGenerationResult::Duplicate(take_generation_duplicate::TakeGenerationDuplicatePayload { last: ::sce_portable_bytes::map::found_held_cloned(&(*resets), &sce_found_0) });
         return duplicate;
     }
     let mut stored: put_outcome::PutOutcome = put_outcome::PutOutcome::Inserted;
-    stored = match resets.put(peer, generation) { ::sce_portable_bytes::PutOutcome::Inserted => put_outcome::PutOutcome::Inserted, ::sce_portable_bytes::PutOutcome::Replaced => put_outcome::PutOutcome::Replaced, ::sce_portable_bytes::PutOutcome::Full => put_outcome::PutOutcome::Full };
+    stored = match resets.put_found(&mut sce_found_0, peer, generation) { ::sce_portable_bytes::PutOutcome::Inserted => put_outcome::PutOutcome::Inserted, ::sce_portable_bytes::PutOutcome::Replaced => put_outcome::PutOutcome::Replaced, ::sce_portable_bytes::PutOutcome::Full => put_outcome::PutOutcome::Full };
     if stored == put_outcome::PutOutcome::Full {
         let no_room = take_generation_result::TakeGenerationResult::NoRoom;
         return no_room;

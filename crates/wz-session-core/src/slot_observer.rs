@@ -2376,29 +2376,18 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         if taken.ahead.queries {
             return;
         }
+        // Tables that keep no queryable hand queryables none of which is reached, so a peer's query
+        // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
-        match queryables {
-            Some(queryables) => peers.queries.dispatch_record(
-                queryables,
-                cx,
-                record,
-                spaces,
-                &mut peers.replies,
-                &mut peers.finals,
-            ),
-            // Tables that keep no queryable still end a peer's query, as one no queryable answers.
-            None => peers.queries.dispatch_record(
-                &mut crate::session_tables::AbsentTable::<
-                    <K::Tables<P> as QueryTables<K::Queryable, K::QueryableId>>::Queryables,
-                >::new(),
-                cx,
-                record,
-                spaces,
-                &mut peers.replies,
-                &mut peers.finals,
-            ),
-        }
+        peers.queries.dispatch_record(
+            queryables,
+            cx,
+            record,
+            spaces,
+            &mut peers.replies,
+            &mut peers.finals,
+        );
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take

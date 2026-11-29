@@ -8,6 +8,12 @@ use super::*;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
+/// The zid `bytes` held in place, as a parsed token holds it.
+#[cfg(feature = "advanced-recovery")]
+fn held(bytes: &[u8]) -> TimestampZid {
+    TimestampZid::new(bytes).expect("an at most 16-byte test zid")
+}
+
 /// The key expression of an `@adv` publisher token parses to the shape it names.
 ///
 /// R2552 — the `uhlc` case is the new one, and the assertion that matters
@@ -23,7 +29,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     assert_eq!(
         parse_heartbeat_source(&ke),
         Some(AdvPublisherSource::Sequenced {
-            zid: zid.clone(),
+            zid: held(&zid),
             eid: 7
         })
     );
@@ -31,7 +37,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     let uhlc_ke = format!("demo/data/@adv/pub/{}/uhlc/_", zid_to_zenoh_hex(&zid));
     assert_eq!(
         parse_heartbeat_source(&uhlc_ke),
-        Some(AdvPublisherSource::Timestamped { zid })
+        Some(AdvPublisherSource::Timestamped { zid: held(&zid) })
     );
     // R2555 — an `@adv/pub` token whose ZID does not decode is the THIRD
     // shape, not a rejection: upstream still queries such a publisher's
@@ -67,7 +73,7 @@ fn a_heartbeat_key_is_read_from_its_first_adv_chunk_and_ends_with_the_key() {
     assert_eq!(
         parse_heartbeat_source(&format!("a/@adv/pub/{first}/7/_/@adv/pub/{second}/9/_")),
         Some(AdvPublisherSource::Sequenced {
-            zid: vec![0x09, 0xAB],
+            zid: held(&[0x09, 0xAB]),
             eid: 7
         })
     );
@@ -83,7 +89,7 @@ fn a_heartbeat_key_is_read_from_its_first_adv_chunk_and_ends_with_the_key() {
     );
     assert_eq!(
         parse_heartbeat_source(&format!("a/@adv/pub/{second}/uhlc")),
-        Some(AdvPublisherSource::Timestamped { zid: vec![0xFF] })
+        Some(AdvPublisherSource::Timestamped { zid: held(&[0xFF]) })
     );
 }
 
@@ -106,7 +112,7 @@ fn publisher_adv_ke_round_trips_through_parse() {
     assert_eq!(
         parse_heartbeat_source(&ke),
         Some(AdvPublisherSource::Sequenced {
-            zid: zid.clone(),
+            zid: held(&zid),
             eid: 7
         }),
         "the publisher-built KE parses back to its source via the shared @adv SSOT"
@@ -123,7 +129,7 @@ fn publisher_adv_ke_round_trips_through_parse() {
     );
     assert_eq!(
         parse_heartbeat_source(&uhlc_ke),
-        Some(AdvPublisherSource::Timestamped { zid }),
+        Some(AdvPublisherSource::Timestamped { zid: held(&zid) }),
         "a timestamped publisher's own KE parses back to the timestamped shape"
     );
 }
@@ -370,5 +376,55 @@ fn a_recovered_view_reads_the_reply_where_it_lies() {
             schema: Some(b"text".to_vec()),
         }),
         "a sample copied out of the view keeps the encoding the view gives as parts"
+    );
+}
+
+/// A heartbeat's number is read from the four bytes `z_serialize::<u32>` writes, as
+/// `z_deserialize::<u32>` reads them, and a payload of any other length carries none.
+///
+/// # Control
+///
+/// Reading the bytes most significant first reds the round trip; reading a prefix of a longer
+/// payload reds the last assertion.
+#[cfg(all(feature = "advanced-recovery", feature = "engine-host"))]
+#[test]
+fn a_heartbeat_number_is_read_as_the_serializer_writes_it() {
+    use wz_session_core::serde_codec::{z_deserialize, z_serialize};
+    for n in [0u32, 1, 0x0102_0304, u32::MAX] {
+        let payload = z_serialize(&n);
+        assert_eq!(heartbeat_number(&payload), Some(n));
+        assert_eq!(
+            z_deserialize::<u32>(&payload).ok(),
+            heartbeat_number(&payload)
+        );
+    }
+    assert_eq!(heartbeat_number(&[1, 2, 3]), None, "too short");
+    assert_eq!(
+        heartbeat_number(&[1, 2, 3, 4, 5]),
+        None,
+        "bytes past the number"
+    );
+}
+
+/// A token's or a beacon's key is read with its zid held in place: parsing one takes no memory,
+/// so a callback that reads it allocates nothing for it.
+///
+/// # Control
+///
+/// A parse that copies the zid to the heap (`zenoh_hex_to_zid`) counts an allocation.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_token_key_is_read_with_its_zid_held_in_place() {
+    let ke = format!("demo/data/@adv/pub/{}/7/_", zid_to_zenoh_hex(&[0x09, 0xAB]));
+    let before = crate::test_alloc::allocations();
+    let parsed = parse_heartbeat_source(&ke);
+    let during = crate::test_alloc::allocations() - before;
+    assert_eq!(during, 0, "the zid is held in place");
+    assert_eq!(
+        parsed,
+        Some(AdvPublisherSource::Sequenced {
+            zid: held(&[0x09, 0xAB]),
+            eid: 7
+        })
     );
 }

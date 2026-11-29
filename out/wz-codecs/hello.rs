@@ -30,7 +30,7 @@ use super::locator::LocatorOwned;
 pub struct HelloZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<HelloZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `locators` of `Hello`, which a storage profile
@@ -282,7 +282,7 @@ pub trait HelloSource {
     /// The `cbyte` field.
     fn cbyte(&self) -> u8;
     /// The `zid` field.
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1>;
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>;
     /// The `locators` field.
     fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>>;
 }
@@ -294,7 +294,7 @@ impl<T: HelloSource + ?Sized> HelloSource for &T {
     fn cbyte(&self) -> u8 {
         (**self).cbyte()
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         (**self).zid()
     }
     fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
@@ -325,7 +325,7 @@ impl<'a> HelloSource for HelloParts<'a> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
     fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
@@ -340,7 +340,7 @@ impl<S: HelloStorage> HelloSource for HelloOwned<S> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid.as_bytes()
     }
     fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
@@ -355,7 +355,7 @@ impl<'a> HelloSource for HelloView<'a> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
     fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorSource> + Clone, { usize::MAX }>> {
@@ -400,7 +400,7 @@ impl HelloWire {
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
         w.write_u8(src.version())?;
         w.write_u8(_c_cbyte)?;
-        w.write_bytes(src.zid().into_inner())?;
+        src.zid().write_to(w)?;
         if (l & 0x1) != 0 {
             w.write_vle_u64(_d_num_locators)?;
         }
@@ -453,6 +453,15 @@ impl HelloWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `HelloView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait HelloHook<'f>: super::locator::LocatorHook<'f> {}
+
+impl<'f, H: ?Sized> HelloHook<'f> for H where H: super::locator::LocatorHook<'f> {}
+
 /// How a list of `Hello` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -462,11 +471,18 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for HelloWalk {
     type Entry<'b> = HelloView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        HelloView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        HelloView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) {  }
+}
+
+impl<'f, H: HelloHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for HelloWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        HelloView::read_with(_r, _a[0], _h)
+    }
 }
 
 // `HelloView` is what a decode of `Hello` learned, not a
@@ -533,7 +549,7 @@ impl<'a> HelloView<'a> {
     /// view that embeds, dispatches to or lists this one reads it through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, l: u8, _hook: &mut H) -> Self {
+    pub fn read_with<H: HelloHook<'a>>(cursor: &mut SceReader<'a>, l: u8, _hook: &mut H) -> Self {
         // Declared-but-unconsumed flag inputs: defensive suppress per declared
         // `<sce:flag-input>` so codecs that haven't (yet) consumed an
         // input via `present-if` compile cleanly. The validator enforces
@@ -600,7 +616,7 @@ impl<'a> HelloView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, l: u8, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: HelloHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, l: u8, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, l, hook))
     }
 

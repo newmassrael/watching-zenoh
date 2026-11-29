@@ -61,7 +61,7 @@
 
 use sce_forge_runtime::codec::{Bounded, CodecError};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{InlineBytes, SceSink, SliceSink};
+use sce_forge_runtime::codec::{SceBytes, SceSink, SliceSink};
 use sce_forge_runtime::heapless::Vec as HeaplessVec;
 use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::lent::{
@@ -69,7 +69,7 @@ use wz_codecs::lent::{
 };
 
 #[cfg(feature = "codec-declare")]
-use wz_codecs::declare::{DeclareSource, DeclareVariantSource};
+use wz_codecs::declare::{DeclareEnvelopeSource, DeclareSource, DeclareVariantSource};
 #[cfg(feature = "codec-declare")]
 use wz_codecs::lent::{
     DeclFinal, DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Declare, DeclareVariant,
@@ -83,6 +83,8 @@ use crate::interest_build::{
     interest_body_arm, interest_body_header, interest_header, InterestKinds,
 };
 use crate::sample::QosLevel;
+
+use crate::lent_layout::Layout;
 
 /// The chain a control message carries when it carries one extension: the one
 /// entry, in the codec's own fixed-capacity list of eight. The build checks that
@@ -124,7 +126,10 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 #[cfg(feature = "codec-declare")]
 #[derive(Clone)]
 pub struct NamedKeyexpr {
-    body: Bounded<InlineBytes<NAMED_KEYEXPR_BYTES>, NAMED_KEYEXPR_BYTES>,
+    body: Bounded<
+        SceBytes<NAMED_KEYEXPR_BYTES, sce_forge_runtime::portable::Inline>,
+        NAMED_KEYEXPR_BYTES,
+    >,
 }
 
 /// The longest `ext_keyexpr` body a [`NamedKeyexpr`] holds: the inner header, a
@@ -326,7 +331,10 @@ impl<'a> DeclarationBody<'a> for UndeclToken<'a> {
 pub struct DeclarationOf<'a, B> {
     header: u8,
     interest_id: Option<u64>,
-    extensions: Option<EnvelopeChain<'a>>,
+    /// The envelope's one extension, the `ext_qos` of [`QOS_DECLARE`], held as that entry (a list
+    /// of the codec's capacity here was built, and moved with the declaration, in every composer);
+    /// `None` for an envelope that carries none, the token reply's.
+    qos: Option<ExtEntry<'a>>,
     body: B,
 }
 
@@ -337,16 +345,15 @@ impl<'a, B: DeclarationBody<'a>> DeclarationOf<'a, B> {
         Self {
             header: envelope_header(interest_id),
             interest_id,
-            extensions: Some(envelope_chain()),
+            qos: Some(qos_entry(QOS_DECLARE)),
             body,
         }
     }
 }
 
-// The signatures are the codec's trait's.
-#[allow(clippy::type_complexity)]
+// The signatures are the codec's traits'.
 #[cfg(feature = "codec-declare")]
-impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
+impl<'a, B: DeclarationBody<'a>> DeclareEnvelopeSource for DeclarationOf<'a, B> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -362,8 +369,17 @@ impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
             1,
         >,
     > {
-        self.extensions.as_ref().map(|chain| chain.list_iter())
+        self.qos.as_ref().and_then(|qos| {
+            sce_forge_runtime::codec::BoundedIter::<_, { usize::MAX }, 1>::new(
+                core::slice::from_ref(qos).iter(),
+            )
+        })
     }
+}
+
+#[allow(clippy::type_complexity)]
+#[cfg(feature = "codec-declare")]
+impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
     fn body(
         &self,
     ) -> DeclareVariantSource<
@@ -634,7 +650,7 @@ pub fn token_reply_declaration(
     Ok(DeclarationOf {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
         interest_id: Some(interest_id),
-        extensions: None,
+        qos: None,
         body: token_body(token_id, 0, Some(keyexpr))?,
     })
 }
@@ -1184,16 +1200,42 @@ pub fn interest_final_propagated<'a>(interest_id: u64) -> Interest<'a> {
     interest_propagated(interest_final(interest_id))
 }
 
+/// An `Interest` written from its parts ([`interest_exact`], [`interest_final`] and their kin),
+/// as the argument of its one writer: the body a link and a group write every Interest they ask
+/// with, not generic, so the codec's writer of an `Interest` is compiled once, over the one
+/// layout, whoever sends it.
+#[derive(Clone, Copy)]
+pub struct InterestOf<'a, 'i>(pub &'a Interest<'i>);
+
+impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
+    // Out of line: a sender that hands it on through a closure of its own calls this body and
+    // does not carry a copy of it.
+    #[inline(never)]
+    fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
+            let Ok(()) = self.0.encode(out);
+            Ok(())
+        })
+    }
+}
+
 // ── ResponseFinal ────────────────────────────────────────────────────────────
 
 /// The bytes [`response_final`] encodes to for the same arguments: what a sender asks a link to
 /// lend for it, since a `ResponseFinal` has no size constant (its extension chain may carry a
 /// u32-long body). Its own frame, not inlined, so the value it counts is on the stack only while
 /// it counts.
+///
+/// Counted by the final's one layout (`Layout::count`), so the codec's writer of a
+/// `ResponseFinal` is one copy, over the layout, for the count and the store.
 #[cfg(feature = "codec-response-final")]
 #[inline(never)]
 pub fn response_final_len(request_id: crate::wire_id::RequestId, qos: QosLevel) -> usize {
-    wz_codecs::response_final::ResponseFinalWire::measure(&response_final(request_id, qos)).len()
+    let mut out = Layout::count();
+    let Ok(()) = response_final(request_id, qos).encode(&mut out);
+    out.counted()
 }
 
 /// A `ResponseFinal` closing the reply stream of `request_id`, carrying `qos` as
@@ -1235,7 +1277,12 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
     // does not carry a copy of it.
     #[inline(never)]
     fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        response_final(self.request_id, self.qos).encode(sink)
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
+            let Ok(()) = response_final(self.request_id, self.qos).encode(out);
+            Ok(())
+        })
     }
 }
 
@@ -1905,6 +1952,41 @@ mod tests {
         let len = DeclareWire::write_window(declaration, &mut window).expect("it fits");
         assert_eq!(DeclareWire::measure(declaration).len(), len, "the measure");
         (window[..len].to_vec(), DeclareWire::tag_of(declaration))
+    }
+
+    /// A declaration holds its envelope's one `ext_qos` entry and not a list of the codec's
+    /// capacity, which every composer would build and move, and writes it as the lent `Declare`
+    /// writes its envelope, with and without the interest it answers, and an envelope that carries
+    /// none (the token reply's) as one with no chain. Turned red by an envelope held as a list
+    /// again, by an entry other than the declare QoS, or by `qos: None` writing a chain.
+    #[test]
+    fn a_declarations_envelope_is_its_one_qos_entry_and_not_a_list() {
+        assert!(
+            core::mem::size_of::<DeclarationOf<'static, DeclFinal<'static>>>()
+                < core::mem::size_of::<DeclFinal<'static>>()
+                    + core::mem::size_of::<EnvelopeChain<'static>>()
+        );
+        for interest_id in [None, Some(0), Some(1 << 40)] {
+            let (written, _) = one_kind(&DeclarationOf::new(interest_id, final_body()));
+            let lent = envelope(
+                interest_id,
+                DeclareVariant::CodecZenohDeclFinal(final_body()),
+            );
+            assert_eq!(written, lent.encode_to_vec(), "{interest_id:?}");
+        }
+        let bare = DeclarationOf {
+            header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
+            interest_id: Some(7),
+            qos: None,
+            body: final_body(),
+        };
+        let lent = Declare {
+            header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
+            interest_id: Some(7),
+            extensions: None,
+            body: DeclareVariant::CodecZenohDeclFinal(final_body()),
+        };
+        assert_eq!(one_kind(&bare).0, lent.encode_to_vec());
     }
 
     /// A declaration of one kind is the lent `Declare` of that kind, byte for byte, and
@@ -2715,11 +2797,41 @@ mod tests {
                     response_final(request_id, qos).encode_to_vec(),
                     "{request_id} {qos:?}"
                 );
+                assert_eq!(
+                    response_final_len(request_id, qos),
+                    bytes.len(),
+                    "the count"
+                );
                 // Counted by the writer where its sink is a transmit buffer a count stands in for.
                 #[cfg(feature = "transport-tx-lend")]
                 assert_eq!(crate::tx_buf::encoded_len(&writer), bytes.len());
             }
         }
+    }
+
+    /// The one writer of an Interest writes the borrowed Interest's bytes, a final, one carrying the
+    /// declare QoS and one with a body alike, and is counted as long as it is. Turned red by a
+    /// writer that lays out another Interest than it is handed.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes() {
+        let mut compared = 0usize;
+        for interest in [
+            interest_final(7),
+            interest_final_propagated(1 << 20),
+            interest_exact(9, InterestKinds::TOKENS, true, true, Some((5, Some("a/b"))))
+                .expect("a short key"),
+        ] {
+            let bytes = written_by(&InterestOf(&interest)).expect("written");
+            assert_eq!(bytes, interest.encode_to_vec());
+            #[cfg(feature = "transport-tx-lend")]
+            assert_eq!(
+                crate::tx_buf::encoded_len(&InterestOf(&interest)),
+                bytes.len()
+            );
+            compared += 1;
+        }
+        assert_eq!(compared, 3);
     }
 
     /// The one writer of the declarations a link and a group send writes each kind as the

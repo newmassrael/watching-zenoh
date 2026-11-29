@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: edd5b436437dc40544ba9c59ee123e042a15b3e28725aa021a6a0a11a9455774
+// source-hash: 8884cb9bcacfa6035bb8992caefde8d816bcdf2427694ae8b8bf205709f13f25
 // source: clock_quality.scxml
 
 
@@ -71,6 +71,15 @@
 // fails the statement. `unwrap_or_else(|| d)` would move that `?` into a
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
+// docs/adr/0086, section 16.3: a machine of `platform.class: mcu`, or of none,
+// keeps every collection in itself (`Inline`), so the payload enum holds each
+// event's payload in place and is as large as its largest event by design: the
+// room a build reserves and never allocates. Boxing that variant, what this
+// perf-category lint asks for, would allocate, which such a machine is built
+// not to do. Seen 2026-11-29 under `-D warnings`: `static_composed_payload`
+// (`BatchSent`, 544 bytes) and `todo_peer` (`RecordListChange`, 9248
+// bytes). A machine of `ap` keeps its collections on the heap and stays held
+// to the lint.
 
 // SCE-MAP: clock_quality.scxml:51 :: _machine
 
@@ -290,6 +299,18 @@ impl ClockQualityEvent {
     ];
 }
 
+/// Where this machine keeps every text, byte string, list and map it holds
+/// (docs/adr/0086, section 16.3): the storage its deployment chose, `Inline`
+/// for a machine of `platform.class: mcu` and for one generated with no
+/// deployment, `Heap` for one of `ap`. A host names it to build a value the
+/// machine takes. Named for the machine, so the machines of one package, which
+/// its index re-exports whole, each keep their own.
+#[allow(dead_code)]
+pub type ClockQualityStorage = ::sce_rust_runtime::portable::Inline;
+
+#[allow(dead_code)]
+type SceStorage = ClockQualityStorage;
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each
@@ -453,8 +474,9 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // both runtime profiles. The queue holds events as numbers and only the
     // payloads as this machine's type (docs/adr/0068).
     type ExternalQueue = sce_rust_runtime::EventQueue<Self::Payload>;
-    // docs/adr/0116: the document reads no person, so its events and its runs
-    // hold a slot of no size, and no field, copy or drop of a person.
+    // docs/adr/0116: the document reads no person and no deployment proves one
+    // to the machine, so its events and its runs hold a slot of no size, and no
+    // field, copy or drop of a person.
     type Principal = ::sce_rust_runtime::NoPrincipal;
 
     // W3C SCXML Appendix D internalQueue: only what this machine raises for
@@ -677,6 +699,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="quality_changed">
             self.actions.quality_changed();
+
                 }
             },
             #[cfg(feature = "clock-source")] ClockQualityState::ID_Holdover => {
@@ -687,6 +710,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="quality_changed">
             self.actions.quality_changed();
+
                 }
             },
             ClockQualityState::ID_Synchronized => {
@@ -697,6 +721,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="quality_changed">
             self.actions.quality_changed();
+
                 }
             },
             ClockQualityState::ID_Unsynchronized => {
@@ -707,6 +732,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="quality_changed">
             self.actions.quality_changed();
+
                 }
             },
             _ => {},
@@ -960,6 +986,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-control`, which th
 compile_error!("feature `session-unicast-accept` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-response")))]
 compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-application-half", not(feature = "alloc")))]
+compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
 compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]

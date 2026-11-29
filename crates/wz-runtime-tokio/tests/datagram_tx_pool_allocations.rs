@@ -773,7 +773,8 @@ mod multicast {
     use wz_runtime_tokio::multicast_glue::{MulticastTxProducer, MulticastTxTap};
     use wz_runtime_tokio::writer_queue::WireFrame;
     use wz_session_core::multicast_params::MulticastParams;
-    use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
+    use wz_session_core::multicast_tx::multicast_put_literal;
+    use wz_session_core::owned_send::OwnedSend;
     use wz_session_core::tx_deadline::PushOutcome;
 
     type Attach = fn(&MulticastParams) -> (MulticastTxProducer, MulticastTxTap);
@@ -804,7 +805,7 @@ mod multicast {
         }
     }
 
-    fn items(payload: &[u8], frames: usize) -> Vec<MulticastTxItem> {
+    fn items(payload: &[u8], frames: usize) -> Vec<OwnedSend> {
         (0..frames)
             .map(|_| multicast_put_literal("demo/mc", payload).expect("the Put builds"))
             .collect()
@@ -815,7 +816,7 @@ mod multicast {
     fn round(
         producer: &MulticastTxProducer,
         tap: &mut MulticastTxTap,
-        items: Vec<MulticastTxItem>,
+        items: Vec<OwnedSend>,
         burst: bool,
         out: &mut Vec<usize>,
     ) -> usize {

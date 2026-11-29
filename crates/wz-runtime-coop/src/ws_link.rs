@@ -371,7 +371,7 @@ mod handshake;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 mod links;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use links::{WsDial, WsLinks, WsLinksDial, WsOpen, WS_RX_CAPACITY};
+pub use links::{WsDial, WsDriverOf, WsLinks, WsLinksDial, WsListener, WsOpen, WS_RX_CAPACITY};
 
 #[cfg(feature = "session-slot")]
 mod slot;

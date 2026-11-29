@@ -880,7 +880,7 @@ pub fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(
 /// One group joined on the host's sockets: a session's [`GroupTransport`]. The joined socket is
 /// read, the send socket writes, and a datagram is taken only when one is queued. The joined socket
 /// and the buffer it reads into are the transport's receive half ([`HostGroupReceive`]), which a
-/// reader of the heap profile takes out of it (`GroupTransport::split_receive`) to hold apart
+/// reader of the heap profile takes out of it (`SplitGroup::split_receive`) to hold apart
 /// from the send socket the group's senders share.
 pub struct HostGroupTransport<S: MulticastSocket> {
     /// The socket every datagram is sent from, `None` once the session has released the link.
@@ -1189,20 +1189,6 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.receive.as_ref()?.read.as_ref()?.input_wait()
         }
-
-        // The half's reader is its own: the joined socket's receive may wait in it from here on,
-        // where it can be given a time to wait for.
-        fn split_receive(
-            &mut self,
-        ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::group_transport::GroupReceive>> {
-            let mut receive = self.receive.take()?;
-            receive.waits = S::CAN_SET_RECEIVE_TIMEOUT
-                && receive
-                    .read
-                    .as_ref()
-                    .is_some_and(S::make_receive_wait);
-            Some(alloc::boxed::Box::new(receive))
-        }
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -1214,6 +1200,24 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 }
 
 wz_runtime_coop::with_heap_link_seams! {
+    impl<S: MulticastSocket + 'static> wz_runtime_coop::group_transport::SplitGroup
+        for HostGroupTransport<S>
+    {
+        type Receive = HostGroupReceive<S>;
+
+        // The half's reader is its own: the joined socket's receive may wait in it from here on,
+        // where it can be given a time to wait for.
+        fn split_receive(&mut self) -> Option<HostGroupReceive<S>> {
+            let mut receive = self.receive.take()?;
+            receive.waits = S::CAN_SET_RECEIVE_TIMEOUT
+                && receive
+                    .read
+                    .as_ref()
+                    .is_some_and(S::make_receive_wait);
+            Some(receive)
+        }
+    }
+
     impl<S: MulticastSocket> wz_runtime_coop::group_transport::GroupReceive for HostGroupReceive<S> {
         fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
             self.receive(f)
@@ -1951,6 +1955,8 @@ mod tests {
     // A wait made from outside the loop is a seam of the heap profile alone: a build that unifies
     // the slot profile in has neither the waits nor these two tests.
     wz_runtime_coop::with_heap_link_seams! {
+        use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
+
         /// The send socket's room is the group's: a datagram it takes is sent and the socket has room,
         /// asked by the session's loop or from outside it; a group that was left fails its send, has
         /// room at once for the send to fail on, and gives no wait to ask. A send socket aimed at a

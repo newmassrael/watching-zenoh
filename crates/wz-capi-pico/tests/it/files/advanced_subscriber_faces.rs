@@ -48,6 +48,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::liveliness::{z_liveliness_declare_token, z_owned_liveliness_token_t};
 
 use wz_capi_pico::advanced::{
@@ -208,6 +209,18 @@ unsafe fn open_c_listener(port: u16) -> z_owned_session_t {
             z_config_loan_mut(&mut cfg),
             Z_CONFIG_LISTEN_KEY,
             listen.as_ptr()
+        ),
+        Z_OK
+    );
+    // The listener holds two liveliness tokens (the witness and the subscriber's detection
+    // token) and up to three subscriptions (the filler's, and the subscriber's live and
+    // heartbeat ones), past what a session opens with; its one application half refuses a row
+    // past the limits the session was opened with.
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            ZEXT_CONFIG_LIMITS_KEY,
+            c"MAX_LOCAL_TOKENS=2,MAX_SUBSCRIPTIONS=3".as_ptr()
         ),
         Z_OK
     );

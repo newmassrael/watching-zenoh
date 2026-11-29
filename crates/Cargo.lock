@@ -2301,6 +2301,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-decimal"
+version = "0.1.0"
+
+[[package]]
 name = "sce-forge-runtime"
 version = "0.1.0"
 dependencies = [
@@ -2310,10 +2314,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-json-text"
+version = "0.1.0"
+
+[[package]]
 name = "sce-portable-bytes"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "sce-decimal",
 ]
 
 [[package]]
@@ -2340,6 +2349,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "sce-forge-runtime",
+ "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -2924,7 +2934,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.52.3"
+version = "1.54.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "libc",

@@ -283,6 +283,11 @@ impl SessionEngine for SharedSession {
         SharedSession::names_keys_by_link(self)
     }
 
+    #[cfg(feature = "advanced")]
+    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+        Some(&self.ext_listeners)
+    }
+
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
         Some(SharedSession::message_reading(self))

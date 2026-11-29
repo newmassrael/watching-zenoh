@@ -111,6 +111,24 @@
   ],
   "rules": [
     {
+      "id": "tls-ring-claim",
+      "where": {"file": "wz-tls-mbedtls/src/stream.rs", "anchor": "RingBytes::Lent(table.claim()"},
+      "callees": "ByteCells as .*ByteSource>::claim$",
+      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
+    },
+    {
+      "id": "layout-overflow",
+      "where": {"file": "lent_layout.rs", "anchor": "(self.overflow)("},
+      "callees": "lent_layout::Layout>::past(_into_sink)?$",
+      "why": "a store a laid-out message finds no room for in a window goes to what the layout was made with (`Layout::overflow`): counted (`Layout::past`, a window's and a count's), or counted and written to the sink in turn (`Layout::past_into_sink`, a layout in turn's), which only an image that makes a layout in turn holds. Inlined into every writer that lays a message out, so ahead of the rules that name such functions"
+    },
+    {
+      "id": "layout-past-sink",
+      "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
+      "callees": "SceSink>::write_bytes$",
+      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is"
+    },
+    {
       "id": "exec-poll",
       "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(ops.poll)("},
       "callees": "^wz_runtime_coop::executor::poll_erased$",

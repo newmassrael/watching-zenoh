@@ -963,13 +963,14 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Words of the runtime's, as the peer's lease is, and not a fact of the row: every inbound
     /// frame is judged here, and a hold of the row for each was a lock taken per message. Read
     /// whole through [`Self::rx_sn()`].
-    rx_sn: crate::sn::RxConduitWords<R::Word>,
-    /// Whether the peer marks its fragment chains' boundaries, the rule its fragments are staged
-    /// under: written from the negotiated patch level with the RX SN gates' seed when an Open is
-    /// admitted, and cleared with them by a reopen. A flag of the runtime's, as the gates are, so a
-    /// fragment reads it, and the ring the gates hold, under no lock.
-    #[cfg(feature = "reassembly")]
-    rx_fragment_markers: R::Flag,
+    ///
+    /// They are the gates of the session's one peer row (`crate::peer_rx::PeerRx`), the row a group
+    /// keeps for each member, beside the patch level its fragment chains are read under: written
+    /// from the negotiated level with the gates' seed when an Open is admitted, cleared with them by
+    /// a reopen, and read by a fragment under no lock. The peer's identity is in the facts, and its
+    /// receipts are each link's ([`LinkStamps`]): a link that aggregates keeps its own lease, so the
+    /// row's own instant and lease are left unread here.
+    peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
     /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
     facts: R::Mutex<SessionFacts>,
@@ -1819,7 +1820,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// machine releases on leaving `Established` stops the emits with it: a
     /// session in `Closing` sends nothing after its Close frame.
     #[cfg(feature = "transport-keepalive")]
-    pub keepalive_armed: core::sync::atomic::AtomicBool,
+    keepalive_armed: core::sync::atomic::AtomicBool,
     /// Whether this link's lease monitor runs: set by the FSM's
     /// `start_lease_monitor` on `Established` entry and cleared by
     /// `stop_lease_monitor` on its exit (and by
@@ -1827,7 +1828,9 @@ pub struct LinkState<R: SessionRuntime> {
     /// lease deadline ([`crate::drive::lease_wake_deadline`] is `None`) and
     /// [`crate::drive::check_lease_deadline`] raises nothing, so the machine
     /// is never told `lease.expired` outside the state that handles it.
-    pub lease_armed: core::sync::atomic::AtomicBool,
+    /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew, as
+    /// `keepalive_armed` is through `Self::set_keepalive_armed`.
+    lease_armed: core::sync::atomic::AtomicBool,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
     /// `send_close_frame_with_reason` on its entry. `None` until a
@@ -2109,21 +2112,20 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// Every stamp of the link, for a duty that runs while `armed` is raised: `None` when
-            /// it is lowered before the stamps are read or after. A reopen lowers the duties
-            /// before it clears the stamps, so a row read in part after a clear is never answered.
+            /// Every stamp of the link, for a duty that runs while `armed` reads it raised
+            /// ([`Self::lease_armed`], `Self::keepalive_armed`): `None` when it is lowered
+            /// before the stamps are read or after. A reopen lowers the duties before it clears
+            /// the stamps, so a row read in part after a clear is never answered.
             #[inline]
             pub(crate) fn stamps_while(
                 &self,
-                armed: &core::sync::atomic::AtomicBool,
+                armed: impl Fn(&Self) -> bool,
             ) -> Option<LinkStamps> {
-                if !armed.load(core::sync::atomic::Ordering::SeqCst) {
+                if !armed(self) {
                     return None;
                 }
                 let stamps = self.stamps.row();
-                armed
-                    .load(core::sync::atomic::Ordering::SeqCst)
-                    .then_some(stamps)
+                armed(self).then_some(stamps)
             }
 
             /// End the keepalive tick a judge read as beginning at `read`, starting the next at
@@ -2153,7 +2155,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 
     /// The inbound SN gates as a row ([`crate::sn::RxConduits`]), each channel read once: a copy.
     pub fn rx_sn(&self) -> crate::sn::RxConduits {
-        self.rx_sn.row()
+        self.peer.gates().row()
     }
 
     /// The ring the inbound SN gates judge on, the one the peer's capabilities give: the ring a
@@ -2161,17 +2163,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     #[cfg(feature = "reassembly")]
     #[inline]
     pub(crate) fn rx_ring(&self) -> crate::sn::Sn {
-        self.rx_sn.ring()
+        self.peer.gates().ring()
     }
 
     /// Whether the peer marks its fragment chains' boundaries, as the admitted Open settled it.
     #[cfg(feature = "reassembly")]
     #[inline]
     pub(crate) fn rx_fragment_markers(&self) -> bool {
-        crate::runtime_cell::FlagCell::load(
-            &self.rx_fragment_markers,
-            core::sync::atomic::Ordering::Acquire,
-        )
+        self.peer.honours_fragment_markers()
     }
 }
 
@@ -2203,18 +2202,34 @@ impl<R: SessionRuntime> LinkState<R> {
         self.due_ms.hold(due_ms);
     }
 
-    /// Arm or lower the link's lease monitor, and have the due read anew.
+    /// Whether this link's lease monitor runs: what gives it a lease deadline.
+    #[inline]
+    pub fn lease_armed(&self) -> bool {
+        self.lease_armed.load(core::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Arm or lower the link's lease monitor, and have the due read anew: either moves its
+    /// deadline, from none to one or back.
     pub fn set_lease_armed(&self, armed: bool) {
         self.lease_armed
             .store(armed, core::sync::atomic::Ordering::SeqCst);
         self.rearm();
     }
 
-    /// Lower the link's keepalive worker, and have the due read anew.
+    /// Whether this link's keepalive worker runs: what gives it a keepalive deadline.
     #[cfg(feature = "transport-keepalive")]
-    pub fn stop_keepalive(&self) {
+    #[inline]
+    pub fn keepalive_armed(&self) -> bool {
         self.keepalive_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+            .load(core::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Arm or lower the link's keepalive worker, and have the due read anew, as
+    /// [`Self::set_lease_armed`] does.
+    #[cfg(feature = "transport-keepalive")]
+    pub fn set_keepalive_armed(&self, armed: bool) {
+        self.keepalive_armed
+            .store(armed, core::sync::atomic::Ordering::SeqCst);
         self.rearm();
     }
 
@@ -2237,9 +2252,7 @@ impl<R: SessionRuntime> LinkState<R> {
         self.tx
             .spoke
             .store(false, core::sync::atomic::Ordering::Relaxed);
-        self.keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
-        self.rearm();
+        self.set_keepalive_armed(true);
     }
 
     /// R2943 — the reliability class egress selection matches this link on:
@@ -2440,7 +2453,20 @@ pub struct BlockFirstJob {
     /// The message's own `ext_qos`: its congestion control and the priority
     /// its slot is keyed by.
     qos: crate::sample::QosLevel,
-    stats_class: crate::stats::NetworkStatsClass,
+    /// What the counters take of the message once it is pushed.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    count: crate::transport_tx::TxCount,
     body: alloc::vec::Vec<u8>,
 }
 
@@ -3014,13 +3040,14 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         let _ = self
             .dispatch_network_message_at(
                 DispatchStage::Fresh,
-                crate::transport_tx::Outbound {
-                    conduit: self.reply_conduit(qos.priority(), true),
+                crate::transport_tx::OutboundMessage::reply(
                     qos,
+                    true,
                     size,
-                },
-                class,
-                as_encoder(&|sink| writer.encode_tx(sink)),
+                    class,
+                    as_encoder(&|sink| writer.encode_tx(sink)),
+                )
+                .on(self.reply_conduit(qos.priority(), true)),
             )
             .map(|_| ());
         #[cfg(feature = "transport-batching")]
@@ -3802,10 +3829,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 iteration_work: R::IterationWork::default(),
                 params: params,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
-                rx_sn: crate::sn::RxConduitWords::new(own_sn_mask),
                 // No Open admitted, no rule: the gates' seed writes it.
-                #[cfg(feature = "reassembly")]
-                rx_fragment_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                peer: crate::peer_rx::PeerRx::new(own_sn_mask),
                 // Every fact under the session's one lock (`SessionFacts`).
                 facts: R::new_mutex(SessionFacts {
                     handshake: HandshakeFacts {
@@ -4639,14 +4664,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         reliability: crate::reliability::Reliability,
         route: Priority,
-        message_priority: Priority,
         class: &crate::stats::NetworkStatsClass,
     ) {
         self.tx
             .stats
             .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
+        // Labelled by the band of the conduit the message's frame was to ride.
         self.route().with_conduit_link(reliability, route, |link| {
-            self.drop_for_congestion(link, message_priority, class)
+            self.drop_for_congestion(link, route, class)
         });
     }
 
@@ -4697,7 +4722,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         route: Conduit,
         qos: crate::sample::QosLevel,
         worst_case_payload: usize,
-        stats_class: crate::stats::NetworkStatsClass,
+        count: crate::transport_tx::TxCount,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<bool, sce_forge_runtime::codec::CodecError> {
         let Conduit {
@@ -4724,7 +4749,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
         if !granted {
             #[cfg(feature = "transport-stats")]
-            self.count_congestion_drop(wire_reliability, route, priority, &stats_class);
+            self.count_congestion_drop(wire_reliability, route, count.class());
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -4747,7 +4772,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             route,
             reliable,
             qos,
-            stats_class,
+            count,
             body,
         };
         // The hand-off only asks the runtime to spawn, so calling it under the
@@ -4788,7 +4813,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             route,
             reliable,
             qos,
-            stats_class,
+            count,
             body,
         } = job;
         // A failure has no caller to reach, as upstream's background push has
@@ -4796,15 +4821,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // session's own machinery.
         let _ = self.dispatch_network_message_at(
             DispatchStage::Scheduled,
-            crate::transport_tx::Outbound {
-                conduit: Conduit::new(priority, reliable),
-                qos,
-                size: body.len(),
+            crate::transport_tx::OutboundMessage {
+                outbound: crate::transport_tx::Outbound {
+                    conduit: Conduit::new(priority, reliable),
+                    qos,
+                    size: body.len(),
+                },
+                count,
+                body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
+                    sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
+                }),
             },
-            stats_class,
-            as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
-                sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
-            }),
         );
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
         self.route().with_conduit_link(class, route, |link| {
@@ -4937,7 +4964,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         conduit: Conduit,
         qos: crate::sample::QosLevel,
         worst_case_payload: SizeHint,
-        stats_class: crate::stats::NetworkStatsClass,
+        count: crate::transport_tx::TxCount,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<Dispatched, SendWireError> {
         let sends = &self.deferred_sends;
@@ -4950,7 +4977,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
-                stats_class,
+                count,
                 body,
             });
             return Ok(Dispatched::Sent);
@@ -4963,7 +4990,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     conduit,
                     qos,
                     worst_case_payload,
-                    stats_class,
+                    count,
                     encode_body,
                 )
             },
@@ -5007,7 +5034,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let send_deferral::DeferredSend {
             conduit,
             qos,
-            stats_class,
+            count,
             body,
         } = deferred;
         let _ = self.dispatch_network_message_in::<true>(
@@ -5015,7 +5042,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             conduit,
             qos,
             body.len(),
-            stats_class,
+            count,
             as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
                 sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
             }),
@@ -5766,7 +5793,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// frame judged reads no row of the facts for it.
     fn write_peer_init_caps(&self, slot: &mut Option<PeerInitCaps>, caps: Option<PeerInitCaps>) {
         *slot = caps;
-        self.rx_sn.set_ring(self.sn_mask_for(caps));
+        self.peer.gates().set_ring(self.sn_mask_for(caps));
     }
 
     /// R311qh — the remote peer's zid as learned at handshake (from the inbound
@@ -8779,15 +8806,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
     #[cfg(feature = "codec-open-body")]
     fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
-        self.rx_sn.seed(crate::sn::from_wire(initial_sn));
-        #[cfg(feature = "reassembly")]
-        crate::runtime_cell::FlagCell::store(
-            &self.rx_fragment_markers,
-            facts.handshake.fragmentation_markers(),
-            core::sync::atomic::Ordering::Release,
+        self.peer.gates().seed(crate::sn::from_wire(initial_sn));
+        self.peer.read_chains_at(
+            facts
+                .handshake
+                .negotiated_patch
+                .unwrap_or(crate::extpatch::NO_PATCH),
         );
-        #[cfg(not(feature = "reassembly"))]
-        let _ = facts;
     }
 
     /// R2782 — everything an ADMITTED OpenSyn does to the acceptor, in one
@@ -9347,12 +9372,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Stop asking for keepalives for this session: the worker the machine starts on `Established`
-    /// and stops when it leaves it, stopped from outside, at the cost of one store. The first step
-    /// of [`Self::close_for_capacity`], on its own so that a node closing many sessions can take
-    /// them all off its keepalive service before it spends the time the closes take.
+    /// and stops when it leaves it, stopped from outside, at the cost of one store and the re-arm of
+    /// the link's due. The first step of [`Self::close_for_capacity`], on its own so that a node closing
+    /// many sessions can take them all off its keepalive service before it spends the time the
+    /// closes take.
     pub fn stop_keepalives(&self) {
         #[cfg(feature = "transport-keepalive")]
-        self.link.stop_keepalive();
+        self.link.set_keepalive_armed(false);
     }
 
     /// Close this session because the node that holds it can no longer serve it: it is one of
@@ -9684,8 +9710,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.rx_sn
-            .admit_judged(priority, reliable, crate::sn::from_wire(sn))
+        self.peer
+            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
     }
 
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,
@@ -9789,14 +9815,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn dispatch_network_message_at(
         &self,
         stage: DispatchStage,
-        message: crate::transport_tx::Outbound,
-        stats_class: crate::stats::NetworkStatsClass,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let crate::transport_tx::Outbound {
-            conduit,
-            qos,
-            size: worst_case_payload,
+        let crate::transport_tx::OutboundMessage {
+            outbound:
+                crate::transport_tx::Outbound {
+                    conduit,
+                    qos,
+                    size: worst_case_payload,
+                },
+            count,
+            body: encode_body,
         } = message;
         if stage == DispatchStage::Fresh {
             self.dispatch_network_message_in::<false>(
@@ -9804,7 +9833,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 conduit,
                 qos,
                 worst_case_payload,
-                stats_class,
+                count,
                 encode_body,
             )
         } else {
@@ -9813,7 +9842,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 conduit,
                 qos,
                 worst_case_payload,
-                stats_class,
+                count,
                 encode_body,
             )
         }
@@ -9884,7 +9913,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `BlockFirst` message's slot is keyed by its own priority.
         qos: crate::sample::QosLevel,
         worst_case_payload: SizeHint,
-        _stats_class: crate::stats::NetworkStatsClass,
+        // What the counters take of the message once it is pushed.
+        _count: crate::transport_tx::TxCount,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<Dispatched, SendWireError> {
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
@@ -9893,13 +9923,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reserved) or is a probe, which waits for nothing.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         if !STAGED && self.deferred_sends.engaged() {
-            return self.dispatch_deferrable(
-                conduit,
-                qos,
-                worst_case_payload,
-                _stats_class,
-                encode_body,
-            );
+            return self.dispatch_deferrable(conduit, qos, worst_case_payload, _count, encode_body);
         }
         // Nothing of a lend-only build reads it: every frame asks for the batch budget.
         #[cfg(feature = "tx-lend-only")]
@@ -9923,20 +9947,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `n_dropped`, and a send the availability gate refuses (upstream's
         // `no-link` drop) under `n_msgs` although it never left.
         //
-        // R2825 — the registry's payload histogram, at the same entry point:
-        // upstream observes a payload before a link is chosen. The label is the
-        // message's OWN band, captured before the effective-priority override
-        // below, because upstream labels the message rather than the frame.
-        // R2952 — also the band a scheduled block-first push dispatches at.
+        // R2952 — the band a scheduled block-first push dispatches at: the caller's, before the
+        // non-QoS clamp below, so the push is clamped as this one is.
         let message_priority = priority;
-        // Read only by the stats counters and by the block-first schedule (which owns a
-        // copy of the message, so needs the heap and is not the lend-only profile's):
-        // neither exists in this build.
+        // Read only by the block-first schedule, which owns a copy of the message, so needs the
+        // heap and is not the lend-only profile's.
+        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
+        let _ = message_priority;
+        // Read only by the stats counters and by the block-first schedule: neither exists in this
+        // build.
         #[cfg(not(any(
             all(feature = "alloc", not(feature = "tx-lend-only")),
             feature = "transport-stats"
         )))]
-        let _ = (stage, message_priority);
+        let _ = stage;
         // A send under room its sender already holds: only a Push is sent that way, and only a
         // build with a heap has a permit to hold.
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -9958,16 +9982,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             size: worst_case_payload,
         }
         .droppable();
-        // R2952 — observed once, on the caller's pass: a scheduled push is the
-        // same message.
-        #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved {
-            self.observe_payload(
-                crate::stats_registry::StatsDirection::Tx,
-                message_priority,
-                &_stats_class,
-            );
-        }
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
@@ -9978,6 +9992,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `transport-qos` does not compile, `priority` passes straight to the
         // single-conduit mint (ignored) — no cfg-skew.
         let priority = self.conduit_priority(priority);
+        // R2825 — the registry's payload histogram, at the same entry point: upstream observes a
+        // payload before a link is chosen. Every count of the message is labelled by the band of
+        // the conduit its frame rides, as a group labels its own: the statistics describe the
+        // transport. R2952 — observed once, on the caller's pass: a scheduled push is the same
+        // message.
+        #[cfg(feature = "transport-stats")]
+        if stage == DispatchStage::Fresh || reserved {
+            self.observe_payload(
+                crate::stats_registry::StatsDirection::Tx,
+                priority,
+                _count.class(),
+            );
+        }
         // R311y215 — the ext_qos this Frame/Fragment carries: `Some` ONLY for a
         // non-DEFAULT priority (zenoh writes `ext_qos` iff `!= DEFAULT`, so a
         // DEFAULT frame stays byte-identical to a pre-QoS frame). Computed once
@@ -10023,7 +10050,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some((mtu, sn_mask)) = limits else {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
-            self.drop_for_no_link(message_priority, &_stats_class);
+            self.drop_for_no_link(priority, _count.class());
             return Err(SendWireError::TransportUnavailable);
         };
         // R2825 — the network-message counter, on the link this message's
@@ -10043,15 +10070,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.core.out_of_band.take(|s| s.expiry_run.pushed());
             }
             #[cfg(feature = "transport-stats")]
-            self.tx.stats.inc_tx_network(&_stats_class);
+            self.tx.stats.inc_tx_network(_count.class());
             #[cfg(feature = "transport-stats")]
             self.route()
                 .with_conduit_link(wire_reliability, priority, |link| {
                     self.count_network_message(
                         crate::stats_registry::StatsDirection::Tx,
                         link,
-                        message_priority,
-                        &_stats_class,
+                        priority,
+                        _count.class(),
                     )
                 });
         };
@@ -10129,7 +10156,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Conduit::new(priority, reliable),
                 qos,
                 worst_case_payload,
-                _stats_class,
+                _count,
                 encode_body,
             )?
         {
@@ -10405,12 +10432,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(
-                    wire_reliability,
-                    priority,
-                    message_priority,
-                    &_stats_class,
-                );
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
                 #[cfg(feature = "alloc")]
                 if held_dropped {
                     return Err(SendWireError::HeldConduit);
@@ -10705,21 +10727,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<(), SendWireError> {
         let class = self.outbound_push_class(&push);
-        self.dispatch_network_message_at(
-            DispatchStage::Fresh,
-            // R2923 — every arm's congestion control comes off the message's
-            // OWN ext_qos, as upstream's `congestion_control()` reads it
-            // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
-            // What THIS message can encode to, and not the codec's reserve hint for any message.
-            crate::transport_tx::Outbound::publication(
-                priority,
-                reliable,
-                crate::declare_ext_qos::read_push_qos(&push),
-                size_hint(|| crate::frame_encode::push_capacity_hint(&push)),
-            ),
-            class,
-            as_encoder(&crate::frame_encode::push_body(&push)),
-        )
+        crate::owned_send::push(&push, priority, reliable, class, |message| {
+            self.dispatch_network_message_at(DispatchStage::Fresh, message)
+        })
         .map(|_| ())
     }
 
@@ -10735,20 +10745,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
         let class = self.outbound_push_class(push);
-        let encode_body = crate::frame_encode::push_body(push);
-        self.dispatch_network_message_at(
-            stage,
-            // What THIS message can encode to, and not the codec's reserve hint for any message
-            // (a delivered copy cost 2.4 KiB of buffer an eighteen-byte Put never filled).
-            crate::transport_tx::Outbound::publication(
-                priority,
-                reliable,
-                crate::declare_ext_qos::read_push_qos(push),
-                size_hint(|| crate::frame_encode::push_capacity_hint(push)),
-            ),
-            class,
-            as_encoder(&encode_body),
-        )
+        crate::owned_send::push(push, priority, reliable, class, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// R2371 (`transport-stats`) — classify an outbound `Push` for the network
@@ -11180,14 +11179,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = crate::stats::NetworkStatsClass::unread();
         let ended = self.dispatch_network_message_at(
             DispatchStage::Probe,
-            crate::transport_tx::Outbound::publication(
+            crate::transport_tx::OutboundMessage::publication(
                 priority,
                 reliable,
                 encoded.qos(),
                 size_hint(|| push.encoded_len()),
+                class,
+                as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| push.write(sink)),
             ),
-            class,
-            as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| push.write(sink)),
         );
         match ended {
             Ok(Dispatched::Sent) => {
@@ -11258,7 +11257,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.deferred_sends.engaged() {
             return Ok(WireRoom::Send);
         }
-        let message_priority = priority;
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
@@ -11276,11 +11274,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.count_congestion_drop(
             reliability,
             priority,
-            message_priority,
             &crate::stats::NetworkStatsClass::unread(),
         );
-        #[cfg(not(feature = "transport-stats"))]
-        let _ = message_priority;
         if self.settle_blocking_expiry() == TxExpiry::Kept {
             return Err(SendWireError::TransportUnavailable);
         }
@@ -11831,25 +11826,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declare: &crate::transport_profile::owned::DeclareOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| declare.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
-        self.dispatch_network_message_at(
-            stage,
-            // Declare = a control-plane message; zenoh `QoSType::DECLARE` = Control.
-            crate::transport_tx::Outbound::control(
-                crate::declare_ext_qos::read_declare_qos(declare),
-                reliable,
-                len,
-            ),
-            // Control plane: `n_msgs` only, no payload cell (upstream's payload
-            // labels cover the four data kinds).
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            as_encoder(&encode_body),
-        )
+        crate::owned_send::declare(declare, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// [`Self::dispatch_declare`] for a declaration the caller writes itself, from its
@@ -11879,13 +11858,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::Outbound::control(
+            crate::transport_tx::OutboundMessage::declaration(
                 what.qos(),
                 true,
                 size_hint(|| what.encoded_len()),
+                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
             ),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
         )
         .map(|_| ())
     }
@@ -11923,23 +11901,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         oam: &crate::transport_profile::owned::OamOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = crate::frame_encode::oam_body(oam);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::oam::OamWire::measure(oam).len());
-        self.dispatch_network_message_at(
-            stage,
-            // OAM = a control-plane message; zenoh `QoSType::OAM` = Control.
-            crate::transport_tx::Outbound::control(
-                crate::declare_ext_qos::read_oam_qos(oam),
-                reliable,
-                len,
-            ),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Oam),
-            as_encoder(&encode_body),
-        )
+        crate::owned_send::oam(oam, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// See [`Self::dispatch_push`].
@@ -11972,19 +11936,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // and `commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Request(msg) => msg.ext_qos.is_express(),`,
         // and an express message leaves its batch at once
         // (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
+        #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_request_qos(request);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| request.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::request::RequestWire::measure(request).len());
-        let ended = self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::Outbound::own_band(qos, reliable, len),
-            class,
-            as_encoder(&encode_body),
-        )?;
+        let ended = crate::owned_send::request(request, reliable, class, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
             self.flush_express(qos.priority());
@@ -12029,22 +11985,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // answered in the `Data` band. A non-QoS session still clamps the band
         // downstream.
         let qos = crate::declare_ext_qos::read_response_qos(response);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| response.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::response::ResponseWire::measure(response).len());
-        let ended = self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::Outbound {
-                conduit: self.reply_conduit(qos.priority(), reliable),
-                qos,
-                size: len,
-            },
-            class,
-            as_encoder(&encode_body),
-        )?;
+        let ended = crate::owned_send::response(response, reliable, class, |message| {
+            self.dispatch_network_message_at(
+                stage,
+                message.on(self.reply_conduit(qos.priority(), reliable)),
+            )
+        })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
@@ -12082,26 +12028,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // final built with `QosLevel::DEFAULT` carries no ext and lands on the
         // DEFAULT band exactly as before.
         let qos = crate::declare_ext_qos::read_response_final_qos(response_final);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| response_final.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| {
-            wz_codecs::response_final::ResponseFinalWire::measure(response_final).len()
-        });
-        self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::Outbound {
-                conduit: self.reply_conduit(qos.priority(), reliable),
-                qos,
-                size: len,
-            },
-            // A pure correlation marker — no key expression and no payload, so
-            // it is control plane even though it closes a data-plane exchange.
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
-            as_encoder(&encode_body),
-        )
+        crate::owned_send::response_final(response_final, reliable, |message| {
+            self.dispatch_network_message_at(
+                stage,
+                message.on(self.reply_conduit(qos.priority(), reliable)),
+            )
+        })
     }
 
     /// See [`Self::dispatch_push`].
@@ -12137,23 +12069,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &crate::transport_profile::owned::InterestOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::interest::InterestWire::measure(interest).len());
-        self.dispatch_network_message_at(
-            stage,
-            // Interest carries `QoSType::DECLARE` = Control (zenoh interests.rs).
-            crate::transport_tx::Outbound::control(
-                crate::declare_ext_qos::read_interest_qos(interest),
-                reliable,
-                len,
-            ),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            as_encoder(&encode_body),
-        )
+        crate::owned_send::interest(interest, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// [`Self::dispatch_interest`] for an interest a lend-only session writes from its parts
@@ -12171,16 +12089,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &wz_codecs::lent::Interest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
+        let encode = crate::lent_control::InterestOf(interest);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::Outbound::control(
+            crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body))),
+                size_hint(|| crate::tx_buf::encoded_len(&encode)),
+                &encode,
             ),
-            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            as_encoder(&encode_body),
         )
         .map(|_| ())
     }
@@ -12483,13 +12400,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
         let sent = self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::Outbound {
-                conduit: Conduit::new(priority, reliable),
-                qos,
-                size,
-            },
-            class,
-            encode,
+            crate::transport_tx::OutboundMessage::publication(
+                priority, reliable, qos, size, class, encode,
+            ),
         );
         let sent = match sent {
             Ok(sent) => sent,
@@ -12619,18 +12532,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 DispatchStage::Fresh,
                 // A Put built here carries no extension, so no `ext_qos`: the
                 // default QoS, which `read_push_qos` answers for the same message.
-                crate::transport_tx::Outbound::publication(
+                // The borrowed composition the multicast TX of a build with no
+                // allocator encodes too (`multicast_tx::MulticastTxPut`).
+                crate::transport_tx::OutboundMessage::publication(
                     priority,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
                     size_hint(|| crate::lent_push::literal_put_len(keyexpr_suffix, value)),
+                    class,
+                    as_encoder(&|sink| {
+                        crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(sink)
+                    }),
                 ),
-                class,
-                // The borrowed composition the multicast TX of a build with no
-                // allocator encodes too (`multicast_tx::MulticastTxPut`).
-                as_encoder(&|sink| {
-                    crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(sink)
-                }),
             )
             .map(|_| ())
         }
@@ -12847,14 +12760,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             self.dispatch_network_message_at(
                 DispatchStage::Fresh,
-                crate::transport_tx::Outbound::publication(
+                crate::transport_tx::OutboundMessage::publication(
                     Priority::DEFAULT,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
                     size_hint(|| crate::lent_push::literal_del_len(keyexpr_suffix)),
+                    crate::stats::NetworkStatsClass::unread(),
+                    as_encoder(&|sink| crate::lent_push::literal_del(keyexpr_suffix)?.encode(sink)),
                 ),
-                crate::stats::NetworkStatsClass::unread(),
-                as_encoder(&|sink| crate::lent_push::literal_del(keyexpr_suffix)?.encode(sink)),
             )
             .map(|_| ())
         }
@@ -15014,9 +14927,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::Outbound::own_band(qos, true, size),
-            class,
-            as_encoder(&|sink| writer.encode_tx(sink)),
+            crate::transport_tx::OutboundMessage::query(
+                qos,
+                true,
+                size,
+                class,
+                as_encoder(&|sink| writer.encode_tx(sink)),
+            ),
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
@@ -15117,15 +15034,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
-                    crate::transport_tx::Outbound {
-                        conduit: self.reply_conduit(qos.priority(), true),
+                    crate::transport_tx::OutboundMessage::response_final(
                         qos,
-                        size: len,
-                    },
-                    crate::stats::NetworkStatsClass::control(
-                        crate::stats::MessageLabel::ResponseFinal,
-                    ),
-                    as_encoder(&encode),
+                        true,
+                        len,
+                        as_encoder(&encode),
+                    )
+                    .on(self.reply_conduit(qos.priority(), true)),
                 )
                 .map(|_| ());
         }
@@ -15811,14 +15726,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // R311ke — the RX SN gate is handshake-scoped: the reopen
                 // handshake's OpenSyn/OpenAck re-seeds both channels. Its words are cleared here,
                 // beside the capabilities whose ring they judge on.
-                self.rx_sn.clear();
+                self.peer.gates().clear();
                 // And the fragment rule the seed wrote: none until the reopen's Open is admitted.
-                #[cfg(feature = "reassembly")]
-                crate::runtime_cell::FlagCell::store(
-                    &self.rx_fragment_markers,
-                    false,
-                    core::sync::atomic::Ordering::Release,
-                );
+                self.peer.read_chains_at(crate::extpatch::NO_PATCH);
                 // §5.21 routing-namespace — the per-session INGRESS correlation is
                 // handshake-scoped too: on reopen the remote re-handshakes with EMPTY
                 // declaration tables + a RESTARTED id space, so a stale blocked-id
@@ -15850,7 +15760,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The stamps are the closed transport's: the replacement starts with no
             // establishment, nothing received and no TX history (pico's fresh transport
             // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the duties
-            // that read them are lowered (`StampWords`).
+            // that read them are lowered (`StampWords`). One move counted for the duties and the
+            // stamps, after every write of them, as each setter counts its own.
             self.link.stamps.clear();
             self.link.rearm();
             // The replacement's handshake is written bare, and its establishment settles the
@@ -17256,7 +17167,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             self.inner.note_action(|t| {
                 t.stop_keepalive_worker = t.stop_keepalive_worker.saturating_add(1)
             });
-            self.link().stop_keepalive();
+            self.link().set_keepalive_armed(false);
         }
     }
 

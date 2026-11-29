@@ -97,21 +97,35 @@ pub fn entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) -> String {
-    let mut ke = String::from(base);
-    ke.push('/');
-    ke.push_str(KE_ADV_PREFIX);
-    ke.push('/');
-    ke.push_str(kind);
-    ke.push('/');
-    write_zenoh_hex(zid, &mut ke);
-    ke.push('/');
-    match eid {
-        Some(eid) => ke.push_u64(u64::from(eid)),
-        None => ke.push_str(KE_ADV_UHLC),
-    }
-    ke.push('/');
-    ke.push_str(meta.unwrap_or(KE_EMPTY));
+    let mut ke = String::new();
+    write_entity_adv_ke(&mut ke, base, kind, zid, eid, meta);
     ke
+}
+
+/// [`entity_adv_ke`] written into `out`, with no memory of its own: the key a door that keeps its
+/// keys in fixed memory declares an advanced entity on.
+pub fn write_entity_adv_ke(
+    out: &mut dyn TextOut,
+    base: &str,
+    kind: &str,
+    zid: &[u8],
+    eid: Option<u32>,
+    meta: Option<&str>,
+) {
+    out.push_str(base);
+    out.push('/');
+    out.push_str(KE_ADV_PREFIX);
+    out.push('/');
+    out.push_str(kind);
+    out.push('/');
+    write_zenoh_hex(zid, out);
+    out.push('/');
+    match eid {
+        Some(eid) => out.push_u64(u64::from(eid)),
+        None => out.push_str(KE_ADV_UHLC),
+    }
+    out.push('/');
+    out.push_str(meta.unwrap_or(KE_EMPTY));
 }
 
 /// `<base>/@adv` and each of `chunks` after a `/`: every `@adv` key expression above, written
@@ -204,6 +218,16 @@ pub fn publisher_detection_ke(base: &str) -> String {
     adv_ke(base, &[KE_ADV_PUB, "**"])
 }
 
+/// [`publisher_detection_ke`] written into `out`, with no memory of its own.
+pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
+    out.push_str(base);
+    out.push('/');
+    out.push_str(KE_ADV_PREFIX);
+    out.push('/');
+    out.push_str(KE_ADV_PUB);
+    out.push_str("/**");
+}
+
 /// `true` when a DERIVED `@adv` keyexpr may go on the wire.
 ///
 /// R311y543 added this predicate because a base wz accepts could derive an
@@ -240,7 +264,7 @@ mod tests {
     use super::{
         adv_ke_is_outbound_safe, entity_adv_ke, history_get_ke, publisher_adv_ke,
         publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_history_get_ke,
-        write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
+        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
     };
 
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
@@ -314,6 +338,12 @@ mod tests {
         let mut written: FixedText<128> = FixedText::new();
         write_history_get_ke(&mut written, "demo/**");
         assert_eq!(written.finish(), Ok(history_get_ke("demo/**").as_str()));
+        let mut written: FixedText<128> = FixedText::new();
+        write_publisher_detection_ke(&mut written, "demo/**");
+        assert_eq!(
+            written.finish(),
+            Ok(publisher_detection_ke("demo/**").as_str())
+        );
 
         let mut short: FixedText<12> = FixedText::new();
         write_history_get_ke(&mut short, "demo/data");

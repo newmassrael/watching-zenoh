@@ -2071,11 +2071,14 @@ impl MessageList {
         0
     }
 
-    /// The lowest capture offset among the units this list reads from the
-    /// capture its holder lends ([`LogPlace::Container`]), or `None` when it
-    /// reads none from there: what says which of a capture's containers the
-    /// holder still needs. A pass over the rows held.
-    pub fn oldest_lent_place(&self) -> Option<usize> {
+    /// The lowest capture offset at or above `from` among the units this list
+    /// reads from the capture its holder lends ([`LogPlace::Container`]), or
+    /// `None` when it reads none from there: what says which of a capture's
+    /// containers the holder still needs. A pass over the rows held.
+    ///
+    /// `from` is where the oldest container the holder still lends begins: a
+    /// place before it reads nothing, so it holds no container back.
+    pub fn oldest_lent_place(&self, from: usize) -> Option<usize> {
         let Store::Indexed(index) = &self.rows else {
             return None;
         };
@@ -2084,6 +2087,7 @@ impl MessageList {
             .iter_from(0)
             .filter(UnitRow::logged)
             .filter_map(|row| LogPlace::of(row.locator).in_container())
+            .filter(|at| *at >= from)
             .min()
     }
 

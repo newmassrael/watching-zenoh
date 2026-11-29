@@ -39,7 +39,7 @@
 use std::sync::{Arc, RwLock};
 
 use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::multicast_tx::MulticastTxItem;
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_deferral::{DeferredSender, DeferredSends, SendDeferral};
 use wz_session_core::sn::{self, MulticastTxConduits};
@@ -87,7 +87,7 @@ pub enum MulticastTxRefused {
 pub struct MulticastTxReservation {
     link: Arc<Link>,
     /// The message, under the group's egress namespace already.
-    item: MulticastTxItem,
+    item: OwnedSend,
     /// How many datagrams the message can take, each of which `room` holds.
     datagrams: usize,
     room: wz_session_core::link::RoomPermit,
@@ -181,7 +181,7 @@ struct Shared {
     /// The pushes the group's owner deferred, and the deferral that decides which
     /// ([`MulticastTxProducer::install_send_deferral`]): the producer's, not the link's, so what
     /// was deferred while the group had no link is pushed onto the link it has at the flush.
-    deferred: DeferredSends<TokioRuntime, MulticastTxItem>,
+    deferred: DeferredSends<TokioRuntime, OwnedSend>,
     /// The transport whose registry partition each link attached from now on counts into
     /// ([`MulticastTxProducer::count_into`]): the producer's, not the link's, so a link made
     /// after a rejoin counts into the transport its holder named, as the one before it did.
@@ -403,7 +403,7 @@ impl MulticastTxProducer {
     ))]
     pub fn push(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         self.shared.push(item)
     }
@@ -417,7 +417,7 @@ impl MulticastTxProducer {
     #[cfg(feature = "codec-push")]
     pub fn try_reserve(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<Option<MulticastTxReservation>, MulticastTxRefused> {
         let link = self.attached().ok_or(MulticastTxRefused::Unlinked)?;
         link.reserve(item)
@@ -462,8 +462,8 @@ impl MulticastTxProducer {
         Arc::downgrade(&shared)
     }
 
-    /// No TX body codec: [`MulticastTxItem`] is uninhabited, so nothing can be
-    /// pushed.
+    /// No TX body codec: the build frames no message a group sends, so the group has no link
+    /// that carries one, and the message is dropped.
     #[cfg(not(any(
         feature = "codec-push",
         feature = "codec-response",
@@ -472,9 +472,10 @@ impl MulticastTxProducer {
     )))]
     pub fn push(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
-        match item {}
+        drop(item);
+        Err(MulticastTxRefused::Unlinked)
     }
 
     fn attach(&self, link: Arc<Link>) {
@@ -529,7 +530,7 @@ impl Shared {
     ))]
     fn push(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         let sends = &self.deferred;
         if !sends.engaged() {
@@ -556,7 +557,7 @@ impl Shared {
     ))]
     fn push_now(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         // Read the link, clone the pipeline out, and let the read go before
         // pushing, as upstream's schedule does: a producer waiting for room
@@ -743,7 +744,7 @@ impl Drop for Link {
 impl Link {
     fn push(
         &self,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         let item = self.namespaced(item)?;
         Ok(self.send(&item, |tx, message, body| tx.send(message, body)))
@@ -751,7 +752,7 @@ impl Link {
 
     /// `item` under the group's egress namespace, or the refusal of a key the namespace makes too
     /// long for the codec.
-    fn namespaced(&self, item: MulticastTxItem) -> Result<MulticastTxItem, MulticastTxRefused> {
+    fn namespaced(&self, item: OwnedSend) -> Result<OwnedSend, MulticastTxRefused> {
         #[cfg_attr(not(feature = "routing-namespace"), allow(unused_mut))]
         let mut item = item;
         // §5.21 routing-namespace — the one egress chokepoint every producer's
@@ -760,7 +761,7 @@ impl Link {
         // decorating here re-namespaces nothing forwarded.
         #[cfg(feature = "routing-namespace")]
         if let Some(ns) = self.namespace.as_ref() {
-            if wz_session_core::namespace::apply_egress_multicast_item(ns, &mut item).is_err() {
+            if wz_session_core::namespace::apply_egress(ns, &mut item.message).is_err() {
                 return Err(MulticastTxRefused::Namespace);
             }
         }
@@ -774,15 +775,14 @@ impl Link {
     #[cfg(feature = "codec-push")]
     fn reserve(
         self: &Arc<Self>,
-        item: MulticastTxItem,
+        item: OwnedSend,
     ) -> Result<Option<MulticastTxReservation>, MulticastTxRefused> {
-        use wz_session_core::multicast_tx::{
-            multicast_tx_bytes, multicast_tx_frames, multicast_tx_outbound,
-        };
+        use wz_session_core::multicast_tx::multicast_tx_frames;
         let item = self.namespaced(item)?;
-        let size = multicast_tx_bytes(&item);
-        let message =
-            multicast_tx_outbound(&item, wz_session_core::transport_tx::size_hint(|| size));
+        // A message no owned framing carries (an undecoded body) reaches no lane.
+        let Some(message) = wz_session_core::owned_send::with_send(&item, |m| m.outbound) else {
+            return Ok(None);
+        };
         let datagrams = multicast_tx_frames(&item, &self.params);
         match self.tx.try_reserve(message, datagrams) {
             Ok(Some(room)) => Ok(Some(MulticastTxReservation {
@@ -804,31 +804,34 @@ impl Link {
     /// that ends is.
     fn send(
         &self,
-        item: &MulticastTxItem,
+        item: &OwnedSend,
         send: impl FnOnce(
             &GroupTx<TokioRuntime>,
             wz_session_core::transport_tx::Outbound,
             &wz_session_core::frame_encode::BodyEncoder<'_>,
         ) -> SendAnswer,
     ) -> wz_session_core::tx_deadline::PushOutcome {
-        use wz_session_core::multicast_tx::{
-            multicast_tx_bytes, multicast_tx_item_body, multicast_tx_outbound,
-        };
-        let size = multicast_tx_bytes(item);
-        let message =
-            multicast_tx_outbound(item, wz_session_core::transport_tx::size_hint(|| size));
-        let outcome = multicast_tx_item_body(item, |body| send(&self.tx, message, body))
-            .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
-        #[cfg(feature = "transport-stats")]
-        self.count(
-            &wz_session_core::multicast_tx::MulticastTxTally::of(item),
-            outcome,
-        );
-        outcome
+        use wz_session_core::tx_deadline::PushOutcome;
+        // Framed as a link frames its owned sends. A message no owned framing carries (an
+        // undecoded body) is refused as a body its codec refuses is.
+        wz_session_core::owned_send::with_send(item, |message| {
+            let outcome =
+                send(&self.tx, message.outbound, message.body).unwrap_or(PushOutcome::Pushed);
+            #[cfg(feature = "transport-stats")]
+            self.count(
+                self.tx.conduit_of(message.outbound.conduit.priority),
+                &message.count,
+                outcome,
+            );
+            outcome
+        })
+        .unwrap_or(PushOutcome::Refused(
+            sce_forge_runtime::codec::CodecError::UndeclaredEnumValue,
+        ))
     }
 
-    /// Count a message the group was asked to send by what its send did, where its frames are
-    /// counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
+    /// Count a message the group was asked to send by what its send did, on the band of the
+    /// conduit `conduit` its frame rides, where its frames are counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
     /// group's wire counters and upstream's multicast schedule counts one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`),
     /// and a congestion drop otherwise in the registry: one that found no room, one dropped behind
@@ -837,14 +840,15 @@ impl Link {
     #[cfg(feature = "transport-stats")]
     fn count(
         &self,
-        tally: &wz_session_core::multicast_tx::MulticastTxTally,
+        conduit: wz_session_core::qos::Priority,
+        count: &wz_session_core::transport_tx::TxCount,
         outcome: wz_session_core::tx_deadline::PushOutcome,
     ) {
         use wz_session_core::multicast_stats::MulticastStatsRecorder;
         use wz_session_core::tx_deadline::PushOutcome;
         let pushed = matches!(outcome, PushOutcome::Pushed);
         if pushed {
-            self.tx.stats().network_message_sent(tally);
+            self.tx.stats().network_message_sent(conduit, count);
         }
         self.tx.partition(|metrics, slot| {
             let Some(slot) = slot else {
@@ -852,9 +856,9 @@ impl Link {
             };
             let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);
             if pushed {
-                cells.sent_network_message(tally.priority(), tally.class());
+                cells.sent_network_message(conduit, count.class());
             } else {
-                cells.dropped_network_message(tally.priority(), tally.class());
+                cells.dropped_network_message(conduit, count.class());
             }
         });
     }
@@ -1463,11 +1467,15 @@ mod tests {
         }
     }
 
-    fn terminal(priority: Priority, congestion: CongestionControl) -> MulticastTxItem {
-        MulticastTxItem::ResponseFinal {
-            request_id: 1,
-            qos: QosLevel::from_parts(priority, congestion, false),
-        }
+    fn terminal(priority: Priority, congestion: CongestionControl) -> OwnedSend {
+        OwnedSend::reliable(
+            wz_session_core::network_message::NetworkMessage::ResponseFinal(
+                wz_session_core::response_final_build::build_response_final(
+                    1,
+                    QosLevel::from_parts(priority, congestion, false),
+                ),
+            ),
+        )
     }
 
     /// The number of network messages in one `T_MID_FRAME` datagram.
@@ -1867,11 +1875,15 @@ mod tests {
     }
 
     /// The `ResponseFinal` for `request_id`, on the Data band, which may not be dropped.
-    fn final_of(request_id: wz_session_core::wire_id::RequestId) -> MulticastTxItem {
-        MulticastTxItem::ResponseFinal {
-            request_id,
-            qos: QosLevel::from_parts(Priority::DEFAULT, CongestionControl::Block, false),
-        }
+    fn final_of(request_id: wz_session_core::wire_id::RequestId) -> OwnedSend {
+        OwnedSend::reliable(
+            wz_session_core::network_message::NetworkMessage::ResponseFinal(
+                wz_session_core::response_final_build::build_response_final(
+                    request_id,
+                    QosLevel::from_parts(Priority::DEFAULT, CongestionControl::Block, false),
+                ),
+            ),
+        )
     }
 
     /// The request id each `ResponseFinal` the tap holds ends, in the order the tap gives them.

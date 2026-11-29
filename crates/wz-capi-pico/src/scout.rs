@@ -111,6 +111,7 @@ mod window {
     use wz_session_core::policy::SessionPolicy;
     #[cfg(not(feature = "engine-tokio"))]
     use wz_session_core::scouting_host::HelloRow;
+    #[cfg(feature = "engine-tokio")]
     use wz_session_core::scouting_host::ScoutedHello;
 
     use crate::config::ConfigState;
@@ -214,6 +215,15 @@ mod window {
                     HelloTable::init_in(place),
                     buffer.get_mut(..room).unwrap_or_default(),
                 )
+            }
+
+            /// The table a window recorded in, read after it ran.
+            ///
+            /// # Safety
+            /// [`Self::parts`] made the table for this claim, which nothing lends mutably now.
+            pub(in crate::scout) unsafe fn table(&self) -> &HelloTable {
+                // SAFETY: the caller's: the table is made, and the claim lends it alone.
+                unsafe { (*TABLE.0.get()).assume_init_ref() }
             }
         }
 
@@ -346,16 +356,17 @@ mod window {
         ask: ScoutAsk,
         _policy: &SessionPolicy,
         limits: &SessionLimits,
-    ) -> Result<Option<ScoutedHello>, ZResult> {
+    ) -> Result<Option<super::FirstHello>, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(None);
         };
         let ask = ScoutAsk { budget_ms, ..ask };
         let (table, buffer) = claim.parts(limits);
-        let first = wz_capi_coop::scout::scout_first::<crate::coop_host::Multicast, _>(
+        let found = wz_capi_coop::scout::scout_first::<crate::coop_host::Multicast, _>(
             clock, ask, table, buffer,
-        );
-        Ok(first)
+        )
+        .is_some();
+        Ok(found.then_some(super::FirstHello { claim }))
     }
 
     // The cooperative engine with `scout-mcu` alone: one datagram socket of the stack its links
@@ -384,13 +395,45 @@ mod window {
         ask: ScoutAsk,
         _policy: &SessionPolicy,
         limits: &SessionLimits,
-    ) -> Result<Option<ScoutedHello>, ZResult> {
+    ) -> Result<Option<super::FirstHello>, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(None);
         };
         let ask = ScoutAsk { budget_ms, ..ask };
         let (table, buffer) = claim.parts(limits);
-        Ok(crate::coop_host::scout_first(clock, ask, table, buffer))
+        let found = crate::coop_host::scout_first(clock, ask, table, buffer).is_some();
+        Ok(found.then_some(super::FirstHello { claim }))
+    }
+}
+
+/// The first node an open's lookup found, read where the window's table keeps it: the table is
+/// held until this is let go of, so the open checks the node's locators and the engine writes them
+/// into its rows with no copy of them in between, as zenoh-pico copies them once into its connect
+/// list (`vendor/zenoh-pico/src/net/session.c` @ `_z_string_svec_copy(locators, &hello->_locators, true);`).
+#[cfg(not(feature = "engine-tokio"))]
+pub(crate) struct FirstHello {
+    claim: window::table::Claim,
+}
+
+#[cfg(not(feature = "engine-tokio"))]
+impl FirstHello {
+    /// The node's row, where the window's table keeps it.
+    fn row(&self) -> Option<&wz_session_core::scouting_host::HelloRow> {
+        // SAFETY: a `FirstHello` is made only from a claim whose window ran over the table its
+        // `parts` made, and it lends the table to nothing else.
+        unsafe { self.claim.table() }.first()
+    }
+
+    /// Whether the node named a locator to dial.
+    fn names_a_locator(&self) -> bool {
+        self.row()
+            .is_some_and(|row| HelloFacts::locator_count(row) != 0)
+    }
+
+    /// The node's locators written into `out` as views of its row, in the order its Hello carried
+    /// them, as many as `out` holds; how many were written (`HelloRow::locator_views`).
+    pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {
+        self.row().map_or(0, |row| row.locator_views(out))
     }
 }
 
@@ -839,8 +882,6 @@ pub struct z_owned_closure_hello_t {
     pub(crate) drop: z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_hello_t);
-
 /// Loaned hello closure, same layout.
 #[repr(C)]
 pub struct z_loaned_closure_hello_t {
@@ -865,50 +906,19 @@ impl z_owned_closure_hello_t {
     }
 }
 
-/// Null an owned hello closure (pico `z_internal_closure_hello_null`).
-///
-/// # Safety
-/// `closure` must point to writable storage.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_hello_null(closure: *mut z_owned_closure_hello_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// Whether an owned hello closure carries a callback (pico
-/// `z_internal_closure_hello_check`).
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_hello_check(
-    closure: *const z_owned_closure_hello_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned hello closure (pico `z_closure_hello_loan`).
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_loan(
-    closure: *const z_owned_closure_hello_t,
-) -> *const z_loaned_closure_hello_t {
-    closure as *const z_loaned_closure_hello_t
-}
-
-/// Move an owned hello closure (pico `z_closure_hello_move`) — offset-0
-/// identity. THE symbol `z_scout.c` needs beyond the accessors: `z_closure`
-/// itself is a header macro, so only the move seam crosses the ABI.
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_move(
-    closure: *mut z_owned_closure_hello_t,
-) -> *mut z_moved_closure_hello_t {
-    closure as *mut z_moved_closure_hello_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_hello_t,
+    z_loaned_closure_hello_t,
+    z_moved_closure_hello_t,
+    z_closure_hello_callback_t,
+    *mut z_loaned_hello_t,
+    z_closure_hello,
+    z_closure_hello_call,
+    z_internal_closure_hello_null,
+    z_internal_closure_hello_check,
+    z_closure_hello_loan,
+    z_closure_hello_move
+);
 
 /// Release an owned hello closure (pico `z_closure_hello_drop`): run the
 /// caller's `drop` on its context exactly once, then null the slot.
@@ -931,22 +941,6 @@ pub unsafe extern "C" fn z_closure_hello_take(
     src: *mut z_moved_closure_hello_t,
 ) {
     crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
-}
-
-/// Invoke a loaned hello closure (pico `z_closure_hello_call`).
-///
-/// # Safety
-/// `closure` and `hello` must be live.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_call(
-    closure: *const z_loaned_closure_hello_t,
-    hello: *mut z_loaned_hello_t,
-) {
-    if let Some(closure) = closure.as_ref() {
-        if let Some(call) = closure.call {
-            call(hello, closure.context);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1063,7 +1057,7 @@ pub(crate) fn locators_by_scout(
     cfg: &ConfigState,
     policy: &SessionPolicy,
     limits: &SessionLimits,
-) -> Result<Vec<String>, ZResult> {
+) -> Result<ScoutedNode, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
     let Some((group, port)) = parse_multicast_locator(read.locator) else {
         return Err(crate::result::Z_ERR_INVALID);
@@ -1084,9 +1078,30 @@ pub(crate) fn locators_by_scout(
         policy,
         limits,
     )?
-    .map(|hello| hello.locators)
-    .filter(|locators| !locators.is_empty())
+    .and_then(node_of)
     .ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)
+}
+
+/// The node an open's lookup found, as the engine the build runs keeps it: the tokio engine dials
+/// texts of its own, the cooperative engine reads the node's row where the window keeps it.
+#[cfg(feature = "engine-tokio")]
+pub(crate) type ScoutedNode = Vec<String>;
+/// See the tokio engine's twin.
+#[cfg(not(feature = "engine-tokio"))]
+pub(crate) type ScoutedNode = FirstHello;
+
+/// What a lookup's first Hello gives the open: its locators, or nothing for a node that answered
+/// with none.
+#[cfg(feature = "engine-tokio")]
+fn node_of(hello: wz_session_core::scouting_host::ScoutedHello) -> Option<ScoutedNode> {
+    Some(hello.locators).filter(|locators| !locators.is_empty())
+}
+
+/// See the tokio engine's twin.
+#[cfg(not(feature = "engine-tokio"))]
+fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
+    let named = hello.names_a_locator();
+    named.then_some(hello)
 }
 
 /// Active multicast scouting (pico `z_scout`).
@@ -1258,35 +1273,6 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
             (*src).handle = core::ptr::null_mut();
         }
         rc
-    })
-}
-
-/// Build an owned hello closure from a callback + drop + context (pico
-/// `z_closure_hello`).
-///
-/// R311y559 — the CONSTRUCTOR of a family whose `_call` / `_drop` / `_loan`
-/// half already existed. A pico program builds its scout closure with this
-/// function, so without it the whole scouting example could not link.
-///
-/// # Safety
-/// `closure` must be null or valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello(
-    closure: *mut z_owned_closure_hello_t,
-    call: z_closure_hello_callback_t,
-    drop: crate::pubsub::z_closure_drop_callback_t,
-    context: *mut core::ffi::c_void,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        if closure.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_hello_t {
-            context,
-            call,
-            drop,
-        };
-        crate::result::Z_OK
     })
 }
 

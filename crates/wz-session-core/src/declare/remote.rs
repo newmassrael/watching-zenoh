@@ -18,7 +18,7 @@ use crate::bounded::{Profile, Static, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{FixedIdMap, IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
 #[cfg(feature = "storage-profile")]
 use crate::row_pool::PeerSlot;
 
@@ -298,7 +298,7 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the declarations are its ids table and the repeats its pooled sequence (both `ZeroEmpty`); the
+// the declarations are its ids table and the repeats its table of aliases (both `ZeroEmpty`); the
 // bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states them; the key arena
 // handle is its key handle of none; every count is zero, the initial final not yet seen is
 // `false`, the epoch is its epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
@@ -319,7 +319,7 @@ impl RemoteDeclPeer<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            declared: FixedIdMap::new(),
+            declared: Static::ids(),
             #[cfg(feature = "storage-profile")]
             quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
             #[cfg(feature = "storage-profile")]
@@ -345,27 +345,13 @@ impl RemoteDeclPeer<Static> {
 
 #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
 impl RemoteDeclPeer<crate::bounded::Lent> {
-    /// Keep the declarations the peer makes from here on in rows of `rows`, the session's: a pool
-    /// the faces share, or a span of this table's own. What the table held elsewhere is forgotten
-    /// first.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<PeerDeclaration<crate::bounded::Lent>>,
-        >,
-    ) {
-        self.declared.attach(&rows);
-    }
-
     /// The rows of the peer's declarations, as a table of their own that keeps them where they
     /// lie in the session's pool and their keys in its key arena, held to the same quotas; this
     /// table is left holding none and taking rows of the same pool, its refusals kept. What a face
-    /// that went still owes, apart from the tables it held. `None`, taking nothing, for a table
-    /// whose rows lie in a span of its own, the one face of a session.
-    pub fn split_off(&mut self) -> Option<Self> {
-        let declared = self.declared.split_off()?;
-        Some(Self {
-            declared,
+    /// that went still owes, apart from the tables it held.
+    pub fn split_off(&mut self) -> Self {
+        Self {
+            declared: self.declared.split_off(),
             quota: self.quota,
             key_quota: self.key_quota,
             oversize: 0,
@@ -378,17 +364,7 @@ impl RemoteDeclPeer<crate::bounded::Lent> {
             #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
             voter: crate::declare::matching::MatchingVoter::SOLE,
             _policy: core::marker::PhantomData,
-        })
-    }
-
-    /// Keep the repeats of the declarations the peer makes from here on in rows of `repeats`, the
-    /// session's: a pool the faces share, or a span of this table's own.
-    #[cfg(feature = "alloc")]
-    pub fn keep_repeat_rows_in(
-        &mut self,
-        repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
-    ) {
-        self.aliases.attach(&repeats);
+        }
     }
 }
 
@@ -550,8 +526,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
     /// `locality` says, by the rule `complete_required` and `remote_includes` name (`reach_of`):
-    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused.
+    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused. Out of
+    /// line: every kind's table and every judge of a filter asks it, by one body for each policy.
     #[cfg(feature = "storage-profile")]
+    #[inline(never)]
     pub fn reaches(
         &self,
         kind: DeclKind,
@@ -620,10 +598,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
-        // SAFETY: the owner attaches the table only to the space its keys name for its kind's slot
-        // (`keep_rows_in`, `keep_repeat_rows_in`), is passed that kind on every call, and
-        // `keep_keys_in` gives every row back through the old keys before it changes them, so the
-        // keys lend the table the space it was attached to.
+        // SAFETY: the table's rows lie only in the space its keys name for its kind's slot, the
+        // owner is passed that kind on every call, and `keep_keys_in` gives every row back through
+        // the old keys before it changes them, so the keys lend the table the space its rows lie in.
         unsafe { PeerIds::lend(declared, keys, kind.rows()) }
     }
 
@@ -1045,7 +1022,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text), tell the observers once per entity, and flip-fire the matching watches.
+    // Out of line where a peer's rows are inline (no `peer-row-pools`), whose case read smaller
+    // with it; inline where they are pooled, whose case read larger by the body it made.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cfg_attr(not(feature = "peer-row-pools"), inline(never))]
     fn apply_declared<Q: Storage>(
         &mut self,
         kind: DeclKind,

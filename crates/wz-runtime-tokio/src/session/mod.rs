@@ -735,8 +735,7 @@ impl GroupKeyexprs {
     /// Send every owed answer through `producer`, with the lock let go: a push may wait for room.
     fn answer(&self, producer: &crate::multicast_pipeline::MulticastTxProducer) {
         let mut answers = Vec::new();
-        self.state()
-            .take_answers(|reply| answers.push(reply.to_item()));
+        self.state().take_answers(|item| answers.push(item));
         for item in answers {
             let _ = producer.push(item);
         }
@@ -2278,8 +2277,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     // R311nf — the send seam is now a thin forwarder to the typestate's
     // [`TransportState::send_network_message`]: the per-transport send body
     // lives in `session::transport` (one place each — the unicast
-    // `SessionLinkActions` dispatch family, the multicast `MulticastTxItem`
-    // enqueue), and this agnostic method dispatches by type at compile time
+    // `SessionLinkActions` dispatch family, the multicast owned-message
+    // push), and this agnostic method dispatches by type at compile time
     // (no runtime `match`, no `_ =>` arm, no transport-mismatch projection).
     // The gate is unchanged from R311nd — it pins the seam to exactly the
     // builds with a caller: the unicast publish + query + liveliness surface
@@ -3823,7 +3822,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<GroupRoom, PublishError> {
-        use wz_session_core::multicast_tx::MulticastTxItem;
         use wz_session_core::network_message::NetworkMessage;
         if !opts.allowed_destination.allows_remote() {
             return Ok(GroupRoom::Granted(GroupReservation { held: None }));
@@ -3845,20 +3843,18 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         else {
             return Ok(GroupRoom::Granted(GroupReservation { held: None }));
         };
-        let push = match msg {
-            NetworkMessage::Push(push) => push,
-            // The egress chain hands back the kind of message it was handed.
-            _ => {
-                return Err(
-                    wz_session_core::send_wire_error::SendWireError::UnsupportedVariant.into(),
-                )
-            }
-        };
-        match self.transport.tx.try_reserve(MulticastTxItem::Push {
-            push,
-            reliable,
-            priority,
-        }) {
+        // The egress chain hands back the kind of message it was handed.
+        if !matches!(msg, NetworkMessage::Push(_)) {
+            return Err(wz_session_core::send_wire_error::SendWireError::UnsupportedVariant.into());
+        }
+        match self
+            .transport
+            .tx
+            .try_reserve(wz_session_core::owned_send::OwnedSend {
+                message: msg,
+                reliable,
+                priority,
+            }) {
             Ok(Some(held)) => Ok(GroupRoom::Granted(GroupReservation { held: Some(held) })),
             Ok(None) => Ok(GroupRoom::NoRoom),
             Err(_) => Err(PublishError::TransportUnavailable),

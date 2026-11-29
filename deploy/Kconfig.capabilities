@@ -127,6 +127,20 @@ config WZ_CAP_ADVANCED_NODE_CLOCK
 	  The node clock an advanced publisher stamps from: a hybrid logical clock under the clock-quality-stamping policy, whose trusted-only refuses a sample while the clock is not trusted. Off, a sample takes the system clock's time, ordered by the session's last time given, as zenoh-pico's publisher stamps with z_timestamp_new, and trusted-only refuses none.
 	  Exported by: pico.
 
+config WZ_CAP_ADVANCED_TIME_GRAMMAR
+	bool "advanced-time-grammar"
+	default y
+	help
+	  The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing.
+	  Exported by: pico.
+
+config WZ_CAP_ADVANCED_MISS_SELF_RETRACT
+	bool "advanced-miss-self-retract"
+	default y
+	help
+	  A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does.
+	  Exported by: pico.
+
 config WZ_CAP_SCOUT_GROUP_SOCKET
 	bool "scout-group-socket"
 	default y

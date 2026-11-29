@@ -639,8 +639,8 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading of
-/// the links alone, or by a join replaced or let go of at the close with its count not retired
-/// (`Core::retired_groups`).
+/// the links alone, or by a join whose end was read, or one let go of at the close, with its count
+/// not retired (`Core::retired_groups`), or retired from the cells of the join that replaced it.
 #[cfg(feature = "resource-snapshot")]
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
@@ -735,6 +735,74 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
     });
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
+}
+
+/// An entity a member undeclares is retracted from the group from its row, read before the row
+/// goes, by the key the group was told it on: one datagram leaves at the undeclaration, naming the
+/// subscriber's key, with no list of what the group was told kept beside the session's tables. No
+/// read task runs, so each datagram is written on this thread before the call returns. The CONTROL
+/// is the announcement's datagram. Turned red by an undeclaration that tells the groups nothing
+/// (`replay::retract_from_group` left out of `CoopEngine::undeclare_row`).
+#[test]
+fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || -> Vec<Vec<u8>> {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect()
+    };
+    let names_key = |datagram: &Vec<u8>| {
+        datagram
+            .windows(b"demo/group/told".len())
+            .any(|at| at == b"demo/group/told")
+    };
+    let before = sent().len();
+    let subscriber = member
+        .declare_subscriber_on_wire(
+            "demo/group/told",
+            WireKey::literal(),
+            Locality::Any,
+            None,
+            SubscriberSink::shared(|_: &dyn SampleView| {}),
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let announced = sent();
+    assert_eq!(
+        announced.len() - before,
+        1,
+        "CONTROL: the announcement left"
+    );
+    assert!(announced.last().is_some_and(names_key));
+    member.undeclare_subscriber(subscriber);
+    let retracted = sent();
+    assert_eq!(
+        retracted.len() - before,
+        2,
+        "the retraction left at the undeclaration"
+    );
+    assert!(
+        retracted.last().is_some_and(names_key),
+        "the retraction names the key the row held"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// Every join of a group waits with the session's one pace, which the open made, and holds a count
+/// of it rather than a pace of its own. Turned red by a join that makes its own pace
+/// (`Core::group_joining`).
+#[test]
+fn a_join_waits_with_the_sessions_one_pace() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    assert!(member.groups_wait_with_the_sessions_pace());
+    SessionDrive::close(&*member);
 }
 
 /// Wait until the two members each list the other, which is when a member reads what the other
@@ -1240,6 +1308,42 @@ mod mapped {
         SessionDrive::close(&*first);
     }
 
+    /// A write filter's Interest ends on the group from the filter's row as it goes: one datagram
+    /// leaves at the filter's declaration, its Interest, and one at its undeclaration, the Interest's
+    /// Final by the id the row held, with no list of what asked the group kept beside the session's
+    /// tables. No read task runs, so each datagram is written on this thread before the call
+    /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
+    /// nothing on the groups (`GroupFace::end_filter` left out of `CoopEngine::unwatch`).
+    #[test]
+    fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .count()
+        };
+        let before = sent();
+        let filter = member
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/mapped/f",
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares a filter")
+            .id;
+        assert_eq!(sent() - before, 1, "CONTROL: the filter's Interest left");
+        member.undeclare_write_filter(filter);
+        assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
+        SessionDrive::close(&*member);
+    }
+
     /// A write filter asks the group for its members' subscribers, and the answer of a member
     /// whose subscriber was declared before this session joined, which it never heard announced,
     /// opens the filter: it holds a put back until then, and not after.
@@ -1418,28 +1522,27 @@ mod mapped {
         network.cut(2);
         // What the second sends from here on is its new join's: the old one's link is closed.
         let from = network.datagrams.lock().unwrap().len();
+        // The first answers the first join's ask behind a JOIN of its own, which may leave after
+        // the cut: only a datagram carrying the key after the new join's first one answers it.
+        let new_join_and_answer = |sent: &[(u8, Vec<u8>)]| {
+            let opened = sent.iter().position(|(member, _)| *member == 2)?;
+            let answer = sent[opened..]
+                .iter()
+                .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))?;
+            Some((opened, opened + answer))
+        };
         eventually(
             "the first to answer the ask of the second's new join",
-            || {
-                network.datagrams.lock().unwrap()[from..]
-                    .iter()
-                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
-            },
+            || new_join_and_answer(&network.datagrams.lock().unwrap()[from..]).is_some(),
         );
         assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
         let sent = network.datagrams.lock().unwrap()[from..].to_vec();
-        let opened = sent
-            .iter()
-            .position(|(member, _)| *member == 2)
-            .expect("the second sent on its new join");
+        let (opened, answer) =
+            new_join_and_answer(sent.as_slice()).expect("the first answered the new join");
         assert!(
             is_join(sent[opened].1.as_slice()),
             "the new join's first datagram is its JOIN"
         );
-        let answer = sent
-            .iter()
-            .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
-            .expect("the first answered");
         assert!(opened < answer, "CONTROL: the answer follows the new join");
         held.release(&*first);
         SessionDrive::close(&*second);
@@ -2358,14 +2461,15 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// A member's frames end their runs of Pushes as a link's frames do: what a run put off is
-    /// drained at the end of the frame it came in (`Dispatch::settle`), once a frame, and not
-    /// once for every datagram a step of the group read. CONTROL: every frame's sample is heard.
-    /// Turned red by a group's walk whose sink is told no frame's end, which drains a step's
-    /// Pushes once after the step.
+    /// A member's frames end their runs of Pushes as a link's frames do, and a run whose callbacks
+    /// changed nothing the group's kept Interests reconcile with owes the group's face no settle
+    /// (`Dispatch::settle`): the step reads every frame with no take of the session's lock after a
+    /// run. The first frame's run settles what the subscriber's declaration owed where the face
+    /// keeps its members' Interests. CONTROL: every frame's sample is heard. Turned red by a run's
+    /// end that settles the face whatever the run owed (`DirectSink::drain_pushes`).
     #[cfg(all(feature = "query", not(wz_round)))]
     #[test]
-    fn a_members_frame_drains_its_pushes_at_its_end() {
+    fn a_members_frames_of_pushes_settle_nothing() {
         const FRAMES: u64 = 4;
         let network = Arc::new(Network::default());
         let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
@@ -2399,9 +2503,10 @@ mod in_place {
             1 + FRAMES as usize,
             "CONTROL: every frame's sample, by the one read"
         );
-        assert!(
-            session.settles() - settled >= FRAMES as usize,
-            "each frame's Pushes drained at its end"
+        assert_eq!(
+            session.settles() - settled,
+            0,
+            "a frame's Pushes that owed nothing settled the group's face"
         );
         SessionDrive::close(&*session);
     }
@@ -2712,7 +2817,7 @@ mod in_place {
     fn a_kept_group_datagram_is_read_on_from_where_the_host_stopped() {
         use core::net::SocketAddr;
         use wz_session_core::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
-        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
+        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher, TableRef};
         use wz_session_core::multicast_rx::dispatch_multicast_inbound_kept;
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
         use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
@@ -2798,7 +2903,7 @@ mod in_place {
         };
         let mut walk = |host: &mut Host, resume| {
             dispatch_multicast_inbound_kept(
-                &mut dispatcher,
+                &mut TableRef::of(&mut dispatcher),
                 &mut reasm,
                 &local,
                 wz_session_core::multicast_rx::GroupDatagram {
@@ -2863,7 +2968,7 @@ mod in_place {
         #[cfg(feature = "transport-stats")]
         let counted = &Counted::default();
         let stopped = dispatch_multicast_inbound_kept(
-            &mut dispatcher,
+            &mut TableRef::of(&mut dispatcher),
             &mut reasm,
             &local,
             wz_session_core::multicast_rx::GroupDatagram {

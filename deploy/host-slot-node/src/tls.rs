@@ -292,14 +292,16 @@ impl<const N: usize> core::fmt::Write for PemText<N> {
 }
 
 /// The stack of a node at `local` whose links take their buffers from `rx` and `tx`, and whose
-/// `tls/` links present `identity`.
+/// `tls/` links present `identity`, each stream's two rings a cell of `rings`.
 pub fn stack(
     local: core::net::IpAddr,
     rx: &'static dyn ByteSource,
     tx: &'static dyn ByteSource,
+    rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
 ) -> Stack {
-    IpStack::new(local, rx, tx, PosixTcpDial).with_tls(TlsDial::new(PosixTcpDial, identity))
+    IpStack::new(local, rx, tx, PosixTcpDial)
+        .with_tls(TlsDial::new(PosixTcpDial, identity).with_rings(rings))
 }
 
 /// Milliseconds on the host's monotonic clock: what the listener's handshake deadline reads.
@@ -310,9 +312,10 @@ fn clock_ms() -> u64 {
 /// The secure channel's server side over `port`: each connection it takes is a TLS 1.3 handshake
 /// that presents `identity` and requires the peer's certificate, completed (or refused) within
 /// [`ACCEPT_TIMEOUT_MS`] before the session sees a byte. The session's acceptor is the stack's
-/// (`IpStack::tls_acceptor`).
+/// (`IpStack::tls_acceptor`). Each handshake's stream takes its two rings from a cell of `rings`.
 pub fn listener(
     port: PosixTcpListener,
+    rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
 ) -> Result<TlsListener<PosixTcpListener>, &'static str> {
     TlsDial::new(PosixTcpDial, identity)
@@ -320,6 +323,7 @@ pub fn listener(
             clock: clock_ms,
             timeout_ms: ACCEPT_TIMEOUT_MS,
         })
+        .with_rings(rings)
         .listener(port)
         .map_err(|_| "wz: FAIL - the node's listener could not take secure channels")
 }

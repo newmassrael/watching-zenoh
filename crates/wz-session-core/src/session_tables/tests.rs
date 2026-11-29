@@ -1681,7 +1681,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         None,
         "an ended get has no leg"
     );
-    assert!(!tables.add_leg(first.handle), "nor takes one");
+    assert!(!tables.add_legs(first.handle, 1), "nor takes one");
     let mut ends = Vec::new();
     let mut cursor = 0;
     while let Some(end) = tables.next_ended_get(&mut cursor) {
@@ -1773,8 +1773,8 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
         None,
         "a get with no deadline is never due"
     );
-    assert!(tables.add_leg(get.handle));
-    assert!(tables.add_leg(get.handle));
+    assert!(tables.add_legs(get.handle, 1));
+    assert!(tables.add_legs(get.handle, 1));
     assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Owed(2)));
     assert_eq!(
         tables.end_leg(get.handle),
@@ -1786,6 +1786,57 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
         tables.pending_get(get.request).map(|(_, row)| row.end()),
         Some(GetEnd::Answered)
     );
+}
+
+/// A get stands from its beginning until it ends, answered or timed out, and a retired one stands
+/// no more, so a leg handed its asker's count of a get begun in an earlier hold is held only while
+/// the get stands, a look that counts no leg. Turned red by `add_legs` reading an ended row as
+/// standing, or the slot of a retired get, or counting a leg when asked for none (the answered
+/// get's one Final then leaves it owed).
+#[test]
+fn a_get_stands_until_it_ends_or_is_retired() {
+    let mut tables = Tables::new();
+    let answered = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap();
+    let timed = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 50,
+                told: DeadlineTold::Reply,
+            },
+            2,
+        )
+        .unwrap();
+    assert!(tables.add_legs(answered.handle, 0), "a begun get stands");
+    assert!(tables.add_legs(timed.handle, 0));
+    assert_eq!(
+        tables.end_leg(answered.handle),
+        Some(LegEnded::Over),
+        "and the look counted no leg"
+    );
+    assert!(
+        !tables.add_legs(answered.handle, 0),
+        "an answered get stands no more"
+    );
+    assert!(tables.time_out_get(timed.handle));
+    assert!(!tables.add_legs(timed.handle, 0), "nor one that timed out");
+    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(!tables.add_legs(answered.handle, 0), "nor a retired one");
 }
 
 /// A get's gate admits a Put or a Del on a key it intersects and every Err; a get that takes any
@@ -2125,18 +2176,18 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         )
         .unwrap();
     assert!(matches!(
-        tables.admit_reply(first.handle, &reply("a", b"one")),
+        tables.admit_reply(first.handle, GetKind::Query, &reply("a", b"one")),
         ReplyAdmitted::Held
     ));
     assert!(
         matches!(
-            tables.admit_reply(first.handle, &reply("a", b"two")),
+            tables.admit_reply(first.handle, GetKind::Query, &reply("a", b"two")),
             ReplyAdmitted::Held
         ),
         "two unstamped replies tie, and the later is held"
     );
     assert!(matches!(
-        tables.admit_reply(second.handle, &reply("b", b"other")),
+        tables.admit_reply(second.handle, GetKind::Query, &reply("b", b"other")),
         ReplyAdmitted::Held
     ));
     let mut taken = crate::reply_hold::HeldReply::room();
@@ -2197,7 +2248,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
             latched(5),
         )
         .unwrap();
-    match tables.admit_reply(plain.handle, &reply("a/b", ReplyKind::Put)) {
+    match tables.admit_reply(plain.handle, GetKind::Query, &reply("a/b", ReplyKind::Put)) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -2206,12 +2257,12 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     }
     assert!(
         matches!(
-            tables.admit_reply(plain.handle, &reply("c/d", ReplyKind::Put)),
+            tables.admit_reply(plain.handle, GetKind::Query, &reply("c/d", ReplyKind::Put)),
             ReplyAdmitted::Dropped
         ),
         "a reply off the gate's key is not the get's"
     );
-    match tables.admit_reply(latest.handle, &reply("x", ReplyKind::Err)) {
+    match tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Err)) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 5);
             assert!(!ended::<CClosure<u32>>(call));
@@ -2219,13 +2270,13 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         _ => panic!("an Err is never held"),
     }
     assert!(matches!(
-        tables.admit_reply(latest.handle, &reply("x", ReplyKind::Put)),
+        tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Put)),
         ReplyAdmitted::Held
     ));
     assert!(tables.time_out_get(latest.handle));
     assert!(
         matches!(
-            tables.admit_reply(latest.handle, &reply("x", ReplyKind::Err)),
+            tables.admit_reply(latest.handle, GetKind::Query, &reply("x", ReplyKind::Err)),
             ReplyAdmitted::Dropped
         ),
         "an ended get takes no reply"
@@ -2293,6 +2344,93 @@ fn a_responses_id_never_names_a_snapshot() {
         "CONTROL: the snapshot's id names its row"
     );
     assert_eq!(tables.pending_query(snapshot.request), None);
+}
+
+/// A reply is admitted by one look at the row its id names: the handle is read off the id with no
+/// look (`get_of_request`), and the admission drops a Response to a snapshot's row, a token to a
+/// query's, and a Response to another generation of the query's row, while a token passes to the
+/// snapshot's row. The CONTROL is the query's Response, passed with its call begun. Turned red by
+/// an `admit_reply` that reads no kind (the snapshot takes the Response), one that refuses every
+/// row but a query's (the token is dropped), or a `get_of_request` that reads the id past its
+/// generation.
+#[cfg(all(feature = "liveliness-get", feature = "storage-profile"))]
+#[test]
+fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
+    use crate::reply_sink::{BorrowedReply, ReplyKind};
+    let reply = BorrowedReply {
+        rid: 0,
+        keyexpr: "a/b",
+        kind: ReplyKind::Put,
+        payload: &[],
+        err_encoding: None,
+        attachment: None,
+        put_encoding: None,
+    };
+    let mut tables = latched_tables();
+    let query = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
+            latched(4),
+        )
+        .unwrap();
+    let snapshot = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
+            latched(5),
+        )
+        .unwrap();
+    assert_eq!(get_of_request(query.request), Some(query.handle));
+    assert_eq!(get_of_request(0), None, "no handle makes the id zero");
+    match tables.admit_reply(query.handle, GetKind::Query, &reply) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert_eq!(call.call, 4);
+            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+        }
+        _ => panic!("CONTROL: the query's reply passes, its call begun"),
+    }
+    assert!(
+        matches!(
+            tables.admit_reply(snapshot.handle, GetKind::Query, &reply),
+            ReplyAdmitted::Dropped
+        ),
+        "a snapshot takes no Response"
+    );
+    assert!(
+        matches!(
+            tables.admit_reply(query.handle, GetKind::Snapshot, &reply),
+            ReplyAdmitted::Dropped
+        ),
+        "a query takes no token"
+    );
+    match tables.admit_reply(snapshot.handle, GetKind::Snapshot, &reply) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert_eq!(call.call, 5);
+            assert!(!ended::<CClosure<u32>>(call), "the snapshot still stands");
+        }
+        _ => panic!("a token passes to the snapshot's row, its call begun"),
+    }
+    let stale = query.request ^ (1 << 16);
+    assert!(
+        get_of_request(stale).is_none_or(|handle| matches!(
+            tables.admit_reply(handle, GetKind::Query, &reply),
+            ReplyAdmitted::Dropped
+        )),
+        "another generation of the row is no get"
+    );
 }
 
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
@@ -2886,7 +3024,7 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         .handle;
     let interest_id: u64 = 9;
     let mut face: crate::get_legs::GetLegs<PendingGetHandle> = Default::default();
-    assert!(tables.add_leg(snapshot), "the face's leg is counted");
+    assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
     assert!(
         face.hold(crate::wire_id::interest_id_as_read(interest_id), snapshot),
         "and held under its Interest's id"
@@ -4377,7 +4515,7 @@ fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
 #[cfg(all(feature = "alloc", feature = "storage-profile"))]
 #[test]
 fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
-    use crate::id_map::{key_text_as, FixedIdMap, IdMap, PeerAliases};
+    use crate::id_map::{key_text_as, IdMap, PeerAliases};
     use crate::wireexpr_resolve::{
         resolve_wireexpr_into_over, KeyexprBuf, MappingSpaces, OwnMappingSpace, OwnSpace,
     };
@@ -4387,7 +4525,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
 
     let mut tables = SessionTables::<Sinks>::new();
     let declared = tables.declare_keyexpr("ours/temp").unwrap();
-    let mut peer: PeerAliases<Static> = FixedIdMap::new();
+    let mut peer: PeerAliases<Static> = Static::ids();
     let key = key_text_as::<Static>(&crate::bounded::InlineKeys, "peers/temp")
         .expect("the key fits a row");
     peer.bind(crate::wire_id::peer_key(declared.id), key)

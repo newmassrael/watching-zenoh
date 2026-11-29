@@ -8,9 +8,9 @@
 //! - Lent from the session's arena (`wz_lent`): the open reserves one span of rows for each place
 //!   a face that has a peer may take, written by nothing until a face takes the place, so on a host
 //!   the pages of the places no face took stay unresident. A face's set is lent its rows from its
-//!   place's span, and keeps what its peer writes by its own choice in the session's pools; the
-//!   span is the place's, so a set lent it after the place's last face went overwrites only what
-//!   that face's set held, which went with it.
+//!   place's span, and keeps what its peer writes by its own choice in the session's pools, which
+//!   its key arena's directory names; the span is the place's, so a set lent it after the place's
+//!   last face went overwrites only what that face's set held, which went with it.
 //! - On use (`wz_on_use`): each table of a set counted from the rows the open counted for a face,
 //!   taking its memory at its first row, every key counted against the session's key budget.
 //!
@@ -32,8 +32,6 @@ use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::BudgetKeys;
-#[cfg(wz_lent)]
-use wz_session_core::peer_tables::PeerPools;
 use wz_session_core::peer_tables::PeerRows;
 use wz_session_core::slot_observer::RequesterRows;
 
@@ -54,10 +52,6 @@ pub(in crate::engine) struct SetSource {
     /// The session's key budget, which a set's tables count their keys against.
     #[cfg(wz_on_use)]
     keys: BudgetKeys,
-    /// The session's pools of what its peers write by their own choice, which every set with a
-    /// peer keeps its rows in.
-    #[cfg(wz_lent)]
-    pools: PeerPools,
     /// The rows of each set's gets.
     gets: RequesterRows,
     /// The rows of each set's peer tables.
@@ -73,15 +67,14 @@ pub(in crate::engine) struct SetSource {
 impl SetSource {
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
     /// first the dial role's: the span of every place a face with a peer may take lent from `arena`
-    /// whole now and written by none of this, each set's keys kept in `keys` and what its peer
-    /// writes in `pools`, its gets of `gets` rows and its peer's tables of `peers`' rows, held to
-    /// `limits`. Refused when the arena has not the spans, which one reserved by the plan that
+    /// whole now and written by none of this, each set's keys kept in `keys`, whose directory names
+    /// the session's pools what its peer writes lies in, its gets of `gets` rows and its peer's
+    /// tables of `peers`' rows, held to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
     /// counts the sets always has.
     #[cfg(wz_lent)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
-        pools: PeerPools,
         gets: RequesterRows,
         peers: &FacePeers,
         limits: SessionLimits,
@@ -94,7 +87,6 @@ impl SetSource {
             spans,
             span: span.unwrap_or(0),
             keys,
-            pools,
             gets,
             peer: peers.rows,
             limits,
@@ -136,10 +128,10 @@ impl SetSource {
         Some(self.spans.as_ptr() as usize + index * self.span)
     }
 
-    /// The session's pools of what its peers write by their own choice.
+    /// What each pool of the session's peers' rows holds now, read through its key arena.
     #[cfg(all(test, wz_lent))]
-    pub(super) fn pools(&self) -> &PeerPools {
-        &self.pools
+    pub(super) fn pool_counts(&self) -> Option<wz_session_core::peer_tables::PeerPoolCounts> {
+        wz_session_core::peer_tables::peer_pool_counts(self.keys)
     }
 
     /// Whether the face at place `at` has a peer: every face but the dial role's of a session that
@@ -150,8 +142,8 @@ impl SetSource {
 
     /// Build in `place`, which is overwritten without dropping what it held, the set of the face
     /// that takes place `at`: tables held to the session's limits, their keys in the session's
-    /// key arena, lent their rows from the place's span and keeping what the face's peer writes in
-    /// the session's pools; a set of no rows for a face with no peer. Never moved after: the set
+    /// key arena, whose directory names the session's pools what the face's peer writes lies in,
+    /// lent their rows from the place's span; a set of no rows for a face with no peer. Never moved after: the set
     /// lies where its face's record does.
     #[cfg(wz_lent)]
     #[inline(never)]
@@ -172,7 +164,6 @@ impl SetSource {
         // The spans are the places' of faces with a peer: the dial role's place is the first of
         // them unless its face has none.
         let index = at.saturating_sub(usize::from(!self.dial));
-        set.peer.keep_rows_in(&mut self.pools);
         // SAFETY: the span of place `at` was lent to these spans at the open, one of `span` bytes
         // for each place a face with a peer takes, each starting on the arena's alignment (`span`
         // is a multiple of it, the first span's start the arena's); the session's arena outlives
