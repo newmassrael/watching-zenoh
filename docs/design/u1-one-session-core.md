@@ -269,10 +269,10 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 
 | step | change | deletes | waits on | twin (est.) | client (est.) |
 |---|---|---|---|---:|---:|
-| **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | none of another lane | -4,000 to -8,000 | -300 to -800 |
+| **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | one-receive-walk S3, entity-machine E4 (written on top of both, 5.1) | -4,000 to -8,000 | -300 to -800 |
 | **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
 | **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
-| **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K3 (the face rows are what the region lays out) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
+| **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
 | **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
@@ -299,22 +299,44 @@ K1 as section 5's row states it is two changes the code shows apart (`arch-l3-ro
   becomes a field of the session state beside the faces, and `SessionParts::tables` reads it with no
   registry between.
 
-The steps, each one commit that keeps every test and that rebases on its own:
+The observer's dispatch takes one peer's tables by their type (`slot_observer.rs`'s entries over
+`&mut PeerTables<T>`) wherever they lie, so moving a set into the face's record changes where the
+dispatch is handed them from, not their type: no trait of the peer's side is needed for K1.
+
+The steps, each one commit that keeps every test:
 
 | step | change | deletes | twin (est.) |
 |---|---|---|---:|
-| K1a | the peer's side of the observer's dispatch a trait of the session core (`slot_observer.rs`'s twenty entries that take `&mut PeerTables<T>`), implemented by `PeerTables`: one face's view of the relations, whatever holds it | nothing yet; the type a face's columns are reached by in K1b | 0 |
-| K1b | the set of a face the columns of its record: `FaceTables` in `Face`, reached by the dispatch through K1a's trait with the record's place | `Registry::sets`, `HeldPlaces`, `holders.split`, `adding::SpareSets`, `FaceTables::rowless_over_zero`, `give_back`, the sets' lines in `described.rs` | -4,000 to -7,000 |
+| K1b | the set of a face the columns of its record: `FaceTables` in `Face`; every registry dispatch is handed the face table beside the registry, which no longer splits a set off itself | `Registry::sets`, `HeldPlaces`, `holders.split`, `adding::SpareSets` and `lend_set`, `FaceTables::rowless_over_zero`, `give_back`, the sets' lines in `described.rs` | -4,000 to -7,000 |
 | K1c | the application's half a field of the session state | `Registry` as a type around `app`; `SessionParts::tables`'s reach through it | -500 to -1,500 |
 
-Where the groups' places hold a set but no record of L0's table, K1b gives each group's place a
-record (`FaceKind::Group`), as R5a gave it a read slot's row.
+K1b changes the signature of every registry dispatch and its callers (`engine/direct.rs`,
+`engine/group.rs`, `engine/replay.rs`), the methods one-receive-walk S3 and entity-machine E4 edit, so
+it is written on top of both, not beside them. Where the groups' places hold a set but no record of
+L0's table, K1b gives each group's place a record (`FaceKind::Group`), as R5a gave it a read slot's row.
+
+### 5.2 R1 read to the line
+
+R1 waits on K1b, as section 5's table says (it waits on K3). The lent form's registry construction is
+the composition of the sets K1b removes: `Registry::init_at` lends the sets' table, the marks and the
+spares' span; `adding::SpareSets` builds a set at its place's first face from that span. Flipped to the
+region form before K1b, the region would lay out `MAX_FACE_SETS` sets and their marks as fields, a
+form K1b then deletes; read against the code, every slice of that flip short of the whole is either
+compiled by no build (`build.rs` @ `fn table_policy()` gives `listen` and `group` the lent form, and
+about 250 sites in `wz-capi-coop` read `wz_lent`) or builds every set at the open, which the lent form
+avoids on purpose (`registry/adding.rs` module doc: a set built for each place at the open writes
+pages for faces that may never come). After K1b the region lays out the face records and the peers'
+pools: the pools are lent from the arena the region form already reserves after its head
+(`SessionArena::reserve_after`), by the same `lend_peer_pools`, and the faces' records lie in L0's
+table, so R1 is the policy's choice in `build.rs`, the face table's region form and the open's walk.
+The region form writes each face record's non-zero empty parts at the open; what that costs a host's
+resident pages is read before R1 is kept.
 
 Sum of the ranges: -51,000 to -81,000 on the twin; the plan's -85,000 counts what the language area's
 `bounded` copies and the doors' marshal of the port's vocabulary lose with the holders, which no step
 here prices by line yet.
 
-Order: K1, K2, K3 and R1 wait on no other lane and land first. P1 lands on entity-machine E5's form or
+Order: K1 is written on top of one-receive-walk S3 and entity-machine E4 (5.1), then K2, K3 and R1 (5.2). P1 lands on entity-machine E5's form or
 writes it. S1 waits on S2, S3 of one-receive-walk and E4 of entity-machine: it moves their landed
 bodies into the core, so it must not be written beside them; written before them it would make those
 lanes rewrite against the core. S2 waits on B2.
