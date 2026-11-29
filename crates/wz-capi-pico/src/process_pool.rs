@@ -175,7 +175,7 @@ pub(crate) struct Counts {
     pub(crate) payload_blocks: [usize; PAYLOAD_CLASSES],
     /// Owned encodings, each with room for a schema of `MAX_ENCODING_SCHEMA_BYTES`.
     pub(crate) encodings: usize,
-    /// Gets each session holds pending, its queriers' among them.
+    /// Gets each session holds pending, its queriers' and its advanced subscribers' among them.
     pub(crate) gets: usize,
     /// Liveliness gets each session holds pending.
     pub(crate) liveliness_gets: usize,
@@ -649,7 +649,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
-            cfg!(feature = "query"),
+            cfg!(any(feature = "query", feature = "advanced")),
             sessions,
             stated.gets,
             bounds.gets,
@@ -836,13 +836,14 @@ impl Plan {
         }
         plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
         {
-            plan = plan.with::<crate::get::GetPlace>(Kind::Get, objects.gets);
+            plan = plan.with::<crate::get_row::GetRecord>(Kind::Get, objects.gets);
         }
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         {
-            plan = plan.with::<crate::get::GetPlace>(Kind::LivelinessGet, objects.liveliness_gets);
+            plan = plan
+                .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
         }
         #[cfg(feature = "engine-tokio")]
         {
@@ -1646,7 +1647,7 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
             sessions,
         )),
         gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
-            cfg!(feature = "query"),
+            cfg!(any(feature = "query", feature = "advanced")),
             limits.max_pending_queries(),
             sessions,
         )),
@@ -2796,17 +2797,17 @@ mod tests {
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
         );
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
         row(
             "get",
             Kind::Get,
-            core::mem::size_of::<crate::get::GetPlace>(),
+            core::mem::size_of::<crate::get_row::GetRecord>(),
         );
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         row(
             "liveliness_get",
             Kind::LivelinessGet,
-            core::mem::size_of::<crate::get::GetPlace>(),
+            core::mem::size_of::<crate::get_row::GetRecord>(),
         );
         #[cfg(feature = "engine-tokio")]
         row(
@@ -3120,7 +3121,7 @@ mod tests {
         check(Kind::Querier);
         check(Kind::Keyexpr);
         check(Kind::Encoding);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);

@@ -35,7 +35,10 @@ use super::super::options::{
     RecoveryConfig, SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
-use super::{Callbacks, EngineSubscriber, HostError, LentCore, Shared, SubscriberCore};
+use super::{
+    Callbacks, EngineSubscriber, GetRows, HostError, LentCore, RecoveryGet, Shared, SubscriberCore,
+    TakenRow,
+};
 use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{Lodging, Strong};
 
@@ -1385,6 +1388,112 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> Strong<super::Shared<Arc<dyn SessionEngine>>> {
+    shared_on_rows(script, delivered, base, TestRows::leaked().rows())
+}
+
+/// The rows a test lends its subscriber's gets, as a host lends its session's: a table of
+/// [`TEST_ROWS`] places, each taken under its flag and given back by dropping its record there.
+struct TestRows {
+    taken: [AtomicBool; TEST_ROWS],
+    places: [std::cell::UnsafeCell<std::mem::MaybeUninit<RecoveryGet>>; TEST_ROWS],
+}
+
+/// The rows of a [`TestRows`].
+const TEST_ROWS: usize = 4;
+
+// SAFETY: a place is written only by the one that took its flag, and read by the get it holds.
+unsafe impl Sync for TestRows {}
+
+impl TestRows {
+    /// A table with every row free, standing for the rest of the process, as a session's rows
+    /// stand for its subscribers.
+    fn leaked() -> &'static Self {
+        Box::leak(Box::new(Self {
+            taken: std::array::from_fn(|_| AtomicBool::new(false)),
+            places: std::array::from_fn(|_| {
+                std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit())
+            }),
+        }))
+    }
+
+    /// The table as a subscriber's rows.
+    fn rows(&'static self) -> GetRows<Arc<dyn SessionEngine>> {
+        // SAFETY: `take_test_row` writes a record whole in a place whose flag it took, or hands it
+        // back; `give_back_test_row` drops it there and frees the flag, once, as it asserts; the
+        // table stands for the process, and its flags are atomic.
+        unsafe {
+            GetRows::lent(
+                take_test_row,
+                give_back_test_row,
+                std::ptr::from_ref(self).cast::<std::ffi::c_void>(),
+            )
+        }
+    }
+
+    /// How many rows hold a get.
+    fn taken(&self) -> usize {
+        self.taken
+            .iter()
+            .filter(|taken| taken.load(Ordering::SeqCst))
+            .count()
+    }
+}
+
+/// [`TestRows::rows`]' take: the first free place, the record written there.
+fn take_test_row(
+    context: *const std::ffi::c_void,
+    _engine: &Arc<dyn SessionEngine>,
+    record: RecoveryGet,
+) -> Result<TakenRow, RecoveryGet> {
+    // SAFETY: the context is a table that stands for the process (`TestRows::rows`).
+    let table = unsafe { &*context.cast::<TestRows>() };
+    let Some(at) = table.taken.iter().position(|taken| {
+        taken
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }) else {
+        return Err(record);
+    };
+    let place = table.places[at].get().cast::<RecoveryGet>();
+    // SAFETY: the place's flag was taken just above, so nothing else writes or reads it.
+    unsafe { place.write(record) };
+    let record = std::ptr::NonNull::new(place).expect("a place of the table");
+    Ok(TakenRow {
+        record,
+        row: record.cast(),
+    })
+}
+
+/// [`TestRows::rows`]' give-back: the record dropped in its place, and the place's flag freed.
+///
+/// # Safety
+/// `row` is a place [`take_test_row`] wrote a record in.
+unsafe fn give_back_test_row(
+    context: *const std::ffi::c_void,
+    row: std::ptr::NonNull<std::ffi::c_void>,
+) {
+    // SAFETY: as `take_test_row`'s.
+    let table = unsafe { &*context.cast::<TestRows>() };
+    let at = table
+        .places
+        .iter()
+        .position(|place| place.get().cast::<std::ffi::c_void>() == row.as_ptr())
+        .expect("a place of the table");
+    // SAFETY: the caller's: the place holds a record, dropped once, here.
+    unsafe { row.cast::<RecoveryGet>().as_ptr().drop_in_place() };
+    assert!(
+        table.taken[at].swap(false, Ordering::SeqCst),
+        "a row is given back once"
+    );
+}
+
+/// [`shared_on_key`] keeping its gets' records in `rows`.
+fn shared_on_rows(
+    script: &Arc<Script>,
+    delivered: &Arc<Mutex<Vec<u8>>>,
+    base: &str,
+    rows: GetRows<Arc<dyn SessionEngine>>,
+) -> Strong<super::Shared<Arc<dyn SessionEngine>>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(s.view().payload()[0])
@@ -1397,6 +1506,7 @@ fn shared_on_key(
             super::Shared::write_in(
                 place,
                 handle,
+                rows,
                 // Written in its lock as the host writes it: retransmitting, the startup get in
                 // flight, no bound on the samples held back for it.
                 |cell| {
@@ -1419,99 +1529,165 @@ fn shared_on_key(
     unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
 }
 
-/// Every row of a subscriber's table of gets is written free and empty, and each is claimed
-/// once: a claim past the table's last row is refused. A row's get has one end, which gives the
-/// row back to be claimed again. Turned red by a row written taken or naming a get, or by an end
-/// that leaves its row taken.
+/// A get's record lies in a row its host lends from its issue until the get is over: one row is
+/// taken while its leg stands, and the leg's end gives it back and lets go of the subscriber.
+/// Turned red by an end that leaves its row taken (`end_get`'s give-back), or by a get that keeps
+/// no row.
 #[test]
-fn every_row_of_the_table_of_gets_is_written_free() {
+fn a_get_lies_in_a_row_its_host_lends_until_it_is_over() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let shared = shared_on(&script, &delivered);
+    let table = TestRows::leaked();
+    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
 
-    for slot in shared.gets.iter() {
-        assert!(!slot.taken.load(Ordering::SeqCst), "a row is free");
-        // SAFETY: no row is taken, so nothing writes a row while it is read.
-        let empty = unsafe {
-            (*slot.owner.get()).is_null()
-                && (*slot.finish.get()).is_none()
-                && (*slot.fan.get()).is_none()
-        };
-        assert!(empty, "a row names no subscriber, no end and no fan");
-    }
-    let mut claimed = 0usize;
-    while shared.claim().is_some() {
-        claimed += 1;
-    }
+    super::issue_get(
+        &shared,
+        "demo/data/@adv/**",
+        &QueryOptions::get(),
+        super::Finish::History,
+    );
+    assert_eq!(script.get_count(), 1, "the get is asked of the engine");
+    assert_eq!(table.taken(), 1, "its record lies in one row");
+    assert_eq!(shared.token.active(), 1, "its fan stands on the token");
+
+    script.end_leg(0, 0);
+    assert_eq!(table.taken(), 0, "the get's end gave its row back");
+    assert_eq!(shared.token.active(), 0, "the fan went with the row");
     assert_eq!(
-        claimed,
-        wz_session_core::caps::MAX_PENDING_QUERIES,
-        "each row is claimed once"
+        Strong::strong_count(&shared),
+        1,
+        "the callback let go of the subscriber"
     );
-
-    let given_back = &shared.gets[0];
-    // SAFETY: every row was claimed above for `shared`, and no callback of this one is made, so
-    // its issuer ends its get, once.
-    unsafe {
-        let _ = given_back.open(&shared, super::Finish::History);
-        given_back.end();
-    }
-    assert!(
-        !given_back.taken.load(Ordering::SeqCst),
-        "the get's end gave its row back"
-    );
-    assert!(
-        shared
-            .claim()
-            .is_some_and(|slot| core::ptr::eq(slot, given_back)),
-        "the row given back is claimed again"
-    );
-    assert!(shared.claim().is_none(), "no other row was given back");
 }
 
-/// A get's slot, its fan's registration, its one callback, a reply keyed outside the subscription
-/// and the get's end take no memory: the end frees the slot, drops the fan from the token and lets
-/// go of the count of the subscriber the callback held.
+/// A get the engine ends inside its own issue (one that reached nobody) keeps its row until the
+/// issue returns, which gives it back: the fan the engine was handed stands for the whole call.
+/// Turned red by an issue that does not give back a row its get's end left to it, or by a row
+/// given back twice (the table's give-back asserts it).
+#[test]
+fn a_get_ended_inside_its_issue_gives_its_row_back_as_the_issue_returns() {
+    let script = Script::new(0);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let table = TestRows::leaked();
+    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
+
+    super::issue_get(
+        &shared,
+        "demo/data/@adv/**",
+        &QueryOptions::get(),
+        super::Finish::History,
+    );
+    assert_eq!(script.get_count(), 1, "the get was asked");
+    assert_eq!(
+        table.taken(),
+        0,
+        "the issue gave the row back as it returned"
+    );
+    assert_eq!(shared.token.active(), 0, "the fan went with the row");
+    assert_eq!(
+        Strong::strong_count(&shared),
+        1,
+        "the callback let go of the subscriber"
+    );
+}
+
+/// A subscriber whose host lends no rows keeps each get's record in a box, dropped at the get's
+/// end with its fan. Turned red by a boxed give-back that does not drop the record (its fan stays
+/// on the token).
+#[test]
+fn a_subscriber_whose_host_lends_no_rows_keeps_each_get_in_a_box() {
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_on_rows(&script, &delivered, "demo/data", GetRows::boxed());
+
+    super::issue_get(
+        &shared,
+        "demo/data/@adv/**",
+        &QueryOptions::get(),
+        super::Finish::History,
+    );
+    assert_eq!(
+        shared.token.active(),
+        1,
+        "the boxed get's fan stands on the token"
+    );
+    script.end_leg(0, 0);
+    assert_eq!(shared.token.active(), 0, "the box went with its fan");
+    assert_eq!(
+        Strong::strong_count(&shared),
+        1,
+        "the callback let go of the subscriber"
+    );
+}
+
+/// A get's row, its fan's registration, its one callback, a reply keyed outside the subscription
+/// and the get's end take no memory: the end leaves the row to the issue still under way, whose
+/// return gives it back, drops the fan from the token and lets go of the count of the subscriber
+/// the callback held. Turned red by an end that gives its row back while its issue runs.
 #[test]
 fn a_get_its_callback_and_its_end_take_no_memory() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let shared = shared_on(&script, &delivered);
+    let table = TestRows::leaked();
+    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
+    let engine = engine(&script);
     let outside = InboundReply {
         keyexpr_literal: "other/data".into(),
         ..reply(0, 10)
     };
 
     let before = allocations();
-    let slot = shared
-        .claim()
-        .expect("a subscriber with no get has a free slot");
-    // SAFETY: the slot was taken just above, in `shared`'s table, and no callback of it is made.
-    let fan = unsafe { slot.open(&shared, super::Finish::History) };
-    // SAFETY: the token lies in `shared`, which outlives the get; the fan lies in its slot.
-    let registered = unsafe { fan.register(TokenRef::placed(&shared.token)) };
-    // SAFETY: the slot's get was opened just above for `shared`, and its callback is made once.
-    let callback = unsafe { slot.callback(&shared) };
+    let record = RecoveryGet {
+        owner: Strong::as_raw(&shared),
+        finish: Some(super::Finish::History),
+        fan: CancellableFan::new(),
+        row: std::ptr::null_mut(),
+        one_done: AtomicBool::new(false),
+    };
+    let Ok(taken) = shared.rows.take(&engine, record) else {
+        panic!("a table with every row free takes the get");
+    };
+    let record = taken.record;
+    // SAFETY: the row was taken just above, and nothing else reaches it yet; the token lies in
+    // `shared`, which outlives the get, and the fan lies in the row, which stands until it goes
+    // back below.
+    let registered = unsafe {
+        (*record.as_ptr()).row = taken.row.as_ptr();
+        (*record.as_ptr())
+            .fan
+            .register(TokenRef::placed(&shared.token))
+    };
+    // SAFETY: the record lies in a row taken for a get of `shared`, and its callback is made once.
+    let callback = unsafe { super::get_callback(&shared, record) };
     callback.call(&outside);
     let active = shared.token.active();
     drop(callback);
+    let left_to_the_issue = table.taken();
+    // SAFETY: the issue's half of the handshake, as `issue_get` makes it after the engine returns.
+    unsafe {
+        if super::other_done(record) {
+            super::give_back_row::<Arc<dyn SessionEngine>>(record);
+        }
+    }
     let during = allocations() - before;
 
     assert!(registered, "a token not cancelling takes the fan");
     assert_eq!(active, 1, "the fan stands on the token while the get does");
+    assert_eq!(
+        left_to_the_issue, 1,
+        "the get's end leaves its row to the issue still under way"
+    );
+    assert_eq!(table.taken(), 0, "the issue's return gave the row back");
     assert_eq!(during, 0, "asking and ending a get allocates nothing");
-    assert_eq!(shared.token.active(), 0, "the get's end dropped its fan");
+    assert_eq!(
+        shared.token.active(),
+        0,
+        "the row's give-back dropped its fan"
+    );
     assert_eq!(
         Strong::strong_count(&shared),
         1,
         "the callback let go of the subscriber"
-    );
-    assert!(
-        shared
-            .gets
-            .iter()
-            .all(|slot| !slot.taken.load(Ordering::SeqCst)),
-        "the slot is free for the next get"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -1545,13 +1721,15 @@ fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
     );
 }
 
-/// With every slot holding a get, a get asked is over before it starts: nothing is asked of the
-/// engine and its end runs at once, which hands on what the history held back.
+/// With every row its host lends holding a get, a get asked is over before it starts: nothing is
+/// asked of the engine and its end runs at once, which hands on what the history held back.
+/// Turned red by an issue that runs no finish for a get it found no row for.
 #[test]
 fn a_get_past_the_sessions_bound_ends_at_once() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let shared = shared_on(&script, &delivered);
+    let table = TestRows::leaked();
+    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
     assert!(
         shared.lock().handle_live(&sample(0, 10), 1).is_none(),
         "a live sample during the history asks nothing"
@@ -1560,7 +1738,9 @@ fn a_get_past_the_sessions_bound_ends_at_once() {
         delivered.lock().unwrap().is_empty(),
         "a live sample is held while the history is in flight"
     );
-    while shared.claim().is_some() {}
+    for taken in &table.taken {
+        taken.store(true, Ordering::SeqCst);
+    }
 
     super::issue_get(
         &shared,

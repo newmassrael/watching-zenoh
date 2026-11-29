@@ -1372,6 +1372,8 @@ unsafe fn declare_subscriber_state(
             let_go_core,
             kept.cast::<c_void>(),
         )
+        // Its gets keep their records in rows of the session's pending gets.
+        .with_get_rows(crate::get_row::recovery_rows())
     };
     // SAFETY: as above; the forms are asked only while the subscriber's entities are declared,
     // below, while the owner holds the place, and go with the state, after the subscriber.

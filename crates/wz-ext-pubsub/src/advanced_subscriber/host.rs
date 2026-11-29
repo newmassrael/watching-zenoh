@@ -21,11 +21,14 @@
 //!
 //! The port hands a get one callback and drops it once, when the get is over: once its last leg
 //! ended and its issue returned, or within the call for a get that reached nobody or was refused.
-//! So the callback holds the get's slot of the subscriber's table of gets in flight, and what the
-//! machine does when a get ends (close its slot, flush what it buffered) runs in its drop, exactly
-//! once, with no count of the get's holders. The table has a slot for each get the session holds
-//! pending at once, and the callback is the engine's raw form over a count of the subscriber, so
-//! asking a get takes no memory.
+//! So the callback holds the get's record ([`RecoveryGet`]: a count of the subscriber, what the
+//! machine does when the get ends, and the get's fan), and what the machine does when a get ends
+//! (close its source's row, flush what it buffered) runs in its drop, exactly once, with no count
+//! of the get's holders. The record lies in a row of the session's pending gets that the
+//! subscriber's host lends ([`GetRows`]), the get's own context for its life, so the subscriber
+//! keeps no table of gets of its own; a host that lends no rows has each record in a box. The row
+//! goes back once the get is over and its issue has returned, so the fan the engine was handed
+//! for the issue stands for all of it.
 //!
 //! # How a subscriber is taken down
 //!
@@ -47,7 +50,6 @@
 //! asks for. A build that wants less links the machine and the plans alone.
 
 use alloc::sync::Arc;
-use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::{ManuallyDrop, MaybeUninit};
@@ -146,10 +148,9 @@ impl core::error::Error for HostError {}
 struct Shared<E: EngineHolder> {
     /// Held weakly: the engine holds the callbacks that hold this.
     engine: E::Handle,
-    /// The gets in flight, a row for each get the build's sessions hold pending at most, since a
-    /// session refuses a get past them anyway. Before the token, so a fan is never dropped after
-    /// the token it is registered on.
-    gets: [GetSlot<E>; caps::MAX_PENDING_QUERIES],
+    /// Where the gets in flight keep their records: rows of the session's pending gets its host
+    /// lends, or boxes.
+    rows: GetRows<E>,
     state: Mutex<State>,
     /// The cancellation of the gets in flight, and what teardown cancels through.
     token: CancellationToken,
@@ -172,15 +173,9 @@ struct Shared<E: EngineHolder> {
     retention: core::time::Duration,
 }
 
-/// The rows of the table at `table`: its type's length, so a walk over the rows reads the storage it
-/// walks and not the build's limit that sized it.
-const fn rows_in<T, const N: usize>(_table: *mut [T; N]) -> usize {
-    N
-}
-
 impl<E: EngineHolder> Shared<E> {
-    /// A subscriber of `engine` on `base_keyexpr` with no get in flight, made in `place`, where
-    /// it stays: its token holds a lock made in its place ([`CancellationToken::init_in`]), and
+    /// A subscriber of `engine` on `base_keyexpr` with no get in flight, its gets' records kept in
+    /// `rows`, made in `place`, where it stays: its token holds a lock made in its place ([`CancellationToken::init_in`]), and
     /// its machine is written by `state` in the place its lock holds it in
     /// ([`State::write_in`]), since the machine holds the bytes its samples are held back in.
     ///
@@ -190,6 +185,7 @@ impl<E: EngineHolder> Shared<E> {
     unsafe fn write_in(
         place: NonNull<Self>,
         engine: E::Handle,
+        rows: GetRows<E>,
         state: impl FnOnce(&mut MaybeUninit<State>) -> &mut State,
         base_keyexpr: FixedKey,
         dest: Locality,
@@ -197,17 +193,10 @@ impl<E: EngineHolder> Shared<E> {
     ) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place, the token made there; each row of the table of gets is written
-        // once through a pointer to it, inside the table, as every row index is below its length.
+        // it is inside the place, the token made there.
         unsafe {
             addr_of_mut!((*at).engine).write(engine);
-            // Row by row through one out-of-line body, so the rows' stores are not copied into
-            // the declaration once a row.
-            let table = addr_of_mut!((*at).gets);
-            let gets = table.cast::<GetSlot<E>>();
-            for row in 0..rows_in(table) {
-                GetSlot::write_empty(gets.add(row));
-            }
+            addr_of_mut!((*at).rows).write(rows);
             Mutex::init_at(NonNull::new_unchecked(addr_of_mut!((*at).state)), state);
             CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).token)));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
@@ -263,15 +252,6 @@ impl<E: EngineHolder> Shared<E> {
         // thread's only while this thread holds the lock.
         self.holder.load(Ordering::Relaxed) == os::current_word()
     }
-
-    /// A free slot of the table of gets, taken; none when every one holds a get.
-    fn claim(&self) -> Option<&GetSlot<E>> {
-        self.gets.iter().find(|slot| {
-            slot.taken
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-        })
-    }
 }
 
 /// No thread holds the machine for a delivery: no thread's word is 0 ([`os::current_word`]).
@@ -326,115 +306,220 @@ impl Finish {
     }
 }
 
-/// One get in flight, in its subscriber's table. Taken by the issuer of a get, held by the get's one
-/// callback, and given back by its drop, which ends the get. See the module doc.
-struct GetSlot<E: EngineHolder> {
-    /// The slot holds a get.
-    taken: AtomicBool,
-    /// The subscriber whose table the slot is in, as the get's callback reaches it: its lodging,
-    /// which the callback holds a count of.
-    owner: UnsafeCell<*const Lodging<Shared<E>>>,
+/// One get of an advanced subscriber in flight, as the row it lies in keeps it: the subscriber,
+/// what the machine does when the get is over, and the get's fan. Made by the issuer of the get,
+/// laid out in a row its host lends ([`GetRows`]), held by the get's one callback, and dropped where
+/// it lies as the row goes back. See the module doc.
+pub struct RecoveryGet {
+    /// The subscriber the get is of, as its callback reaches it: its lodging, which the callback
+    /// holds a count of.
+    owner: *const c_void,
     /// What ends the get; taken by its end.
-    finish: UnsafeCell<Option<Finish>>,
-    /// The get's legs as one thing to cancel, and its registration on the teardown's token: held
-    /// to the end of the get, after its finish has run, so a teardown waits for it. Dropped where
-    /// it lies, since the token's list names it by its address.
-    fan: UnsafeCell<Option<CancellableFan>>,
+    finish: Option<Finish>,
+    /// The get's legs as one thing to cancel, and its registration on the subscriber's token:
+    /// dropped with the record, after its finish has run, so a teardown waits for it.
+    fan: CancellableFan,
+    /// The row the record lies in, which goes back with it.
+    row: *mut c_void,
+    /// Set by the first of the get's end and its issue's return to come: the second gives the row
+    /// back, so the fan the engine was handed stands for the whole issue.
+    one_done: AtomicBool,
 }
 
-// SAFETY: `owner`, `finish` and `fan` are written only by the one that took the slot, before it
-// hands out the get's callback, and by the get's end; in between they are read through shared
-// borrows only, and the fan is `Sync`. The subscriber `owner` names is `Sync`.
-unsafe impl<E: EngineHolder> Send for GetSlot<E> {}
+// SAFETY: `owner` and `row` are written by the issuer before it hands out the get's callback, and
+// `finish` is taken by the get's end, which has the record to itself; in between the record is read
+// through shared borrows only, and the fan is `Sync`. The subscriber `owner` names is `Sync`.
+unsafe impl Send for RecoveryGet {}
 // SAFETY: as `Send`.
-unsafe impl<E: EngineHolder> Sync for GetSlot<E> {}
+unsafe impl Sync for RecoveryGet {}
 
-impl<E: EngineHolder> GetSlot<E> {
-    /// A free slot, holding no get, written in `place`.
-    ///
-    /// # Safety
-    /// `place` is valid for writes of a `Self`, aligned for it, and holds none.
-    // Out of line, so the rows of a table share this one body of stores.
-    #[inline(never)]
-    unsafe fn write_empty(place: *mut Self) {
-        // SAFETY: the caller's.
-        unsafe {
-            place.write(Self {
-                taken: AtomicBool::new(false),
-                owner: UnsafeCell::new(core::ptr::null()),
-                finish: UnsafeCell::new(None),
-                fan: UnsafeCell::new(None),
-            });
+/// A row a host laid an advanced subscriber's get out in ([`GetRows`]): where the record lies in
+/// it, and the row, which goes back whole.
+pub struct TakenRow {
+    /// The record, where the row keeps it.
+    pub record: NonNull<RecoveryGet>,
+    /// The row, as its host gives it back.
+    pub row: NonNull<c_void>,
+}
+
+/// Where an advanced subscriber's gets keep their records while they are in flight: a row of the
+/// session's pending gets its host lends ([`Self::lent`]), so asking a get takes no memory, or a
+/// box of its own from the heap ([`Self::boxed`]). The engine's table of pending gets holds as many
+/// gets as the session holds pending, so a row the host has none of is a get the session would
+/// refuse anyway.
+pub struct GetRows<E: EngineHolder> {
+    take: TakeRow<E>,
+    give_back: GiveBackRow,
+    context: *const c_void,
+}
+
+/// How a host lays an advanced subscriber's get out in a row ([`GetRows::lent`]).
+pub type TakeRow<E> = unsafe fn(
+    context: *const c_void,
+    engine: &E,
+    record: RecoveryGet,
+) -> Result<TakenRow, RecoveryGet>;
+
+/// How a host gives back the row of an advanced subscriber's get ([`GetRows::lent`]).
+pub type GiveBackRow = unsafe fn(context: *const c_void, row: NonNull<c_void>);
+
+// SAFETY: `Self::lent`'s caller states that `take` and `give_back` may run on any thread with the
+// context; the boxed form's context is null and its calls reach the heap alone.
+unsafe impl<E: EngineHolder> Send for GetRows<E> {}
+// SAFETY: as `Send`.
+unsafe impl<E: EngineHolder> Sync for GetRows<E> {}
+
+impl<E: EngineHolder> GetRows<E> {
+    /// Each get's record in a box of its own, from the heap: what a host that lends no rows of its
+    /// own hands its subscribers. A heap that refuses the box ends the get before it starts, as a
+    /// session with no row left would.
+    pub fn boxed() -> Self {
+        Self {
+            take: take_boxed::<E>,
+            give_back: give_back_boxed,
+            context: core::ptr::null(),
         }
     }
 
-    /// Fill the slot with a get of `owner` that `finish` ends, and answer the get's fan,
-    /// registered on no token yet.
+    /// Rows `take` lays a record out in and `give_back` gives back, each handed `context`.
     ///
     /// # Safety
-    /// The caller took the slot ([`Shared::claim`]) for `owner`, whose table it is in, and has
-    /// made no callback of it.
-    unsafe fn open(&self, owner: &Strong<Shared<E>>, finish: Finish) -> &CancellableFan {
-        // SAFETY: the caller's: nothing else reaches the slot yet.
-        unsafe {
-            *self.owner.get() = Strong::as_raw(owner).cast::<Lodging<Shared<E>>>();
-            *self.finish.get() = Some(finish);
-            (*self.fan.get()).insert(CancellableFan::new())
+    /// `take(context, engine, record)` writes `record` whole in a row nothing else holds and
+    /// answers where, or hands `record` back unwritten; the row stands, unmoved, until
+    /// `give_back(context, row)` runs for it, once, which drops the record where it lies and
+    /// frees the row. Either may run on any thread, the engine's among them with no lock of its
+    /// own held, and takes no lock the engine holds then. `context` stands while any subscriber
+    /// these rows are handed to does.
+    pub unsafe fn lent(take: TakeRow<E>, give_back: GiveBackRow, context: *const c_void) -> Self {
+        Self {
+            take,
+            give_back,
+            context,
         }
     }
 
-    /// The subscriber the slot is in.
-    ///
-    /// # Safety
-    /// The caller holds the slot's get, which holds the subscriber.
-    unsafe fn owner(&self) -> &Shared<E> {
-        // SAFETY: the caller's: `owner` was written before the get's callback was made, and the
-        // subscriber stands while the get does.
-        unsafe { Strong::<Shared<E>>::value_of((*self.owner.get()).cast::<c_void>()) }
+    /// Lay `record` out in a row; `record` back when no row is free.
+    fn take(&self, engine: &E, record: RecoveryGet) -> Result<TakenRow, RecoveryGet> {
+        // SAFETY: `Self::lent`'s contract, or the boxed form's own.
+        unsafe { (self.take)(self.context, engine, record) }
     }
 
-    /// The get's one callback, holding the get and the subscriber until the engine lets it go
-    /// ([`end_get`]).
+    /// Give back `row`, the record in it dropped there.
     ///
     /// # Safety
-    /// The caller opened the slot's get for `owner`, the subscriber the slot is in, and makes its
-    /// callback once.
-    unsafe fn callback(&self, owner: &Strong<Shared<E>>) -> ReplyCallback {
-        // The count of the subscriber the callback holds, let go of by `end_get`.
-        let _ = Strong::into_raw(owner.clone());
-        let context = core::ptr::from_ref(self).cast_mut().cast::<c_void>();
-        // SAFETY: the context is this slot, which the callback holds until `end_get` runs, once,
-        // after its last call; a call reads the subscriber through a shared borrow, which it
-        // admits from any thread.
-        unsafe { ReplyCallback::raw(on_reply::<E>, context, Some(end_get::<E>)) }
+    /// `row` was taken from these rows, and is given back once, with nothing left reading it.
+    unsafe fn give_back(&self, row: NonNull<c_void>) {
+        // SAFETY: the caller's, and `Self::lent`'s.
+        unsafe { (self.give_back)(self.context, row) }
     }
+}
 
-    /// End the get: its finish runs unless the subscriber is closing ([`finish_get`]), its fan is
-    /// dropped where it lies, and the slot is free for the next get.
-    ///
-    /// # Safety
-    /// Called once for the slot's get: by its callback's drop, or by its issuer for a get whose
-    /// callback was never made; the subscriber the slot is in stands for the call.
-    unsafe fn end(&self) {
-        // SAFETY: the get's end has the slot to itself, and the caller keeps the subscriber.
-        unsafe {
-            let shared = self.owner();
-            if let Some(finish) = (*self.finish.get()).take() {
-                finish_get(shared, finish);
-            }
-            *self.fan.get() = None;
+/// [`GetRows::boxed`]'s row: a block of the heap of a record's layout, the record written there.
+fn take_boxed<E: EngineHolder>(
+    _context: *const c_void,
+    _engine: &E,
+    record: RecoveryGet,
+) -> Result<TakenRow, RecoveryGet> {
+    let layout = core::alloc::Layout::new::<RecoveryGet>();
+    // SAFETY: a record has bytes: its fan's.
+    let Some(at) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<RecoveryGet>())
+    else {
+        return Err(record);
+    };
+    // SAFETY: the block is fresh, of a record's layout from the global allocator, valid for writes
+    // of one.
+    unsafe { at.as_ptr().write(record) };
+    Ok(TakenRow {
+        record: at,
+        row: at.cast::<c_void>(),
+    })
+}
+
+/// [`GetRows::boxed`]'s give-back: the record dropped and its block freed, as a box of it is.
+///
+/// # Safety
+/// `row` is a block [`take_boxed`] wrote a record in, given back once.
+unsafe fn give_back_boxed(_context: *const c_void, row: NonNull<c_void>) {
+    // SAFETY: the caller's: the block was allocated with a record's layout from the global
+    // allocator, as a box of one is, and holds one.
+    drop(unsafe { alloc::boxed::Box::from_raw(row.as_ptr().cast::<RecoveryGet>()) });
+}
+
+/// The subscriber a get's record names.
+///
+/// # Safety
+/// `record` is a record whose get holds the subscriber, by its callback or its issuer.
+unsafe fn owner_of<'a, E: EngineHolder>(record: NonNull<RecoveryGet>) -> &'a Shared<E> {
+    // SAFETY: the caller's: `owner` was written before the get's callback was made, and the
+    // subscriber stands while the get does.
+    unsafe { Strong::<Shared<E>>::value_of((*record.as_ptr()).owner) }
+}
+
+/// The get's one callback over its record, holding the get and a count of the subscriber until
+/// the engine lets it go ([`end_get`]).
+///
+/// # Safety
+/// `record` lies in a row taken for a get of `owner`, and its callback is made once.
+unsafe fn get_callback<E: EngineHolder>(
+    owner: &Strong<Shared<E>>,
+    record: NonNull<RecoveryGet>,
+) -> ReplyCallback {
+    // The count of the subscriber the callback holds, let go of by `end_get`.
+    let _ = Strong::into_raw(owner.clone());
+    // SAFETY: the context is the record, which stands until its row goes back, after `end_get`
+    // ran; a call reads the subscriber through a shared borrow, which it admits from any thread.
+    unsafe {
+        ReplyCallback::raw(
+            on_reply::<E>,
+            record.as_ptr().cast::<c_void>(),
+            Some(end_get::<E>),
+        )
+    }
+}
+
+/// Run the get's finish, once, unless the subscriber is closing ([`finish_get`]).
+///
+/// # Safety
+/// The caller ends the get `record` holds, which nothing reads the finish of after.
+unsafe fn finish_record<E: EngineHolder>(record: NonNull<RecoveryGet>) {
+    // SAFETY: the caller's: the end has the finish to itself; the subscriber stands for it.
+    unsafe {
+        if let Some(finish) = (*record.as_ptr()).finish.take() {
+            finish_get(owner_of::<E>(record), finish);
         }
-        self.taken.store(false, Ordering::Release);
     }
+}
+
+/// Give back the row `record` lies in, the record dropped there with its fan.
+///
+/// # Safety
+/// The get `record` holds is over and its issue has returned, and the row is given back once,
+/// here; the subscriber stands for the call.
+unsafe fn give_back_row<E: EngineHolder>(record: NonNull<RecoveryGet>) {
+    // SAFETY: the caller's: the row and the subscriber's rows are read before the row goes.
+    unsafe {
+        let row = NonNull::new_unchecked((*record.as_ptr()).row);
+        owner_of::<E>(record).rows.give_back(row);
+    }
+}
+
+/// Whether the other of the get's end and its issue's return has come already: called once by
+/// each, and the one it answers `true` gives the row back.
+///
+/// # Safety
+/// `record` stands: its row was not given back.
+unsafe fn other_done(record: NonNull<RecoveryGet>) -> bool {
+    // SAFETY: the caller's.
+    unsafe { (*record.as_ptr()).one_done.swap(true, Ordering::AcqRel) }
 }
 
 /// A reply of any leg of a get: fed to the machine as a recovered sample.
 ///
 /// # Safety
-/// `context` is a slot whose get the callback holds ([`GetSlot::callback`]).
+/// `context` is a record whose get the callback holds ([`get_callback`]).
 unsafe fn on_reply<E: EngineHolder>(context: *mut c_void, reply: &dyn ReplyView) {
     // SAFETY: the caller's: the callback holds the get, which holds the subscriber.
-    let shared = unsafe { (*context.cast_const().cast::<GetSlot<E>>()).owner() };
+    let shared = unsafe { owner_of::<E>(NonNull::new_unchecked(context.cast::<RecoveryGet>())) };
     if shared.is_closing() {
         return;
     }
@@ -453,22 +538,22 @@ unsafe fn on_reply<E: EngineHolder>(context: *mut c_void, reply: &dyn ReplyView)
     }
 }
 
-/// The get's end, its callback let go of: it ends the get, and then lets go of the subscriber.
+/// The get's end, its callback let go of: its finish runs, its row goes back unless its issue is
+/// still under way (which gives it back as it returns), and then the subscriber is let go of.
 ///
 /// # Safety
-/// `context` is a slot whose get the callback holds ([`GetSlot::callback`]), let go of once,
-/// here.
+/// `context` is a record whose get the callback holds ([`get_callback`]), let go of once, here.
 unsafe fn end_get<E: EngineHolder>(context: *mut c_void) {
-    // SAFETY: the caller's. The subscriber is read before the get ends, since the slot may hold
-    // the next get right after, and the callback's count of it is let go of last, so it stands
-    // while the get ends.
+    // SAFETY: the caller's. The subscriber is read before the row may go, and the callback's
+    // count of it is let go of last, so it stands while the get ends.
     unsafe {
-        let slot = &*context.cast_const().cast::<GetSlot<E>>();
-        let owner = *slot.owner.get();
-        slot.end();
-        drop(Strong::<Shared<E>>::from_raw(
-            owner.cast_mut().cast::<c_void>(),
-        ));
+        let record = NonNull::new_unchecked(context.cast::<RecoveryGet>());
+        let owner = (*record.as_ptr()).owner;
+        finish_record::<E>(record);
+        if other_done(record) {
+            give_back_row::<E>(record);
+        }
+        drop(Strong::<Shared<E>>::from_raw(owner.cast_mut()));
     }
 }
 
@@ -663,11 +748,14 @@ impl<E: EngineHolder> SubscriberCore<E> {
     }
 }
 
-/// A [`SubscriberCore`] its host lends one declaration, and how the host takes it back.
+/// A [`SubscriberCore`] its host lends one declaration, and how the host takes it back; and where
+/// the subscriber's gets keep their records, boxes unless the host lends rows of its own
+/// ([`Self::with_get_rows`]).
 pub struct LentCore<E: EngineHolder> {
     core: NonNull<SubscriberCore<E>>,
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
+    rows: GetRows<E>,
 }
 
 impl<E: EngineHolder> LentCore<E> {
@@ -687,7 +775,13 @@ impl<E: EngineHolder> LentCore<E> {
             core,
             give_back,
             context,
+            rows: GetRows::boxed(),
         }
+    }
+
+    /// The subscriber's gets keep their records in `rows`.
+    pub fn with_get_rows(self, rows: GetRows<E>) -> Self {
+        Self { rows, ..self }
     }
 }
 
@@ -812,7 +906,16 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         let base_keyexpr = admitted(engine, keyexpr.as_ref(), &options)?;
         let make = |place: NonNull<Shared<E>>| {
             // SAFETY: the place is the box's, valid for one `Shared`, holding none, never moved.
-            unsafe { write_shared_part(place, engine, base_keyexpr, &options, callbacks) }
+            unsafe {
+                write_shared_part(
+                    place,
+                    engine,
+                    GetRows::boxed(),
+                    base_keyexpr,
+                    &options,
+                    callbacks,
+                )
+            }
         };
         // SAFETY: `make` makes the whole shared part in the place it is handed. Refused, `make` is
         // dropped uncalled, and the callbacks with it.
@@ -856,10 +959,11 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
+        let rows = core.rows;
         let make = |place: NonNull<Shared<E>>| {
             // SAFETY: the place is the lent core's, valid for one `Shared`, holding none, never
             // moved while it is counted.
-            unsafe { write_shared_part(place, engine, base_keyexpr, options, callbacks) }
+            unsafe { write_shared_part(place, engine, rows, base_keyexpr, options, callbacks) }
         };
         // SAFETY: `LentCore::new`'s; a `SubscriberCore` is the place of its lodging
         // (`repr(transparent)`); `make` makes the whole shared part in the place it is handed.
@@ -1132,13 +1236,15 @@ fn admitted<E: EngineHolder>(
 }
 
 /// What a subscriber of `engine` on `base_keyexpr` shares among its callbacks and jobs, with the
-/// machine `options` asks for delivering to `on_sample` and `misses`, made in `place`.
+/// machine `options` asks for delivering to `on_sample` and `misses` and its gets' records kept in
+/// `rows`, made in `place`.
 ///
 /// # Safety
 /// As [`Shared::write_in`].
 unsafe fn write_shared_part<E: EngineHolder>(
     place: NonNull<Shared<E>>,
     engine: &E,
+    rows: GetRows<E>,
     base_keyexpr: FixedKey,
     options: &AdvancedSubscriberOptions,
     callbacks: Callbacks,
@@ -1149,6 +1255,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
         Shared::write_in(
             place,
             E::downgrade(engine),
+            rows,
             |cell| {
                 State::write_in(
                     cell,
@@ -1305,9 +1412,10 @@ fn get_options<'a, E: EngineHolder>(
 /// Issue one get on `keyexpr` with `opts`, feeding each reply to the machine and running `finish`
 /// when the get is over. MUST be called with the state lock released.
 ///
-/// The get takes a slot of the subscriber's table of gets in flight; with every slot taken the
-/// session holds as many gets pending as it can, and the get is over before it starts, as one no
-/// leg was issued for.
+/// The get's record is laid out in a row its host lends ([`GetRows`]); with no row free the session
+/// holds as many gets pending as it can, and the get is over before it starts, as one no leg was
+/// issued for. The row goes back once the get is over and this issue has returned, whichever
+/// comes last, so the fan the engine is handed stands for the whole call.
 fn issue_get<E: EngineHolder>(
     shared: &Strong<Shared<E>>,
     keyexpr: &str,
@@ -1317,28 +1425,54 @@ fn issue_get<E: EngineHolder>(
     let Some(engine) = E::upgrade(&shared.engine) else {
         return;
     };
-    let Some(slot) = shared.claim() else {
-        finish_get(shared, finish);
-        return;
+    let record = RecoveryGet {
+        owner: Strong::as_raw(shared),
+        finish: Some(finish),
+        fan: CancellableFan::new(),
+        row: core::ptr::null_mut(),
+        one_done: AtomicBool::new(false),
     };
-    // SAFETY: the slot was taken just above, in `shared`'s table, and no callback of it is made.
-    let fan = unsafe { slot.open(shared, finish) };
+    let taken = match shared.rows.take(&engine, record) {
+        Ok(taken) => taken,
+        Err(refused) => {
+            if let Some(finish) = refused.finish {
+                finish_get(shared, finish);
+            }
+            return;
+        }
+    };
+    let record = taken.record;
+    // SAFETY: the row was taken just above for this get, and nothing else reaches it yet.
+    unsafe { (*record.as_ptr()).row = taken.row.as_ptr() };
+    // SAFETY: the record stands until its row goes back, which this issue's own return or end
+    // gates, below.
+    let fan = unsafe { &(*record.as_ptr()).fan };
     // Registered before the first leg is issued, as upstream orders it, so a teardown that starts
     // now stops the issuing. A refusal is a teardown already under way, which marks the subscriber
     // closing first, so the end below runs no finish.
     // SAFETY: the token lies in the subscriber, which every get holds, so it stands until the last
-    // fan is dropped; the fan lies in its slot, where it is dropped, and no engine has it yet.
+    // fan is dropped; the fan lies in its row, where it is dropped, and no engine has it yet.
     if !unsafe { fan.register(TokenRef::placed(&shared.token)) } {
-        // SAFETY: no callback of the get was made, so its issuer ends it, once; it holds the
-        // subscriber.
-        unsafe { slot.end() };
+        // SAFETY: no callback of the get was made, so its issuer ends it, once, and gives its row
+        // back; it holds the subscriber.
+        unsafe {
+            finish_record::<E>(record);
+            give_back_row::<E>(record);
+        }
         return;
     }
-    // The engine drops the callback once, when the get is over, which ends it: within the call
-    // for a get that reached nobody, so nothing of the slot is read after the call.
-    // SAFETY: the slot's get was opened just above for `shared`, and its callback is made once.
-    let callback = unsafe { slot.callback(shared) };
+    // The engine drops the callback once, when the get is over, which ends it, within the call for
+    // a get that reached nobody; the row stands until this call has returned as well.
+    // SAFETY: the record lies in a row taken for a get of `shared`, and its callback is made once.
+    let callback = unsafe { get_callback(shared, record) };
     let _ = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, Some(fan), callback);
+    // SAFETY: the row goes back only once both the get's end and this return have come, so the
+    // record stands here; the issuer holds the subscriber.
+    unsafe {
+        if other_done(record) {
+            give_back_row::<E>(record);
+        }
+    }
 }
 
 /// A get's finish, run on the machine unless the subscriber is closing: at the end of a get the

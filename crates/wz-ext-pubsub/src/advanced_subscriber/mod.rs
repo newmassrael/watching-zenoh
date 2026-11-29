@@ -30,7 +30,10 @@ pub mod plans;
 pub mod state;
 
 #[cfg(feature = "engine-host")]
-pub use host::{Callbacks, EngineSubscriber, HostError, LentCore, SubscriberCore};
+pub use host::{
+    Callbacks, EngineSubscriber, GetRows, GiveBackRow, HostError, LentCore, RecoveryGet,
+    SubscriberCore, TakeRow, TakenRow,
+};
 
 #[cfg(feature = "advanced-history")]
 pub use options::HistoryConfig;

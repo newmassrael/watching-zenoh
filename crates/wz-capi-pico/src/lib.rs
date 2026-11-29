@@ -551,6 +551,9 @@ pub mod ext_interface;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
+// The record a pending get keeps in its row: the program's gets and the advanced subscriber's.
+#[cfg(any(feature = "query", feature = "advanced"))]
+mod get_row;
 // A get addressed to one node by its zenoh id: a wz door (`zext.h`), refused while the build's
 // `targeted-query` policy is off.
 #[cfg(feature = "query")]
