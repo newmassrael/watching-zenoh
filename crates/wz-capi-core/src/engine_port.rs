@@ -637,10 +637,18 @@ impl SessionEngine for SharedSession {
         keyexpr: &str,
         _wire: &WireKey,
         timeout_ms: u32,
+        told: wz_session_core::reply_sink::DeadlineTold,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(keyexpr, timeout_ms, LinkRestriction::Any, fan, callback)
+        self.liveliness_get_on_port(
+            keyexpr,
+            timeout_ms,
+            told,
+            LinkRestriction::Any,
+            fan,
+            callback,
+        )
     }
 
     // The runtime's token names in its retraction the key it was declared on, which is the key
@@ -885,11 +893,12 @@ impl SessionEngine for SharedSession {
         keyexpr: &str,
         _wire: &WireKey,
         timeout_ms: u32,
+        told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(keyexpr, timeout_ms, links, fan, callback)
+        self.liveliness_get_on_port(keyexpr, timeout_ms, told, links, fan, callback)
     }
 }
 
@@ -928,6 +937,7 @@ impl SharedSession {
         &self,
         keyexpr: &str,
         timeout_ms: u32,
+        told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
@@ -937,7 +947,7 @@ impl SharedSession {
         }
         let callback = Arc::new(callback);
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, links, fan, &mut leg))
+        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
     }
 }
 

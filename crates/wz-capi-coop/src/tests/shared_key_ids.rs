@@ -875,6 +875,7 @@ fn alive_by(engine: &IpEngine, declared: ExprId) {
         ASKED,
         &WireKey::aliased(declared, None),
         5_000,
+        wz_session_core::reply_sink::DeadlineTold::Reply,
         None,
         ReplyCallback::shared(|_: &dyn ReplyView| {}),
     );
