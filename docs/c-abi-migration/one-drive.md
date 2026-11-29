@@ -573,3 +573,32 @@ read's body.
 So neither is a structural duplicate left in this lane; the lane's remaining driver bodies each do
 one job (section 14), and what they cost past zenoh-pico's is what wz does past it (several faces,
 ports, groups, the session's dues in one wait).
+
+## 23. One wait set: the read task leads, a second read waits behind it
+
+The read task holds the session's buffer of waits across its steady passes (`KeptWaits::set`, the
+buffer itself and no copy): a wait keeps its buffer whole and names the entries it found
+(`IdleWait::Input`'s `found`, `IdleWait::found`), so a pass waits on the same buffer again. The
+buffer goes back to the session where the pass gathers anew (`LinkSupervisor::give_back`, under the
+take that gathers), at a face's whole turn (`CoopEngine::hand_back_wait`), or at the end of a pass
+that is not steady. A read on another thread that finds the buffer held is a follower: counted in
+under the lock (`HandBack::enter`), it waits on `HandBack` and is woken by the next hand-back or by
+the end of the leader's next pass, which made its read, and returns reading nothing itself. The
+leader's end of a steady pass wakes followers with one atomic load where none waits. A pass on the
+kept set reads the session's own due before it waits (section 21's word, rounded down): owed now, it
+gathers; else the due bounds its wait as the faces' dues do.
+
+Tests: `tests::listen_host::a_program_read_behind_the_read_task_is_served_by_its_next_pass`,
+`tests::listen_host::a_read_behind_the_read_task_leads_once_the_task_stops`,
+`faces::tests::a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it`.
+
+## 24. The lane at its end
+
+Section 14's two held-twice structures are one each: one face table (sections 19 and 20, every
+build's places lent) and one wait set (sections 16, 17 and 23; the publish's `owing_waits` stays a
+set of its own, in the publishing thread's frame, since several publishes wait at once). D1 is one
+body, D2 is closed with no code (section 9), D3 is T1, L1 is built and L2 is not taken (section 12).
+What the driver area still costs past zenoh-pico lies outside this lane: the group's link and drive
+(the group lane's), the hand-out's lock takes (the sessions area's, section 9), and the link stack's
+two drivers (section 10, no lane). The verdict is the main session's: both nostd cases below their
+section 5 figures and no receive Ir up.
