@@ -1901,8 +1901,16 @@ struct GroupRun<T> {
     shared: GroupShared,
     stage: Rc<dyn GroupTxAnswers>,
     resume: Option<GroupResume>,
-    next_join_ms: u64,
-    next_sweep_ms: u64,
+    /// When the session's last JOIN left, on the clock's epoch: the stamp its beacon is due a
+    /// `join_interval_ms` after, as a link's keep-alive is due after what it last sent. `None`
+    /// while a JOIN is owed at once: a session not yet stepped, or one the face asked for one.
+    beaconed_ms: Option<u64>,
+    /// The session's one due, on the clock's epoch, as its last reading of its deadlines held it:
+    /// the first of its beacon, its members' first lapse and its chains' first deadline. A
+    /// receipt moves a lapse only later and writes nothing here; what may bring a deadline earlier
+    /// (a member admitted or restating its lease, a JOIN asked) re-arms it, `0` being a due to be
+    /// read anew at the next step, as a link's lease and keep-alive due is held.
+    due_ms: u64,
     /// The transport did not open as the session's link: the first step reports the loss.
     lost_at_open: bool,
     /// Whether the last step's reads ended on their bound, where the socket may hold more.
@@ -1994,11 +2002,11 @@ impl<T> Drop for GroupPlace<T> {
 
 #[cfg(not(wz_round))]
 impl<T: GroupTransport> GroupPlace<T> {
-    /// Build the session `seed` holds in the place at `now_ms` on the session's epoch, the one
-    /// it held let go of first: the dispatcher comes up where it lies and opens the transport as
-    /// its link, and the first beacon and sweep are due at once. A transport that does not open
-    /// is reported by the first step.
-    fn build(&mut self, seed: GroupSessionSeed<T>, now_ms: u64) {
+    /// Build the session `seed` holds in the place, the one it held let go of first: the
+    /// dispatcher comes up where it lies and opens the transport as its link, and its first JOIN
+    /// is owed at once, at whatever reading of the clock its first step is made at. A transport
+    /// that does not open is reported by the first step.
+    fn build(&mut self, seed: GroupSessionSeed<T>) {
         self.leave();
         let GroupSessionSeed {
             config,
@@ -2020,8 +2028,8 @@ impl<T: GroupTransport> GroupPlace<T> {
             shared,
             stage,
             resume: None,
-            next_join_ms: now_ms,
-            next_sweep_ms: now_ms,
+            beaconed_ms: None,
+            due_ms: 0,
             lost_at_open,
             read_to_bound: false,
             fresh: true,
@@ -2057,11 +2065,14 @@ impl<T: GroupTransport> GroupPlace<T> {
         }
         reasm.set_max_message_bytes(run.params.link_rx.max_message_size);
         if run.shared.take_join_ask() {
-            run.next_join_ms = 0;
+            run.beaconed_ms = None;
+            run.due_ms = 0;
         }
         let outcome = run.step(dispatcher, reasm, &turn, events);
         match outcome {
-            None => run.shared.publish_due(run.next_due_us(dispatcher, &turn)),
+            None => run
+                .shared
+                .publish_due(run.next_due_us(reasm.due_ms(), &turn)),
             Some(_) => {
                 reasm.abort_every();
             }
@@ -2073,23 +2084,19 @@ impl<T: GroupTransport> GroupPlace<T> {
 #[cfg(not(wz_round))]
 impl<T: GroupTransport> GroupRun<T> {
     /// When the session next has work no datagram brings, as a reading of the runtime's clock:
-    /// at once while a datagram the transport keeps is to be read on, else its beacon, and its
-    /// sweep while the group holds a member or the stage's driver holds back a frame.
+    /// at once while a datagram the transport keeps is to be read on, else its held due, or the
+    /// first deadline of a chain its members began since, `chains_ms` (the Router's due). A
+    /// frame the stage's driver holds back is offered again on the face's own tick
+    /// (`GroupFace::due_us`).
     fn next_due_us<C: ClockSource + 'static>(
         &self,
-        dispatcher: &GroupDispatcher,
+        chains_ms: u64,
         turn: &GroupTurn<'_, C>,
     ) -> u64 {
         if self.resume.is_some() {
             return turn.runtime.clock().now_us();
         }
-        let ticks = dispatcher.active_peers() > 0 || self.stage.holds();
-        let due_ms = if ticks {
-            self.next_join_ms.min(self.next_sweep_ms)
-        } else {
-            self.next_join_ms
-        };
-        turn.clock.us_at_ms(due_ms)
+        turn.clock.us_at_ms(self.due_ms.min(chains_ms))
     }
 
     /// One step: the stop, the carrier, the frame the stage's driver holds, the beacon, then up
@@ -2119,8 +2126,8 @@ impl<T: GroupTransport> GroupRun<T> {
             shared,
             stage,
             resume,
-            next_join_ms,
-            next_sweep_ms,
+            beaconed_ms,
+            due_ms,
             read_to_bound,
             ..
         } = self;
@@ -2167,10 +2174,15 @@ impl<T: GroupTransport> GroupRun<T> {
         }
 
         let now = turn.clock.ms_at(turn.now_us);
+        // The held due came: the deadlines are read anew at this step. Before it nothing is read.
+        let due_came = now >= *due_ms;
+        let interval_ms = params.join_interval_ms;
+        let beacon_due =
+            move |beaconed: Option<u64>| beaconed.map_or(0, |at| at.saturating_add(interval_ms));
         // The frame the socket refused goes first, and the beacon waits behind it: the beacon
         // advertises the numbers the stage handed its driver, that frame's among them.
         let full = stage.offer_held();
-        if now >= *next_join_ms && !full {
+        if due_came && now >= beacon_due(*beaconed_ms) && !full {
             // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a
             // batch window's open frames are handed to the driver first, so it advertises their
             // numbers as well.
@@ -2179,7 +2191,7 @@ impl<T: GroupTransport> GroupRun<T> {
                 stats.datagram_sent(join.len(), 1);
                 true
             });
-            *next_join_ms = now.saturating_add(params.join_interval_ms);
+            *beaconed_ms = Some(now);
         }
         transport.service();
 
@@ -2225,18 +2237,26 @@ impl<T: GroupTransport> GroupRun<T> {
             read = read.saturating_add(1);
         }
         *read_to_bound = read == turn.most.get();
-        if received {
+        // A member admitted, or one that restated its lease, may lapse before the held due.
+        if dispatcher.take_lapse_rearm() {
+            *due_ms = (*due_ms).min(dispatcher.lapse_due_ms());
+        }
+        // The members and chains are judged on a step that read nothing, the due held past until
+        // one does.
+        if received || !due_came {
             return None;
         }
-        if now >= *next_sweep_ms {
-            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
-                '_,
-                '_,
-            >| {
-                events.event(event)
-            });
-            *next_sweep_ms = now.saturating_add(u64::from(GROUP_TICK_MS));
-        }
+        // The members whose lease lapsed as they were last heard, and the chains past their
+        // deadline, go; what is left is held as the next due.
+        sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
+            '_,
+            '_,
+        >| {
+            events.event(event)
+        });
+        *due_ms = beacon_due(*beaconed_ms)
+            .min(dispatcher.lapse_due_ms())
+            .min(reasm.due_ms());
         None
     }
 }
@@ -2354,7 +2374,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
         } = seat;
         let clock = CoopTime::new(&runtime);
         let mut place = GroupPlace::empty();
-        place.build(seed, clock.ms_at(runtime.clock().now_us()));
+        place.build(seed);
         Self {
             runtime,
             clock,
@@ -2374,8 +2394,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
             records,
             rx,
         } = seat;
-        let now_ms = self.clock.ms_at(self.runtime.clock().now_us());
-        self.place.build(seed, now_ms);
+        self.place.build(seed);
         self.reads = reads;
         self.records = records;
         self.rx = Some(rx);
@@ -3448,7 +3467,7 @@ mod place_tests {
         let first = Rc::new(RefCell::new(Wire::default()));
         let shared = GroupShared::new(());
         let mut place = GroupPlace::empty();
-        place.build(seed(&first, &shared), 0);
+        place.build(seed(&first, &shared));
         assert_eq!(shared.due_us(), None, "due at once until it has stepped");
 
         assert!(shell.step(&mut place).is_none());
@@ -3465,7 +3484,7 @@ mod place_tests {
 
         let second = Rc::new(RefCell::new(Wire::default()));
         let again = GroupShared::new(());
-        place.build(seed(&second, &again), 0);
+        place.build(seed(&second, &again));
         assert_eq!(
             Rc::strong_count(&first),
             1,
@@ -3492,7 +3511,7 @@ mod place_tests {
         let second = Rc::new(RefCell::new(Wire::default()));
         let shared = GroupShared::new(());
         let mut place = GroupPlace::empty();
-        place.build(seed(&first, &shared), 0);
+        place.build(seed(&first, &shared));
         assert!(shell.step(&mut place).is_none());
 
         place.leave();
@@ -3504,7 +3523,7 @@ mod place_tests {
             "an empty place steps nothing"
         );
 
-        place.build(seed(&second, &shared), 0);
+        place.build(seed(&second, &shared));
         assert!(place.holds());
         assert!(shell.step(&mut place).is_none());
         assert_eq!(taken(&second), ["join"], "the next session beacons");
@@ -3523,7 +3542,7 @@ mod place_tests {
         let mut place = GroupPlace::empty();
 
         let wire = Rc::new(RefCell::new(Wire::default()));
-        place.build(seed(&wire, &shared), 0);
+        place.build(seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
         shell.stop.set(true);
         assert_eq!(shell.step(&mut place), Some(MulticastOutcome::Stopped));
@@ -3535,7 +3554,7 @@ mod place_tests {
             refuses: true,
             ..Wire::default()
         }));
-        place.build(seed(&refused, &shared), 0);
+        place.build(seed(&refused, &shared));
         assert_eq!(
             shell.step(&mut place),
             Some(MulticastOutcome::LinkLost(LostCause::OsError))
@@ -3546,7 +3565,7 @@ mod place_tests {
         );
 
         let gone = Rc::new(RefCell::new(Wire::default()));
-        place.build(seed(&gone, &shared), 0);
+        place.build(seed(&gone, &shared));
         assert!(shell.step(&mut place).is_none());
         gone.borrow_mut().carrier_down = true;
         assert_eq!(
@@ -3569,13 +3588,13 @@ mod place_tests {
 
         let mut first = seed(&wire, &shared);
         first.params.link_rx.max_message_size = 100;
-        place.build(first, 0);
+        place.build(first);
         assert!(shell.step(&mut place).is_none());
         assert_eq!(shell.router.borrow().max_message_bytes(), 100);
 
         let mut second = seed(&wire, &shared);
         second.params.link_rx.max_message_size = 200;
-        place.build(second, 0);
+        place.build(second);
         assert!(shell.step(&mut place).is_none());
         assert_eq!(
             shell.router.borrow().max_message_bytes(),
@@ -3599,7 +3618,7 @@ mod place_tests {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let shared = GroupShared::new(());
         let mut place = GroupPlace::empty();
-        place.build(seed(&wire, &shared), 0);
+        place.build(seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
         shell.open_chain(0);
         assert!(shell.step(&mut place).is_none());
@@ -3609,7 +3628,7 @@ mod place_tests {
             "CONTROL: a session that runs on keeps its member's chain"
         );
 
-        place.build(seed(&wire, &shared), 0);
+        place.build(seed(&wire, &shared));
         assert_eq!(
             shell.router.borrow().active_chains(),
             1,
@@ -3629,6 +3648,36 @@ mod place_tests {
             shell.router.borrow().active_chains(),
             0,
             "the session's end ended its own chain"
+        );
+    }
+
+    /// A chain a member began between two steps is in the session's due: the due a step publishes
+    /// is the first of the held due (here the next beacon, one interval away) and the Router's
+    /// first chain deadline, read as one word at each step, while nothing of the members is read
+    /// before the held due comes. The CONTROL is the due before the chain: the beacon's. Turned
+    /// red by a due that leaves the chains to a sweep on a tick of its own, or that reads only
+    /// the beacon (`GroupRun::next_due_us`).
+    #[test]
+    fn a_chain_begun_between_two_steps_is_in_the_sessions_due() {
+        let shell = Shell::new();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = GroupShared::new(());
+        let mut place = GroupPlace::empty();
+        place.build(seed(&wire, &shared));
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            shared.due_us(),
+            Some(shell.clock.us_at_ms(1_000)),
+            "CONTROL: the next beacon"
+        );
+        shell.open_chain(0);
+        let chain_ms = shell.router.borrow().due_ms();
+        assert_ne!(chain_ms, u64::MAX, "CONTROL: a chain begun has a deadline");
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            shared.due_us(),
+            Some(shell.clock.us_at_ms(chain_ms.min(1_000))),
+            "the first of the beacon and the chain's deadline"
         );
     }
 
