@@ -35,6 +35,6 @@ use alloc::vec::Vec;
 pub(super) struct DeferredSend {
     pub(super) conduit: super::Conduit,
     pub(super) qos: crate::sample::QosLevel,
-    pub(super) stats_class: crate::stats::NetworkStatsClass,
+    pub(super) count: crate::transport_tx::TxCount,
     pub(super) body: Vec<u8>,
 }

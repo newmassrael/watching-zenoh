@@ -1,0 +1,384 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The transport of one row, proposed for SCE ADR 0168 stage 2: one machine for a unicast link and
+  its session (today two machines, `unicast_link.scxml` and `session_fsm_unicast.scxml`), for a
+  multicast group (`session_fsm_multicast.scxml`) and for a member of a group
+  (`multicast_peer.scxml`). A row is one instance; which kind it is, is the event that starts it.
+
+  Not yet generated: it sits one directory below the documents the C11 lane and the code
+  generation read (`scripts/c11-lane.sh` reads `sources/*/*.scxml`), until SCE generates a delay
+  computed from host-written words and the due seam below. `docs/c-abi-migration/transport-l2.md`
+  section 6.8 maps each hand-written timer and state path of today onto this document's states and
+  events, and lists the hand code the compiled form deletes.
+
+  Rulings it writes down:
+  - Owner, 2026-11-25: each waiting atomic state owns its step deadline as a delayed send of its
+    own, cancelled on its exit; the composite opening state owns the open bound.
+  - Owner-delegated, 2026-11-29: one lease rule for every preset, exact expiry one lease after the
+    last receipt, as a delayed send re-armed lazily; the keep-alive the same pattern on the transmit
+    side; a member's lease and the group's JOIN beacon are the same events on the member rows and
+    the group row.
+
+  The lazy re-arm is the document's own guard. A receipt stores `heard_ms` and does nothing else;
+  the `lease.check` armed at the instant `armed_heard_ms` plus the lease fires, and if `heard_ms`
+  moved since, it is armed again for exactly the time the receipt moved it (`heard_ms -
+  armed_heard_ms`), which is the time left: the peer is lost a whole lease after it was last heard,
+  with no timer touched on the receive path. The keep-alive likewise reads `sent_ms`, which the
+  frames the row sends stamp (a KeepAlive this machine asks for stamps nothing, as zenoh-pico clears
+  its `_transmitted` after its own keep-alive).
+
+  The due seam (SCE's, not a host format): the compiled machine exposes its earliest pending delayed
+  send as one value, which the host stores in the row's due word (`DueWord`), and one timer entry
+  the host calls when that instant passes. Host-written words (`heard_ms`, `sent_ms`) and the
+  bounds the host states (the `*_ms` limits) are the data below; how SCE binds a field the host
+  writes without an event is the question this document puts to SCE's review.
+
+  Classification stays the host's, as in the two machines this replaces: which endpoint is next,
+  whether a session dials again, whether an admission passes are numbers the host holds, so after a
+  deadline or a loss the machine asks (`give_up_dial`, `release_link`) and the host answers with
+  the one event that names the outcome.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="statechart"
+       sce:capacity="2"
+       datamodel="sce-static"
+       name="transport"
+       version="1.0"
+       initial="Idle">
+
+  <sce:import kind="feature-model" src="../../features/wz-session-core.scxml" as="features"/>
+
+  <datamodel>
+    <!-- Host-written words: stamped by a receipt and by a frame sent, read by the guards. -->
+    <data id="heard_ms" sce:type="uint64" expr="0"/>
+    <data id="sent_ms" sce:type="uint64" expr="0"/>
+    <!-- What the last arm read of them, the machine's own. -->
+    <data id="armed_heard_ms" sce:type="uint64" expr="0"/>
+    <data id="armed_sent_ms" sce:type="uint64" expr="0"/>
+    <!-- The bounds the host states, each a SessionTimeouts value or the row's lease. -->
+    <data id="dial_ms" sce:type="uint64" expr="5000"/>
+    <data id="open_bound_ms" sce:type="uint64" expr="10000"/>
+    <data id="init_ack_step_ms" sce:type="uint64" expr="10000"/>
+    <data id="open_ack_step_ms" sce:type="uint64" expr="10000"/>
+    <data id="accept_bound_ms" sce:type="uint64" expr="1000"/>
+    <data id="init_syn_step_ms" sce:type="uint64" expr="1000"/>
+    <data id="open_syn_step_ms" sce:type="uint64" expr="1000"/>
+    <data id="closing_ms" sce:type="uint64" expr="100"/>
+    <data id="backoff_ms" sce:type="uint64" expr="1000"/>
+    <data id="lease_ms" sce:type="uint64" expr="10000"/>
+    <data id="keepalive_ms" sce:type="uint64" expr="2500"/>
+    <data id="join_interval_ms" sce:type="uint64" expr="2500"/>
+  </datamodel>
+
+  <!-- A row not started: its first event says its kind. -->
+  <state id="Idle">
+    <transition event="link.open" target="Dialing"/>
+    <transition event="link.taken" target="Accepting" sce:requires="session-unicast-accept"/>
+    <transition event="group.create" target="GroupOpening" sce:requires="session-multicast"/>
+    <transition event="member.discovered" target="MemberActive" sce:requires="session-multicast"/>
+    <transition event="dial.ended" target="Closed">
+      <sce:action name="end_session" effect="duty"/>
+    </transition>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <!-- Link: an endpoint is dialled, given up at its own deadline. -->
+  <state id="Dialing">
+    <onentry>
+      <sce:action name="dial_endpoint" effect="duty"/>
+      <send event="dial.timeout" id="dial" delayexpr="dial_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="dial"/>
+    </onexit>
+    <transition event="dial.made" target="Opening"/>
+    <transition event="dial.timeout">
+      <sce:action name="give_up_dial" effect="duty"/>
+    </transition>
+    <transition event="dial.next" target="Dialing"/>
+    <transition event="dial.exhausted" target="Backoff"/>
+    <transition event="dial.ended" target="Closed">
+      <sce:action name="end_session" effect="duty"/>
+    </transition>
+    <transition event="dial.gone" target="Closed"/>
+    <transition event="link.close" target="Closed">
+      <sce:action name="let_go" effect="duty"/>
+    </transition>
+  </state>
+
+  <!-- Link, dial role: the handshake. The open bound is the composite's; each waiting state owns
+       its step deadline. A step's default is the open bound, the window both upstreams give one
+       step, so the host states a shorter step only where it means one. -->
+  <state id="Opening" initial="SentInitSyn">
+    <onentry>
+      <send event="open.timeout" id="open_bound" delayexpr="open_bound_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="open_bound"/>
+    </onexit>
+    <state id="SentInitSyn">
+      <onentry>
+        <sce:action name="send_init_syn" effect="duty"/>
+        <send event="init_ack.timeout" id="step" delayexpr="init_ack_step_ms + 'ms'"/>
+      </onentry>
+      <onexit>
+        <cancel sendid="step"/>
+      </onexit>
+      <transition event="init_ack.received" target="GotInitAck"/>
+      <transition event="init_ack.timeout" target="Closing">
+        <sce:action name="set_close_reason_generic" effect="duty"/>
+      </transition>
+    </state>
+    <state id="GotInitAck">
+      <onentry>
+        <sce:action name="send_open_syn" effect="duty"/>
+        <send event="open_ack.timeout" id="step" delayexpr="open_ack_step_ms + 'ms'"/>
+      </onentry>
+      <onexit>
+        <cancel sendid="step"/>
+      </onexit>
+      <transition event="open_ack.received" target="Established"/>
+      <transition event="open_ack.timeout" target="Closing">
+        <sce:action name="set_close_reason_generic" effect="duty"/>
+      </transition>
+    </state>
+    <transition event="open.timeout" target="Closing">
+      <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="framing.error" target="Closing">
+      <sce:action name="set_close_reason_invalid" effect="duty"/>
+    </transition>
+    <transition event="establishment.ext_rejected" target="Closing">
+      <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="handshake.held" target="Held">
+      <sce:action name="release_link" effect="duty"/>
+    </transition>
+    <transition event="peer.close" target="Released"/>
+    <transition event="link.lost" target="Released"/>
+    <transition event="link.close" target="Closed">
+      <sce:action name="let_go" effect="duty"/>
+    </transition>
+  </state>
+
+  <!-- Link, taken role: the accepting handshake, dropped silently at its bound or a step's. -->
+  <state id="Accepting" initial="AwaitingInitSyn" sce:requires="session-unicast-accept">
+    <onentry>
+      <send event="accepting.inactivity_timeout" id="accept_bound" delayexpr="accept_bound_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="accept_bound"/>
+    </onexit>
+    <state id="AwaitingInitSyn">
+      <onentry>
+        <send event="accepting.inactivity_timeout" id="step" delayexpr="init_syn_step_ms + 'ms'"/>
+      </onentry>
+      <onexit>
+        <cancel sendid="step"/>
+      </onexit>
+      <transition event="init_syn.received" target="SentInitAck"/>
+    </state>
+    <state id="SentInitAck">
+      <onentry>
+        <sce:action name="send_init_ack_with_cookie" effect="duty"/>
+        <send event="accepting.inactivity_timeout" id="step" delayexpr="open_syn_step_ms + 'ms'"/>
+      </onentry>
+      <onexit>
+        <cancel sendid="step"/>
+      </onexit>
+      <transition event="open_syn.received" target="Established">
+        <sce:action name="send_open_ack" effect="duty"/>
+      </transition>
+    </state>
+    <transition event="accepting.inactivity_timeout" target="Released"/>
+    <transition event="framing.error" target="Closing">
+      <sce:action name="set_close_reason_invalid" effect="duty"/>
+    </transition>
+    <transition event="establishment.ext_rejected" target="Closing">
+      <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="peer.close" target="Released"/>
+    <transition event="link.lost" target="Released"/>
+    <transition event="link.close" target="Closed">
+      <sce:action name="let_go" effect="duty"/>
+    </transition>
+  </state>
+
+  <!-- Link: established. The lease and the keep-alive are delayed sends re-armed lazily (the
+       document's header). The host's establishment stamps heard_ms and sent_ms, so both arms
+       count from it. -->
+  <state id="Established">
+    <onentry>
+      <sce:action name="enable_rx_tx_regions" effect="notice"/>
+      <sce:action name="record_established_at" effect="duty"/>
+      <sce:action name="bring_up" effect="duty"/>
+      <assign location="armed_heard_ms" expr="heard_ms"/>
+      <send event="lease.check" id="lease" delayexpr="(lease_ms + 1) + 'ms'"/>
+      <assign location="armed_sent_ms" expr="sent_ms"/>
+      <send event="keepalive.tick" id="keepalive" delayexpr="keepalive_ms + 'ms'" sce:requires="transport-keepalive"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="lease"/>
+      <cancel sendid="keepalive" sce:requires="transport-keepalive"/>
+    </onexit>
+    <!-- Heard since the arm: armed again for the time the receipt moved the expiry. -->
+    <transition event="lease.check" cond="heard_ms !== armed_heard_ms" type="internal">
+      <send event="lease.check" id="lease" delayexpr="(heard_ms - armed_heard_ms) + 'ms'"/>
+      <assign location="armed_heard_ms" expr="heard_ms"/>
+    </transition>
+    <transition event="lease.check" target="Closing">
+      <sce:action name="set_close_reason_expired" effect="duty"/>
+    </transition>
+    <!-- The line spoke since the tick began: the tick ends that long after. -->
+    <transition event="keepalive.tick" cond="sent_ms !== armed_sent_ms" type="internal" sce:requires="transport-keepalive">
+      <send event="keepalive.tick" id="keepalive" delayexpr="(sent_ms - armed_sent_ms) + 'ms'"/>
+      <assign location="armed_sent_ms" expr="sent_ms"/>
+    </transition>
+    <!-- A silent tick: one KeepAlive, and the next tick a whole interval. -->
+    <transition event="keepalive.tick" type="internal" sce:requires="transport-keepalive">
+      <sce:action name="send_keep_alive" effect="duty"/>
+      <send event="keepalive.tick" id="keepalive" delayexpr="keepalive_ms + 'ms'"/>
+    </transition>
+    <transition event="session.close" target="Closing">
+      <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="framing.error" target="Closing">
+      <sce:action name="set_close_reason_invalid" effect="duty"/>
+    </transition>
+    <transition event="tx.congestion.exhaust" target="Released"/>
+    <transition event="peer.close" target="Released"/>
+    <transition event="link.lost" target="Departing" sce:requires="face-departures">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="link.lost" target="Released">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="link.close" target="Closing">
+      <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+  </state>
+
+  <state id="Closing">
+    <onentry>
+      <sce:action name="send_close_frame_with_reason" effect="duty"/>
+      <send event="closing.timeout" id="closing" delayexpr="closing_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="closing"/>
+    </onexit>
+    <transition event="closing.timeout" target="Released"/>
+    <transition event="link.lost" target="Released"/>
+  </state>
+
+  <!-- The link is let go of; the host classifies what follows: the next endpoint, a wait, the end
+       of the session, or (a taken face) the face gone. -->
+  <state id="Released">
+    <onentry>
+      <sce:action name="release_link" effect="duty"/>
+      <sce:action name="free_pool_slots" effect="notice"/>
+    </onentry>
+    <transition event="dial.next" target="Dialing"/>
+    <transition event="dial.exhausted" target="Backoff"/>
+    <transition event="dial.ended" target="Closed">
+      <sce:action name="end_session" effect="duty"/>
+    </transition>
+    <transition event="link.gone" target="Closed"/>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <state id="Departing" sce:requires="face-departures">
+    <onentry>
+      <sce:action name="release_link" effect="duty"/>
+    </onentry>
+    <transition event="departure.told" target="Dialing"/>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <state id="Backoff">
+    <onentry>
+      <send event="backoff.over" id="backoff" delayexpr="backoff_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="backoff"/>
+    </onexit>
+    <transition event="backoff.over" target="Dialing"/>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <state id="Held">
+    <transition event="held.over" target="Dialing"/>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <!-- Group row: the group's link opened, then its JOIN every interval, which is its keep-alive
+       with the group's advertisement as payload. -->
+  <state id="GroupOpening" sce:requires="session-multicast">
+    <onentry>
+      <sce:action name="open_multicast_link" effect="duty"/>
+    </onentry>
+    <transition event="link.ready" target="GroupRunning"/>
+    <transition event="link.lost" target="GroupStopped"/>
+  </state>
+
+  <state id="GroupRunning" sce:requires="session-multicast">
+    <onentry>
+      <sce:action name="enter_running" effect="duty"/>
+      <sce:action name="send_join" effect="duty"/>
+      <send event="join.tick" id="beacon" delayexpr="join_interval_ms + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="beacon"/>
+    </onexit>
+    <transition event="join.tick" type="internal">
+      <sce:action name="send_join" effect="duty"/>
+      <send event="join.tick" id="beacon" delayexpr="join_interval_ms + 'ms'"/>
+    </transition>
+    <transition event="multicast.stop" target="GroupStopped"/>
+    <transition event="link.lost" target="GroupStopped"/>
+  </state>
+
+  <state id="GroupStopped" sce:requires="session-multicast">
+    <onentry>
+      <sce:action name="release_multicast_link" effect="duty"/>
+    </onentry>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <!-- Member row: held while heard, by the same lease rule as a link's peer, on the lease the
+       member's JOIN stated capped by the group's (written to lease_ms by the host). A JOIN that
+       restates the lease re-arms (member.rejoined). -->
+  <state id="MemberActive" sce:requires="session-multicast">
+    <onentry>
+      <sce:action name="init_rx_seq" effect="duty"/>
+      <assign location="armed_heard_ms" expr="heard_ms"/>
+      <send event="lease.check" id="lease" delayexpr="(lease_ms + 1) + 'ms'"/>
+    </onentry>
+    <onexit>
+      <cancel sendid="lease"/>
+    </onexit>
+    <transition event="lease.check" cond="heard_ms !== armed_heard_ms" type="internal">
+      <send event="lease.check" id="lease" delayexpr="(heard_ms - armed_heard_ms) + 'ms'"/>
+      <assign location="armed_heard_ms" expr="heard_ms"/>
+    </transition>
+    <transition event="lease.check" target="MemberExpired"/>
+    <transition event="member.rejoined" target="MemberActive"/>
+    <transition event="member.lost" target="MemberExpired"/>
+  </state>
+
+  <state id="MemberExpired" sce:requires="session-multicast">
+    <onentry>
+      <sce:action name="emit_peer_lost" effect="duty"/>
+    </onentry>
+    <transition event="member.recycle" target="Idle"/>
+  </state>
+
+  <final id="Closed"/>
+
+</scxml>

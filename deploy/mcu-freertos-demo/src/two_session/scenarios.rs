@@ -40,7 +40,8 @@ use wz::runtime_coop::session_runtime::{new_session_actions, SessionEntropy, Ses
 use wz::runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz::runtime_freertos::{FreertosClock, FreertosEntropy};
 use wz::session_lwip::multicast_drive::{
-    spawn_multicast_session_seeded, LwipMulticastDriver, MulticastSeed,
+    spawn_multicast_session_seeded, GroupTransmit, GroupTransport, LwipMulticastDriver,
+    MulticastSeed,
 };
 use wz::session_lwip::LwipLinks;
 use wz_codecs::push::PushOwnedVariant;
@@ -48,9 +49,8 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::multicast_dispatch::MulticastConfig;
-use wz_session_core::multicast_join::encode_join;
 use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, MulticastParams};
-use wz_session_core::multicast_tx::{multicast_put_literal, multicast_tx_emit};
+use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_actions::SessionLinkActions;
@@ -58,7 +58,6 @@ use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::sn::{self, MulticastTxConduits};
 use wz_session_core::WhatAmI;
 
 use crate::board::{heap_free_bytes, TICK_HZ};
@@ -171,44 +170,84 @@ fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
     out
 }
 
-/// The other group member: a socket of its own that multicasts to the group,
-/// with its own SN conduits, so its frames pass the group session's per-peer
-/// SN gate in order.
+/// The other group member: a socket of its own that multicasts to the group, through a transmit
+/// state of its own, so its frames carry the numbers its JOIN advertised and pass the group
+/// session's per-peer SN gate in order.
 struct Member {
     socket: SessionRxSocket,
-    params: MulticastParams,
-    sn: MulticastTxConduits,
+    transmit: GroupTransmit<Clock>,
     port: u16,
+}
+
+/// The member's socket as the transport its transmit state sends on, to the group session's port,
+/// keeping the first send the stack refused.
+struct MemberWire<'s> {
+    socket: &'s SessionRxSocket,
+    port: u16,
+    failed: Option<String>,
+}
+
+impl GroupTransport for MemberWire<'_> {
+    fn open(&mut self) -> bool {
+        true
+    }
+
+    fn close(&mut self) {}
+
+    fn service(&self) {}
+
+    fn carrier_up(&self) -> bool {
+        true
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        if let Err(e) = self
+            .socket
+            .send_to(SESSION_MULTICAST_GROUP_DEFAULT, self.port, datagram)
+        {
+            self.failed
+                .get_or_insert_with(|| format!("member send: {:?}", e));
+        }
+    }
+
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], core::net::SocketAddr)) -> bool {
+        false
+    }
 }
 
 impl Member {
     fn new(link: &LwipLink, own_port: u16, group_port: u16, lease_ms: u64) -> Result<Self, String> {
         let params = group_params(MEMBER_ZID, lease_ms, &resolve_policy(), &resolve_limits());
-        let sn = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
         Ok(Self {
             socket: bind_session_rx(link, own_port).map_err(|e| format!("bind member: {:?}", e))?,
-            params,
-            sn,
+            transmit: GroupTransmit::new(&params, None, &params.limits)
+                .ok_or_else(|| String::from("member transmit state: the heap refused it"))?,
             port: group_port,
         })
     }
 
+    fn wire(&self) -> MemberWire<'_> {
+        MemberWire {
+            socket: &self.socket,
+            port: self.port,
+            failed: None,
+        }
+    }
+
     fn join(&mut self) -> Result<(), String> {
-        let dgram = encode_join(&self.params, &self.sn);
-        self.socket
-            .send_to(SESSION_MULTICAST_GROUP_DEFAULT, self.port, &dgram)
-            .map_err(|e| format!("member JOIN: {:?}", e))
+        let mut wire = self.wire();
+        if !self.transmit.beacon(&mut wire) {
+            return Err(String::from("member JOIN: not encoded"));
+        }
+        wire.failed.map_or(Ok(()), Err)
     }
 
     fn put(&mut self, payload: &[u8]) -> Result<(), String> {
         let item =
             multicast_put_literal("group/k", payload).map_err(|e| format!("build put: {:?}", e))?;
-        for dgram in multicast_tx_emit(item, &mut self.sn, &self.params).datagrams {
-            self.socket
-                .send_to(SESSION_MULTICAST_GROUP_DEFAULT, self.port, &dgram)
-                .map_err(|e| format!("member put: {:?}", e))?;
-        }
-        Ok(())
+        let mut wire = self.wire();
+        self.transmit.send(&mut wire, &item);
+        wire.failed.map_or(Ok(()), Err)
     }
 }
 

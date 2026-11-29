@@ -628,6 +628,82 @@ impl<D: BoxedLinkDriver + ?Sized + 'static> Drop for SlotSink<D> {
     }
 }
 
+/// A place of fixed size for ONE link driver with no session around it: what a transmit state
+/// that sends through a driver of its own holds that driver in on this profile (a multicast
+/// group's, whose transmit state is no unicast session's bundle), handing out the sink the
+/// runtime's `R::LinkSink` is. The driver is moved in by [`Self::place`] and dropped when the
+/// last sink of it goes, after which the place takes another, as a session slot is given back.
+#[repr(C)]
+pub struct DriverSlot<D: 'static> {
+    head: SlotHead,
+    taken: Cell<bool>,
+    driver: UnsafeCell<MaybeUninit<D>>,
+}
+
+// SAFETY: as for a table of session slots (the module's last section): the one task that drives
+// the transmit state touches the place, and `Sync` is what a `static` needs of it.
+unsafe impl<D: 'static> Sync for DriverSlot<D> {}
+
+impl<D: 'static> DriverSlot<D> {
+    /// An empty place, for a `static` or a cell of one: all zero, so it lies in `.bss`.
+    pub const fn new() -> Self {
+        Self {
+            head: SlotHead {
+                refs: Cell::new(0),
+                release: Cell::new(None),
+            },
+            taken: Cell::new(false),
+            driver: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    /// Whether a driver is in the place: placed, and a sink of it still out.
+    pub fn holds(&self) -> bool {
+        self.taken.get()
+    }
+}
+
+impl<D: 'static> Default for DriverSlot<D> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<D: BoxedLinkDriver + 'static> DriverSlot<D> {
+    /// Move `driver` into the place and hand out its first sink, which counts: the driver stays
+    /// until the last sink of it goes. `driver` back when the place holds one already.
+    pub fn place(&'static self, driver: D) -> Result<SlotSink<D>, D> {
+        if self.taken.replace(true) {
+            return Err(driver);
+        }
+        // SAFETY: the place was free, so nothing reaches its driver, which is written once here
+        // and reached through the sinks until the last of them releases it.
+        let driver: &'static D = unsafe { (*self.driver.get()).write(driver) };
+        self.head.release.set(Some(release_driver::<D>));
+        self.head.refs.set(1);
+        Ok(SlotSink {
+            head: &self.head,
+            driver,
+            counted: true,
+        })
+    }
+}
+
+/// Drop the driver of the place `head` heads and free the place.
+///
+/// # Safety
+///
+/// `head` is the head of a `DriverSlot<D>` whose `refs` has reached zero, not released since its
+/// driver was placed.
+unsafe fn release_driver<D: 'static>(head: &'static SlotHead) {
+    // SAFETY: `head` is the first field of a `repr(C)` `DriverSlot<D>` (the contract above).
+    let slot = unsafe { &*(head as *const SlotHead).cast::<DriverSlot<D>>() };
+    // SAFETY: the driver was placed and not dropped, and no sink names it any more.
+    unsafe { (*slot.driver.get()).assume_init_drop() };
+    slot.head.release.set(None);
+    slot.taken.set(false);
+}
+
 /// A handle to the driver a slot holds, which keeps the slot: what the drive
 /// loop's link holds to read from the socket it shares with the session's send
 /// seam.
@@ -650,5 +726,75 @@ impl<D: 'static> Deref for SlotDriver<D> {
 
     fn deref(&self) -> &D {
         self.driver
+    }
+}
+
+#[cfg(test)]
+mod driver_slot_tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::DriverSlot;
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::reliability::Reliability;
+
+    /// How many probes were dropped.
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A driver that tells apart the one placed and counts its drop.
+    struct Probe(u8);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl BoxedLinkDriver for Probe {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    static PLACE: DriverSlot<Probe> = DriverSlot::new();
+
+    /// A driver placed is reached through every sink of it, the place refuses a second driver
+    /// while a sink lives, and the last sink to go drops the driver and frees the place, which
+    /// then takes another. Turned red by a place that drops its driver while a sink still names
+    /// it, never drops it, or stays taken after its last sink.
+    #[test]
+    fn a_driver_lives_until_its_last_sink_and_frees_its_place() {
+        let Ok(first) = PLACE.place(Probe(1)) else {
+            panic!("a free place takes the driver");
+        };
+        let again = first.clone();
+        match PLACE.place(Probe(2)) {
+            Ok(_) => panic!("the place holds one driver"),
+            Err(back) => assert_eq!(back.0, 2),
+        }
+        assert_eq!(
+            DROPPED.load(Ordering::Relaxed),
+            1,
+            "the refused driver alone"
+        );
+        drop(first);
+        assert!(PLACE.holds(), "a sink still names the driver");
+        assert_eq!(again.driver().0, 1);
+        drop(again);
+        assert_eq!(
+            DROPPED.load(Ordering::Relaxed),
+            2,
+            "the last sink dropped it"
+        );
+        assert!(!PLACE.holds());
+        let Ok(next) = PLACE.place(Probe(3)) else {
+            panic!("the freed place takes another");
+        };
+        assert_eq!(next.driver().0, 3);
+        drop(next);
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 3);
     }
 }

@@ -293,9 +293,11 @@ pub struct MulticastDriveConfig<'a> {
     /// SN / req-id resolutions) the loop advertises in its JOIN beacon and
     /// enforces on inbound peers.
     pub params: &'a MulticastParams,
-    /// Scheduler cadence: the loop falls to a PeerSweep tick every `tick_ms`
-    /// (>= the §3.1 lease/3 cadence; sweeping more often only sharpens
-    /// eviction, and sweep is idempotent).
+    /// Scheduler cadence: a loop that sweeps on a tick falls to a PeerSweep tick
+    /// every `tick_ms` (>= the §3.1 lease/3 cadence; sweeping more often only
+    /// sharpens eviction, and sweep is idempotent). The MCU pump judges its
+    /// members' leases at their due instead, and offers a datagram the socket
+    /// held back again a `tick_ms` after its last step.
     pub tick_ms: u64,
     /// Bounded select-loop / poll-loop budget for tests (`Some(n)`);
     /// production passes `None` to run until the link is lost.

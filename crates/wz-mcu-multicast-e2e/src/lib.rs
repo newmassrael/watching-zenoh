@@ -36,11 +36,11 @@
 //!    creates the §3.2 peer entry keyed by the member's `(src_addr, src_port)`.
 //! 2. **transport-fragmentation (TX)** — an oversize `z_put` queued on the
 //!    loop's `next_tx` pull-seam exceeds the (deliberately tiny, 64-byte)
-//!    `batch_size`, so the shared `multicast_tx_emit` SSOT splits it into a
+//!    `batch_size`, so the group's transmit state splits it into a
 //!    `T_MID_FRAGMENT` chain that is multicast to the group, where the member
 //!    reads more than one fragment of it.
 //! 3. **reassembly (RX) + codec-push** — the member's own oversize Put, split
-//!    by the same SSOT at the same budget, mints consecutive SNs from its
+//!    by a transmit state of its own at the same budget, mints consecutive SNs from its
 //!    JOIN's advertised `next_sn 0` so the per-peer SN gate admits the chain in
 //!    order, and the node's R311mf Fragment RX arm reassembles + re-parses it
 //!    back into the SAME single `Push` the whole-`T_MID_FRAME` path would fan.
@@ -116,28 +116,32 @@ pub use wz::link_lwip::LwipLink;
 // boundary as the acceptor's ReassemblyDropReason re-export).
 pub use wz_session_core::multicast_params::MulticastOutcome;
 
+#[cfg(any(feature = "heap", feature = "fixed-memory"))]
+use core::net::SocketAddr;
+#[cfg(any(feature = "heap", feature = "fixed-memory"))]
+use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport};
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
-use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
+use wz_session_core::multicast_join::JOIN_MAX_BYTES;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::multicast_params::MulticastDriveConfig;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
-use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
+use wz_session_core::multicast_tx::multicast_put_literal;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
-use wz_session_core::multicast_tx::{multicast_tx_emit_offer, multicast_tx_offer_put_literal};
+use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::network_message::NetworkMessage;
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz_session_core::owned_send::OwnedSend;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::policy::SessionPolicy;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::session_zid::SessionZid;
-#[cfg(any(feature = "heap", feature = "fixed-memory"))]
-use wz_session_core::sn::{self, MulticastTxConduits};
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::wire_const::T_MID_FRAGMENT;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
@@ -320,7 +324,12 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
     let payload: Vec<u8> = (0..PAYLOAD_LEN as u32)
         .map(|i| (i.wrapping_mul(13)) as u8)
         .collect();
-    member_sends(&member, group, &policy, &payload);
+    let peer = member_params(&policy);
+    let Some(member_tx) = GroupTransmit::<C>::new(&peer, None, &peer.limits) else {
+        let _ = link.leave_multicast_group(group);
+        return MulticastE2eReport::no_join();
+    };
+    member_sends(&member, &member_tx, group, &payload);
 
     let mut driver = LwipMulticastDriver::new(socket, group, MEMBER_PORT);
     let mut dispatcher = MulticastDispatcher::<MAX_PEERS>::new(MulticastConfig::new(5_000));
@@ -334,7 +343,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
 
     // One queued Put on the reliable channel; the pull-seam yields it once,
     // then None (the loop keeps serving RX + the JOIN beacon).
-    let mut pending: Option<MulticastTxItem> = multicast_put_literal(KEYEXPR, &payload).ok();
+    let mut pending: Option<OwnedSend> = multicast_put_literal(KEYEXPR, &payload).ok();
 
     let mut saw_push = false;
     let mut saw_drop = false;
@@ -458,26 +467,66 @@ impl MulticastE2eReport {
     }
 }
 
-/// The member's half of the round trip, sent to the node's port before the node's drive:
-/// its JOIN, a zid distinct from the node's advertising `next_sn 0` on a fresh ring and the
-/// node's `batch_size` (`judge_join` admits only a match), then the oversize Put split
-/// into a fragment chain at that batch on the SN the JOIN advertised, which the node
-/// reassembles. Framed into arrays a datagram at a time, so it asks the heap for nothing
-/// on a build without one.
+/// The member's socket as the group transport its transmit state sends on: what it sends goes to
+/// the node's port, and it reads nothing.
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
-fn member_sends(member: &MemberSocket, group: u32, policy: &SessionPolicy, payload: &[u8]) {
+struct MemberGroup<'s> {
+    socket: &'s MemberSocket,
+    group: u32,
+}
+
+#[cfg(any(feature = "heap", feature = "fixed-memory"))]
+impl GroupTransport for MemberGroup<'_> {
+    fn open(&mut self) -> bool {
+        true
+    }
+
+    fn close(&mut self) {}
+
+    fn service(&self) {}
+
+    fn carrier_up(&self) -> bool {
+        true
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        let _ = self.socket.send_to(self.group, PORT, datagram);
+    }
+
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        false
+    }
+}
+
+/// The member's parameters: a zid distinct from the node's, at the node's `batch_size`
+/// (`judge_join` admits only a match).
+#[cfg(any(feature = "heap", feature = "fixed-memory"))]
+fn member_params(policy: &SessionPolicy) -> MulticastParams {
     let mut peer = params(PEER_ZID, policy);
     peer.batch_size = BATCH_SIZE;
-    let mut tx_sn = MulticastTxConduits::new(sn::mask_from_res(peer.seq_num_res));
-    let mut join = [0u8; JOIN_MAX_BYTES];
-    if let Ok(len) = encode_join_into_slice(&peer, &tx_sn, &mut join) {
-        let _ = member.send_to(group, PORT, &join[..len]);
-    }
+    peer
+}
+
+/// The member's half of the round trip, sent to the node's port before the node's drive
+/// through `transmit`, the member's own transmit state made over [`member_params`]: its JOIN,
+/// advertising `next_sn 0` on a fresh ring, then the oversize Put, which the transmit state's
+/// walk cuts into a fragment chain at that batch on the number the JOIN advertised, and which the
+/// node reassembles. The transmit state frames into the slots of its driver, so the member asks
+/// the heap for nothing on a build without one.
+#[cfg(any(feature = "heap", feature = "fixed-memory"))]
+fn member_sends<C: ClockSource>(
+    member: &MemberSocket,
+    transmit: &GroupTransmit<C>,
+    group: u32,
+    payload: &[u8],
+) {
+    let mut socket = MemberGroup {
+        socket: member,
+        group,
+    };
+    let _ = transmit.beacon(&mut socket);
     if let Some(offer) = multicast_tx_offer_put_literal(KEYEXPR, payload) {
-        let mut scratch = [0u8; BATCH_SIZE as usize];
-        multicast_tx_emit_offer(offer, &mut tx_sn, &peer, &mut scratch, &mut |datagram| {
-            let _ = member.send_to(group, PORT, datagram);
-        });
+        transmit.send(&mut socket, &offer);
     }
 }
 

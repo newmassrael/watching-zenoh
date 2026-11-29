@@ -73,7 +73,9 @@ use crate::driver_loop::IterationEvent;
 use crate::inbound::{parse_inbound, parse_inbound_consuming_in, InboundFrame};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
-use crate::multicast_dispatch::{FrameIngest, JoinOutcome, MulticastDispatcher, TableGrowth};
+use crate::multicast_dispatch::{
+    FrameIngest, JoinOutcome, MulticastDispatcher, TableGrowth, TableRef,
+};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::decode_join_qos;
 use crate::multicast_join::{decode_join_named, judge_join, JoinMismatch};
@@ -133,7 +135,7 @@ use crate::multicast_dispatch::ingest_multicast_fragment_counted;
 ))]
 use crate::multicast_dispatch::ingest_multicast_fragment_in_place;
 #[cfg(feature = "reassembly")]
-use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key};
+use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key, LapseWalk};
 use crate::multicast_stats::MulticastStatsRecorder;
 #[cfg(all(
     feature = "alloc",
@@ -285,6 +287,39 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_multicast_inbound(
+        &mut TableRef::of(dispatcher),
+        params,
+        GroupDatagram { bytes, src, now_ms },
+        #[cfg(feature = "alloc")]
+        None,
+        on_event,
+        &mut |_: usize| {},
+        stats,
+    )
+}
+
+/// [`dispatch_multicast_inbound`] over a table its holder shares with readers ([`TableRef`]), which
+/// the walk reads while it hands records out and changes only between two hand-outs.
+pub fn dispatch_multicast_inbound_held<
+    F,
+    R,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    params: &MulticastParams,
+    bytes: &[u8],
+    src: SocketAddr,
+    now_ms: u64,
+    on_event: &mut F,
+    stats: &R,
+) -> MulticastRxNext
+where
+    F: FnMut(IterationEvent<'_, '_>),
+    R: MulticastStatsRecorder + ?Sized,
+{
+    walk_multicast_inbound(
         dispatcher,
         params,
         GroupDatagram { bytes, src, now_ms },
@@ -330,7 +365,7 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_multicast_inbound(
-        dispatcher,
+        &mut TableRef::of(dispatcher),
         params,
         GroupDatagram {
             bytes: unit.as_slice(),
@@ -359,7 +394,7 @@ fn walk_multicast_inbound<
     const MAX_PEERS: usize,
     W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -433,7 +468,7 @@ fn walk_multicast_batch<
     const MAX_PEERS: usize,
     W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -514,7 +549,7 @@ fn dispatch_multicast_message<
     const LENT: bool,
     W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -557,8 +592,10 @@ where
                     // the Join's terms, so a Join it turns away there is a refusal and not an
                     // incompatible Join, whatever it advertises. zenoh-pico reads the terms first,
                     // and its rule meets the cap where the member is admitted.
+                    // SAFETY (each `exclusive` of this arm): a JOIN changes the table before
+                    // anything of it is handed out, and no hand-out is made while the change is.
                     if params.join_rule == GroupJoinRule::Zenoh
-                        && dispatcher.turn_away_at_capacity(src)
+                        && unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src)
                     {
                         return MulticastRxNext::Done;
                     }
@@ -578,7 +615,7 @@ where
                             // the one fact that separates a new peer from a live
                             // peer's periodic beacon.
                             #[cfg(feature = "transport-qos")]
-                            let admission = dispatcher.ingest_join_qos(
+                            let admission = unsafe { dispatcher.exclusive() }.ingest_join_qos(
                                 zid,
                                 src,
                                 baseline,
@@ -586,7 +623,8 @@ where
                                 now_ms,
                             );
                             #[cfg(not(feature = "transport-qos"))]
-                            let admission = dispatcher.ingest_join(zid, src, baseline, now_ms);
+                            let admission = unsafe { dispatcher.exclusive() }
+                                .ingest_join(zid, src, baseline, now_ms);
                             // R2728 — announce the ARRIVAL, the half this surface
                             // lacked: the departure event has existed since R311y784
                             // and nothing ever said a peer had COME. Fired only on
@@ -631,7 +669,7 @@ where
                             // beside the lease and SN copies). A refused JOIN leaves
                             // no slot, so this is a no-op exactly then.
                             #[cfg(feature = "reassembly")]
-                            dispatcher.record_peer_patch(
+                            dispatcher.get().record_peer_patch(
                                 src,
                                 crate::multicast_join::decode_join_patch(bytes),
                             );
@@ -652,19 +690,23 @@ where
                             // `drop_by_src_with` is a no-op when nothing is admitted at
                             // `src`, so the departure event cannot be manufactured for a
                             // peer that never existed.
-                            dispatcher.note_incompatible_join();
+                            unsafe { dispatcher.exclusive() }.note_incompatible_join();
                             if params.join_rule == GroupJoinRule::Pico
                                 && matches!(
                                     mismatch,
                                     JoinMismatch::Resolution | JoinMismatch::BatchSize
                                 )
                             {
-                                dispatcher.drop_by_src_evicting(
+                                let mut dropped = None;
+                                unsafe { dispatcher.exclusive() }.drop_by_src_evicting(
                                     src,
                                     MulticastPeerLostReason::CapabilitiesChanged,
                                     on_evict,
-                                    |lost| on_event(IterationEvent::MulticastPeerLost(lost)),
+                                    |lost| dropped = Some(lost),
                                 );
+                                if let Some(lost) = dropped {
+                                    on_event(IterationEvent::MulticastPeerLost(lost));
+                                }
                                 // Open-debt item 913 — and what it declared goes with it.
                                 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
                                 retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
@@ -737,7 +779,10 @@ where
                 // (the qos peer's per-conduit SN streams gate independently). A
                 // non-qos frame decodes as `Priority::DEFAULT`, so it rides the
                 // single DEFAULT conduit — byte-identical to the pre-R311y227 gate.
-                match dispatcher.ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms) {
+                match dispatcher
+                    .get()
+                    .ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms)
+                {
                     FrameIngest::Admitted => {
                         // A batch whose chains hold an extension its
                         // message does not define, with the M bit set, is dropped
@@ -784,8 +829,11 @@ where
                             // literal, then the prefix is stripped from the
                             // literal. No-op when the feature is off (MCU) or the
                             // peer declared no aliases.
+                            // SAFETY (each `exclusive` below): the batch is handed out after the
+                            // table's changes for it are made, and none is made during a hand-out.
                             #[cfg(feature = "multicast-declarations")]
-                            dispatcher.apply_declared_aliases(src, &mut outcome);
+                            unsafe { dispatcher.exclusive() }
+                                .apply_declared_aliases(src, &mut outcome);
                             // §5.21 router-multicast-faces (sub plane, S1) — ingest
                             // this peer's DeclareSubscriber / UndeclareSubscriber into
                             // its per-peer remote-sub table (read-only on the batch),
@@ -795,12 +843,13 @@ where
                             // No-op when the feature is off (MCU) or the peer sent no
                             // sub declaration.
                             #[cfg(feature = "multicast-declarations")]
-                            dispatcher.apply_declared_subscriptions(src, &outcome);
+                            unsafe { dispatcher.exclusive() }
+                                .apply_declared_subscriptions(src, &outcome);
                             // R2848 — counted here, after the alias pass and
                             // before the namespace strip; the reassembled
                             // chain counts at the same point.
                             count_received_network_messages(
-                                dispatcher,
+                                dispatcher.get(),
                                 src,
                                 &outcome,
                                 &mut |zid: &[u8], msg: &NetworkMessage| {
@@ -808,20 +857,21 @@ where
                                 },
                             );
                             #[cfg(feature = "routing-namespace")]
-                            dispatcher.apply_namespace_ingress(src, &mut outcome);
+                            unsafe { dispatcher.exclusive() }
+                                .apply_namespace_ingress(src, &mut outcome);
                             // The host's admission gate (access control), AFTER the strip so it
                             // judges the key the application would receive. No gate installed,
                             // or the feature off, is no work at all.
                             #[cfg(feature = "multicast-ingress-gate")]
-                            dispatcher.apply_ingress_gate(&mut outcome);
+                            dispatcher.get().apply_ingress_gate(&mut outcome);
                             // Open-debt item 913 — this member's declarations scoped apart
                             // from every other member's, on a dispatcher that keeps them
                             // apart; after the namespace strip, which correlates the raw ids.
                             #[cfg(feature = "codec-declare")]
-                            dispatcher.apply_member_scope(src, &mut outcome);
+                            dispatcher.get().apply_member_scope(src, &mut outcome);
                             // Item 751 — name the member the data is from, so the
                             // observer's `Poll` is not anonymous.
-                            if let Some(zid) = dispatcher.peer_zid_by_src(src) {
+                            if let Some(zid) = dispatcher.get().peer_zid_by_src(src) {
                                 on_event(IterationEvent::MulticastSource(
                                     MulticastPeerId::from_wire(zid),
                                 ));
@@ -847,7 +897,7 @@ where
             stats.transport_message_received();
             // A liveness ping refreshes the sender's lease (robustness if its
             // JOIN beacons are lost).
-            dispatcher.refresh_by_src(src, now_ms);
+            dispatcher.get().refresh_by_src(src, now_ms);
             MulticastRxNext::Done
         }
         Some(wire_const::T_MID_CLOSE) => {
@@ -913,7 +963,7 @@ fn dispatch_multicast_frame_in_place<
     const MAX_PEERS: usize,
     W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
     resume: Option<usize>,
     may_stop: bool,
@@ -937,7 +987,10 @@ where
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
-        match dispatcher.ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms) {
+        match dispatcher
+            .get()
+            .ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms)
+        {
             FrameIngest::Admitted => {}
             FrameIngest::OutOfOrder => {
                 return done(MulticastRxNext::FrameOutOfOrder { reliable, priority })
@@ -946,6 +999,7 @@ where
         }
     }
     let member = dispatcher
+        .get()
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
     if let Some(member) = member {
@@ -976,7 +1030,18 @@ where
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
     ))]
-    let walk = walk.with_member(dispatcher.member_scope(src));
+    let mut scope = dispatcher.get().member_scope(src);
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    let walk = walk.with_member(scope.as_deref_mut());
     let walked = on_event.walk_lent(walk);
     // Only a datagram a transport keeps is walked on from where the walk stopped.
     #[cfg(not(feature = "reassembly"))]
@@ -1031,7 +1096,7 @@ pub fn dispatch_multicast_inbound_reassembling<
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
     walk_multicast_inbound_reassembling(
-        dispatcher,
+        &mut TableRef::of(dispatcher),
         reasm,
         params,
         GroupDatagram { bytes, src, now_ms },
@@ -1077,7 +1142,7 @@ pub fn dispatch_multicast_inbound_reassembling_in<
         now_ms,
     } = datagram;
     walk_multicast_inbound_reassembling(
-        dispatcher,
+        &mut TableRef::of(dispatcher),
         reasm,
         params,
         GroupDatagram {
@@ -1106,7 +1171,7 @@ fn walk_multicast_inbound_reassembling<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1165,7 +1230,7 @@ fn walk_multicast_batch_reassembling<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1252,7 +1317,7 @@ fn reassembling_tail<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     datagram: GroupDatagram<&[u8]>,
     next: MulticastRxNext,
@@ -1290,7 +1355,7 @@ fn reassembling_tail<
             // SAME (peer, priority, reliable) chain the rejected frame's band
             // would have continued, so a qos peer's OTHER-priority chains are
             // untouched. DEFAULT for a non-qos frame (byte-identical to before).
-            if let Some(idx) = dispatcher.peer_index_by_src(src) {
+            if let Some(idx) = dispatcher.get().peer_index_by_src(src) {
                 reasm.abort_channel(&multicast_chain_key(idx), priority, reliable);
             }
         }
@@ -1387,16 +1452,20 @@ fn reassembling_tail<
         MulticastRxNext::Close => {
             // The departing peer's in-progress chains die with it BEFORE its
             // slot index can recycle (pico's per-entry dbufs).
-            if let Some(idx) = dispatcher.peer_index_by_src(src) {
+            if let Some(idx) = dispatcher.get().peer_index_by_src(src) {
                 abort_peer_chains(reasm, idx);
             }
             // R311y784 — an ANNOUNCED departure. Distinguished from the
             // sweep's inferred one at the observer, because a peer saying
             // "I am leaving" and a peer that stopped answering are
-            // different facts about the network.
-            dispatcher.close_by_src_with(src, |lost| {
+            // different facts about the network. The member is let go of before its
+            // departure is handed out.
+            let mut closed = None;
+            // SAFETY: no hand-out is made while the table is changed.
+            unsafe { dispatcher.exclusive() }.close_by_src_with(src, |lost| closed = Some(lost));
+            if let Some(lost) = closed {
                 on_event.event(IterationEvent::MulticastPeerLost(lost));
-            });
+            }
             // Open-debt item 913 — and what it declared goes with it.
             #[cfg(all(feature = "codec-declare", feature = "alloc"))]
             retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
@@ -1416,7 +1485,7 @@ fn retract_departed<
     F,
     W: crate::runtime_cell::WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     on_event: &mut F,
 ) where
     F: crate::driver_loop::EventSink + ?Sized,
@@ -1429,7 +1498,22 @@ fn retract_departed<
         not(feature = "multicast-ingress-gate")
     ))]
     if LENT {
-        dispatcher.hand_member_retractions(on_event);
+        // Each departed member's declarations are taken out of the table, and only then handed:
+        // SAFETY (`exclusive`): no hand-out is made while the table is changed.
+        while let Some(member) = unsafe { dispatcher.exclusive() }.take_departed() {
+            for retraction in member.retracted() {
+                let declare = retraction.lent();
+                on_event.record(
+                    crate::driver_loop::InPlaceRecord::of_frame(
+                        crate::driver_loop::RecordView::Declare(&declare),
+                        true,
+                        0,
+                        crate::qos::Priority::DEFAULT,
+                    )
+                    .sent_by(retraction.sender()),
+                );
+            }
+        }
     }
     #[cfg(not(all(
         feature = "session-unicast",
@@ -1439,7 +1523,9 @@ fn retract_departed<
         not(feature = "multicast-ingress-gate")
     )))]
     if !LENT {
-        if let Some(retracted) = dispatcher.take_member_retractions() {
+        // SAFETY: the batch is taken out of the table before it is handed.
+        let retracted = unsafe { dispatcher.exclusive() }.take_member_retractions();
+        if let Some(retracted) = retracted {
             on_event.event(IterationEvent::Poll(&retracted));
         }
     }
@@ -1511,7 +1597,7 @@ pub fn dispatch_multicast_inbound_kept<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1615,7 +1701,7 @@ fn walk_kept<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -1727,14 +1813,18 @@ pub fn sweep_multicast_reassembling<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
     sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, WHOLE_WALK_LENDS, W, P>(
-        dispatcher, reasm, now_ms, on_event,
-    );
+        &mut TableRef::of(dispatcher),
+        reasm,
+        now_ms,
+        on_event,
+    )
 }
 
 /// [`sweep_multicast_reassembling`] for a group whose datagrams its transport may keep, read by
@@ -1751,18 +1841,19 @@ pub fn sweep_multicast_kept<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
     sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true, W, P>(
         dispatcher, reasm, now_ms, on_event,
-    );
+    )
 }
 
 /// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`, retracting what
@@ -1779,11 +1870,12 @@ fn sweep_reassembling<
     W: crate::runtime_cell::WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
-) where
+) -> u64
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
@@ -1793,14 +1885,22 @@ fn sweep_reassembling<
     // the slot INDEX aborts this node's own chains (private bookkeeping), the
     // DEPARTURE tells the application which peer went quiet. They are separate
     // so the chain abort is the Router's own, whatever the peer machine hands up.
-    dispatcher.sweep_with(
-        now_ms,
-        |idx| abort_peer_chains(reasm, idx),
-        |lost| on_event(IterationEvent::MulticastPeerLost(lost)),
-    );
+    // Each expired member is let go of, and only then its departure handed out; the one walk
+    // reads the next lapse of those left.
+    let mut walk = LapseWalk::new();
+    // SAFETY (`exclusive`): no hand-out is made while the table is changed.
+    while let Some(departed) =
+        unsafe { dispatcher.exclusive() }
+            .sweep_one(now_ms, &mut walk, &mut |at| abort_peer_chains(reasm, at))
+    {
+        if let Some(lost) = departed {
+            on_event(IterationEvent::MulticastPeerLost(lost));
+        }
+    }
     // Open-debt item 913 — and what each expired member declared goes with it.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
+    walk.next_due_ms()
 }
 
 // What these read is the owned batch a heap build that does not lend decodes.
@@ -2710,6 +2810,179 @@ mod batch_walk_tests {
 
         let again = arrivals_of(&mut d, &local, &unit, 3_000);
         assert_eq!(again.len(), 1, "a readmission is an arrival, not a refresh");
+    }
+}
+
+/// The member table a walk holds shared while it hands out: read by a callback of the hand-out, and
+/// by another thread under the lock the hand-out lets go of.
+#[cfg(all(
+    test,
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "alloc"
+))]
+mod held_table_tests {
+    use super::*;
+    use crate::driver_loop::IterationEvent;
+    use crate::multicast_dispatch::{MulticastConfig, TablePlace};
+    use crate::multicast_join::encode_join;
+    use crate::sn::{self, MulticastTxConduits};
+    use alloc::vec::Vec;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_codecs::whatami::WhatAmI;
+
+    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
+
+    fn params(zid: &[u8]) -> MulticastParams {
+        MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: crate::session_zid::SessionZid::new(zid)
+                .expect("a 1 to 16 byte zid, not all zero"),
+            lease_ms: 5_000,
+            join_interval_ms: 1,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        }
+    }
+
+    /// A member's beacon followed by its keep-alive: the walk admits the member, hands its arrival
+    /// out, then writes the instant it was heard through the shared table.
+    fn join_then_keep_alive() -> Vec<u8> {
+        let p = params(&[0x22; 4]);
+        let mut datagram = encode_join(
+            &p,
+            &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+        );
+        datagram.push(wire_const::T_MID_KEEP_ALIVE);
+        datagram
+    }
+
+    /// A place whose table runs a session: built, its link opened.
+    fn running_place() -> TablePlace<4> {
+        let place = TablePlace::<4>::new();
+        // SAFETY: nothing else reaches the place yet.
+        let mut prepared = unsafe { place.prepare(MulticastConfig::new(5_000)) };
+        // SAFETY: nothing is handed out while the session is brought up.
+        let table = unsafe { prepared.exclusive() };
+        assert!(table.create().open());
+        assert!(!table.notify_link_ready().release());
+        place
+    }
+
+    /// A callback the walk hands a member's arrival to reads the table it is walked over, as the
+    /// session's readers do, and finds the member there: the walk admitted it before handing the
+    /// arrival out, and holds the table shared while it does. The CONTROL is the read before the
+    /// walk, which finds no member. Turned red by an arrival handed out before the admission, or a
+    /// read that does not see the table the walk changed (`dispatch_multicast_message`).
+    #[test]
+    fn a_callback_reading_the_table_during_a_hand_out_sees_the_admitted_member() {
+        let place = running_place();
+        // SAFETY: read on this thread, while nothing changes the table.
+        let before = unsafe { place.read() }.map(|table| table.members().count());
+        assert_eq!(before, Some(0), "CONTROL: no member before the walk");
+        // SAFETY: the table is read beside the handle only by the callback below, on this thread,
+        // while the walk hands an event out.
+        let mut held = unsafe { place.handle() }.expect("the place built its table");
+        let mut seen = Vec::new();
+        let next = dispatch_multicast_inbound_held(
+            &mut held,
+            &params(&[0x11; 4]),
+            &join_then_keep_alive(),
+            PEER,
+            1_000,
+            &mut |event| {
+                if let IterationEvent::MulticastPeerArrived(arrived) = event {
+                    // SAFETY: read while the walk hands the arrival out, the table held shared.
+                    let table = unsafe { place.read() }.expect("built");
+                    let members: Vec<_> = table.members_in_arrival().map(|m| m.peer).collect();
+                    seen.push((arrived.peer, members));
+                }
+            },
+            &(),
+        );
+        assert!(matches!(next, MulticastRxNext::Done));
+        assert_eq!(seen.len(), 1, "one arrival handed out");
+        assert_eq!(
+            seen[0].1,
+            [seen[0].0],
+            "the arriving member is in the table it reads"
+        );
+    }
+
+    /// The place, sent to the thread that reads it under the lock the walk changes it under.
+    struct Reader<'a>(&'a TablePlace<4>);
+
+    // SAFETY: the place is reached by one thread at a time, each holding the lock of the test
+    // below while it does, and the walk lets that lock go only while it hands an event out.
+    unsafe impl Send for Reader<'_> {}
+
+    /// Another thread that reads the table under the lock the walk lets go of while it hands an
+    /// event out finds the member the walk admitted, as a program's thread that lists the
+    /// transports does while a group's record is handed out. The CONTROL is the read the thread
+    /// makes once the walk is over, which finds the same member. Turned red by an arrival handed
+    /// out before the admission (`dispatch_multicast_message`).
+    #[test]
+    fn a_second_thread_reading_under_the_lock_during_a_hand_out_sees_the_admitted_member() {
+        let place = running_place();
+        let lock = std::sync::Mutex::new(());
+        let (ask, asked) = std::sync::mpsc::channel::<()>();
+        let (tell, told) = std::sync::mpsc::channel::<usize>();
+        std::thread::scope(|scope| {
+            let reader = Reader(&place);
+            let shared_lock = &lock;
+            scope.spawn(move || {
+                let reader = reader;
+                while asked.recv().is_ok() {
+                    let _held = shared_lock.lock().expect("the lock is whole");
+                    // SAFETY: read under the lock the walk changes the table under.
+                    let count = unsafe { reader.0.read() }
+                        .map_or(0, |table| table.members_in_arrival().count());
+                    tell.send(count).expect("the walk listens");
+                }
+            });
+            let mut guard = Some(lock.lock().expect("the lock is whole"));
+            // SAFETY: the other thread reads the table only under `lock`, which this thread holds
+            // but while it hands an event out.
+            let mut held = unsafe { place.handle() }.expect("the place built its table");
+            let mut counts = Vec::new();
+            dispatch_multicast_inbound_held(
+                &mut held,
+                &params(&[0x11; 4]),
+                &join_then_keep_alive(),
+                PEER,
+                1_000,
+                &mut |event| {
+                    if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+                        guard = None;
+                        ask.send(()).expect("the reader listens");
+                        counts.push(told.recv().expect("the reader answers"));
+                        guard = Some(lock.lock().expect("the lock is whole"));
+                    }
+                },
+                &(),
+            );
+            drop(guard);
+            ask.send(()).expect("the reader listens");
+            counts.push(told.recv().expect("the reader answers"));
+            drop(ask);
+            assert_eq!(
+                counts,
+                [1, 1],
+                "during the hand-out, and the CONTROL after the walk"
+            );
+        });
     }
 }
 

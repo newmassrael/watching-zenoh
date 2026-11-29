@@ -559,7 +559,7 @@ struct PeerSlot<W: WordCell> {
     /// the dispatcher keeps members apart ([`MulticastDispatcher::scope_member_declarations`]).
     /// `None` for a free slot and on a dispatcher that does not.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-    member: Option<crate::multicast_member_scope::MemberDeclarations>,
+    member: core::cell::RefCell<Option<crate::multicast_member_scope::MemberDeclarations>>,
     /// The peer's transport SOURCE ADDRESS — the slot's primary key. `Some`
     /// while allocated, `None` when Free. Multicast Frame / KeepAlive /
     /// Close carry no zid on the wire, so the peer is FOUND by its datagram
@@ -705,7 +705,7 @@ impl<W: WordCell> PeerSlot<W> {
                 ),
             );
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-            addr_of_mut!((*at).member).write(None);
+            addr_of_mut!((*at).member).write(core::cell::RefCell::new(None));
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
             #[cfg(feature = "routing-namespace")]
@@ -1125,6 +1125,221 @@ impl MemberWatch {
     }
 }
 
+/// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
+/// through a shared reference while the walk hands its records out ([`Self::get`]), and changed
+/// exclusively ([`Self::exclusive`]) only where no hand-out is under way. What the walk writes for
+/// each record (a member's gates, the instant it was heard, its declarations, the marks of what is
+/// untold of it) lies in cells, so the walk writes it through a shared reference too; what changes
+/// the rows (a member admitted on its JOIN, a member let go, the table renewed) is made at a point
+/// between two hand-outs, before the record that caused it is handed out. So a reader that reaches
+/// the table while a record is handed out (its callback, or another thread under the session's lock
+/// the hand-out let go of) holds a shared reference beside the walk's shared reference, never beside
+/// an exclusive one.
+pub struct TableRef<
+    't,
+    const MAX_PEERS: usize,
+    Grow: TableGrowth = FixedTable,
+    W: WordCell = core::cell::Cell<u64>,
+> {
+    at: core::ptr::NonNull<MulticastDispatcher<MAX_PEERS, Grow, W>>,
+    held: core::marker::PhantomData<&'t MulticastDispatcher<MAX_PEERS, Grow, W>>,
+}
+
+impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MAX_PEERS, Grow, W> {
+    /// The handle of a table its holder borrows exclusively for `'t`: nothing else reaches it.
+    pub fn of(table: &'t mut MulticastDispatcher<MAX_PEERS, Grow, W>) -> Self {
+        Self {
+            at: core::ptr::NonNull::from(table),
+            held: core::marker::PhantomData,
+        }
+    }
+
+    /// The handle of the table at `table`, which other holders read beside this one
+    /// ([`TablePlace`]).
+    ///
+    /// # Safety
+    ///
+    /// For as long as the handle lives the table lies whole at `table` and does not move; every
+    /// other reference to it is a shared one, made under the lock the handle's holder changes it
+    /// under, and let go of before that lock is; such a reference writes nothing but cells; and
+    /// none is live while a reference [`Self::exclusive`] answered is used.
+    pub unsafe fn at(table: core::ptr::NonNull<MulticastDispatcher<MAX_PEERS, Grow, W>>) -> Self {
+        Self {
+            at: table,
+            held: core::marker::PhantomData,
+        }
+    }
+
+    /// The table, shared: what the walk reads and writes each record through.
+    #[inline(always)]
+    pub fn get(&self) -> &MulticastDispatcher<MAX_PEERS, Grow, W> {
+        // SAFETY: the table lies whole at `at` while the handle lives (`Self::of`, `Self::at`),
+        // and an exclusive reference made through this handle borrows it mutably, so none is
+        // live beside this one.
+        unsafe { self.at.as_ref() }
+    }
+
+    /// The table, exclusively: what a change of its rows is made through.
+    ///
+    /// # Safety
+    ///
+    /// No hand-out of a record or an event is made while the reference answered is used, so no
+    /// reader of the table reaches it then (`Self::at`).
+    #[inline(always)]
+    pub unsafe fn exclusive(&mut self) -> &mut MulticastDispatcher<MAX_PEERS, Grow, W> {
+        // SAFETY: the handle is borrowed mutably, so no shared reference made through it is live,
+        // and the caller makes no hand-out while it uses this one, which is when another holder
+        // could read the table (`Self::at`).
+        unsafe { &mut *self.at.as_ptr() }
+    }
+}
+
+/// Where a group's member table lies for as long as the group does, across the sessions of its
+/// joins: built at the first session ([`Self::prepare`]) and renewed for each after it, so a
+/// member's departure untold outlives the session that held the member. Its holders reach it
+/// through raw places of their own, the stepper of the group's session through a [`TableRef`]
+/// ([`Self::handle`]) and its readers by shared references ([`Self::read`]), so no exclusive
+/// reference a holder keeps covers the table while another reads it.
+pub struct TablePlace<
+    const MAX_PEERS: usize,
+    Grow: TableGrowth = FixedTable,
+    W: WordCell = core::cell::Cell<u64>,
+> {
+    built: core::cell::Cell<bool>,
+    table: core::cell::UnsafeCell<MaybeUninit<MulticastDispatcher<MAX_PEERS, Grow, W>>>,
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Default
+    for TablePlace<MAX_PEERS, Grow, W>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEERS, Grow, W> {
+    /// A place that holds no table yet, made in `slot`, where it stays: its table's room is left
+    /// as it is, so a place of kilobytes is made with no copy of them in a frame.
+    pub fn init_in(slot: &mut MaybeUninit<Self>) -> &mut Self {
+        let at = slot.as_mut_ptr();
+        // SAFETY: `at` is storage for one place; its flag is written here, and its table is a
+        // `MaybeUninit`, whole whatever its bytes hold, so the place is whole once the flag is.
+        unsafe {
+            addr_of_mut!((*at).built).write(core::cell::Cell::new(false));
+            &mut *at
+        }
+    }
+
+    /// A place that holds no table yet.
+    pub const fn new() -> Self {
+        Self {
+            built: core::cell::Cell::new(false),
+            table: core::cell::UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    /// The table for a session over `config`: built in the place at the first, renewed for each
+    /// after it ([`MulticastDispatcher::renew`]), its rows kept; and the handle the stepper of the
+    /// group's session holds it by, as [`Self::handle`] answers it.
+    ///
+    /// # Safety
+    ///
+    /// No reference to the table and no other handle of it is live while it is built or renewed;
+    /// from then on, as [`Self::handle`].
+    pub unsafe fn prepare(&self, config: MulticastConfig) -> TableRef<'_, MAX_PEERS, Grow, W> {
+        let at = self.table.get();
+        // SAFETY: nothing else reaches the place now (the caller's contract).
+        let slot = unsafe { &mut *at };
+        if self.built.replace(true) {
+            // SAFETY: the table was built (`built`), and is whole.
+            unsafe { slot.assume_init_mut() }.renew(config);
+        } else {
+            MulticastDispatcher::new_in_place(slot, config);
+        }
+        // SAFETY: the table is built in the place, which the handle borrows; the rest is the
+        // caller's contract.
+        unsafe { TableRef::at(core::ptr::NonNull::new_unchecked(at.cast())) }
+    }
+
+    /// The handle the stepper of the group's session holds the table by; `None` before the table
+    /// was built.
+    ///
+    /// # Safety
+    ///
+    /// As [`TableRef::at`]: every other reference to the table, while the handle lives, is one
+    /// [`Self::read`] answered under the lock the handle's holder changes the table under.
+    pub unsafe fn handle(&self) -> Option<TableRef<'_, MAX_PEERS, Grow, W>> {
+        if !self.built.get() {
+            return None;
+        }
+        let at = core::ptr::NonNull::new(
+            self.table
+                .get()
+                .cast::<MulticastDispatcher<MAX_PEERS, Grow, W>>(),
+        )?;
+        // SAFETY: the table is built and lies in the place, which the handle borrows; the rest is
+        // the caller's contract.
+        Some(unsafe { TableRef::at(at) })
+    }
+
+    /// The table, read: `None` before it was built.
+    ///
+    /// # Safety
+    ///
+    /// Read under the lock the table's stepper changes it under, and let go of before that lock
+    /// is; the reference writes nothing but cells.
+    pub unsafe fn read(&self) -> Option<&MulticastDispatcher<MAX_PEERS, Grow, W>> {
+        if !self.built.get() {
+            return None;
+        }
+        // SAFETY: the table is built, and no exclusive reference to it is live under the lock
+        // (`TableRef::exclusive`, the caller's contract).
+        Some(unsafe { (*self.table.get()).assume_init_ref() })
+    }
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Drop
+    for TablePlace<MAX_PEERS, Grow, W>
+{
+    fn drop(&mut self) {
+        if self.built.replace(false) {
+            // SAFETY: the table was built (`built`), and is dropped once.
+            unsafe { self.table.get_mut().assume_init_drop() };
+        }
+    }
+}
+
+/// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
+/// reads next, and the first lapse of the members it passed that stand.
+#[derive(Debug, Clone, Copy)]
+pub struct LapseWalk {
+    at: usize,
+    next_due_ms: u64,
+}
+
+impl LapseWalk {
+    /// A walk from the first row, with no lapse read yet.
+    pub const fn new() -> Self {
+        Self {
+            at: 0,
+            next_due_ms: u64::MAX,
+        }
+    }
+
+    /// The first millisecond a member the walk passed, and left standing, lapses as it was last
+    /// heard; `u64::MAX` for none: what the group holds as its lease due once the walk has read every
+    /// row.
+    pub const fn next_due_ms(&self) -> u64 {
+        self.next_due_ms
+    }
+}
+
+impl Default for LapseWalk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A new member's admission to a group's table ([`MulticastDispatcher::admission`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Admission {
@@ -1302,21 +1517,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// apart, or for an address no member holds.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     pub fn apply_member_scope(
-        &mut self,
+        &self,
         src: SocketAddr,
         outcome: &mut crate::driver_loop::DriverLoopOutcome,
     ) {
         let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome else {
             return;
         };
-        let Some(idx) = self.find_by_src(src) else {
+        let Some(peer) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
             return;
         };
-        if let Some(member) = self
-            .peers
-            .get_mut(idx)
-            .and_then(|peer| peer.member.as_mut())
-        {
+        if let Some(member) = peer.member.borrow_mut().as_mut() {
             member.scope(messages);
         }
     }
@@ -1350,7 +1561,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// [`Self::take_member_retractions`]; the slot is about to be freed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn retire_member(&mut self, idx: usize) {
-        let departing = self.peers.get_mut(idx).and_then(|peer| peer.member.take());
+        let departing = self
+            .peers
+            .get_mut(idx)
+            .and_then(|peer| peer.member.get_mut().take());
         // A member that holds nothing is let go of with its row: it owes no undeclaration.
         if let Some(member) =
             departing.filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
@@ -1376,16 +1590,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "storage-profile"
     ))]
     pub(crate) fn member_scope(
-        &mut self,
+        &self,
         src: SocketAddr,
-    ) -> Option<&mut crate::multicast_member_scope::MemberDeclarations> {
+    ) -> Option<core::cell::RefMut<'_, crate::multicast_member_scope::MemberDeclarations>> {
         let idx = self.find_by_src(src)?;
-        self.peers.get_mut(idx)?.member.as_mut()
+        core::cell::RefMut::filter_map(self.peers.get(idx)?.member.borrow_mut(), Option::as_mut)
+            .ok()
     }
 
-    /// Hand `sink` the undeclarations of what the members that left since the last call held,
-    /// each lent as the Declare a frame read in place carries: the form a build whose group lends
-    /// its records hands them in, where [`Self::take_member_retractions`] makes one owned batch.
+    /// The declarations of the member that left first of those whose undeclarations are not handed
+    /// yet, taken out: what a build whose group lends its records hands, each lent as the Declare a
+    /// frame read in place carries, once the table is no longer held, where
+    /// [`Self::take_member_retractions`] makes one owned batch of them all.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1399,24 +1615,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn hand_member_retractions<E>(&mut self, sink: &mut E)
-    where
-        E: crate::driver_loop::EventSink + ?Sized,
-    {
-        for member in self.departed.drain(..) {
-            for retraction in member.retracted() {
-                let declare = retraction.lent();
-                sink.record(
-                    crate::driver_loop::InPlaceRecord::of_frame(
-                        crate::driver_loop::RecordView::Declare(&declare),
-                        true,
-                        0,
-                        crate::qos::Priority::DEFAULT,
-                    )
-                    .sent_by(retraction.sender()),
-                );
-            }
+    pub(crate) fn take_departed(
+        &mut self,
+    ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
+        if self.departed.is_empty() {
+            return None;
         }
+        Some(self.departed.remove(0))
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -2230,7 +2435,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         peer.hold_arrival(self.watch.as_ref());
         #[cfg(all(feature = "alloc", feature = "codec-declare"))]
         if let Some(tags) = &mut self.member_tags {
-            peer.member = Some(tags.admit());
+            *peer.member.get_mut() = Some(tags.admit());
         }
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
@@ -2238,22 +2443,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         JoinOutcome::Admitted
     }
 
-    /// The first millisecond at which a member's lease, capped by the group's own, will have
-    /// lapsed as the members were last heard (`PeerRx::lapse_due_ms`); `u64::MAX` while no
-    /// member stands. What a host holds as the group's lease due and reads anew when that due
-    /// comes, or when [`Self::take_lapse_rearm`] says it may have come earlier: a member heard
-    /// since only lapses later, and is found so then.
-    pub fn lapse_due_ms(&self) -> u64 {
-        let cap = self.config.lease_ms;
-        self.peers
-            .iter()
-            .filter_map(|peer| peer.rx.lapse_due_ms(cap))
-            .min()
-            .unwrap_or(u64::MAX)
-    }
-
     /// Whether the lapse due a host holds may have come earlier since it last asked: a member was
-    /// admitted or restated its lease. Asking clears it.
+    /// admitted or restated its lease. Asking clears it. The due itself is read by the walk that
+    /// judges the leases at it ([`LapseWalk::next_due_ms`]).
     pub fn take_lapse_rearm(&mut self) -> bool {
         core::mem::take(&mut self.lapse_rearmed)
     }
@@ -2486,9 +2678,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// order at the RX site safe: a JOIN that `judge_join` refused leaves no
     /// slot for this to write into.
     #[cfg(feature = "reassembly")]
-    pub fn record_peer_patch(&mut self, src: SocketAddr, announced: u8) {
+    pub fn record_peer_patch(&self, src: SocketAddr, announced: u8) {
         if let Some(idx) = self.find_by_src(src) {
-            if let Some(peer) = self.peers.get_mut(idx) {
+            if let Some(peer) = self.peers.get(idx) {
                 peer.rx.read_chains_at(crate::extpatch::negotiate_patch(
                     crate::extpatch::CURRENT_PATCH,
                     announced,
@@ -2523,7 +2715,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// liveness even when its data is stale. An unknown peer (no JOIN yet)
     /// is not attributed at all.
     pub fn ingest_frame_by_src(
-        &mut self,
+        &self,
         src: SocketAddr,
         reliable: bool,
         frame_sn: u64,
@@ -2547,7 +2739,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// conduit, byte-identical to the pre-R311y227 2-channel gate. Under a
     /// non-`transport-qos` build `priority` is ignored (one conduit).
     pub fn ingest_frame_by_src_qos(
-        &mut self,
+        &self,
         src: SocketAddr,
         priority: crate::qos::Priority,
         reliable: bool,
@@ -2560,7 +2752,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let Some(idx) = self.find_by_src(src) else {
             return FrameIngest::UnknownPeer;
         };
-        let Some(slot) = self.peers.get_mut(idx) else {
+        let Some(slot) = self.peers.get(idx) else {
             return FrameIngest::UnknownPeer;
         };
         // Liveness before validity (pico `_received = true` precedes the
@@ -2594,7 +2786,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     ///
     /// [`ingest_frame_by_src`]: MulticastDispatcher::ingest_frame_by_src
     pub fn ingest_fragment_by_src(
-        &mut self,
+        &self,
         src: SocketAddr,
         reliable: bool,
         frame_sn: u64,
@@ -2617,7 +2809,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// (byte-identical to the pre-R311y227 gate; the reassembly chain key already
     /// keys per priority via the decoded band the caller passes on).
     pub fn ingest_fragment_by_src_qos(
-        &mut self,
+        &self,
         src: SocketAddr,
         priority: crate::qos::Priority,
         reliable: bool,
@@ -2630,7 +2822,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let Some(idx) = self.find_by_src(src) else {
             return FragmentIngest::UnknownPeer;
         };
-        let Some(slot) = self.peers.get_mut(idx) else {
+        let Some(slot) = self.peers.get(idx) else {
             return FragmentIngest::UnknownPeer;
         };
         // Liveness before validity (pico `_received = true` precedes the
@@ -2677,11 +2869,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// which carry NO zid on the wire). Returns `true` if a live peer was at
     /// `src`. The FSM is not driven (last_seen is Router-side state); the
     /// peer stays Active.
-    pub fn refresh_by_src(&mut self, src: SocketAddr, now_ms: u64) -> bool {
-        match self
-            .find_by_src(src)
-            .and_then(|idx| self.peers.get_mut(idx))
-        {
+    pub fn refresh_by_src(&self, src: SocketAddr, now_ms: u64) -> bool {
+        match self.find_by_src(src).and_then(|idx| self.peers.get(idx)) {
             Some(peer) => {
                 peer.rx.heard(now_ms);
                 true
@@ -2828,24 +3017,48 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         mut on_evict: impl FnMut(usize),
         mut on_lost: impl FnMut(MulticastPeerLost),
     ) -> usize {
-        if !self.running {
-            return 0;
-        }
-        let cap = self.config.lease_ms;
         let mut expired = 0usize;
-        let mut idx = 0usize;
-        while let Some(slot) = self.peers.get(idx) {
-            let lapsed = slot.stands() && slot.rx.lapsed(now_ms, cap);
-            if lapsed {
-                on_evict(idx);
-                if let Some(lost) = self.depart(idx, MulticastPeerLostReason::LeaseExpired) {
-                    on_lost(lost);
-                }
-                expired = expired.saturating_add(1);
+        let mut walk = LapseWalk::new();
+        while let Some(departed) = self.sweep_one(now_ms, &mut walk, &mut on_evict) {
+            if let Some(lost) = departed {
+                on_lost(lost);
             }
-            idx = idx.saturating_add(1);
+            expired = expired.saturating_add(1);
         }
         expired
+    }
+
+    /// The next member past the rows `walk` read whose lease lapsed at `now_ms`, let go of as
+    /// [`Self::sweep_with`] lets each go, its row handed to `on_evict` first: `Some` of the departure
+    /// it answers (`None` inside for a machine that owes none), and `None` once no row past them
+    /// lapsed, or the session is not running. Each member the walk passes that stands has its own
+    /// lapse kept in `walk` ([`LapseWalk::next_due_ms`]), so the one walk that judges the leases at
+    /// their due also reads the next: a member's lease is a peer's, judged at the instant it was
+    /// last heard plus the lease it is held to (`PeerRx::lapse_due_ms`), as a link's is. One member
+    /// a call, so a host that tells each departure while the table is not held lets each go apart.
+    pub fn sweep_one(
+        &mut self,
+        now_ms: u64,
+        walk: &mut LapseWalk,
+        on_evict: &mut impl FnMut(usize),
+    ) -> Option<Option<MulticastPeerLost>> {
+        if !self.running {
+            return None;
+        }
+        let cap = self.config.lease_ms;
+        while let Some(slot) = self.peers.get(walk.at) {
+            let at = walk.at;
+            walk.at = at.saturating_add(1);
+            let Some(due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
+                continue;
+            };
+            if now_ms >= due_ms {
+                on_evict(at);
+                return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
+            }
+            walk.next_due_ms = walk.next_due_ms.min(due_ms);
+        }
+        None
     }
 
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
@@ -2933,7 +3146,7 @@ pub fn ingest_multicast_fragment<
     F: FnMut(IterationEvent<'_, '_>),
 {
     ingest_multicast_fragment_counted(
-        dispatcher,
+        &mut TableRef::of(dispatcher),
         reasm,
         fragment,
         now_ms,
@@ -2985,7 +3198,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
     W: WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
@@ -3011,19 +3224,21 @@ pub(crate) fn ingest_multicast_fragment_counted<
     // it, and key the reassembly chain by that priority (the Router already keys
     // per `(peer, reliable, priority)`) so two priorities' chains never collide.
     // DEFAULT for a non-qos fragment — byte-identical to the pre-R311y227 gate.
-    let (peer_idx, sn_mask) =
-        match dispatcher.ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms) {
-            FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
-            FragmentIngest::OutOfOrder { peer_idx } => {
-                // The rejected channel's in-progress chain must never complete
-                // from mixed generations (pico clears the dbuf + state on an
-                // out-of-order fragment, multicast/rx.c). Abort the SAME
-                // `(peer, priority, reliable)` chain the fragment rode.
-                reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
-                return;
-            }
-            FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
-        };
+    let (peer_idx, sn_mask) = match dispatcher
+        .get()
+        .ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms)
+    {
+        FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
+        FragmentIngest::OutOfOrder { peer_idx } => {
+            // The rejected channel's in-progress chain must never complete
+            // from mixed generations (pico clears the dbuf + state on an
+            // out-of-order fragment, multicast/rx.c). Abort the SAME
+            // `(peer, priority, reliable)` chain the fragment rode.
+            reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
+            return;
+        }
+        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
+    };
     let key = multicast_chain_key(peer_idx);
     // R2417 — arm the chain-boundary rules from THIS PEER's negotiated patch
     // level before the fragment is classified, which is where a multicast plane
@@ -3040,7 +3255,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
     // @ `if peer.patch.has_fragmentation_markers()`, and zenoh-pico
     // `src/transport/multicast/rx.c`
     // @ `_Z_PATCH_HAS_FRAGMENT_MARKERS(entry->common._patch)`.
-    reasm.set_fragmentation_markers(dispatcher.peer_honours_fragment_markers(peer_idx));
+    reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
     let mut completed: Option<DriverLoopOutcome> = None;
     // ARCHITECTURE section 9.3 -- lent out of the arena when it can be, as the
     // unicast completion is.
@@ -3102,15 +3317,18 @@ pub(crate) fn ingest_multicast_fragment_counted<
         #[cfg(feature = "multicast-declarations")]
         let o = {
             let mut o = o;
-            dispatcher.apply_declared_aliases(src, &mut o);
+            // SAFETY: no hand-out is under way: the chain's records are handed after the table's
+            // changes for them are made.
+            let table = unsafe { dispatcher.exclusive() };
+            table.apply_declared_aliases(src, &mut o);
             // §5.21 router-multicast-faces (sub plane, S1) — ingest a fragmented
             // DeclareSubscriber on the reassembled batch too, symmetric with the
             // whole-Frame seam, so a sub declaration split across fragments still
             // populates the peer's remote-sub table.
-            dispatcher.apply_declared_subscriptions(src, &o);
+            table.apply_declared_subscriptions(src, &o);
             o
         };
-        count_received_network_messages(dispatcher, src, &o, count);
+        count_received_network_messages(dispatcher.get(), src, &o, count);
         // §5.21 routing-namespace — strip the REASSEMBLED batch (per-peer via
         // `src`) BEFORE the observer fan, symmetric with the whole-Frame seam in
         // `multicast_rx::dispatch_multicast_inbound`. The shadow keeps `o`
@@ -3119,7 +3337,8 @@ pub(crate) fn ingest_multicast_fragment_counted<
         #[cfg(feature = "routing-namespace")]
         let o = {
             let mut o = o;
-            dispatcher.apply_namespace_ingress(src, &mut o);
+            // SAFETY: as for the aliases above.
+            unsafe { dispatcher.exclusive() }.apply_namespace_ingress(src, &mut o);
             o
         };
         // The host's admission gate over the REASSEMBLED batch, symmetric with the whole-Frame
@@ -3127,7 +3346,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
         #[cfg(feature = "multicast-ingress-gate")]
         let o = {
             let mut o = o;
-            dispatcher.apply_ingress_gate(&mut o);
+            dispatcher.get().apply_ingress_gate(&mut o);
             o
         };
         // Open-debt item 913 — the reassembled batch's declarations scoped by member, as the
@@ -3135,12 +3354,12 @@ pub(crate) fn ingest_multicast_fragment_counted<
         #[cfg(feature = "codec-declare")]
         let o = {
             let mut o = o;
-            dispatcher.apply_member_scope(src, &mut o);
+            dispatcher.get().apply_member_scope(src, &mut o);
             o
         };
         // Item 751 — name the member the reassembled data is from, as the
         // whole-Frame seam in `multicast_rx` does, so the `Poll` is not anonymous.
-        if let Some(zid) = dispatcher.peer_zid_by_src(src) {
+        if let Some(zid) = dispatcher.get().peer_zid_by_src(src) {
             on_event(IterationEvent::MulticastSource(MulticastPeerId::from_wire(
                 zid,
             )));
@@ -3198,7 +3417,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     W: WordCell,
     P,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
@@ -3221,21 +3440,24 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         markers,
         payload,
     } = fragment;
-    let (peer_idx, sn_mask) =
-        match dispatcher.ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms) {
-            FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
-            FragmentIngest::OutOfOrder { peer_idx } => {
-                reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
-                return;
-            }
-            FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
-        };
+    let (peer_idx, sn_mask) = match dispatcher
+        .get()
+        .ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms)
+    {
+        FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
+        FragmentIngest::OutOfOrder { peer_idx } => {
+            reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
+            return;
+        }
+        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
+    };
     let key = multicast_chain_key(peer_idx);
-    reasm.set_fragmentation_markers(dispatcher.peer_honours_fragment_markers(peer_idx));
+    reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
     // The member the chain is from, copied out of the peer table before the ingest
     // takes the Router: it is named to the observer ahead of the records, as the
     // owned form names it ahead of its `Poll`.
     let member = dispatcher
+        .get()
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
     #[cfg(all(
@@ -3247,7 +3469,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
     ))]
-    let scope = dispatcher.member_scope(src);
+    let mut scope = dispatcher.get().member_scope(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -3272,7 +3494,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
     ))]
-    let face = face.with_member(scope);
+    let face = face.with_member(scope.as_deref_mut());
     crate::driver_loop::rejoin_fragment(
         reasm,
         ReassemblyFragment {
@@ -4389,6 +4611,40 @@ mod tests {
         assert_eq!(d.members_in_arrival().count(), 1);
     }
 
+    /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the
+    /// first lapse of those left, as a link's lease is judged at the instant its peer was last heard
+    /// plus the lease: a member heard since lapses later, and the walk's due is its. The CONTROL is
+    /// the walk before any lapse, which lets no member go and reads the first lapse of all. Turned
+    /// red by a walk that keeps no due of the members it passes, or judges a member before its own
+    /// lapse (`MulticastDispatcher::sweep_one`).
+    #[test]
+    fn one_walk_at_the_lease_due_lets_the_lapsed_go_and_reads_the_next_lapse() {
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
+        let mut walk = LapseWalk::new();
+        assert!(
+            d.sweep_one(4_000, &mut walk, &mut |_| {}).is_none(),
+            "CONTROL: nothing lapsed"
+        );
+        assert_eq!(
+            walk.next_due_ms(),
+            5_001,
+            "A lapses first, a whole lease after it was heard"
+        );
+        let mut walk = LapseWalk::new();
+        let mut evicted = std::vec::Vec::new();
+        let lost = d.sweep_one(5_001, &mut walk, &mut |at| evicted.push(at));
+        assert!(matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()));
+        assert!(d
+            .sweep_one(5_001, &mut walk, &mut |at| evicted.push(at))
+            .is_none());
+        assert_eq!(evicted.len(), 1, "A's row alone handed over");
+        assert_eq!(walk.next_due_ms(), 8_001, "B, heard at 3,000, lapses next");
+        assert_eq!(d.active_peers(), 1);
+    }
+
     /// A cap of none is a cap upstream takes: no member is admitted, and each Join is counted.
     #[test]
     fn a_stated_cap_of_none_admits_no_member() {
@@ -4797,7 +5053,7 @@ mod tests {
     /// Refreshing an unknown address returns `false`.
     #[test]
     fn refresh_unknown_src_returns_false() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert!(!d.refresh_by_src(SRC_A, 0));
     }
 
@@ -4830,7 +5086,7 @@ mod tests {
     /// "Dropping _Z_FRAME from unknown peer").
     #[test]
     fn frame_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::UnknownPeer
@@ -4841,7 +5097,7 @@ mod tests {
     /// of the JOIN guard).
     #[test]
     fn frame_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 0, 0),
             FrameIngest::SessionNotRunning
@@ -5003,7 +5259,7 @@ mod tests {
     /// "Dropping Z_FRAGMENT from unknown peer").
     #[test]
     fn fragment_from_unknown_peer_is_dropped() {
-        let mut d = running_dispatcher::<4>(5_000);
+        let d = running_dispatcher::<4>(5_000);
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::UnknownPeer
@@ -5013,7 +5269,7 @@ mod tests {
     /// A fragment while the session is not Running is not admitted.
     #[test]
     fn fragment_refused_when_session_not_running() {
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
             d.ingest_fragment_by_src(SRC_A, true, 0, 0),
             FragmentIngest::SessionNotRunning

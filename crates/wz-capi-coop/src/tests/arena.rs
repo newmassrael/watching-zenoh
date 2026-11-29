@@ -264,6 +264,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             admission: core::mem::size_of::<crate::engine::Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
+            #[cfg(all(feature = "group", not(wz_on_use)))]
+            group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
             #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
             face_place: CoopEngine::<L, C>::FACE_PLACE_BYTES,
         },
@@ -909,6 +911,34 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = none.transport().group_rx_from(&mut lend);
     lend.finish().expect("the plan lays the links out");
     assert!(groups.is_none(), "and lends none");
+}
+
+/// The rows of the groups a session joins lie in its arena, laid out with the open's holds after
+/// the rows its limits size: a row of the engine's group row for each group its config states, up
+/// to the task cells, and none for a config that states none. Turned red by a plan that lays no
+/// table of groups out (`lay_out_open`), counts other than the config's groups
+/// (`ArenaPlan::lay_group_rows`), or sizes a row other than the engine's.
+#[cfg(all(feature = "group", not(wz_on_use)))]
+#[test]
+fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
+    let groups = vec![group_join(1_024), group_join(2_048)];
+    let asked = groups.len().min(caps::MAX_TASKS);
+    let plan = sim_plan(&CoopConfig {
+        groups,
+        ..client_config()
+    })
+    .expect("lays an arena out");
+    let rows = row(&plan, "group rows");
+    assert_eq!(rows.count, asked);
+    assert_eq!(
+        rows.entry_bytes,
+        CoopEngine::<SimLinks, SetClock>::GROUP_ROW_BYTES
+    );
+    let none = sim_plan(&client_config()).expect("a plan");
+    assert!(
+        none.rows().all(|row| row.part() != "group rows"),
+        "a config that states no group lays none out: {none:?}"
+    );
 }
 
 /// A group the config names, `udp/239.7.7.7:7447` on `lan7`, sending batches of `batch_size`.

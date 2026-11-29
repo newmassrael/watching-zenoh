@@ -51,20 +51,18 @@ use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntim
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_join::encode_join;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-use wz_session_core::multicast_tx::{multicast_put_literal, multicast_tx_emit};
+use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sn::{self, MulticastTxConduits};
 use wz_session_core::WhatAmI;
 
 use crate::links::test_links;
 use crate::multicast_drive::{
-    spawn_multicast_session, spawn_multicast_session_seeded, LwipMulticastDriver, MulticastSeed,
-    MulticastSession,
+    spawn_multicast_session, spawn_multicast_session_seeded, GroupTransmit, GroupTransport,
+    LwipMulticastDriver, MulticastSeed, MulticastSession,
 };
 
 /// A clock the test moves. Every session reads the one runtime clock, so a
@@ -190,44 +188,76 @@ fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
     out
 }
 
-/// The other group member: a socket of its own that multicasts to the group,
-/// with its own SN conduits, so its frames pass the group session's per-peer
-/// SN gate in order.
+/// The other group member: a socket of its own that multicasts to the group, through a transmit
+/// state of its own, so its frames carry the numbers its JOIN advertised and pass the group
+/// session's per-peer SN gate in order.
 struct Member {
     socket: SessionRxSocket,
-    params: MulticastParams,
-    sn: MulticastTxConduits,
+    transmit: GroupTransmit<StepClock>,
     group: u32,
     port: u16,
+}
+
+/// The member's socket as the transport its transmit state sends on: to the group session's port.
+struct MemberWire<'s> {
+    socket: &'s SessionRxSocket,
+    group: u32,
+    port: u16,
+}
+
+impl GroupTransport for MemberWire<'_> {
+    fn open(&mut self) -> bool {
+        true
+    }
+
+    fn close(&mut self) {}
+
+    fn service(&self) {}
+
+    fn carrier_up(&self) -> bool {
+        true
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        self.socket
+            .send_to(self.group, self.port, datagram)
+            .expect("member send");
+    }
+
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], core::net::SocketAddr)) -> bool {
+        false
+    }
 }
 
 impl Member {
     fn new(link: &LwipLink, own_port: u16, group_port: u16, lease_ms: u64) -> Self {
         let params = group_params(MEMBER_ZID, lease_ms);
-        let sn = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
         Self {
             socket: bind_session_rx(link, own_port).expect("bind member"),
-            params,
-            sn,
+            transmit: GroupTransmit::new(&params, None, &params.limits)
+                .expect("the heap takes the member's driver"),
             group: SESSION_MULTICAST_GROUP_DEFAULT,
             port: group_port,
         }
     }
 
+    fn wire(&self) -> MemberWire<'_> {
+        MemberWire {
+            socket: &self.socket,
+            group: self.group,
+            port: self.port,
+        }
+    }
+
     fn join(&mut self) {
-        let dgram = encode_join(&self.params, &self.sn);
-        self.socket
-            .send_to(self.group, self.port, &dgram)
-            .expect("member JOIN");
+        let mut wire = self.wire();
+        assert!(self.transmit.beacon(&mut wire), "member JOIN");
     }
 
     fn put(&mut self, payload: &[u8]) {
         let item = multicast_put_literal("group/k", payload).expect("build put");
-        for dgram in multicast_tx_emit(item, &mut self.sn, &self.params).datagrams {
-            self.socket
-                .send_to(self.group, self.port, &dgram)
-                .expect("member put");
-        }
+        let mut wire = self.wire();
+        self.transmit.send(&mut wire, &item);
     }
 }
 
