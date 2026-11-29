@@ -2920,14 +2920,16 @@ pub fn ingest_multicast_fragment<
     F,
     Grow: TableGrowth,
     W: WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
     on_event: &mut F,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
     ingest_multicast_fragment_counted(
@@ -2981,15 +2983,17 @@ pub(crate) fn ingest_multicast_fragment_counted<
     C,
     Grow: TableGrowth,
     W: WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
     on_event: &mut F,
     count: &mut C,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
     C: FnMut(&[u8], &crate::network_message::NetworkMessage),
 {
@@ -3192,9 +3196,10 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     F,
     Grow: TableGrowth,
     W: WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
     on_event: &mut F,
@@ -3204,6 +3209,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     ),
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: crate::driver_loop::EventSink + ?Sized,
 {
     let GroupFragment {
@@ -3350,11 +3356,12 @@ pub(crate) fn count_received_network_messages<
 /// chains are keyed by slot index ([`multicast_chain_key`]), so they must
 /// be aborted before the index can be re-issued to a new peer.
 #[cfg(feature = "reassembly")]
-pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S>(
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     peer_idx: usize,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
     let key = multicast_chain_key(peer_idx);
     // R311y227 — a qos peer can hold an in-flight chain on ANY priority conduit,

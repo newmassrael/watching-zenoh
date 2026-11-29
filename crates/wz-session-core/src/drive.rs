@@ -2422,12 +2422,13 @@ where
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
-    // The chain key's peer half, for a Router whose key keeps one, copied out of the facts first:
-    // the Router delivers a completed chain from inside the ingest, and what the delivery
-    // dispatches must not run under the facts' lock. The Router keys a chain on at most this many
-    // bytes of the zid. A Router whose key keeps no peer takes no lock for it.
+    // The chain key's peer half, for a Router that keys a link's chains by its peer, copied out of
+    // the facts first: the Router delivers a completed chain from inside the ingest, and what the
+    // delivery dispatches must not run under the facts' lock. The Router keys a chain on at most
+    // this many bytes of the zid. A Router that keys a link's chains by no peer (this link's alone,
+    // `ChainPeers::LINK_KEYED`) takes no lock for it.
     let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
-    let peer_len = if P::KEYED {
+    let peer_len = if P::LINK_KEYED {
         actions.fact_inbound_peer_zid(|zid| {
             let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
             for (to, from) in peer.iter_mut().zip(zid) {
@@ -3499,8 +3500,8 @@ fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
     P: crate::reassembly_dispatch::ChainPeers,
 {
     // The zid is copied out: the abort drives the slot's machine, which does not run under the
-    // facts' lock. A Router whose key keeps no peer takes no hold of the facts for it.
-    let peer = if P::KEYED {
+    // facts' lock. A Router that keys a link's chains by no peer takes no hold of the facts for it.
+    let peer = if P::LINK_KEYED {
         actions.fact_inbound_peer_zid(|zid_slot| *zid_slot)
     } else {
         None

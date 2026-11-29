@@ -1015,15 +1015,17 @@ pub fn dispatch_multicast_inbound_reassembling<
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     on_event: &mut F,
     stats: &R,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
     R: MulticastStatsRecorder + ?Sized,
 {
@@ -1055,15 +1057,17 @@ pub fn dispatch_multicast_inbound_reassembling_in<
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&RxBytes>,
     on_event: &mut F,
     stats: &R,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
     R: MulticastStatsRecorder + ?Sized,
 {
@@ -1100,9 +1104,10 @@ fn walk_multicast_inbound_reassembling<
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -1110,6 +1115,7 @@ fn walk_multicast_inbound_reassembling<
     stats: &R,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
     R: MulticastStatsRecorder + ?Sized,
 {
@@ -1157,9 +1163,10 @@ fn walk_multicast_batch_reassembling<
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -1167,6 +1174,7 @@ fn walk_multicast_batch_reassembling<
     stats: &R,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
     R: MulticastStatsRecorder + ?Sized,
 {
@@ -1208,7 +1216,7 @@ fn walk_multicast_batch_reassembling<
             // the remainder, and a Close ended the peer that the bytes behind it
             // would otherwise re-admit.
             other => {
-                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, WHOLE_WALK_LENDS, _>(
+                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, WHOLE_WALK_LENDS, _, _>(
                     dispatcher,
                     reasm,
                     GroupDatagram {
@@ -1242,15 +1250,17 @@ fn reassembling_tail<
     Grow: TableGrowth,
     const LENT: bool,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     datagram: GroupDatagram<&[u8]>,
     next: MulticastRxNext,
     on_event: &mut F,
     stats: &R,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
@@ -1499,9 +1509,10 @@ pub fn dispatch_multicast_inbound_kept<
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
@@ -1510,6 +1521,7 @@ pub fn dispatch_multicast_inbound_kept<
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1601,9 +1613,10 @@ fn walk_kept<
     R,
     Grow,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
@@ -1612,6 +1625,7 @@ fn walk_kept<
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
@@ -1671,7 +1685,7 @@ where
         match next {
             MulticastRxNext::Done => at = at.saturating_add(multicast_message_len(msg)?),
             other => {
-                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, true, _>(
+                reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, true, _, _>(
                     dispatcher,
                     reasm,
                     GroupDatagram {
@@ -1707,16 +1721,18 @@ pub fn sweep_multicast_reassembling<
     S,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, WHOLE_WALK_LENDS, W>(
+    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, WHOLE_WALK_LENDS, W, P>(
         dispatcher, reasm, now_ms, on_event,
     );
 }
@@ -1733,16 +1749,18 @@ pub fn sweep_multicast_kept<
     S,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true, W>(
+    sweep_reassembling::<F, MAX_PEERS, SLOTS, CAP, S, Grow, true, W, P>(
         dispatcher, reasm, now_ms, on_event,
     );
 }
@@ -1759,13 +1777,15 @@ fn sweep_reassembling<
     Grow: TableGrowth,
     const LENT: bool,
     W: crate::runtime_cell::WordCell,
+    P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
     crate::reassembly_dispatch::sweep_reporting(reasm, now_ms, on_event);

@@ -88,7 +88,7 @@ use {
         GroupWalk,
     },
     wz_session_core::multicast_stats::MulticastStatsRecorder,
-    wz_session_core::reassembly_dispatch::ReassemblyDispatcher,
+    wz_session_core::reassembly_dispatch::{ChainPeers, PeerKey, ReassemblyDispatcher},
     wz_session_mcu::group_drive::{perform_link_duties, GroupTxAnswers},
 };
 
@@ -1807,14 +1807,15 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// every chain a session before it left, and a session's end ends its own, which gives their
     /// buffers back to the session's chains at once. Each step bounds a message by the group's
     /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P>(
         &mut self,
         turn: GroupTurn<'_, C>,
-        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
         events: &mut dyn EventSink,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
+        P: ChainPeers<Peer = PeerKey>,
     {
         let Some(run) = self.run.as_mut() else {
             return Some(MulticastOutcome::Stopped);
@@ -1856,15 +1857,16 @@ impl<T: GroupTransport> GroupRun<T> {
     /// everything the group sends leaves through the stage on the thread that sends it, so no pull
     /// seam is read and nothing is written here but the frame the socket refused, the beacon and
     /// the Close.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P>(
         &mut self,
         dispatcher: &mut GroupDispatcher,
-        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
+        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
         turn: &GroupTurn<'_, C>,
         events: &mut dyn EventSink,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
+        P: ChainPeers<Peer = PeerKey>,
     {
         if core::mem::take(&mut self.lost_at_open) {
             return Some(MulticastOutcome::LinkLost(LostCause::OsError));
