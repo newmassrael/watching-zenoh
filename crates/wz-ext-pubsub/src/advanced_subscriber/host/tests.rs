@@ -31,13 +31,12 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::options::{
-    AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, HistoryConfig, Kept,
-    RecoveryConfig, SubscriberDetection,
+    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, RecoveryConfig, SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
-    Callbacks, EngineSubscriber, GetRows, HostError, LentCore, RecoveryGet, Shared, SubscriberCore,
-    TakenRow,
+    Callbacks, Declarer, EngineSubscriber, GetRows, HostError, LentCore, Literal, RecoveryGet,
+    Shared, SubscriberCore, TakenRow,
 };
 use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{Lodging, Strong};
@@ -1217,52 +1216,180 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     );
 }
 
-/// In the background nothing is retracted and nothing is stopped, and the host's names are
-/// handed back to it.
+/// In the background nothing is retracted and nothing is stopped, and the subscription stands as
+/// its declarer named it.
+///
+/// # Control
+///
+/// A background that lets an entity retract reds the empty event list; a declaration that names
+/// the subscription by anything but its declarer reds the wire's names.
 #[test]
 fn a_background_subscriber_retracts_nothing() {
-    #[derive(Default)]
-    struct Forms {
-        retained: Mutex<usize>,
+    struct Aliased;
+    impl Declarer<Arc<dyn SessionEngine>> for Aliased {
+        fn subscriber(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            origin: Locality,
+            sink: SubscriberSink,
+        ) -> Result<EntityRow, HostError> {
+            engine
+                .declare_subscriber_on_wire(
+                    keyexpr,
+                    WireKey::aliased(5, Some("/data".into())),
+                    origin,
+                    None,
+                    sink,
+                )
+                .map(|declared| declared.id)
+                .map_err(HostError::Declined)
+        }
     }
-    impl DeclarationForms for Forms {
-        fn entity_id(&self) -> Option<u32> {
-            Some(77)
-        }
-        fn subscriber(&self, _keyexpr: &str) -> EntityForm {
-            EntityForm::aliased(5, Some("/data".into())).keeping(Kept::shared(Arc::new(())))
-        }
-        fn retain(&self, _anchor: Kept) {
-            *self.retained.lock().unwrap() += 1;
-        }
-    }
-    let forms = Arc::new(Forms::default());
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
     let script = Script::new(1);
-    let options = AdvancedSubscriberOptions::new()
-        .with_recovery(RecoveryConfig::new())
-        .with_declaration_forms(FormsHandle::new(forms.clone()));
-    let (subscriber, _delivered, _misses) = recording(&script, options);
-    assert_eq!(
-        subscriber.id().eid(),
-        77,
-        "the host's identity is the subscriber's"
-    );
+    // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
+    // outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        &Aliased,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .expect("the subscriber declares by its declarer");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
     {
         let subscriptions = script.subscriptions.lock().unwrap();
         let (_, keyexpr, wire, _) = &subscriptions[0];
         assert_eq!(
             wire.names_in(keyexpr),
             (5, Some("/data")),
-            "named as the host said"
+            "named as its declarer named it"
         );
     }
     script.events.lock().unwrap().clear();
     subscriber.background();
     assert_eq!(script.events(), Vec::<String>::new());
+}
+
+/// Each entity is declared by its own method of the declarer the host is handed, in zenoh-pico's
+/// order and on the key the host derives for it, and the identity is the subscription's.
+///
+/// # Control
+///
+/// Declaring the heartbeat subscription by the declarer's subscriber method, or the token on the
+/// literal path past the declarer, reds the list.
+#[test]
+fn each_entity_is_declared_by_its_own_method_of_the_declarer() {
+    #[derive(Default)]
+    struct Named(Mutex<Vec<(&'static str, String)>>);
+    impl Named {
+        fn note(&self, method: &'static str, keyexpr: &str) {
+            self.0.lock().unwrap().push((method, keyexpr.to_owned()));
+        }
+    }
+    impl Declarer<Arc<dyn SessionEngine>> for Named {
+        fn subscriber(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            origin: Locality,
+            sink: SubscriberSink,
+        ) -> Result<EntityRow, HostError> {
+            self.note("subscriber", keyexpr);
+            Declarer::subscriber(&Literal, engine, keyexpr, origin, sink)
+        }
+        fn heartbeat(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            origin: Locality,
+            sink: SubscriberSink,
+        ) -> Result<EntityRow, HostError> {
+            self.note("heartbeat", keyexpr);
+            Declarer::heartbeat(&Literal, engine, keyexpr, origin, sink)
+        }
+        fn late_publishers(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            sink: LivelinessSink,
+        ) -> Result<EntityRow, HostError> {
+            self.note("late_publishers", keyexpr);
+            Declarer::late_publishers(&Literal, engine, keyexpr, sink)
+        }
+        fn token(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+        ) -> Result<EntityRow, HostError> {
+            self.note("token", keyexpr);
+            Declarer::token(&Literal, engine, keyexpr)
+        }
+    }
+    let named = Named::default();
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let script = Script::new(1);
+    // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
+    // outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    let id = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new().with_heartbeat())
+            .with_history(HistoryConfig::new().detect_late_publishers())
+            .with_subscriber_detection(SubscriberDetection::new()),
+        &named,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .expect("the subscriber declares by its declarer")
+    .id();
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    drop(unsafe { place.assume_init_read() });
+    let token = crate::advanced_ke::subscriber_adv_ke(
+        "demo/data",
+        &zid_to_zenoh_hex(id.zid()),
+        id.eid(),
+        None,
+    );
     assert_eq!(
-        *forms.retained.lock().unwrap(),
-        1,
-        "the name went back to its host"
+        *named.0.lock().unwrap(),
+        vec![
+            ("subscriber", "demo/data".to_owned()),
+            ("late_publishers", "demo/data/@adv/pub/**".to_owned()),
+            ("heartbeat", "demo/data/@adv/pub/**".to_owned()),
+            ("token", token),
+        ]
     );
 }
 
@@ -1307,15 +1434,6 @@ fn a_session_with_no_id_left_refuses_the_subscriber() {
     assert_eq!(refused, Err(HostError::IdsExhausted));
     assert!(script.events().is_empty(), "nothing was declared");
     assert!(script.subscriptions.lock().unwrap().is_empty());
-}
-
-/// With no host identity, a subscriber reports its subscription's id as its entity id, the last
-/// one an engine hands out included: the id is the one its declaration carries, of the width an
-/// identity holds.
-#[test]
-fn a_subscriber_without_a_host_identity_reports_its_subscription_id() {
-    let id = super::identity_of(ZID.into(), None, || u32::MAX);
-    assert_eq!((id.zid(), id.eid()), (&ZID[..], u32::MAX));
 }
 
 /// A subscriber's identity is its engine's zid as the handshake carries it, read from the
@@ -1986,88 +2104,6 @@ fn given_back_into(given: &AtomicU64) -> *mut core::ffi::c_void {
         .cast::<core::ffi::c_void>()
 }
 
-/// Forms their host lends, and the names an entity's form keeps through a lodged count, are
-/// handed around, read and let go of with no memory taken: the handle and its copies hold no count
-/// of the forms, and a name's place goes back once, after its last count, the key's among them.
-///
-/// # Control
-///
-/// A handle that boxes the forms (`FormsHandle::new(Arc::new(..))`) counts an allocation; a name
-/// whose copy takes no count gives the place back early, which reds the second assertion.
-#[test]
-fn lent_forms_and_kept_names_take_no_memory() {
-    struct Lent;
-    impl DeclarationForms for Lent {}
-    let forms = Lent;
-    let given = AtomicU64::new(0);
-    let mut place = Lodging::<u32>::vacant();
-
-    let before = allocations();
-    // SAFETY: `place` is free and outlives every count; `given` outlives the give-back.
-    let named = unsafe {
-        Strong::lodge(
-            core::ptr::NonNull::from(&mut place),
-            7_u32,
-            count_given_back,
-            given_back_into(&given),
-        )
-    };
-    let name = Kept::lodged(named);
-    // SAFETY: `forms` stands on this frame, unmoved, past the handle and its copy, both dropped
-    // below.
-    let handle = unsafe { FormsHandle::lent(core::ptr::NonNull::from(&forms)) };
-    let copy = handle.clone();
-    let form = copy.forms().subscriber("demo/data").keeping(name.clone());
-    let wire = super::wire_of(&form);
-    drop((handle, copy, name, form));
-    let during = allocations() - before;
-    let given_while_named = given.load(Ordering::SeqCst);
-    drop(wire);
-
-    assert_eq!(
-        during, 0,
-        "the handle, its copies and the kept names allocate nothing"
-    );
-    assert_eq!(
-        given_while_named, 0,
-        "the key's kept name still holds its place"
-    );
-    assert_eq!(
-        given.load(Ordering::SeqCst),
-        1,
-        "the last name gave the place back, once"
-    );
-}
-
-/// A form whose suffix lies in what it keeps hands each key made from it that suffix lent, not
-/// copied: making one key and another of the same form, as each declaration on the form does, takes
-/// no memory.
-///
-/// # Control
-///
-/// A key made with the suffix copied (`WireKey::aliased` over `to_owned`) counts an allocation
-/// and points elsewhere, which reds both assertions.
-#[test]
-fn a_kept_suffix_is_lent_to_the_key_and_takes_no_memory() {
-    let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
-    let rest = text.get("demo/data".len()..).expect("the rest of the key");
-    let kept = Kept::shared(text.clone());
-    let before = allocations();
-    // SAFETY: `rest` lies in the string `kept` counts, which nothing changes.
-    let form = unsafe { EntityForm::aliased_in(9, rest, kept) };
-    let wire = super::wire_of(&form);
-    let copy = super::wire_of(&form);
-    let during = allocations() - before;
-
-    assert_eq!(during, 0, "two keys of one form allocate nothing");
-    assert_eq!(
-        wire.names_in("demo/data/rest").1.map(str::as_ptr),
-        Some(rest.as_ptr()),
-        "lent, not copied"
-    );
-    assert_eq!(copy.names_in("demo/data/rest"), (9, Some("/rest")));
-}
-
 /// A value lodged in a place its maker lends takes no memory, nor do its counts: the last count
 /// of the value drops it once, a weak count keeps the place and upgrades no more once the value is
 /// gone, and the place is given back once, with the last count of either kind.
@@ -2159,7 +2195,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &engine(&script),
         "demo/data",
         &options(),
-        None,
+        &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
             misses: MissHandlers::default(),
@@ -2201,7 +2237,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &engine(&script),
         "demo/data",
         &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new().max_samples(0)),
-        None,
+        &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
             misses: MissHandlers::default(),
@@ -2238,7 +2274,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         &engine(&script),
         "demo/data",
         &AdvancedSubscriberOptions::new(),
-        None,
+        &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
             misses: MissHandlers::default(),
@@ -2288,7 +2324,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         "demo/data",
         &AdvancedSubscriberOptions::new()
             .with_recovery(RecoveryConfig::new().with_periodic_queries(Duration::from_millis(500))),
-        None,
+        &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
             misses: MissHandlers::default(),
@@ -2345,42 +2381,6 @@ fn a_form_named_in_place_reads_as_its_builders_and_gives_up_its_keep() {
     );
     drop(kept);
     assert_eq!(Arc::strong_count(&anchor), 1);
-}
-
-/// A subscriber declared in a lent place is named by the forms handed to it by value; forms set in
-/// the options as well are refused, in a build that checks, so one subscriber is never named by
-/// two. Turned red by a declaration that reads the options' forms or takes both.
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "named by the forms handed over")]
-fn a_subscriber_declared_in_a_lent_place_refuses_forms_in_its_options() {
-    struct Literal;
-    impl DeclarationForms for Literal {}
-    let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
-    let script = Script::new(1);
-    // SAFETY: `core` is free and outlives the call; `given` outlives the give-back.
-    let lent = unsafe {
-        LentCore::new(
-            core::ptr::NonNull::from(&mut core),
-            count_given_back,
-            given_back_into(&given),
-        )
-    };
-    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
-    let _ = EngineSubscriber::declare_in(
-        &mut place,
-        &engine(&script),
-        "demo/data",
-        &AdvancedSubscriberOptions::new()
-            .with_declaration_forms(FormsHandle::new(Arc::new(Literal))),
-        Some(FormsHandle::new(Arc::new(Literal))),
-        Callbacks {
-            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
-        },
-        lent,
-    );
 }
 
 /// The late-publisher subscription's callback is the engine's plain form over a count of the
