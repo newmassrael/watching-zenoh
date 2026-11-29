@@ -5,14 +5,16 @@
 //! allocating: the in-order samples of a sequenced source and the newer samples of a timestamped
 //! one, once the source is known. A sample is looked up by its source's fixed identity and handed
 //! on as the view it was lent, so nothing of it is copied. The count is the measuring thread's
-//! (a counting global allocator), so libtest's own threads move no number; the control shows the
-//! window sees what the machine copies when it buffers a sample.
+//! (a counting global allocator), so libtest's own threads move no number. A sample the machine
+//! keeps past the call is copied into bytes the machine took before any sample came, so holding it
+//! allocates nothing either: its control reads where the sample handed on later lies, and a second
+//! control shows the window counts what its thread allocates.
 #![cfg(feature = "advanced-recovery")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use wz_ext_pubsub::advanced_subscriber::{Delivery, MissHandlers, State};
 use wz_session_core::sample::{Sample, SourceInfo, TimestampHint};
@@ -72,9 +74,34 @@ fn machine(retransmission: bool, heard: &Arc<AtomicUsize>) -> State {
     .with_retransmission(retransmission)
 }
 
+/// What a recording machine handed on, in order: each sample's first payload byte and the
+/// address its payload was read at.
+type Heard = Arc<Mutex<Vec<(Option<u8>, usize)>>>;
+
+/// A machine that buffers forward gaps and records what it hands on into `heard`.
+fn recording_machine(heard: &Heard) -> State {
+    let heard = Arc::clone(heard);
+    State::new(
+        Box::new(move |delivery: Delivery<'_>| {
+            let payload = delivery.view().payload();
+            heard
+                .lock()
+                .expect("the record is not poisoned")
+                .push((payload.first().copied(), payload.as_ptr() as usize));
+        }),
+        MissHandlers::default(),
+    )
+    .with_retransmission(true)
+}
+
 /// A put carrying `SourceInfo(zid 0x02, eid 7, sn)`.
 fn sequenced(sn: u32) -> Sample {
-    let mut sample = Sample::new_put("demo/data", vec![0xA0]);
+    sequenced_carrying(sn, 0xA0)
+}
+
+/// A put carrying `SourceInfo(zid 0x02, eid 7, sn)` and the one payload byte `byte`.
+fn sequenced_carrying(sn: u32, byte: u8) -> Sample {
+    let mut sample = Sample::new_put("demo/data", vec![byte]);
     sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
     sample
 }
@@ -127,21 +154,71 @@ fn newer_samples_of_a_known_timestamped_source_allocate_nothing() {
     );
 }
 
-/// CONTROL: a sample the machine must keep past the call is copied, and the window counts it.
+/// CONTROL: a sample the machine must keep past the call is copied, into the ring the machine
+/// holds in its own bytes, so holding it allocates nothing. Once the gap is filled the held sample
+/// is handed on from those bytes and not from the caller's sample, while a sample handed on at once
+/// is read where the caller's lies: a machine that kept the caller's sample by its address would
+/// hand the held one on from the caller's bytes.
 #[test]
-fn a_sample_the_machine_buffers_is_counted() {
-    let heard = Arc::new(AtomicUsize::new(0));
-    let mut state = machine(true, &heard);
-    let (first, after_gap) = (sequenced(0), sequenced(2));
+fn a_sample_the_machine_buffers_is_copied_into_its_own_bytes() {
+    let heard: Heard = Arc::new(Mutex::new(Vec::with_capacity(4)));
+    let mut state = recording_machine(&heard);
+    let machine_at = core::ptr::addr_of!(state) as usize;
+    let machine = machine_at..machine_at + core::mem::size_of::<State>();
+    let (first, filler, after_gap) = (
+        sequenced(0),
+        sequenced_carrying(1, 0xA1),
+        sequenced_carrying(2, 0xA2),
+    );
     assert!(state.handle_live(&first, 1).is_none());
     let before = allocations();
     let request = state.handle_live(&after_gap, 1);
     let during = allocations() - before;
     assert!(request.is_some(), "the gap asks for recovery");
     assert_eq!(
-        heard.load(Ordering::SeqCst),
+        heard.lock().expect("the record is not poisoned").len(),
         1,
         "the sample past the gap is held"
     );
-    assert!(during > 0, "the window sees the copy the buffer keeps");
+    assert_eq!(
+        during, 0,
+        "the held copy lies in bytes the machine took before the window"
+    );
+    assert!(
+        state.handle_live(&filler, 1).is_none(),
+        "the get in flight is not asked again"
+    );
+    let record = heard.lock().expect("the record is not poisoned");
+    let bytes: Vec<Option<u8>> = record.iter().map(|(byte, _)| *byte).collect();
+    assert_eq!(
+        bytes,
+        [Some(0xA0), Some(0xA1), Some(0xA2)],
+        "the filled gap lets the held sample go on after it"
+    );
+    let (filled_at, held_at) = (record[1].1, record[2].1);
+    assert_eq!(
+        filled_at,
+        filler.payload.as_ptr() as usize,
+        "a sample handed on at once is read in the caller's bytes"
+    );
+    assert_ne!(
+        held_at,
+        after_gap.payload.as_ptr() as usize,
+        "the held sample is not read in the caller's bytes"
+    );
+    assert!(
+        machine.contains(&held_at),
+        "the held sample is read in the machine's own bytes"
+    );
+}
+
+/// CONTROL: the window counts what its own thread allocates, so a count of nothing above is the
+/// machine's and not a window that sees nothing.
+#[test]
+fn the_window_counts_what_its_thread_allocates() {
+    let before = allocations();
+    let kept = std::hint::black_box(Vec::<u8>::with_capacity(16));
+    let during = allocations() - before;
+    drop(kept);
+    assert!(during > 0, "the window sees an allocation of its thread");
 }
