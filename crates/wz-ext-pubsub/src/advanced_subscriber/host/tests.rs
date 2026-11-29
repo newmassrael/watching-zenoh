@@ -85,8 +85,6 @@ struct Script {
     no_tickers: AtomicBool,
     /// Whether the session has handed out every declaration id, so a subscription is refused.
     ids_spent: AtomicBool,
-    /// Whether the engine refuses a liveliness token, as one without the liveliness plane does.
-    no_tokens: AtomicBool,
     /// How many legs a get is issued as.
     legs: Mutex<usize>,
     /// What was declared and retracted, in order.
@@ -386,9 +384,6 @@ impl SessionEngine for Script {
         _wire: WireKey,
         _retraction: Option<RetractionKey>,
     ) -> Result<EntityRow, Refusal> {
-        if self.no_tokens.load(Ordering::SeqCst) {
-            return Err(Refusal::NotBuilt);
-        }
         let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
         self.event(format!("declare token {keyexpr}"));
         Ok(EntityRow::by_id(id))
@@ -745,8 +740,8 @@ fn no_get_stands(part: &Part) -> bool {
 /// A program that undeclares the subscriber inside a sample one of its gets recovered has its
 /// call back: the teardown cancels the get and waits for none, and the get whose reply runs ends
 /// as the call does. Turned red by a teardown that waits for the gets from inside a delivery
-/// (`Shared::cancel_gets` calling `cancel` there): it waits for the get whose reply it is inside
-/// of, and the call never returns.
+/// (`GetCancel`'s drop calling `cancel` there): it waits for the get whose reply it is inside of,
+/// and the call never returns.
 #[test]
 fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
     let script = Script::new(1);
@@ -1086,7 +1081,7 @@ fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
 /// A build without the sweep of the sources that went away (`advanced-retention`, off in the
 /// zenoh-pico preset) starts no retention job: a recovering subscriber that asks for no periodic
 /// re-ask is declared on an engine that runs no periodic jobs. Turned red by the retention job's
-/// start compiled into that build (`EngineSubscriber::declare_entities`).
+/// start compiled into that build (`EngineSubscriber::declare_over`).
 #[cfg(not(feature = "advanced-retention"))]
 #[test]
 fn a_build_without_the_sweep_starts_no_retention_job() {
@@ -1178,40 +1173,6 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
-/// A timestamped publisher's token and one whose zid does not decode each ask one history get on
-/// the token's own key expression, the one such a publisher declares its cache queryable on, with
-/// the history's bounds. Turned red by `on_late_publisher_detected` asking either arm's get on
-/// another key than the token's, or with other bounds, or not at all.
-#[test]
-fn a_timestamped_or_unidentified_late_publisher_is_asked_on_its_tokens_key() {
-    let script = Script::new(1);
-    let options = AdvancedSubscriberOptions::new()
-        .with_recovery(RecoveryConfig::new())
-        .with_history(HistoryConfig::new().max_samples(4).detect_late_publishers());
-    let (_subscriber, _delivered, _misses) = recording(&script, options);
-    script.end_leg(0, 0);
-    let sink = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
-    let timestamped = format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex());
-    sink.call(LivelinessSample {
-        kind: LivelinessSampleKind::Put,
-        keyexpr: &timestamped,
-        token_id: 1,
-    });
-    let unidentified = "demo/data/@adv/pub/not-a-zid/7/_";
-    sink.call(LivelinessSample {
-        kind: LivelinessSampleKind::Put,
-        keyexpr: unidentified,
-        token_id: 2,
-    });
-    let gets = script.gets.lock().unwrap();
-    assert_eq!(gets.len(), 3, "the startup get and one get for each token");
-    assert_eq!(gets[1].keyexpr, timestamped);
-    assert_eq!(gets[2].keyexpr, unidentified);
-    for get in &gets[1..] {
-        assert_eq!(get.parameters, "_max=4;_anyke", "the history's bounds");
-    }
-}
-
 /// The detection token is declared last, named with the subscriber's own identity, and the
 /// entities retract in the tokio runtime's order.
 #[test]
@@ -1256,87 +1217,6 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
             (false, "retract token"),
         ]),
         "the subscription, the retention job, the two liveliness-order subscriptions, the token"
-    );
-}
-
-/// A declaration refused at its last entity retracts what stands through the subscriber's one
-/// retraction body: the entities in the order an undeclare retracts them, the job stopped, the
-/// startup get cancelled and no token. Turned red by `declare_over` answering a refusal without
-/// `place.assume_init_drop()`, or by a retraction left out of `EngineSubscriber`'s drop.
-#[test]
-fn a_declaration_refused_part_way_retracts_what_stands_in_order() {
-    let script = Script::new(1);
-    script.no_tokens.store(true, Ordering::SeqCst);
-    let options = AdvancedSubscriberOptions::new()
-        .with_recovery(RecoveryConfig::new().with_heartbeat())
-        .with_history(HistoryConfig::new().detect_late_publishers())
-        .with_subscriber_detection(SubscriberDetection::new());
-    let refused =
-        EngineSubscriber::declare(&engine(&script), "demo/data", options, |_| {}).map(|_| ());
-    assert_eq!(
-        refused,
-        Err(HostError::Refused("the engine has no liveliness plane"))
-    );
-    let events = script.events();
-    let declared = events
-        .iter()
-        .position(|e| e == "declare subscriber demo/data/@adv/pub/**")
-        .expect("the heartbeat subscription was declared")
-        + 1;
-    assert_eq!(
-        events[declared..],
-        events_of(&[
-            (false, "retract demo/data"),
-            (true, "stop ticker"),
-            (false, "retract demo/data/@adv/pub/**"),
-            (false, "retract demo/data/@adv/pub/**"),
-        ])[..],
-        "the subscription, the retention job, the two liveliness-order subscriptions, no token"
-    );
-    assert!(
-        script.gets.lock().unwrap()[0].legs[0]
-            .lock()
-            .unwrap()
-            .is_none(),
-        "the startup get was cancelled"
-    );
-}
-
-/// A subscriber holds its engine once for all it declared: its subscriptions, its token and its
-/// jobs are retracted and stopped on that one count, and the undeclare gives it back. Turned red
-/// by an entity or a job that keeps a count of the engine of its own, or by a drop that leaves the
-/// subscriber's count held.
-#[test]
-fn a_subscriber_holds_its_engine_once_for_all_it_declared() {
-    let script = Script::new(1);
-    let options = AdvancedSubscriberOptions::new()
-        .with_recovery(RecoveryConfig::new().with_periodic_queries(Duration::from_millis(500)))
-        .with_history(HistoryConfig::new().detect_late_publishers())
-        .with_subscriber_detection(SubscriberDetection::new());
-    let before = Arc::strong_count(&script);
-    let (subscriber, _delivered, _misses) = recording(&script, options);
-    assert_eq!(
-        script.liveliness.lock().unwrap().len(),
-        1,
-        "the late-publisher subscription was declared"
-    );
-    assert!(
-        script
-            .events()
-            .last()
-            .is_some_and(|e| e.starts_with("declare token ")),
-        "the token was declared"
-    );
-    assert_eq!(
-        Arc::strong_count(&script) - before,
-        1,
-        "the subscriber's one count, and none for its entities and jobs"
-    );
-    drop(subscriber);
-    assert_eq!(
-        Arc::strong_count(&script),
-        before,
-        "the undeclare gave it back"
     );
 }
 

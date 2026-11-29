@@ -696,12 +696,61 @@ impl<P: AdvancedPublisherPlane> DeclaredBeacon<P> {
     }
 }
 
+/// What an advanced publisher declared on its plane, handed back to the plane in the reference
+/// library's order (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
+/// publisher, then the key no cached sample took, the token, the beacon, the cache, and last the
+/// key a cached sample took. One body for the composite's drop and for a declaration refused after
+/// its publisher stood, so the two cannot retract in two orders.
+struct Declared<P: AdvancedPublisherPlane> {
+    publisher: P::Publisher,
+    key: Option<Retained>,
+    /// Whether the cache kept a sample, whose record then held `key` in zenoh-pico's cache.
+    key_cached: bool,
+    token: Option<P::Token>,
+    #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+    beacon: Option<DeclaredBeacon<P>>,
+    cache: Option<DeclaredCache<P>>,
+}
+
+impl<P: AdvancedPublisherPlane> Declared<P> {
+    /// Retract every entity on `plane`, the plane that declared them.
+    fn retract_on(self, plane: &P) {
+        let Self {
+            publisher,
+            key,
+            key_cached,
+            token,
+            #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+            beacon,
+            cache,
+        } = self;
+        // A key no sample took goes with the publisher, as zenoh-pico's publisher lets its key go;
+        // one a cached sample took goes once the cache is cleared, as its samples let it go there.
+        let (unheld_key, cached_key) = if key_cached { (None, key) } else { (key, None) };
+        plane.retract_publisher(publisher);
+        drop(unheld_key);
+        if let Some(token) = token {
+            plane.retract_token(token);
+        }
+        #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+        if let Some(beacon) = beacon {
+            beacon.stop();
+        }
+        if let Some(DeclaredCache { queryable, store }) = cache {
+            plane.retract_queryable(queryable);
+            drop(store);
+        }
+        drop(cached_key);
+    }
+}
+
 /// A live advanced publisher on a [`AdvancedPublisherPlane`]. Owns the wrapped
 /// publisher, the (optional) cache, liveliness token and beacon (RAII: dropping
 /// it tears them down) and the per-publisher sequence counter.
 pub struct AdvancedPublisherOn<P: AdvancedPublisherPlane> {
-    // The drop hands the entities back to the plane in the reference library's order (its
-    // `Drop`), not in the order of these fields: a host that declares key ids
+    // The drop hands the entities back to the plane in the reference library's order
+    // ([`Declared::retract_on`]), not in the order of these fields: a host that declares key ids
     // makes the order visible to a peer, because each entity's key goes when its last holder does.
     /// R2619 — THE PLAIN PUBLISHER THIS ONE WRAPS, and the reason it is a field
     /// rather than a set of re-implemented methods: upstream's advanced
@@ -735,7 +784,7 @@ pub struct AdvancedPublisherOn<P: AdvancedPublisherPlane> {
     key: Option<Retained>,
     /// Whether the cache kept a sample: a publisher whose cache kept none lets its key go with the
     /// publisher, as zenoh-pico's does, whose cache holds a reference to the key only with a
-    /// sample; one whose cache kept one lets it go after the cache (its `Drop`).
+    /// sample; one whose cache kept one lets it go after the cache ([`Declared::retract_on`]).
     key_cached: AtomicBool,
     token: Option<P::Token>,
     /// R311y85 — the heartbeat beacon (the plane's timer plus the publisher it
@@ -795,8 +844,8 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
     }
 
     /// [`Self::declare_on`], the publisher made in `place`: a host that keeps the publisher in a
-    /// place of its own writes it there rather than moving it there. Refused, what was declared is
-    /// retracted, the place is left holding nothing and `plane` is let go.
+    /// place of its own writes it there rather than moving it there. Refused, the place is left
+    /// unwritten and `plane` is let go.
     pub fn declare_in(
         place: &mut MaybeUninit<Self>,
         mut plane: P,
@@ -974,73 +1023,44 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         } = plane.declare_publisher(&keyexpr, qos.apply(PublishOptions::put()))?;
         let adv_keyexpr = adv_keyexpr_for(eid);
 
+        // From here on a refusal hands what stands back to the plane to retract, in the order the
+        // drop retracts it.
+        let cache = match store {
+            Some(store) => match plane.declare_cache_queryable(&adv_keyexpr, &store) {
+                Ok(queryable) => Some(DeclaredCache { queryable, store }),
+                Err(refused) => {
+                    plane.retract_publisher(publisher);
+                    return Err(refused);
+                }
+            },
+            None => None,
+        };
+
+        let token = if options.publisher_detection {
+            match plane.declare_token(&adv_keyexpr) {
+                Ok(token) => Some(token),
+                Err(refused) => {
+                    Declared::<P> {
+                        publisher,
+                        key: None,
+                        key_cached: false,
+                        token: None,
+                        #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+                        beacon: None,
+                        cache,
+                    }
+                    .retract_on(&plane);
+                    return Err(refused);
+                }
+            }
+        } else {
+            None
+        };
+
         let seqnum = match options.sequencing {
             Sequencing::SequenceNumber => Some(Arc::new(AtomicU32::new(0))),
             Sequencing::Timestamp | Sequencing::None => None,
         };
-
-        #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-        let heartbeat_sporadic = heartbeat_spawn_params(&options)
-            .map(|(_, sporadic)| sporadic)
-            .unwrap_or(false);
-
-        // From here on the publisher stands in its place and what follows is declared in it, so a
-        // refusal drops it there, which hands what stands back to the plane in the order the drop
-        // retracts it, as zenoh-pico's refusals clear what stands.
-        let at = place.as_mut_ptr();
-        // SAFETY: the place is valid for writes of a `Self` and holds none.
-        unsafe {
-            at.write(Self {
-                publisher: ManuallyDrop::new(publisher),
-                key: None,
-                key_cached: AtomicBool::new(false),
-                token: None,
-                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-                beacon: None,
-                cache: None,
-                keyexpr,
-                zid: local_zid,
-                eid,
-                seqnum,
-                qos,
-                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-                adv_keyexpr: String::new(),
-                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-                heartbeat_sporadic,
-                plane,
-            });
-        }
-        // SAFETY: the publisher was written whole just above, and nothing else reaches it.
-        match unsafe { (*at).declare_entities(store, &options, adv_keyexpr) } {
-            // SAFETY: as above.
-            Ok(()) => Ok(unsafe { place.assume_init_mut() }),
-            Err(refused) => {
-                // SAFETY: as above; the place is not read again.
-                unsafe { place.assume_init_drop() };
-                Err(refused)
-            }
-        }
-    }
-
-    /// Declare, after the publisher, what `options` asks for in the reference library's order:
-    /// the cache's queryable over `store`, the liveliness token and the beacon, each written in
-    /// its field as it is declared, so a refusal leaves what stands in the publisher for its drop
-    /// to retract. `adv_keyexpr` is the publisher's `@adv` key, which a beacon keeps.
-    fn declare_entities(
-        &mut self,
-        store: Option<CacheStore>,
-        options: &AdvancedPublisherOptions,
-        adv_keyexpr: String,
-    ) -> Result<(), AdvancedPublisherError> {
-        let plane = &self.plane;
-        if let Some(store) = store {
-            let queryable = plane.declare_cache_queryable(&adv_keyexpr, &store)?;
-            self.cache = Some(DeclaredCache { queryable, store });
-        }
-
-        if options.publisher_detection {
-            self.token = Some(plane.declare_token(&adv_keyexpr)?);
-        }
 
         // R311y85 — the heartbeat beacon: every `period`, publish the last
         // published sn (`z_serialize::<u32>(seqnum-1)`) on the `@adv` KE so a
@@ -1049,60 +1069,130 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         // seqnum (no seqnum -> no beacon); sporadic emits only when the sn
         // advanced. The plane runs the period and calls the tick, which is thin
         // glue over the deterministic `emit_heartbeat`.
-        //
-        // `zip(self.seqnum.as_ref())`: `heartbeat_spawn_params` already requires
-        // `SequenceNumber`, so `seqnum` is `Some` whenever it returns `Some`: the zip never
-        // drops a configured beacon, it just pairs the params with the counter without an unwrap.
         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-        if let Some(((period, sporadic), seqnum)) =
-            heartbeat_spawn_params(options).zip(self.seqnum.as_ref())
-        {
-            // The beacon's own publisher is declared AFTER the token, as the reference library
-            // declares it; the timer that drives it is started only once it stands.
-            let beacon_publisher = Arc::new(plane.declare_beacon(&adv_keyexpr, sporadic)?);
-            // Weakly, so the timer never holds the publisher past its own
-            // teardown: the publisher's retraction is a peer-visible event
-            // and runs when the handle drops, not when a stopped timer's
-            // next tick is polled.
-            let hb_publisher = Arc::downgrade(&beacon_publisher);
-            let hb_keyexpr = adv_keyexpr.clone();
-            let hb_seqnum = Arc::clone(seqnum);
-            let last_emitted = AtomicU32::new(0);
-            // R311y87 (review C4) — clamp to >=1ms: a sub-ms Duration
-            // truncates to 0, turning the beacon loop into a busy spin.
-            let period_ms = (period.as_millis() as u64).max(1);
-            let tick: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                let Some(publisher) = hb_publisher.upgrade() else {
-                    // The publisher is gone: the timer is told to stop.
-                    return false;
+        let beacon = match heartbeat_spawn_params(&options).zip(seqnum.as_ref()) {
+            // `zip(seqnum.as_ref())`: `heartbeat_spawn_params` already requires
+            // `SequenceNumber`, so `seqnum` is `Some` whenever it returns `Some` —
+            // the zip never drops a configured beacon, it just pairs the params with
+            // the counter without an unwrap.
+            Some(((period, sporadic), seqnum)) => {
+                // The beacon's own publisher is declared AFTER the token, as the
+                // reference library declares it; the timer that drives it is
+                // started only once it stands.
+                let beacon_publisher = match plane.declare_beacon(&adv_keyexpr, sporadic) {
+                    Ok(beacon_publisher) => Arc::new(beacon_publisher),
+                    Err(refused) => {
+                        Declared::<P> {
+                            publisher,
+                            key: None,
+                            key_cached: false,
+                            token,
+                            beacon: None,
+                            cache,
+                        }
+                        .retract_on(&plane);
+                        return Err(refused);
+                    }
                 };
-                let sn = hb_seqnum.load(Ordering::Relaxed);
-                // Non-sporadic emits every tick (emit_heartbeat skips
-                // sn==0); sporadic only when the sn advanced.
-                if should_emit_heartbeat(sporadic, sn, last_emitted.load(Ordering::Relaxed))
-                    && emit_heartbeat(sn, |payload| {
-                        P::send_beacon(&publisher, &hb_keyexpr, payload, sporadic)
-                    })
-                {
-                    last_emitted.store(sn, Ordering::Relaxed);
-                }
-                true
-            });
-            self.beacon = Some(DeclaredBeacon::<P> {
-                timer: plane.start_beacon_timer(Duration::from_millis(period_ms), tick),
-                publisher: beacon_publisher,
-            });
-        }
+                // Weakly, so the timer never holds the publisher past its own
+                // teardown: the publisher's retraction is a peer-visible event
+                // and runs when the handle drops, not when a stopped timer's
+                // next tick is polled.
+                let hb_publisher = Arc::downgrade(&beacon_publisher);
+                let hb_keyexpr = adv_keyexpr.clone();
+                let hb_seqnum = Arc::clone(seqnum);
+                let last_emitted = AtomicU32::new(0);
+                // R311y87 (review C4) — clamp to >=1ms: a sub-ms Duration
+                // truncates to 0, turning the beacon loop into a busy spin.
+                let period_ms = (period.as_millis() as u64).max(1);
+                let tick: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                    let Some(publisher) = hb_publisher.upgrade() else {
+                        // The publisher is gone: the timer is told to stop.
+                        return false;
+                    };
+                    let sn = hb_seqnum.load(Ordering::Relaxed);
+                    // Non-sporadic emits every tick (emit_heartbeat skips
+                    // sn==0); sporadic only when the sn advanced.
+                    if should_emit_heartbeat(sporadic, sn, last_emitted.load(Ordering::Relaxed))
+                        && emit_heartbeat(sn, |payload| {
+                            P::send_beacon(&publisher, &hb_keyexpr, payload, sporadic)
+                        })
+                    {
+                        last_emitted.store(sn, Ordering::Relaxed);
+                    }
+                    true
+                });
+                Some(DeclaredBeacon::<P> {
+                    timer: plane.start_beacon_timer(Duration::from_millis(period_ms), tick),
+                    publisher: beacon_publisher,
+                })
+            }
+            None => None,
+        };
 
-        if self.cache.is_some() {
-            self.key = plane.retained_key(&self.publisher);
-        }
+        // adv_keyexpr is consumed by the cache / token declarations + (feature-on)
+        // the struct; explicitly drop it on the feature-off path so the
+        // cache-None + detection-false combination does not warn unused.
+        #[cfg(not(feature = "ext-pubsub-sample-miss-detection"))]
+        let _ = adv_keyexpr;
+
+        let key = match &cache {
+            Some(_) => plane.retained_key(&publisher),
+            None => None,
+        };
 
         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-        {
-            self.adv_keyexpr = adv_keyexpr;
+        let heartbeat_sporadic = heartbeat_spawn_params(&options)
+            .map(|(_, sporadic)| sporadic)
+            .unwrap_or(false);
+
+        let at = place.as_mut_ptr();
+        // SAFETY: each field is written once through a pointer to it, inside the place, after the
+        // last step that can refuse, so a refused declaration leaves the place unwritten.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).publisher).write(ManuallyDrop::new(publisher));
+            core::ptr::addr_of_mut!((*at).key).write(key);
+            core::ptr::addr_of_mut!((*at).key_cached).write(AtomicBool::new(false));
+            core::ptr::addr_of_mut!((*at).token).write(token);
+            #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+            core::ptr::addr_of_mut!((*at).beacon).write(beacon);
+            core::ptr::addr_of_mut!((*at).cache).write(cache);
+            core::ptr::addr_of_mut!((*at).keyexpr).write(keyexpr);
+            core::ptr::addr_of_mut!((*at).zid).write(local_zid);
+            core::ptr::addr_of_mut!((*at).eid).write(eid);
+            core::ptr::addr_of_mut!((*at).seqnum).write(seqnum);
+            core::ptr::addr_of_mut!((*at).qos).write(qos);
+            #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+            core::ptr::addr_of_mut!((*at).adv_keyexpr).write(adv_keyexpr);
+            #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+            core::ptr::addr_of_mut!((*at).heartbeat_sporadic).write(heartbeat_sporadic);
+            core::ptr::addr_of_mut!((*at).plane).write(plane);
         }
-        Ok(())
+        // Every field is named here, so a field added to the publisher and not written above fails
+        // to compile rather than leaving its place unwritten.
+        let _every_field_written = |publisher: &Self| {
+            let Self {
+                publisher: _,
+                key: _,
+                key_cached: _,
+                token: _,
+                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+                    beacon: _,
+                cache: _,
+                keyexpr: _,
+                zid: _,
+                eid: _,
+                seqnum: _,
+                qos: _,
+                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+                    adv_keyexpr: _,
+                #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+                    heartbeat_sporadic: _,
+                plane: _,
+            } = publisher;
+        };
+        // SAFETY: every field was written above.
+        Ok(unsafe { place.assume_init_mut() })
     }
 
     /// Publish `payload` with no value metadata — [`Self::put_with`] under
@@ -1373,40 +1463,22 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
     }
 }
 
-/// The publisher's entities are handed back to its plane, which retracts them, in the reference
-/// library's order (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-/// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
-/// publisher, then the key no cached sample took, the token, the beacon, the cache, and last the
-/// key a cached sample took. The plane goes after them with the fields the drop leaves. One body
-/// for an undeclared publisher and for a declaration refused after its publisher stood
-/// ([`AdvancedPublisherOn::declare_in`]), so the two cannot retract in two orders.
+/// The publisher's entities are handed back to its plane, which retracts them, and the plane goes
+/// after them with the fields the drop leaves.
 impl<P: AdvancedPublisherPlane> Drop for AdvancedPublisherOn<P> {
     fn drop(&mut self) {
         // SAFETY: the publisher is taken out once, here, and no field of the drop reads it after.
         let publisher = unsafe { ManuallyDrop::take(&mut self.publisher) };
-        // A key no sample took goes with the publisher, as zenoh-pico's publisher lets its key go;
-        // one a cached sample took goes once the cache is cleared, as its samples let it go there.
-        let key = self.key.take();
-        let (unheld_key, cached_key) = if *self.key_cached.get_mut() {
-            (None, key)
-        } else {
-            (key, None)
-        };
-        let plane = &self.plane;
-        plane.retract_publisher(publisher);
-        drop(unheld_key);
-        if let Some(token) = self.token.take() {
-            plane.retract_token(token);
+        Declared::<P> {
+            publisher,
+            key: self.key.take(),
+            key_cached: *self.key_cached.get_mut(),
+            token: self.token.take(),
+            #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+            beacon: self.beacon.take(),
+            cache: self.cache.take(),
         }
-        #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-        if let Some(beacon) = self.beacon.take() {
-            beacon.stop();
-        }
-        if let Some(DeclaredCache { queryable, store }) = self.cache.take() {
-            plane.retract_queryable(queryable);
-            drop(store);
-        }
-        drop(cached_key);
+        .retract_on(&self.plane);
     }
 }
 
