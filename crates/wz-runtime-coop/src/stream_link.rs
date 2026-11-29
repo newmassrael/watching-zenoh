@@ -1301,6 +1301,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                 fronts: Cell::new(0),
                 #[cfg(test)]
                 moves: Cell::new(0),
+                #[cfg(test)]
                 switches: Cell::new(0),
                 keeping: Cell::new(false),
                 #[cfg(feature = "alloc")]
@@ -1447,16 +1448,20 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         // or a start-over at the front would write: the part goes to another
                         // buffer of the pool instead, read where it was asked again once one is
                         // free. Asked here alone, where the front is written.
+                        // Refused, the link reads the front again at its next receive and asks again;
+                        // meanwhile it holds no input to take, so it waits for a buffer as a link the
+                        // pool has none for does (`SessionDatagramLink::waits_for_buffer`) rather
+                        // than turn on a part it cannot read.
                         let shared = B::POOLED && buf.shared();
-                        if shared && !buf.leave(start, held) {
-                            break Behind::Part;
-                        }
-                        bytes = match buf.bytes() {
-                            Some(bytes) => bytes,
-                            None => break Behind::Part,
-                        };
-                        #[cfg(test)]
                         if shared {
+                            if !buf.leave(start, held) {
+                                break Behind::Unread;
+                            }
+                            bytes = match buf.bytes() {
+                                Some(bytes) => bytes,
+                                None => break Behind::Unread,
+                            };
+                            #[cfg(test)]
                             self.rx.switches.set(self.rx.switches.get() + 1);
                         }
                         // A buffer handed over whole has nothing behind its spent bytes, and
@@ -2706,27 +2711,38 @@ mod tests {
     }
 
     /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it
-    /// reads nothing and leaves the kept bytes as they lie, and once the share goes it reads the
+    /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
+    /// buffer even where its part fills the buffer to its end; once the share goes it reads the
     /// batch where the buffer lies. Turned red by a receive that, finding no buffer free, moves the
-    /// part over the kept bytes anyway.
+    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::Part`), which
+    /// the full buffer answers as input to take at once.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn a_link_with_no_other_buffer_waits_for_the_share_to_go() {
         use wz_session_core::byte_cells::CountCell;
-        let next = batch(b"second!");
+        // The first batch and the part of the next fill the buffer of 34 bytes to its end, which
+        // a link otherwise reads on at once.
+        let payload = [b'n'; 30];
+        let next = batch(&payload);
         let pool = pool(1);
         let link = pooled(pool);
-        queue(&link, &[batch(b"first").as_slice(), &next[..4]].concat());
+        let filled = [batch(b"first").as_slice(), &next[..27]].concat();
+        assert_eq!(filled.len(), 34, "CONTROL: the buffer is filled to its end");
+        queue(&link, &filled);
         let (_, kept_at, head) = received_and_shared(&link, pool);
-        queue(&link, &next[4..]);
+        queue(&link, &next[27..]);
         assert_eq!(received(&link), None, "no buffer to carry the part to");
+        assert!(
+            !link.holds_input() && link.waits_for_buffer(),
+            "the link waits for a buffer rather than turn on a part it cannot read"
+        );
         // SAFETY: the share keeps the buffer, in the test's leaked arena.
         let kept = unsafe { core::slice::from_raw_parts(kept_at, 5) };
         assert_eq!(kept, b"first");
         assert_eq!(link.rx.switches.get(), 0);
         // SAFETY: as above.
         unsafe { head.as_ref() }.refs.sub();
-        assert_eq!(received(&link).as_deref(), Some(&b"second!"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&payload[..]));
     }
 
     /// Two stream links over one pool, each sent its batch in parts that alternate with the
