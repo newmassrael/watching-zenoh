@@ -530,6 +530,12 @@ mod frame_offer;
 #[cfg(feature = "transport-unicast")]
 mod sample_round;
 mod subscriber;
+
+/// What a watched subscriber row ([`Session::register_subscriber_row_watched`]) is told of each
+/// sample as it is offered, in the dispatch that offers it and before its callback is handed the
+/// sample: called under the observer's lock, so it does no more than note the sample.
+#[cfg(feature = "transport-unicast")]
+pub type OfferWatch = Arc<dyn Fn(&dyn wz_session_core::sink::SampleView) + Send + Sync>;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
 mod transport;
@@ -8563,6 +8569,32 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let keyexpr = keyexpr.into();
         let (id, callback) =
             self.register_subscriber_local(&keyexpr, &options, SharedCallback(callback))?;
+        Ok(SubscriberRow::new(
+            self.observer.clone(),
+            id,
+            keyexpr,
+            options,
+            callback,
+        ))
+    }
+
+    /// [`Self::register_subscriber_row_shared`], the row telling `watch` each sample it is
+    /// offered, in the dispatch that offers it ([`OfferWatch`]): what a host that serves several
+    /// links from one row reads the link a sample came over by, which the call, made after the
+    /// dispatch or by another thread's drain, no longer knows.
+    pub fn register_subscriber_row_watched(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        watch: OfferWatch,
+    ) -> Result<SubscriberRow<R>, RegisterError> {
+        let keyexpr = keyexpr.into();
+        let (id, callback) = self.register_subscriber_local(
+            &keyexpr,
+            &options,
+            subscriber::WatchedCallback { callback, watch },
+        )?;
         Ok(SubscriberRow::new(
             self.observer.clone(),
             id,
