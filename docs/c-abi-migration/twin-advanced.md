@@ -178,11 +178,15 @@ B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7
 | design | `1ebb645bc4` | this document | none (docs) |
 | connectivity's lock | `2452de7a5c` | `Listener`'s `KeptPast` gives `END` (`end_listener`), which drops the kept part where it lies as the place goes back: `Delivery`'s drop (a retire of an emptied gate) and the gate's lock's, so a kernel's lock is destroyed; the owner's release now takes `retire_answering`'s `END` branch for this kind, as it does for the advanced subscriber's | `connectivity::kept_tests::a_listeners_kept_part_is_dropped_where_it_lies_as_its_place_goes` (red if `END` is none, or `end_listener` forgets the part); the listener tests of the tokio engine (`closing_a_session_lets_its_listeners_go_with_no_lock_held` and the declare and undeclare counts) hold the give-back unchanged |
 
-Not written by this lane: AS6a, AS6b, AS8, AS9 and AS7. AS6a's storage (section 2, the tokio
-engine's open bound) was read after the design was first written, and the lane stopped there rather
-than write a table that refuses on the tokio engine what runs now. The order stays: AS6a's port
-table with its two storages and its tests, then the two engines' entries, then AS6b, each its own
-commit.
+| AS6a, the port | `5691969071` | `wz_capi_port::ext_listeners` (feature `ext-listeners`): `ExtListener` (a function over an event and a context, and the context's drop, run once by the row), `ExtRow` (index and id), `ExtListenerRows` made in place (`write_in(place, grows)`): `EXT_LISTENER_ROWS` rows of its own, and blocks of `MAX_SAMPLE_MISS_LISTENERS` rows added under the lock when `grows`, never moved or freed while the table stands; `insert(owner, listener, bound)` hands the callback back when the owner holds `bound` rows or no row is free; `retract(row, wait)`, `retract_owner(owner, wait)`, `each(owner, call)` keep the rooms' protocol (calls counted under the lock, a callback written only while none reads it, the last call of a leaving row lets it go, a retraction waits outside a callback). `SessionEngine::ext_listeners` answers none by default; no engine answers it yet. The feature census and the non-default test gate name the feature | `ext_listeners::tests`, run with `--features ext-listeners`: the six of section 2 and `a_fixed_table_refuses_past_its_rows_and_a_growing_one_adds_a_block` (red if a table grows when made fixed, or never grows) |
+
+Not written by this lane: AS6a's engine entries, AS6b, AS8, AS9 and AS7. Next, each its own commit:
+the cooperative engine's field (written in `init_at` with `grows` false, under its `advanced`, which
+names `wz-capi-port/ext-listeners`) and the tokio engine's (`SharedSession`, a box made in place
+with `grows` true, under `wz-capi-core`'s `advanced`), each answering `ext_listeners`; then
+AS6b over them as section 3 says. The door's handle holds the row's index in `_pad[0]` and its id in
+`_pad[1]`; on a 32-bit target the id does not fit a word, so AS6b either packs the index into the
+id's low bits or makes the port's id a `usize`, decided when it is written.
 
 Expected of the connectivity step (estimate), API twin: +30 to +60 B (`end_listener` and the
 `END` branch of the listener's give-back and of its owner's release); client case 0. Receive Ir 0.
