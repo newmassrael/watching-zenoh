@@ -69,11 +69,24 @@ pub(crate) struct DeclareRow {
 /// answers is written into the owned block as its handle, or let go of by a background door. A
 /// refused declaration leaves the block null.
 ///
+/// Out of line in a build that declares many kinds (a query, a queryable or a liveliness plane
+/// adds four to eight rows), where one body serves every door. A build of the subscriber and the
+/// publisher alone has three rows, and there the body is inlined at each door, where the row is a
+/// constant: its fields fold and its kind is called directly, so the client keeps the shape it had
+/// with no row read at run time.
+///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans; `out` is null or a writable owned block of
 /// `row.out_bytes` whose first word is its handle; `callback` is null or a valid moved closure of
 /// the row's kind; `options` is null or valid options of the row's kind.
-#[inline(never)]
+#[cfg_attr(
+    any(feature = "query", feature = "queryable", feature = "liveliness"),
+    inline(never)
+)]
+#[cfg_attr(
+    not(any(feature = "query", feature = "queryable", feature = "liveliness")),
+    inline(always)
+)]
 pub(crate) unsafe fn declare(
     row: &DeclareRow,
     zs: *const z_loaned_session_t,

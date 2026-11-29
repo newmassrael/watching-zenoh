@@ -3916,8 +3916,12 @@ pub(crate) unsafe fn let_go_subscriber(state: *mut c_void) {
 /// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it, and
 /// of the place.
 ///
+/// Out of line: two rows name it, and a build that inlines the door body at each door keeps one
+/// copy of it.
+///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a subscriber's closure and options.
+#[inline(never)]
 unsafe fn declare_subscriber_row(
     call: &crate::door::Declaring<'_>,
 ) -> Result<*mut c_void, ZResult> {
