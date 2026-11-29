@@ -961,7 +961,9 @@ const _: () = assert!(
 );
 
 /// `session`, moved into the two words a queryable's row keeps it in
-/// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback.
+/// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback where the handle has
+/// anything to let go of: the weak count of the tokio engine's, none of the cooperative engine's,
+/// which is plain words itself.
 fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
     let session = core::mem::ManuallyDrop::new(session);
     let mut words = [0_usize; 2];
@@ -974,17 +976,19 @@ fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
             words.as_mut_ptr().cast::<u8>(),
             core::mem::size_of::<EngineHandle>(),
         );
-        wz_capi_port::SessionWord::new(words, Some(release_session_word))
+        let release = core::mem::needs_drop::<EngineHandle>()
+            .then_some(release_session_word as unsafe fn([usize; 2]));
+        wz_capi_port::SessionWord::new(words, release)
     }
 }
 
-/// Let go of the handle [`session_word`] moved into `words`.
+/// Let go of the handle [`session_word`] moved into `words`, by its own drop.
 ///
 /// # Safety
-/// `words` hold a handle `session_word` moved into them, taken back once, here.
-unsafe fn release_session_word(words: [usize; 2]) {
-    // SAFETY: the caller's.
-    drop(unsafe { core::ptr::read(words.as_ptr().cast::<EngineHandle>()) });
+/// `words` hold a handle `session_word` moved into them, let go of once, here.
+unsafe fn release_session_word(mut words: [usize; 2]) {
+    // SAFETY: the caller's: the words hold the handle, aligned for it, dropped in place once.
+    unsafe { core::ptr::drop_in_place(words.as_mut_ptr().cast::<EngineHandle>()) };
 }
 
 /// The C function of a queryable's closure, its first argument erased as the port holds it.
