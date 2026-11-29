@@ -2849,6 +2849,18 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *       different". A record whose message the plane could not walk (its bytes
  *       not held whole) is UNDECIDED for every path, as for any fact the
  *       capture does not carry.
+ *     - (selector_fields revision 9) A DEFAULT THE PROTOCOL FIXES IS SHOWN. A
+ *       DeclareQueryable whose chain does not carry the queryable_info
+ *       extension is read by every zenoh receiver as an incomplete queryable
+ *       at distance 0, and its tree says so: `queryable_info` stands under
+ *       the declaration with `complete` false, `distance` 0 and
+ *       `from_default` true, spanning no bytes at the declaration's end, so
+ *       len() of it reads 0. `complete` and `distance` are the paths the sent
+ *       extension has, at the same kinds, and one term reads a queryable
+ *       whether its sender wrote the extension or left it out.
+ *       `from_default` is written only for the default: where the extension
+ *       was on the wire it is absent, and
+ *       `queryable_info.from_default == yes` answers `no`.
  *     - A path that occurs more than once in a message (a repeated extension,
  *       a slice) answers `yes` when ANY occurrence satisfies the term.
  *     - The planes judge a record by ITS OWN message's tree. A Request and the
@@ -4277,7 +4289,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":8},
+ *     {"document":{"name":"selector_fields","revision":9},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},

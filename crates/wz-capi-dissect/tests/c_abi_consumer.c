@@ -5209,8 +5209,10 @@ int main(void) {
      * moves.
      * 7: `row`, the row's place in the documents, joins them; no key moves.
      * 8: `zids` and `session` join them, and `time` and the intervals read
-     * dates, clock times and units; no key moves. */
-    revisioned[19].revision = 8;
+     * dates, clock times and units; no key moves.
+     * 9: an omitted queryable_info is shown as its default, with the path
+     * `from_default`; no key moves. */
+    revisioned[19].revision = 9;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);

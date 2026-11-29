@@ -4151,3 +4151,4 @@ ResponseFinal.timestamp.ext.ext_name	label	region_name
 ResponseFinal.timestamp.ext.ext_name	label	remote_bound
 ResponseFinal.timestamp.ext.ext_name	label	shm_body
 ResponseFinal.timestamp.ext.ext_name	label	ts_stack
+Declare.decl_queryable.queryable_info.from_default	flag

@@ -5839,6 +5839,21 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: SELECTOR_BIND_R2_CARRIES,
     },
+    // Revision 9: AN OMITTED queryable_info IS SHOWN AS ITS DEFAULT, and no key
+    // or word moves. A DeclareQueryable whose chain does not carry the
+    // extension now has `Declare.decl_queryable.queryable_info` with
+    // `complete` false, `distance` 0 and the new flag path `from_default`
+    // true, spanning no bytes; the paths of `complete` and `distance` are
+    // the ones the sent extension already had, at the same kinds.
+    DocumentShape {
+        document: SELECTOR_FIELDS,
+        revision: 9,
+        keys: SELECTOR_FIELDS_R5_KEYS,
+        retiring: &[],
+        families: SELECTOR_FIELDS_R1_FAMILIES,
+        planes: &[],
+        carries: SELECTOR_FIELDS_R1_CARRIES,
+    },
 ];
 
 // The key sets below are MEASURED, never transcribed: each was printed by the
@@ -56127,7 +56142,9 @@ mod tests {
             // To 6 when the four `e2e` fields joined.
             // To 7 when `row`, the row's place in the documents, joined.
             // To 8 when `zids` and `session`, the two ends, joined.
-            (SELECTOR_FIELDS, 8),
+            // To 9 when an omitted `queryable_info` began to be shown as its
+            // default, with `from_default`.
+            (SELECTOR_FIELDS, 9),
             // To 2 when the success branch named the kind each line was read
             // as and a refused key named its chunk, byte and reason.
             // To 3 when a line could be a `.proto` file, `schema_file`.
