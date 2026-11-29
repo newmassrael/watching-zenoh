@@ -459,3 +459,34 @@ group lane). Test: `tests::listen::an_established_faces_row_holds_its_links_due`
 
 T3a (`1aa7e0b989`): the face table's places may lie in rows another table keeps
 (`LentRows`); the records' move into the read's rows (T3b) follows.
+
+The lend ends with the link (`wz_session_core::due_word::end_lend`): each lend marks the word's
+high bits, every write of a link is a compare that holds only under its own lend's mark, and the
+row's slot takes the word back as it lets the link go (`DirectSlot::drop_pump`), so a link let
+go of, whatever still holds its halves (the session's record of it, a close sent later), writes
+its old row's word no more. Tests: `due_word::tests::a_link_let_go_writes_its_rows_word_no_more`,
+`tests::listen::a_rows_due_word_holds_no_due_once_its_link_is_let_go`.
+
+## 19. T3b as built: the face table's records lie in the read's rows
+
+Where the read steps each face itself (`listen` or `group`, every table policy), the session's record of each face (its link, life,
+replay and facts, with the row of its dial) is a column of that face's row (`DirectFace::record`,
+under the session's lock), and the face table's places are those columns (`RowPlaces` over
+`wz_runtime_coop::faces::LentRows`): the faces are one table, and the table's places reserved on
+the heap at the open (`ReservedRows`) are gone in that build. A record goes with its row: the
+read's rows are dropped before the session's state (`CoopEngine`'s `direct` before `core`), and
+the table over them drops nothing. Where the tables take their memory on use, each row is made at its
+place's first face before the place takes it (`CoopEngine::make_row`, asked by `Core::take_face`
+for a connection taken off a port, by `attach_face` and by `Core::join_groups` for a group's
+row), and the face table reaches the rows through the table of their allocations
+(`OnceRows::reach`): the same one table, `ReservedRows` left to the build whose links are tasks. Test:
+`tests::listen::each_faces_record_lies_in_its_row`.
+
+The form whose links are tasks (`wz_round`) keeps `ReservedRows`, and it is already one table
+there: that form has no read rows (`engine::direct` is not built; each link's session runs as a
+task of the round), so the session's record of each face is the only row the face has and there is
+no second table to fold it into. What that table could still lose is its reservation on the heap
+at the open (`ReservedRows` reserves a `Vec`), a no-heap step of that form and not a second table.
+
+D3 (section 5: the pass steps a quiet face with no look, `read_quiet`'s step and hand-out gone) is
+T1 (section 16, `29ab6261d4`): the read's one turn is built.
