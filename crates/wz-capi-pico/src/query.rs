@@ -1429,9 +1429,9 @@ impl_handle_ownership7!(
 // --- declare / undeclare ---------------------------------------------------
 
 /// The queryable's kind of the declaration body ([`crate::door::declare`]): the moved closure
-/// taken, the session and the key read and checked, the queryable's place (a subscriber's state,
-/// whose row keeps the queryable) taken and the closure put in it, and the queryable declared on
-/// the key with its row calling the closure there. The place is taken after the key's checks and
+/// taken, the session and the key read and checked, the queryable's place (a subscriber's state)
+/// taken, and the queryable declared on the key with its row holding and calling the closure
+/// (`queryable_sink`). The place is taken after the key's checks and
 /// before anything is declared, so a session with no place left declares nothing.
 ///
 /// Answers the queryable's state, declared. The moved closure is consumed on EVERY path (pico's
@@ -1604,9 +1604,9 @@ pub unsafe extern "C" fn z_declare_queryable(
 /// The declaration is simply never retracted by a handle drop — the engine
 /// holds it (and so the C closure) until the session is closed or dropped,
 /// which is exactly pico's "until the corresponding session is closed or
-/// dropped" contract. Its closure lies in a place of the session's, as a
-/// queryable's with a handle does, given back once the row lets go of it, and
-/// holds the session's count open meanwhile, so the close waits for it.
+/// dropped" contract. Its closure lies in its row, as a queryable's with a
+/// handle does, and holds the session's count open until the row lets it go, so
+/// the close waits for it.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_background_queryable(
     zs: *const z_loaned_session_t,
