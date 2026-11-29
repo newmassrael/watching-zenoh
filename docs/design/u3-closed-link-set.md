@@ -211,7 +211,7 @@ transport; `HostGroups<S>` joins `HostGroupTransport<S>`, `RawethJoiner` an
 `EitherGroup` of its two sides, every other stack `NoGroup`. The engine's group types take the
 transport as a parameter (`FaceDriver<G> = GroupDriver<G, DriverPace<G>>`, `GroupFace<K, C, G>` and
 the seat, pump, stage and replies with it, `G = GroupOf<L>`), and `ComposedLinks::Closed` closes the
-set over `FaceDriver<G::Transport>`. No `Box<dyn GroupTransport>` is left outside tests. Tests:
+set over `FaceDriver<G::Transport>`. No `Box<dyn GroupTransport>` is left outside tests. Measured on the twin: 581,250 to 580,977 B (-273). Tests:
 `a_group_of_either_kind_answers_as_the_transport_it_holds` (`group_transport`; red if an arm of
 `on_group` answers for the other side or a call falls to the provided answer),
 `links_that_join_no_group_refuse_each_as_unsupported` (`group_transport`; red if `NoGroups` answers
@@ -223,7 +223,7 @@ anything but unsupported), `the_hosts_group_is_held_as_its_own_type` (wz-capi-co
 listens on nothing names `NoListener<P, N>`. `NoListener` names the stack's pump: an uninhabited
 listener generic over every pump would leave a listener that holds it beside another (`EitherListener`)
 with no one pump at a concrete call. `AppLinks` and the ws, serial and unixpipe stacks keep
-`Box<dyn LinkListener>` (2.2; C3 closes the wrappers). The `Tls` arm stays in `IpListenerOf`'s match
+`Box<dyn LinkListener>` (2.2; C3 closes the wrappers). Measured on the twin with the test fix after it: 580,939 B (-38). The `Tls` arm stays in `IpListenerOf`'s match
 where the build has no secure channel; its accept ends at the `NoStream` it cannot bind. Test:
 `a_port_is_the_variant_its_locator_names` (`ip_stack`; red if an arm of `on_port` answers for
 another variant, or a stream port is asked at every step).
