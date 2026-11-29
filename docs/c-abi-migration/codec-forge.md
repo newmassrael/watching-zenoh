@@ -1,0 +1,134 @@
+# Codec lane (codec-forge): one generated codec, read and write, one output for every writer
+
+The plan `docs/c-abi-migration/twin-budget.md` (section 3.0, the owner's ruling of 2026-11-29) sets
+layer L1 as one codec generated from the schema (SCE forge), read and write, a feature adding only its
+message's fields, in place of the hand-written lent writers and the per-feature encoders. This note
+reads where the codec area's bytes lie in the two explain runs, states the one structure, orders the
+steps, and names what the generator has to print that it does not today.
+
+Nothing here was built or measured by this lane. The figures are main's explain runs of
+`pico-api-coop-nostd` (the twin) and `pico-client-coop-nostd` (the client) on `cd4e64b41a`
+(report schema 6), read by symbol: a body's bytes are summed over the areas its line table splits it
+into ("whole"), or only its codec-area lines ("codec"). twin-query's T1 and T2 (`bc44d13736`,
+`a99b7a915f`, merged here) came after that run and are not in its figures.
+
+## 1. The reading
+
+| case | wz codec | zenoh-pico codec | generated (origin) | SCE runtime | hand-written | no source line |
+|---|---:|---:|---:|---:|---:|---:|
+| twin | 67,493 | 36,707 | 13,290 | 17,291 | 33,904 | 3,008 |
+| client | 30,108 | 35,440 | | | | |
+
+The codec-area lines by the body that holds them split into writers 23,144 and readers 42,276 in the
+twin, 8,048 and 21,832 in the client (a body is a writer by its name: write, encode, a writer's
+count). The twin's writers are three times the client's; its readers twice.
+
+### 1.1 The writers, by body (twin; client where it has the body)
+
+| body | whole | codec | client whole | what it is |
+|---|---:|---:|---:|---|
+| `LentDeclaration::write_wire` | 4,192 | 4,091 | 2,372 | every declaration from its parts: per kind a `DeclarationOf<B>` written by `DeclareWire::encode_source` over `TxSink`; lines of `lent_control` 2,770 (the composers inlined, one per kind), generated 1,321 |
+| reply: `write_window` 2,166, `encode_tx` 2,074, `direct_len` 1,711, `IdentityBody::new` 428, `new` 408, `direct_bounds` 396, `write_chain` 334 and 233, `Window::vle` 275 | 8,025 | 7,872 | | the reply laid out by hand; T1 since folds the three layouts into one (`Layout`) |
+| get: `encode::<TxSink>` 1,295, `encoded_len` 957, `checked_body` 664, `measured` 448, `write_body` 314 | 3,678 | 3,509 | | the get written by hand; T2 since lays it out once |
+| push: `write_push::<TxSink>` 1,767, `write_publication` 241, `write_plain_put` 42, `GroupFace::publish` 348, the link's put closure 402 | 2,800 | 1,820 | 2,348 | a publication written by hand through `Head` (a 24-byte staging list) and the transmit sink |
+| `InterestWire::write_source::<InterestIn<Lent>, TxSink>` | 694 | 694 | 699 (inlined in the link's interest send) | the generated writer over the lent form, as its own copy for `TxSink` |
+| `DeclTokenWire::write_source`, `DeclKexprWire::write_source` (`DeclSubscriberWire` in the client), `DeclareWire::write_envelope::<TxSink, ..>` | 822 | 822 | 544 | the generated writers over the lent `Declare` (every kind in one variant), a second form of a declaration beside `DeclarationOf<B>` |
+| `ExtEntryWire::write_parts_in::<SliceSink>` 484, `::<TxSink>` 187, `write_source_in` 149 and 141 (client) | 671 | 671 | 459 | one extension entry writer per sink: a slice sink (the `NamedKeyexpr` body), the transmit sink, and per source form |
+| `Retract::tell` 684, `told` 167, `ResponseFinalOf::write_wire` 153 | 1,004 | 1,004 | 277 | the retraction and the final, the generated writers over `TxSink` |
+| handshake: `encode_init_into` 651, `project_parts` 262, `encode_open_head_into` 217 | 1,130 | 1,130 | 626 | the transport handshake's writers (L2's to keep; the codec's form of them is this lane's) |
+| `frame_encode::write_fragment` 561, `BodyWindow` 216 | 777 | 777 | 714 | the fragment header and its window |
+
+Read across the table, one cause: **a writer is compiled once per output, and per form of its
+message**. The same message is written into a transmit sink (`TxSink`, each byte a call through the
+buffer's table), a slice sink, a count (`CountSink`, `CountTxBuf`, a measure), and from two or three
+forms of the value (the lent value, `DeclarationOf<B>`, a hand layout), each a copy of the generated
+encoder or a hand-written second statement of it. zenoh-pico writes each message once, into its
+`_z_wbuf_t`, and counts nothing.
+
+### 1.2 The readers, the largest bodies (twin)
+
+`read_push` 3,001, `read_declare` 2,856, `inbound::read_control` 2,837, `MemberRecords::record` 1,882
+(the group's second read, plan section 3.2's), `read_response` 1,809, `read_chain::<PushExts>` 1,522,
+`hand_lent_reply`'s codec lines 1,327, `read_request` 1,221, `read_put::<InPlace>` 1,166,
+`judge_entry` 953. The readers are the generated views with a hand dispatch over them; the group's
+second read leaves with the plan's B2 (one receive walk), and `read_put::<InPlace>` beside the Push's
+instance is twin-query's section 2 reading (kept apart for the receive Ir bound). They are not this
+lane's first steps; section 4 lists them.
+
+## 2. The structure
+
+1. **One output.** Every writer writes into `lent_layout::Layout`: a window of a transmit buffer, the
+   codec's sink in turn for a buffer that hands out no window, or nothing, each byte counted. A
+   message's count is its writer run into a count, its store its writer run into the window. One
+   non-generic store, `lent_layout::store_tx`, puts a laid-out message into a transmit sink (the
+   whole room of a slot, a window of the counted length, or in turn), so no writer states the three
+   places itself. `Layout` is a `SceSink` that refuses nothing, so a generated writer over it is one
+   copy for all three.
+2. **One writer, the generated one.** A message is written by its generated `XxxWire::write_source`
+   over its generated parts form (`XxxParts`: references and slices within their bounds, a few words)
+   into `Layout`: one copy per message, whatever sends it. What a lent writer keeps is the
+   description of the message in the parts form (which arm, which extensions, which bytes), not a
+   second statement of its bytes. A feature adds its fields to the description and the generated
+   writer of its message, nothing else.
+3. **One form per message.** A declaration has one form a sender hands over (`LentDeclaration`,
+   the arguments), written by the one writer; the lent `Declare` value and `DeclarationOf<B>` are
+   the composers' and the tests'.
+
+Why this is the long-lived form: the bytes of every message are stated once, in the schema; a writer
+cannot drift from its reader; the count cannot drift from the write; and adding an output (a new
+buffer kind) is a `Layout` place, not a copy of every writer.
+
+## 3. What the generator does not print today (request to SCE, for main to forward)
+
+The parts form and `write_source` exist for every codec (ADR 0058, 0126). Three writers cannot be
+described in it without a copy of what the caller holds:
+
+- **R1. A ZBuf extension whose body is a codec of its own.** The generated `ExtZbuf` body is one
+  `bytes` field after its length. A Query's value is an encoding and a payload (the payload is the
+  caller's, of any length), a source info is a nibble, a zid and two VLEs, the timestamp stack is a
+  list. To write them through the parts form the caller makes the body first, in a buffer, and the
+  writer copies it. Asked: a length-delimited embed (`sce:embed` with `sce:length-prefix="vle"` or a
+  `length-ref` field the writer computes), whose writer counts the embedded body (the body's own
+  writer run into a count) and writes the length then the body, and whose reader reads the length and
+  the body within it. `query_value_zbuf.scxml` (the `!after_shm` arm) and a source-info body would
+  then be described as their fields. Without it the get (`lent_request`) keeps its hand layout on
+  `Layout` (T2), and a reply's identity bodies keep their 27-byte arrays.
+- **R2. A bytes field given as several slices.** A get's parameters are the stated bytes and the
+  `_anyke` suffix (`QueryParts::anyke`), written one after the other under one length. Asked: a
+  bytes source of a list of slices (`Bytes` over `&[&[u8]]`, its length their sum), so the
+  parameters are described where they lie.
+- **R3. The printed writer over the one output.** `write_source` is generic over the sink; a build
+  instantiates it once per sink type. With every caller on `Layout` that is one copy, which this
+  lane gets by convention. Asked, so the convention is the generator's: an option that prints a
+  message's writer for one named sink type (`--sink-type`), non-generic, out of line where two or
+  more places call it, so a writer is one body by construction and a second sink is a build error,
+  not a silent copy.
+
+## 4. Steps
+
+Each step names the bytes expected by area (est., from the bodies above), the client case, the
+receive Ir (no step here touches a reader) and the test whose line turns it red.
+
+| step | change | bytes, expected (twin) | client | receive Ir | held by |
+|---|---|---|---|---|---|
+| F1 | `lent_layout::store_tx`: the one store of a laid-out message into a transmit sink; the reply's and the get's `encode_tx` call it | codec -150 to -350: the get's copy of the three-way store (T1 and T2 each wrote it) | 0: no reply or get | 0 | `lent_layout::tests::a_laid_out_message_is_stored_in_each_place_a_buffer_offers` (new); `lent_response::tests`, `lent_request::tests` as before |
+| F2 | the reply written by the generated `ResponseWire::write_source` over its parts into `Layout`; the hand layout (`BodyView`, `BodyExtras`, `write_encoding`, `direct_bounds`) gone, the bounds the parts' own (`codec_owned::sent`) | codec -800 to +600 (the hand layout after T1, about 2,200 to 2,600, against the generated envelope, Reply, Put, Del and Err writers over one sink, which write arms the hand layout skipped: consolidation, the Reply's own chain, the shared-memory arm of a Put) | 0 | 0 | `lent_response::tests`: `a_reply_is_written_as_the_owned_path_writes_it` and `an_err_is_written_as_the_owned_path_writes_it` (the owned path, independent of the writer), the count and the window against the bytes |
+| F3 | every declaration written by the generated `DeclareWire::write_source` into `Layout`: `LentDeclaration`'s count and its store are its one composition run into a count and a window (`store_tx`); the count by `DeclareWire::measure` (a second copy of each kind's encoder over `CountSink`) and the write over `TxSink` (a call per byte) gone | codec -600 to -1,400 (twin), the measure's copy where the build counts by it and the per-byte calls of 4,091 B | -300 to -700 | 0 | `lent_control::tests::the_one_writer_of_a_declaration_writes_its_kind_alone` and `the_count_of_a_declaration_is_the_bytes_its_store_writes` (new) |
+| F4 | the second form of a declaration retired: the senders of the lent `Declare` (`DeclKexprWire`, `DeclTokenWire`, `DeclSubscriberWire` over `DeclareIn<Lent>` and `TxSink`) hand `LentDeclaration` | codec -500 to -822 (twin), -300 to -544 (client) | as left | 0 | the senders' declaration tests |
+| F5 | the push on the generated `PushWire::write_source` into `Layout` (`Head` and `write_push` gone), the interest (`InterestWire` over `InterestIn<Lent>`) and the retraction and final likewise | codec -700 to -1,500 (twin), -500 to -1,000 (client) | the same | 0 (the publish's Ir to be read: the stores into a window replace calls per byte) | `lent_push::tests` against the owned builder |
+| F6 | with R1 and R2: the get on `RequestWire::write_source`; with R3, the writers printed for `Layout` | codec -1,000 to -2,000 (T2's hand layout and its bounds) | 0 | 0 | `lent_request::tests` |
+
+The lane's whole (F1 to F6): codec -2,750 to -6,900 in the twin, -800 to -2,200 in the client, on
+top of T1 and T2. The plan's B9 and B10 estimated -7,500 to -12,500 together from the 14,178 B of
+lines the four lent modules own; the reading lowers it because T1 and T2 have since taken the
+reply's and the get's second and third layouts (-3,300 to -4,900 est.), and because a writer moved
+onto the generated codec still writes its message: what leaves is the hand statement beside the
+generated one and each second copy per output, not the message's bytes.
+
+## 5. Landed steps
+
+(Each commit adds its row: the change, the tests, and the line whose change turns each red.)
+
+## 6. Verification (the main session's)
+
+Listed per step with the commit, in section 5.
