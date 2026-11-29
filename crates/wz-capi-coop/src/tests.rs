@@ -1682,7 +1682,7 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
 /// and not as an answer. The CONTROL is that declaration. It runs where the session listens or its
 /// core answers, which another crate of the graph or a group's `session-multicast` turns on: there
 /// the link drops the Interest unread (`lent_interest`). Turned red by the core's answer reaching a
-/// link of a build without the feature (`RecordActions::DROPS_INTERESTS` false for a link, or the
+/// link of a build without the feature (`RecordActions::drops_interests` false for a link, or the
 /// drop taken out of the link's dispatch).
 #[cfg(all(
     any(wz_interest_answer, feature = "listen"),

@@ -626,17 +626,6 @@ impl MulticastTxMeta {
         Self(MulticastTxFraming::of_item(item).meta(params))
     }
 
-    /// How a reply that goes out with `qos` is framed onto a group of `params`: on the reliable
-    /// channel, on the band its QoS names. The one reading of a reply's framing, of its owned
-    /// record ([`MulticastTxReply::meta`]) and of its parts.
-    #[cfg(all(feature = "codec-push", feature = "codec-response"))]
-    pub fn of_reply(
-        qos: crate::sample::QosLevel,
-        params: &crate::multicast_params::MulticastParams,
-    ) -> Self {
-        Self(qos_frame_meta(qos, true, params))
-    }
-
     /// The conduit the message mints on: the lane its datagrams take.
     pub fn conduit(self) -> Priority {
         self.0.priority
@@ -657,10 +646,11 @@ impl MulticastTxMeta {
     }
 }
 
-/// A reply a group's dispatch hands its backing for the call
-/// ([`MulticastReplyEnqueue::enqueue_reply`](crate::multicast_reply_sink::MulticastReplyEnqueue::enqueue_reply)):
-/// the message borrowed from where it was built. A backing that keeps its replies owned copies it
-/// ([`Self::to_item`]); one that keeps them encoded writes it from where it lies.
+/// A reply built as its owned record, lent for the call: a queryable's `Response` a handler built,
+/// or a `Declare` that answers a member's interest
+/// ([`MulticastReply::Response`](crate::multicast_reply_sink::MulticastReply::Response)). A
+/// backing that keeps its replies owned copies it ([`Self::to_item`]); one that keeps them encoded
+/// writes it from where it lies ([`Self::encoded`]).
 #[cfg(all(
     feature = "alloc",
     any(
@@ -749,29 +739,28 @@ impl MulticastTxReply<'_> {
         }
     }
 
-    /// How the reply is framed onto a group of `params`, as [`MulticastTxMeta::of_item`] reads the
-    /// owned item.
+    /// `f` handed the reply as a message lent for the call: framed as its owned item is
+    /// ([`MulticastTxFraming::of_item`]), bounded by [`Self::bytes`], written by `ReplyBody`, this
+    /// crate's one writer of a reply, and tallied by [`Self::tally`].
     #[cfg(feature = "codec-push")]
-    pub fn meta(self, params: &crate::multicast_params::MulticastParams) -> MulticastTxMeta {
-        match self {
+    pub fn encoded<R>(self, f: impl FnOnce(&MulticastTxEncoded<'_>) -> R) -> R {
+        let framing = match self {
+            // A reply rides the reliable channel on the band its own `ext_qos` names, as its owned
+            // item does.
             #[cfg(feature = "codec-response")]
-            Self::Response(response) => MulticastTxMeta::of_reply(
-                crate::declare_ext_qos::read_response_qos(response),
-                params,
-            ),
+            Self::Response(response) => MulticastTxFraming::OwnBand {
+                qos: crate::declare_ext_qos::read_response_qos(response),
+                reliable: true,
+            },
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::DeclareReply(declare) => {
-                MulticastTxMeta(MulticastTxFraming::of_declare(declare).meta(params))
-            }
-        }
-    }
-
-    /// `f` handed the encoder of the reply's network message: `ReplyBody`, so a crate that
-    /// instantiates this for its own `f` hands on this crate's one writer, as
-    /// [`multicast_tx_item_body`] does for an item.
-    #[cfg(feature = "codec-push")]
-    pub fn with_body<R>(self, f: impl FnOnce(&crate::frame_encode::BodyEncoder<'_>) -> R) -> R {
-        f(&ReplyBody(self))
+            Self::DeclareReply(declare) => MulticastTxFraming::of_declare(declare),
+        };
+        f(&MulticastTxEncoded {
+            framing,
+            size: self.bytes(),
+            body: &ReplyBody(self),
+            tally: self.tally(),
+        })
     }
 }
 
@@ -968,7 +957,7 @@ pub fn multicast_tx_token_reply<R>(
 
 /// A declaration that answers a member's interest, as the arguments of the writer that makes it
 /// ([`crate::lent_control`]): what a group's dispatch hands its reply backing
-/// ([`MulticastReplyEnqueue::enqueue_declaration_reply`](crate::multicast_reply_sink::MulticastReplyEnqueue::enqueue_declaration_reply)).
+/// ([`MulticastReply::Declaration`](crate::multicast_reply_sink::MulticastReply::Declaration)).
 /// A backing that keeps its replies encoded where they wait writes it from these
 /// ([`multicast_tx_declaration_reply`]); one that queues owned items builds the owned `Declare`
 /// ([`Self::owned`]). The two are the same bytes, which the `lent_control` tests hold writer by
@@ -1333,6 +1322,29 @@ pub fn multicast_tx_response_final<R>(
             qos.priority(),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
         ),
+    }))
+}
+
+/// `f` handed a queryable's reply written from the parts its stage lends
+/// ([`crate::lent_response::ResponseWriter`]), as a message lent for the call: framed and counted
+/// as the owned `Response` the same parts build is, on the band their `qos` names and the reliable
+/// channel. `None` when its writer refuses it, with `f` not called.
+#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-response"))]
+pub fn multicast_tx_reply_parts<R>(
+    parts: crate::reply_stage::ReplyParts<'_>,
+    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+) -> Option<R> {
+    let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+    let size = writer.encoded_len().ok()?;
+    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
+    Some(f(&MulticastTxEncoded {
+        framing: MulticastTxFraming::OwnBand {
+            qos: parts.qos,
+            reliable: true,
+        },
+        size,
+        body: &body,
+        tally: MulticastTxTally::of_reply_parts(&parts),
     }))
 }
 

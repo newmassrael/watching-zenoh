@@ -3253,7 +3253,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
             any(target_os = "linux", target_os = "android")
         )
     )))]
-    let links = links.closed();
+    let links: ReadSocketLinks = links.closed();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]

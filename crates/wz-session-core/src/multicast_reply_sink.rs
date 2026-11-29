@@ -21,6 +21,13 @@
 //! Folding the impls here removes both: the two profiles now contribute only a
 //! [`MulticastReplyEnqueue`] backing.
 
+#[cfg(any(
+    feature = "codec-response",
+    feature = "liveliness-token",
+    feature = "declare-subscriber"
+))]
+use alloc::boxed::Box;
+
 #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
 use crate::multicast_tx::DeclarationReply;
 use crate::multicast_tx::MulticastTxItem;
@@ -30,6 +37,142 @@ use crate::multicast_tx::MulticastTxItem;
     feature = "declare-subscriber"
 ))]
 use crate::multicast_tx::MulticastTxReply;
+
+/// A reply a group's sink hands its backing, lent for the call: each kind as what its writer is
+/// made from. A backing that queues owned items queues [`Self::to_item`]; one that encodes its
+/// replies where they wait writes [`Self::encoded`], and builds no owned record of it. The kinds
+/// a build carries are this crate's features, read here and in no crate that backs the trait.
+#[derive(Clone, Copy)]
+pub enum MulticastReply<'a> {
+    /// A queryable's reply, as the parts its stage lends.
+    #[cfg(feature = "codec-response")]
+    Parts(crate::reply_stage::ReplyParts<'a>),
+    /// A queryable's reply a handler built as its owned record.
+    #[cfg(feature = "codec-response")]
+    Response(&'a crate::wire::ResponseOwned),
+    /// The answer to a member's interest in liveliness tokens for the held token `token_id` on
+    /// `keyexpr`. A keyexpr past the protocol's bound is answered by neither form: the chain's
+    /// `DeclFinal` still ends the interest.
+    #[cfg(feature = "liveliness-token")]
+    Token {
+        /// The token's id.
+        token_id: u64,
+        /// The token's key, literal.
+        keyexpr: &'a str,
+        /// The interest it answers.
+        interest_id: u64,
+    },
+    /// A declaration that answers a member's interest, as the arguments of its writer.
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+    Declaration(DeclarationReply<'a>),
+    /// The final of the replies to `request_id`, with its query's `qos`.
+    #[cfg(feature = "codec-response-final")]
+    ResponseFinal {
+        /// The request it ends.
+        request_id: crate::wire_id::RequestId,
+        /// The query's QoS, which the final carries as the replies do.
+        qos: crate::sample::QosLevel,
+    },
+    /// Never made: a build with no kind of reply that borrows still names the lifetime.
+    #[cfg(not(any(
+        feature = "codec-response",
+        feature = "liveliness-token",
+        feature = "declare-subscriber"
+    )))]
+    Unbuilt(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
+}
+
+impl MulticastReply<'_> {
+    /// The owned item a backing that queues owned items queues for the reply: `None` for one the
+    /// wire cannot carry (a reply its writer refuses, a keyexpr past the protocol's bound).
+    // Inlined where the sink names the kind, so a build compiles the builder of each kind it hands
+    // and no other, as a method of each kind would.
+    #[inline(always)]
+    pub fn to_item(self) -> Option<MulticastTxItem> {
+        match self {
+            #[cfg(feature = "codec-response")]
+            Self::Parts(parts) => crate::query::QueryReply::from_parts(&parts)
+                .into_response()
+                .ok()
+                .map(|response| MulticastTxItem::Response {
+                    response: Box::new(response),
+                }),
+            #[cfg(feature = "codec-response")]
+            Self::Response(response) => Some(MulticastTxReply::Response(response).to_item()),
+            #[cfg(feature = "liveliness-token")]
+            Self::Token {
+                token_id,
+                keyexpr,
+                interest_id,
+            } => crate::declare::local_token::build_token_reply(token_id, keyexpr, interest_id)
+                .and_then(|reply| {
+                    reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+                })
+                .ok()
+                .map(|declare| MulticastTxItem::DeclareReply {
+                    declare: Box::new(declare),
+                }),
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Declaration(reply) => {
+                reply.owned().map(|declare| MulticastTxItem::DeclareReply {
+                    declare: Box::new(declare),
+                })
+            }
+            #[cfg(feature = "codec-response-final")]
+            Self::ResponseFinal { request_id, qos } => {
+                Some(MulticastTxItem::ResponseFinal { request_id, qos })
+            }
+            #[cfg(not(any(
+                feature = "codec-response",
+                feature = "liveliness-token",
+                feature = "declare-subscriber"
+            )))]
+            Self::Unbuilt(never, _) => match never {},
+        }
+    }
+
+    /// `f` handed the reply as a message lent for the call, written from where it lies by the
+    /// writer of its kind and framed as its owned item is: `None` where that writer refuses it,
+    /// with `f` not called.
+    // Inlined where the sink names the kind, so a build compiles the writer of each kind it hands
+    // and no other: the owned record's writers are reached only where an owned record is handed.
+    #[cfg(feature = "codec-push")]
+    #[inline(always)]
+    pub fn encoded<R>(
+        self,
+        f: impl FnOnce(&crate::multicast_tx::MulticastTxEncoded<'_>) -> R,
+    ) -> Option<R> {
+        match self {
+            #[cfg(feature = "codec-response")]
+            Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_parts(parts, f),
+            #[cfg(feature = "codec-response")]
+            Self::Response(response) => Some(MulticastTxReply::Response(response).encoded(f)),
+            #[cfg(feature = "liveliness-token")]
+            Self::Token {
+                token_id,
+                keyexpr,
+                interest_id,
+            } => crate::multicast_tx::multicast_tx_token_reply(token_id, keyexpr, interest_id, f),
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Declaration(reply) => {
+                crate::multicast_tx::multicast_tx_declaration_reply(reply, f)
+            }
+            #[cfg(feature = "codec-response-final")]
+            Self::ResponseFinal { request_id, qos } => {
+                crate::multicast_tx::multicast_tx_response_final(request_id, qos, f)
+            }
+            #[cfg(not(any(
+                feature = "codec-response",
+                feature = "liveliness-token",
+                feature = "declare-subscriber"
+            )))]
+            Self::Unbuilt(never, _) => {
+                let _ = f;
+                match never {}
+            }
+        }
+    }
+}
 
 /// The backing one staged multicast reply is enqueued onto for the drive loop to
 /// frame + multicast — the only per-profile difference between the AP loop (a
@@ -43,69 +186,14 @@ pub trait MulticastReplyEnqueue {
     /// Enqueue one outbound reply item for the loop to frame + multicast.
     fn enqueue(&self, item: MulticastTxItem);
 
-    /// Enqueue one reply lent for the call. A backing that queues owned items takes a copy (the
-    /// default); one that encodes its replies where they wait writes this one from where it lies,
-    /// and nothing of it is kept on the heap.
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    ))]
-    fn enqueue_reply(&self, reply: MulticastTxReply<'_>) {
-        self.enqueue(reply.to_item());
-    }
-
-    /// Enqueue one staged reply, described by the parts its stage lends. A backing that queues
-    /// owned items builds the owned record from them (the default), and skips a reply the wire
-    /// cannot carry; one that encodes its replies where they wait writes it with the stage's lent
-    /// writer ([`crate::lent_response::ResponseWriter`]), and builds no owned record of it.
-    #[cfg(feature = "codec-response")]
-    fn enqueue_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        if let Ok(response) = crate::query::QueryReply::from_parts(&parts).into_response() {
-            self.enqueue_reply(MulticastTxReply::Response(&response));
-        }
-    }
-
-    /// Enqueue the answer to a member's interest in liveliness tokens for the held token
-    /// `token_id` on `keyexpr`. A backing that queues owned items builds the owned `Declare` of it
-    /// (the default); one that encodes its replies where they wait writes the borrowed reply from
-    /// where it lies (`multicast_tx::multicast_tx_token_reply`), and builds no owned record of it.
-    /// A keyexpr past the protocol's bound is not answered either way: the chain's `DeclFinal`
-    /// still terminates the interest.
-    #[cfg(feature = "liveliness-token")]
-    fn enqueue_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        if let Ok(declare) =
-            crate::declare::local_token::build_token_reply(token_id, keyexpr, interest_id).and_then(
-                |reply| reply.try_into_owned_in::<crate::transport_profile::TransportStorage>(),
-            )
-        {
-            self.enqueue_reply(MulticastTxReply::DeclareReply(&declare));
-        }
-    }
-
-    /// Enqueue `reply`, a declaration that answers a member's interest, handed as the arguments
-    /// of its writer. A backing that queues owned items builds the owned `Declare` of it (the
-    /// default), and skips one the wire cannot carry; one that encodes its replies where they wait
-    /// writes it with the writer of its kind (`multicast_tx::multicast_tx_declaration_reply`), and
-    /// builds no owned record of it.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn enqueue_declaration_reply(&self, reply: DeclarationReply<'_>) {
-        if let Some(declare) = reply.owned() {
-            self.enqueue_reply(MulticastTxReply::DeclareReply(&declare));
-        }
-    }
-
-    /// Enqueue the final of the replies to `request_id`, with its query's `qos`. A backing that
-    /// queues owned items queues the owned item (the default); one that encodes its replies where
-    /// they wait writes it from its two numbers (`multicast_tx::multicast_tx_response_final`).
-    #[cfg(feature = "codec-response-final")]
-    fn enqueue_response_final(
-        &self,
-        request_id: crate::wire_id::RequestId,
-        qos: crate::sample::QosLevel,
-    ) {
-        self.enqueue(MulticastTxItem::ResponseFinal { request_id, qos });
-    }
+    /// Enqueue `reply`, lent for the call: a backing that queues owned items queues its owned
+    /// item ([`MulticastReply::to_item`]), one that encodes its replies where they wait writes it
+    /// from where it lies ([`MulticastReply::encoded`]). No default: a backing states which of
+    /// the two it is once, for every kind of reply, so the kinds this crate's features build are
+    /// never mirrored by the features of a crate that backs the trait, and an encoding backing
+    /// never falls back on an owned record it was not built to carry. A backing inlines it
+    /// (`#[inline(always)]`), so each of the sink's methods keeps the one kind it hands.
+    fn enqueue_reply(&self, reply: MulticastReply<'_>);
 }
 
 /// The shared observer-drain reply sink: the SSOT for the staged-reply ->
@@ -142,9 +230,9 @@ impl<Q> MulticastReplySink<Q> {
 }
 
 // The queryable-reply drain (R311lq): the observer hands the sink each staged reply as
-// its parts and the terminal rid; the sink hands the reply to the backing
-// (`MulticastReplyEnqueue::enqueue_reply_parts`) and wraps the rid in its
-// `MulticastTxItem`. Every method is gated by its own codec, so a build with neither
+// its parts and the terminal rid; the sink hands the backing the reply as its parts
+// (`MulticastReply::Parts`) and the terminal rid as its two numbers
+// (`MulticastReply::ResponseFinal`). Every method is gated by its own codec, so a build with neither
 // reply codec has a sink with nothing to send: a host that drains a group's whole
 // observer through one sink (`SlotObserver::flush_pending`) names it in every build.
 impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastReplySink<Q> {
@@ -152,7 +240,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // where they wait builds no owned record of it.
     #[cfg(feature = "codec-response")]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        self.queue.enqueue_reply_parts(parts);
+        self.queue.enqueue_reply(MulticastReply::Parts(parts));
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
@@ -160,7 +248,8 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
     ) {
-        self.queue.enqueue_response_final(request_id, qos);
+        self.queue
+            .enqueue_reply(MulticastReply::ResponseFinal { request_id, qos });
     }
 }
 
@@ -171,7 +260,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
 impl<Q: MulticastReplyEnqueue> crate::response_sink::OwnedResponseSink for MulticastReplySink<Q> {
     fn send_response(&self, response: crate::wire::ResponseOwned) {
         self.queue
-            .enqueue_reply(MulticastTxReply::Response(&response));
+            .enqueue_reply(MulticastReply::Response(&response));
     }
 }
 
@@ -191,23 +280,28 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
     // The backing writes the reply as it keeps its replies, owned or encoded where they wait.
     #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        self.queue
-            .enqueue_token_reply(token_id, keyexpr, interest_id);
+        self.queue.enqueue_reply(MulticastReply::Token {
+            token_id,
+            keyexpr,
+            interest_id,
+        });
     }
     // Each answer goes to the backing as the arguments of its writer, so that a backing that writes
     // its replies where they wait builds no owned record of it.
     fn send_declare_final_reply(&self, interest_id: u64) {
         self.queue
-            .enqueue_declaration_reply(DeclarationReply::Final { interest_id });
+            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Final {
+                interest_id,
+            }));
     }
     #[cfg(feature = "declare-subscriber")]
     fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
         self.queue
-            .enqueue_declaration_reply(DeclarationReply::Subscriber {
+            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Subscriber {
                 interest_id,
                 subscriber_id,
                 keyexpr,
-            });
+            }));
     }
     /// Open-debt item 913 — a member's interest in queryables is answered on the group with each
     /// matching queryable, as zenoh-pico answers one on a multicast transport
@@ -225,18 +319,19 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         interest_id: u64,
     ) {
         self.queue
-            .enqueue_declaration_reply(DeclarationReply::Queryable {
+            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Queryable {
                 interest_id,
                 queryable_id,
                 keyexpr,
                 complete,
-            });
+            }));
     }
     // The id-only retraction the unicast sink sends, through this transport's own enqueue.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
     fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
-        self.queue
-            .enqueue_declaration_reply(DeclarationReply::UndeclareSubscriber { subscriber_id });
+        self.queue.enqueue_reply(MulticastReply::Declaration(
+            DeclarationReply::UndeclareSubscriber { subscriber_id },
+        ));
     }
 }
 
@@ -436,7 +531,7 @@ impl GroupKeyexprAnswers {
     /// Every owed answer handed to `each` as the arguments of its writer, in the order it is sent,
     /// and none owed after: each declared keyexpr that meets the interest's key, then the final
     /// when nothing else ends the interest. An engine whose reply backing does not wait puts each
-    /// on the group at once (`MulticastReplyEnqueue::enqueue_declaration_reply`).
+    /// on the group at once (`MulticastReply::Declaration`).
     pub fn take_declarations(&mut self, mut each: impl FnMut(DeclarationReply<'_>)) {
         for ask in core::mem::take(&mut self.owed) {
             for (mapping_id, keyexpr) in &self.declared {
@@ -488,12 +583,18 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::RefCell;
 
-    /// What a sink enqueued, in order.
+    /// What a backing that queues owned items queued, in order: each reply as its owned item.
     struct Recorded(RefCell<Vec<MulticastTxItem>>);
 
     impl MulticastReplyEnqueue for &Recorded {
         fn enqueue(&self, item: MulticastTxItem) {
             self.0.borrow_mut().push(item);
+        }
+
+        fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+            if let Some(item) = reply.to_item() {
+                self.0.borrow_mut().push(item);
+            }
         }
     }
 
@@ -527,19 +628,23 @@ mod tests {
             panic!("an answer reached the backing as an owned item");
         }
 
-        fn enqueue_declaration_reply(&self, reply: DeclarationReply<'_>) {
-            self.declarations
-                .borrow_mut()
-                .push(alloc::format!("{reply:?}"));
-        }
-
-        #[cfg(feature = "codec-response-final")]
-        fn enqueue_response_final(
-            &self,
-            request_id: crate::wire_id::RequestId,
-            qos: crate::sample::QosLevel,
-        ) {
-            self.finals.borrow_mut().push((request_id, qos));
+        fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+            match reply {
+                MulticastReply::Declaration(reply) => self
+                    .declarations
+                    .borrow_mut()
+                    .push(alloc::format!("{reply:?}")),
+                #[cfg(feature = "codec-response-final")]
+                MulticastReply::ResponseFinal { request_id, qos } => {
+                    self.finals.borrow_mut().push((request_id, qos));
+                }
+                #[cfg(feature = "codec-response")]
+                MulticastReply::Parts(_) | MulticastReply::Response(_) => {
+                    panic!("no query's reply is sent here");
+                }
+                #[cfg(feature = "liveliness-token")]
+                MulticastReply::Token { .. } => panic!("no token is answered here"),
+            }
         }
     }
 
@@ -594,39 +699,15 @@ mod tests {
         }
     }
 
-    /// What a backing that queues owned items was handed: each declaration reply as the owned
-    /// `Declare`, and every other item as it came.
-    #[derive(Default)]
-    struct OwnedReplies {
-        declarations: RefCell<Vec<crate::transport_profile::owned::DeclareOwned>>,
-        items: RefCell<Vec<MulticastTxItem>>,
-    }
-
-    impl MulticastReplyEnqueue for &OwnedReplies {
-        fn enqueue(&self, item: MulticastTxItem) {
-            self.items.borrow_mut().push(item);
-        }
-
-        fn enqueue_reply(&self, reply: MulticastTxReply<'_>) {
-            match reply {
-                MulticastTxReply::DeclareReply(declare) => {
-                    self.declarations.borrow_mut().push(declare.clone());
-                }
-                #[cfg(feature = "codec-response")]
-                _ => panic!("an answer is a declaration reply"),
-            }
-        }
-    }
-
     /// A backing that queues owned items is handed, for each answer to an interest, the owned reply
     /// the builder of its kind builds, and nothing for a keyexpr past the protocol's bound; the
-    /// final of a query's replies reaches it as the owned item. Turned red by a default
-    /// `enqueue_declaration_reply` that builds another reply than the builder of its kind, or one
-    /// that queues a refused reply, or a default `enqueue_response_final` that queues another item.
+    /// final of a query's replies reaches it as the owned item. Turned red by a
+    /// `MulticastReply::to_item` that builds another reply than the builder of its kind, queues a
+    /// refused reply, or makes another item of a final.
     #[test]
     fn an_answer_reaches_an_owned_backing_as_its_builders_reply() {
-        let owned = OwnedReplies::default();
-        let sink = MulticastReplySink::new(&owned);
+        let recorded = Recorded(RefCell::new(Vec::new()));
+        let sink = MulticastReplySink::new(&recorded);
         sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         {
@@ -638,44 +719,93 @@ mod tests {
         sink.send_declare_queryable_reply(8, "demo/q", false, 42);
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
         sink.send_undeclare_subscriber_reply(9);
-        let expected = Vec::from([
-            crate::declare_build::build_declare_final_reply(42),
-            #[cfg(feature = "declare-subscriber")]
-            crate::declare_build::build_declare_subscriber_reply_with_id(42, 9, "demo/s")
-                .expect("a reply"),
-            #[cfg(feature = "declare-queryable")]
-            crate::declare_build::build_declare_queryable_reply_with_id(
-                42,
-                8,
-                "demo/q",
-                crate::queryable_info::QueryableInfo::local(false),
-            )
-            .expect("a reply"),
-            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            crate::declare_build::build_undeclare_subscriber(9),
-        ]);
-        assert_eq!(*owned.declarations.borrow(), expected);
-        assert!(owned.items.borrow().is_empty(), "no answer is an item");
         #[cfg(feature = "codec-response-final")]
-        {
-            let qos = crate::sample::QosLevel::DEFAULT;
-            sink.send_response_final(7, qos);
-            match owned.items.borrow().first() {
-                Some(MulticastTxItem::ResponseFinal {
-                    request_id,
-                    qos: of,
-                }) => {
-                    assert_eq!((*request_id, *of), (7, qos));
-                }
-                _ => panic!("the final is the owned item"),
-            };
+        sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
+        let declare = |declare: crate::transport_profile::owned::DeclareOwned| {
+            MulticastTxItem::DeclareReply {
+                declare: alloc::boxed::Box::new(declare),
+            }
+        };
+        let expected = Vec::from([
+            declare(crate::declare_build::build_declare_final_reply(42)),
+            #[cfg(feature = "declare-subscriber")]
+            declare(
+                crate::declare_build::build_declare_subscriber_reply_with_id(42, 9, "demo/s")
+                    .expect("a reply"),
+            ),
+            #[cfg(feature = "declare-queryable")]
+            declare(
+                crate::declare_build::build_declare_queryable_reply_with_id(
+                    42,
+                    8,
+                    "demo/q",
+                    crate::queryable_info::QueryableInfo::local(false),
+                )
+                .expect("a reply"),
+            ),
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            declare(crate::declare_build::build_undeclare_subscriber(9)),
+            #[cfg(feature = "codec-response-final")]
+            MulticastTxItem::ResponseFinal {
+                request_id: 7,
+                qos: crate::sample::QosLevel::DEFAULT,
+            },
+        ]);
+        assert_eq!(
+            alloc::format!("{:?}", *recorded.0.borrow()),
+            alloc::format!("{expected:?}")
+        );
+    }
+
+    /// Each kind of reply written where it lies (`MulticastReply::encoded`) is the message its owned
+    /// item is (`MulticastReply::to_item`, handed as `multicast_tx_item_encoded` hands it): framed
+    /// alike and written to the same bytes. Turned red by an arm of `encoded` that hands another
+    /// writer or another framing than the owned item of the same reply reads.
+    #[cfg(feature = "codec-push")]
+    #[test]
+    fn a_reply_written_where_it_lies_is_its_owned_items_message() {
+        use crate::multicast_tx::{
+            multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxFraming,
+        };
+        fn read(message: &MulticastTxEncoded<'_>) -> (MulticastTxFraming, Vec<u8>) {
+            let mut bytes: Vec<u8> = Vec::new();
+            message
+                .body
+                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+                .expect("the message encodes");
+            (message.framing, bytes)
+        }
+        let replies = [
+            MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }),
+            #[cfg(feature = "declare-subscriber")]
+            MulticastReply::Declaration(DeclarationReply::Subscriber {
+                interest_id: 42,
+                subscriber_id: 9,
+                keyexpr: "demo/s",
+            }),
+            #[cfg(feature = "liveliness-token")]
+            MulticastReply::Token {
+                token_id: 9,
+                keyexpr: "demo/token",
+                interest_id: 42,
+            },
+            #[cfg(feature = "codec-response-final")]
+            MulticastReply::ResponseFinal {
+                request_id: 7,
+                qos: crate::sample::QosLevel::DEFAULT,
+            },
+        ];
+        for reply in replies {
+            let lent = reply.encoded(read).expect("the writer takes the reply");
+            let item = reply.to_item().expect("the wire carries the reply");
+            assert_eq!(lent, multicast_tx_item_encoded(&item, read));
         }
     }
 
     /// A held token's answer to a member's interest reaches a backing that queues owned items as
     /// the owned reply `build_token_reply` builds, and a keyexpr past the protocol's bound reaches
-    /// it as nothing. Turned red by a default `enqueue_token_reply` that queues another reply, or
-    /// one that queues a refused reply.
+    /// it as nothing. Turned red by a `MulticastReply::to_item` that queues another reply for a
+    /// token, or one that queues a refused reply.
     #[cfg(feature = "liveliness-token")]
     #[test]
     fn a_token_reply_reaches_an_owned_backing_as_the_owned_reply() {

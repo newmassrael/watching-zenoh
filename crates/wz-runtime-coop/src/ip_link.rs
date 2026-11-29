@@ -9,7 +9,14 @@
 //! links of its own, the session reads and sends through each link behind its variant's tables, as
 //! one of an open set ([`OpenSet`]). Either way what a face keeps to wait on the link reads it
 //! behind a table.
+//!
+//! A closed set may add one kind of link the stack does not open (`ClosedSet<X>`, the variant
+//! [`IpLink::Added`]): one its composer makes and places itself ([`HoldsLink`]), whose sends
+//! then go through the stack's one type as the stack's links' do, so a build holds one instance of
+//! the walk a session sends with. A set that adds none names [`NoLink`], which no link can be, and
+//! the variant costs such a build nothing.
 
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
@@ -22,10 +29,10 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::ip_stack::heap_link;
-use crate::link_cells::{CellRc, CountKind};
+use crate::link_cells::{CellRc, CountKind, HeapCells};
 use crate::link_storage::{RxOf, TxOf};
 use crate::session_drive::{
-    InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink, SharedPump, WaitOn,
+    HoldsLink, InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink, SharedPump, WaitOn,
 };
 use crate::stream_link::{StreamLink, StreamSocket};
 #[cfg(feature = "udp-listen")]
@@ -38,6 +45,8 @@ const UDP: u8 = 0;
 const TCP: u8 = 1;
 /// The discriminant of [`IpLink::Tls`].
 const TLS: u8 = 2;
+/// The discriminant of [`IpLink::Added`].
+const ADDED: u8 = 3;
 
 /// A `udp/` link of [`IpLink`]: a dial's or an acceptor's over a socket of its own.
 #[cfg(not(feature = "udp-listen"))]
@@ -61,8 +70,9 @@ pub type StreamOf<S, N, W> = <S as StreamSocket>::Link<RxOf<N>, TxOf<N>, W>;
 
 /// A link of an IP stack over the datagram sockets `U`, the plain streams `S` and the secure
 /// channels `T`, counted as `N` counts a session's handles and waited for by `W`: the variant is
-/// the protocol its dial or its port named. One value in one cell, so a stack's links are one type
-/// and one table of each trait where they are read behind one.
+/// the protocol its dial or its port named, or the one kind of link `X` the set it is read
+/// through adds beside the stack's ([`Self::Added`]). One value in one cell, so a stack's links
+/// are one type and one table of each trait where they are read behind one.
 ///
 /// Laid out by its primitive representation (`repr(u8)`): each variant is a C struct of the tag
 /// and the variant's field, so the field of a variant of type `V` lies `align_of::<V>()` bytes
@@ -73,7 +83,7 @@ pub type StreamOf<S, N, W> = <S as StreamSocket>::Link<RxOf<N>, TxOf<N>, W>;
 // would put each link on the heap a second time, beside the cell the session lent it.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum IpLink<U, S, T, N, W>
+pub enum IpLink<U, S, T, N, W, X = NoLink>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
@@ -88,6 +98,10 @@ where
     Tcp(StreamOf<S, N, W>) = TCP,
     /// A `tls/` link: the stream link over a secure channel.
     Tls(StreamOf<T, N, W>) = TLS,
+    /// A link the stack does not open, of the kind the set it is read through adds
+    /// ([`LinkSet::Added`]): made and placed by the set's composer ([`HoldsLink::hold`]), never
+    /// one where the set adds [`NoLink`].
+    Added(X) = ADDED,
 }
 
 /// Every method of the link, answered by the variant it is.
@@ -97,49 +111,51 @@ macro_rules! on_variant {
             IpLink::Udp($link) => $body,
             IpLink::Tcp($link) => $body,
             IpLink::Tls($link) => $body,
+            IpLink::Added($link) => $body,
         }
     };
 }
 
-impl<U, S, T, N, W> IpLink<U, S, T, N, W>
+impl<U, S, T, N, W, X> IpLink<U, S, T, N, W, X>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N: CountKind,
     W: InputWaiter,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     /// The `udp/` link `make` writes in a cell of `cells` (the heap's when none is lent), as the
     /// set `F` hands it to the session: refused [`LinkOpenError::Unsupported`] when `fits` says the
     /// rows of the build do not name both its ends, [`LinkOpenError::Exhausted`] past the cells.
     #[inline]
-    pub(crate) fn open_udp<F: LinkSet<Self, N>>(
+    pub(crate) fn open_udp<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(&mut MaybeUninit<UdpOf<U, N, W>>) -> &mut UdpOf<U, N, W>,
-    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `UDP` is the discriminant of the variant whose field is a `UdpOf`.
         unsafe { Self::open_as::<_, F>(cells, fits, UDP, make) }
     }
 
     /// [`Self::open_udp`] for a `tcp/` link.
     #[inline]
-    pub(crate) fn open_tcp<F: LinkSet<Self, N>>(
+    pub(crate) fn open_tcp<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(&mut MaybeUninit<StreamOf<S, N, W>>) -> &mut StreamOf<S, N, W>,
-    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `TCP` is the discriminant of the variant whose field is a `StreamOf<S>`.
         unsafe { Self::open_as::<_, F>(cells, fits, TCP, make) }
     }
 
     /// [`Self::open_udp`] for a `tls/` link.
     #[inline]
-    pub(crate) fn open_tls<F: LinkSet<Self, N>>(
+    pub(crate) fn open_tls<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(&mut MaybeUninit<StreamOf<T, N, W>>) -> &mut StreamOf<T, N, W>,
-    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `TLS` is the discriminant of the variant whose field is a `StreamOf<T>`.
         unsafe { Self::open_as::<_, F>(cells, fits, TLS, make) }
     }
@@ -158,10 +174,10 @@ where
         fits: bool,
         tag: u8,
         make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
-    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError>
+    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError>
     where
         V: BoxedLinkDriver + SessionDatagramLink + 'static,
-        F: LinkSet<Self, N>,
+        F: LinkSet<N>,
     {
         let whole = heap_link::<Self, N>(cells, fits)?
             // SAFETY: the caller's contract, which is this call's.
@@ -220,13 +236,14 @@ where
 // Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
 // was read) reaches these at each message received, where a call would be paid per message; the
 // copy the table a face reads the link behind holds is not on that walk.
-impl<U, S, T, N, W> SessionDatagramLink for IpLink<U, S, T, N, W>
+impl<U, S, T, N, W, X> SessionDatagramLink for IpLink<U, S, T, N, W, X>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N: CountKind,
     W: InputWaiter,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     fn service(&self) {
         on_variant!(self, link => link.service())
@@ -309,13 +326,14 @@ where
 // lets go of gives its slot back here) and reads its ends, its bounds and its close where it sets
 // it up or ends it, none of them on the walk of its input, and each carries a call instead of the
 // test and both variants. Left inline are the entries whose answer is the variant's alone.
-impl<U, S, T, N, W> BoxedLinkDriver for IpLink<U, S, T, N, W>
+impl<U, S, T, N, W, X> BoxedLinkDriver for IpLink<U, S, T, N, W, X>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N: CountKind,
     W: InputWaiter,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // variant's: the slot entries are reached as this type's, and no table of a variant is built
@@ -327,6 +345,8 @@ where
             IpLink::Udp(link) => link.check_copied(sent),
             IpLink::Tcp(link) => link.copied(sent),
             IpLink::Tls(link) => link.copied(sent),
+            // A link the set adds lends its own slots and owes the walk no check of them.
+            IpLink::Added(_) => sent,
         }
     }
 
@@ -414,52 +434,117 @@ where
     }
 }
 
-/// How the links of a stack whose links are `E` reach the session that reads and sends through
-/// them (`SessionLinks::Pump`, `SharedPump::Sink`): the set the build closes or leaves open.
-pub trait LinkSet<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind>:
-    'static
+/// A link of the kind a set adds is held as its variant, in a cell of the heap, written where it
+/// lies as a stack's link is in its cell, and handed back as the whole link the session sends
+/// through and as a handle on the variant's field, which the composer reads it by.
+impl<U, S, T, N, W, X> HoldsLink<X, N> for IpLink<U, S, T, N, W, X>
+where
+    U: DatagramSocket + 'static,
+    S: StreamSocket + 'static,
+    T: StreamSocket + 'static,
+    N: CountKind,
+    W: InputWaiter,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    /// The handle a link of the stack is pumped through, which names the type its sink is.
-    type Pump: SharedPump<N>;
+    fn hold(link: X) -> Option<(CellRc<Self, N>, CellRc<X, N>)> {
+        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
+            // maker leaves a whole `X` at the place it is handed.
+            .made(|place| unsafe {
+                Self::write_variant::<X>(place, ADDED, |field| field.write(link))
+            })?;
+        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`.
+        let added = unsafe { Self::variant::<X>(whole.clone()) };
+        Some((whole, added))
+    }
+}
+
+/// The kind of link a set that adds none to its stack's names ([`LinkSet::Added`]): no value of
+/// it can be made, so [`IpLink::Added`] over it is no link a stack holds, and every match of a
+/// link's variant drops its arm.
+#[derive(Debug)]
+pub enum NoLink {}
+
+impl SessionDatagramLink for NoLink {
+    fn service(&self) {
+        match *self {}
+    }
+
+    fn try_recv(&self) -> Option<RxFrame> {
+        match *self {}
+    }
+}
+
+impl BoxedLinkDriver for NoLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        match *self {}
+    }
+
+    fn open_blocking(&self) {
+        match *self {}
+    }
+
+    fn close_blocking(&self) {
+        match *self {}
+    }
+}
+
+/// How the links of a stack reach the session that reads and sends through them
+/// (`SessionLinks::Pump`, `SharedPump::Sink`): the set the build closes or leaves open, and the one
+/// kind of link it adds to the stack's own.
+pub trait LinkSet<N: CountKind>: 'static {
+    /// The kind of link the set holds beside the stack's own, as [`IpLink::Added`]: made and placed
+    /// by the set's composer ([`HoldsLink`]), never opened by the stack. [`NoLink`] where the set
+    /// adds none.
+    type Added: SessionDatagramLink + BoxedLinkDriver + 'static;
+
+    /// The handle a link `E` of the stack is pumped through, which names the type its sink is.
+    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static>: SharedPump<N>;
 
     /// The two handles the session holds `whole`, a link of the stack in its cell, by, as the set
     /// hands it on; `variant` hands the same link on behind its variant's tables.
-    fn opened(
+    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
         whole: CellRc<E, N>,
         variant: impl FnOnce(CellRc<E, N>) -> OpenedLink<CellRc<dyn SessionDatagramLink, N>, N>,
-    ) -> OpenedLink<Self::Pump, N>;
+    ) -> OpenedLink<Self::Pump<E>, N>;
 }
 
 /// The links of a stack that another stack wraps and adds links of its own to: read and sent
 /// through behind the tables of their variant, one of an open set, as every link of the wrapping
-/// stack is.
+/// stack is. It adds no kind to the stack's: what the wrapping stack adds are links of its own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenSet;
 
-impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> LinkSet<E, N> for OpenSet {
-    type Pump = CellRc<dyn SessionDatagramLink, N>;
+impl<N: CountKind> LinkSet<N> for OpenSet {
+    type Added = NoLink;
+    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> =
+        CellRc<dyn SessionDatagramLink, N>;
 
-    fn opened(
+    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
         whole: CellRc<E, N>,
         variant: impl FnOnce(CellRc<E, N>) -> OpenedLink<CellRc<dyn SessionDatagramLink, N>, N>,
-    ) -> OpenedLink<Self::Pump, N> {
+    ) -> OpenedLink<Self::Pump<E>, N> {
         variant(whole)
     }
 }
 
-/// The links of a stack nothing adds to: read and sent through as the stack's own type, so each
-/// read of a link is the tag test and its variant's body where it is made, each send a direct call
-/// of the link's entry, whose tag test calls its variant's body, and no table is reached.
+/// The links of a stack nothing adds to but the one kind `X` its composer makes: read and sent
+/// through as the stack's own type, so each read of a link is the tag test and its variant's body
+/// where it is made, each send a direct call of the link's entry, whose tag test calls its
+/// variant's body, and no table is reached. A link of `X` is that type's [`IpLink::Added`]
+/// ([`HoldsLink`]), so what is sent through it is sent through the same type; [`NoLink`], the
+/// default, where the composer adds none.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ClosedSet;
+pub struct ClosedSet<X = NoLink>(PhantomData<fn() -> X>);
 
-impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> LinkSet<E, N> for ClosedSet {
-    type Pump = ClosedLink<E, N>;
+impl<X: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> LinkSet<N> for ClosedSet<X> {
+    type Added = X;
+    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> = ClosedLink<E, N>;
 
-    fn opened(
+    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
         whole: CellRc<E, N>,
         _variant: impl FnOnce(CellRc<E, N>) -> OpenedLink<CellRc<dyn SessionDatagramLink, N>, N>,
-    ) -> OpenedLink<Self::Pump, N> {
+    ) -> OpenedLink<Self::Pump<E>, N> {
         OpenedLink {
             sink: whole.clone(),
             pump: ClosedLink(whole),

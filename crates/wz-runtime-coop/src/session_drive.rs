@@ -1195,6 +1195,40 @@ impl DynSink for dyn BoxedLinkDriver {
     }
 }
 
+/// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
+/// that makes a link of its own (a group's send socket) hands the session's actions, so they send
+/// through it as the stack's links' sessions send through theirs. A closed set holds it as the
+/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
+/// instance for both; the driver's trait holds any driver behind its table.
+#[cfg(not(feature = "session-slot"))]
+pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
+    /// `link` in a cell of the heap, as two handles on it: the one the session's actions send
+    /// through, of this type, and one on the link as its own type. `None`, with `link` let go of,
+    /// when the heap refuses the cell.
+    fn hold(
+        link: X,
+    ) -> Option<(
+        crate::link_cells::CellRc<Self, N>,
+        crate::link_cells::CellRc<X, N>,
+    )>;
+}
+
+/// The driver's trait holds a driver of any type behind its table, in a cell of its own.
+#[cfg(not(feature = "session-slot"))]
+impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X, N>
+    for dyn BoxedLinkDriver
+{
+    fn hold(
+        link: X,
+    ) -> Option<(
+        crate::link_cells::CellRc<Self, N>,
+        crate::link_cells::CellRc<X, N>,
+    )> {
+        let link = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
+        Some((link.clone().into_sink(), link))
+    }
+}
+
 /// What a stack's pump ([`SessionLinks::Pump`]) is once whatever reads the link shares it: one
 /// handle on a cell, whose clones the session's gates over the link and its loop read the same link
 /// through, of the type the link is read as ([`Self::Link`]). A pump that is such a handle already
