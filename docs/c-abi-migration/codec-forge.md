@@ -160,6 +160,26 @@ generated one and each second copy per output, not the message's bytes.
   byte for byte (no `codec-response`), receive Ir unchanged; the reply's send Ir is to be read by
   `opprofile` (the generated walk reads its parts through the source trait where the hand layout
   stored bytes directly).
+- **F3.** Every declaration is laid out by the codec's generated `DeclareWire` writer into
+  `Layout`: `LentDeclaration::encoded_len` is its one composition run into a count
+  (`LayDeclaration` over `Layout::count`), and `write_wire` is `store_tx` of the same composition
+  (in turn for a buffer with no window, which a count of a transmit buffer and the fragment window
+  are). `CountDeclaration` (each kind's encoder a second time under `DeclareWire::measure`, the
+  count of a build with no heap) and `WriteDeclaration` (each kind over `TxSink`, a call through the
+  buffer's table per byte) are gone, so each kind's encoder is one copy, over the layout, in every
+  build. `Layout`'s `SceSink` writes a generated writer's VLE by the layout's one VLE
+  (`write_vle_inner`), and `lent_layout` is compiled wherever `LentDeclaration` is. Tests:
+  `lent_control::tests::the_one_writer_of_a_declaration_writes_its_kind_alone` (now also: the
+  declaration stored into the whole room of a slot keeps it alone, a slot it does not fit keeps
+  nothing, a refused declaration leaves the vector empty; red if `encoded_len` counts another
+  composition than `write_wire` stores, or `store_tx` keeps a refused one);
+  `lent_layout::tests::a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it` (new: the
+  16-, 32- and 64-bit VLE of a generated writer through the layout against `SliceSink`, in each of
+  the three places; red if `write_vle_inner` lays out another value or a short one). Expected:
+  codec -600 to -1,400 B in the twin (the measure's copies where the build counts by it, the per-byte
+  calls of 4,091 B), -300 to -700 B in the client (its four kinds: keyexpr, final, undeclarations of
+  a keyexpr and a subscriber), the declare's send Ir lower or equal (stores into a window where each
+  byte was a call), receive Ir unchanged.
 
 ## 6. Verification (the main session's)
 
@@ -176,3 +196,10 @@ Listed per step with the commit, in section 5.
   with `--features codec-response --all-targets`, with `--no-default-features --features alloc,codec-response --all-targets`
   and with `--no-default-features --features codec-response,transport-shm` (the parts' shared-memory arm);
   the group's reply: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
+- F3: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final,declare-subscriber,tx-lend-only,transport-tx-lend lent_control::`
+  and `... --features codec-declare,declare-final,codec-response-final,declare-subscriber,session-multicast,liveliness-token lent_control::`;
+  `... --features codec-response lent_layout::` (8 tests now); clippy of `wz-session-core` with
+  `--no-default-features --features codec-declare,declare-subscriber --all-targets` (no heap, the
+  layout compiled for the declaration alone), `--no-default-features --features alloc,codec-declare --all-targets`
+  (no `LentDeclaration`, no layout) and `--features codec-declare,session-multicast --all-targets`;
+  the group's declarations: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::`.

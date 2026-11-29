@@ -84,6 +84,24 @@ use crate::interest_build::{
 };
 use crate::sample::QosLevel;
 
+#[cfg(all(
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        all(
+            any(not(feature = "alloc"), feature = "tx-lend-only"),
+            any(
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "liveliness-token"
+            )
+        )
+    )
+))]
+use crate::lent_layout::Layout;
+
 /// The chain a control message carries when it carries one extension: the one
 /// entry, in the codec's own fixed-capacity list of eight. The build checks that
 /// the list and the chain's bounds hold one entry.
@@ -1504,19 +1522,15 @@ impl LentDeclaration<'_> {
     /// only while it counts. A declaration that cannot be composed counts as zero: its writer
     /// then refuses it with the same error.
     ///
-    /// Where the writer writes through a transmit buffer a count can stand in for (a heap with
-    /// lent slots) it is counted by the one writer run into a count, so each kind's encoder is
-    /// compiled once. Where it does not, by the codec's measure of the kind: a build with no heap,
-    /// and a heap build with no lent slot, whose writer's sink is a vector that a count is not.
+    /// It is the one composition run into a count (`Layout::count`), the layout the writer
+    /// stores it by, so each kind's generated encoder is compiled once, over the layout, for the
+    /// count and the store, whatever buffer the build writes.
     #[inline(never)]
     pub fn encoded_len(&self) -> usize {
-        #[cfg(not(all(feature = "alloc", feature = "transport-tx-lend")))]
-        {
-            self.compose(CountDeclaration)
-        }
-        #[cfg(all(feature = "alloc", feature = "transport-tx-lend"))]
-        {
-            crate::tx_buf::encoded_len(self)
+        let mut out = Layout::count();
+        match self.compose(LayDeclaration(&mut out)) {
+            Ok(()) => out.counted(),
+            Err(_) => 0,
         }
     }
 
@@ -1716,7 +1730,13 @@ impl crate::tx_buf::WireWrite for LentDeclaration<'_> {
     // does not carry a copy of it.
     #[inline(never)]
     fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        self.compose(WriteDeclaration(sink))
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(
+            sink,
+            true,
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> { self.compose(LayDeclaration(out)) },
+        )
     }
 }
 
@@ -1743,55 +1763,8 @@ trait DeclarationWith {
     fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> Self::Out;
 }
 
-/// The bytes a declaration encodes to, zero for one that cannot be composed: the count of a build
-/// whose writer does not write through a count (no heap, or a heap with no lent slot, where the
-/// writer's sink is a vector), which counts by the codec's measure.
-#[cfg(all(
-    not(all(feature = "alloc", feature = "transport-tx-lend")),
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
-struct CountDeclaration;
-
-#[cfg(all(
-    not(all(feature = "alloc", feature = "transport-tx-lend")),
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
-impl DeclarationWith for CountDeclaration {
-    type Out = usize;
-    fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> usize {
-        declaration.map_or(0, |declaration| {
-            wz_codecs::declare::DeclareWire::measure(&declaration).len()
-        })
-    }
-}
-
-/// A declaration written into the transmit sink.
+/// A declaration laid out by the codec's generated writer of a `Declare` into the one layout of
+/// its count and its store.
 #[cfg(all(
     feature = "codec-declare",
     any(
@@ -1808,7 +1781,7 @@ impl DeclarationWith for CountDeclaration {
         )
     )
 ))]
-struct WriteDeclaration<'s, 'b>(&'s mut crate::tx_buf::TxSink<'b>);
+struct LayDeclaration<'l, 'w>(&'l mut Layout<'w>);
 
 #[cfg(all(
     feature = "codec-declare",
@@ -1826,10 +1799,11 @@ struct WriteDeclaration<'s, 'b>(&'s mut crate::tx_buf::TxSink<'b>);
         )
     )
 ))]
-impl DeclarationWith for WriteDeclaration<'_, '_> {
+impl DeclarationWith for LayDeclaration<'_, '_> {
     type Out = Result<(), CodecError>;
     fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> Self::Out {
-        wz_codecs::declare::DeclareWire::encode_source(&declaration?, self.0)
+        let Ok(()) = wz_codecs::declare::DeclareWire::encode_source(&declaration?, self.0);
+        Ok(())
     }
 }
 
@@ -2763,6 +2737,26 @@ mod tests {
             assert_eq!(declaration.encoded_len(), bytes.len());
             assert_eq!(declaration.qos(), QOS_DECLARE);
         }
+        // Stored by the one layout into the whole room of a slot, which keeps the declaration
+        // alone, and refused whole by a slot it does not fit.
+        #[cfg(feature = "transport-tx-lend")]
+        {
+            use crate::tx_buf::TxBuf;
+            let (declaration, expected) = &cases[2];
+            let mut storage = [0u8; 64];
+            let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage);
+            declaration
+                .write_wire(&mut crate::tx_buf::TxSink::new(&mut slot))
+                .expect("the slot holds it");
+            assert_eq!(slot.as_slice(), &expected[..], "the declaration alone");
+            let mut short = [0u8; 4];
+            let mut slot = crate::tx_buf::SliceTxBuf::new(&mut short);
+            assert_eq!(
+                declaration.write_wire(&mut crate::tx_buf::TxSink::new(&mut slot)),
+                Err(CodecError::BufferOverflow)
+            );
+            assert_eq!(slot.len(), 0, "nothing of a declaration that does not fit");
+        }
         #[cfg(feature = "liveliness-token")]
         {
             let reply = LentDeclaration::TokenReply {
@@ -2787,6 +2781,7 @@ mod tests {
         assert!(refused
             .write_wire(&mut crate::tx_buf::TxSink::new(&mut sink))
             .is_err());
+        assert!(sink.is_empty(), "nothing of a refused declaration");
     }
 
     /// What is written decodes to the message it describes, field by field, and

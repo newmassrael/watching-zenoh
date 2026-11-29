@@ -1548,7 +1548,26 @@ pub mod lent_response;
 /// once, so its count and its writes are one compiled body.
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "codec-response", feature = "codec-request")
+    any(
+        feature = "codec-response",
+        feature = "codec-request",
+        all(
+            feature = "codec-declare",
+            any(
+                all(feature = "session-multicast", feature = "alloc"),
+                all(
+                    any(not(feature = "alloc"), feature = "tx-lend-only"),
+                    any(
+                        feature = "declare-keyexpr",
+                        feature = "declare-subscriber",
+                        feature = "declare-queryable",
+                        feature = "declare-token",
+                        feature = "liveliness-token"
+                    )
+                )
+            )
+        )
+    )
 ))]
 mod lent_layout;
 
