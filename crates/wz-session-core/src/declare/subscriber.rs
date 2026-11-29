@@ -943,6 +943,32 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         );
     }
 
+    /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
+    /// as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        messages: &[NetworkMessage],
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
+    }
+
+    /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
+    /// verdict, as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) -> usize {
+        self.0
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
+    }
+
     /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
     /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
     /// own kind's criteria alone, so the caller writes no half of this kind's.
