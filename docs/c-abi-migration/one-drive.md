@@ -479,14 +479,41 @@ the table over them drops nothing. Where the tables take their memory on use, ea
 place's first face before the place takes it (`CoopEngine::make_row`, asked by `Core::take_face`
 for a connection taken off a port, by `attach_face` and by `Core::join_groups` for a group's
 row), and the face table reaches the rows through the table of their allocations
-(`OnceRows::reach`): the same one table, `ReservedRows` left to the build whose links are tasks. Test:
+(`OnceRows::reach`): the same one table. Test:
 `tests::listen::each_faces_record_lies_in_its_row`.
 
-The form whose links are tasks (`wz_round`) keeps `ReservedRows`, and it is already one table
-there: that form has no read rows (`engine::direct` is not built; each link's session runs as a
-task of the round), so the session's record of each face is the only row the face has and there is
-no second table to fold it into. What that table could still lose is its reservation on the heap
-at the open (`ReservedRows` reserves a `Vec`), a no-heap step of that form and not a second table.
+The form whose links are tasks (`wz_round`) was already one table: it has no read rows
+(`engine::direct` is not built; each link's session runs as a task of the round), so the session's
+record of each face is the only row the face has. What it still held apart was its reservation on
+the heap at the open; section 20 lends it from the arena.
 
 D3 (section 5: the pass steps a quiet face with no look, `read_quiet`'s step and hand-out gone) is
 T1 (section 16, `29ab6261d4`): the read's one turn is built.
+
+## 20. The round form's face table is lent from the arena
+
+`ReservedRows` and its heap `Vec` are gone (`wz-runtime-coop`): every build's face table that takes
+faces beside the dial role's is `LentRows`, over the read's rows where the read steps each face
+itself (`RowPlaces`, section 19) and over rows the table owns where the links are tasks of the
+session (`OwnRows`, `crates/wz-runtime-coop/src/faces.rs` @ `pub struct OwnRows<F, D, P: Storage> {`).
+`OwnRows` is a `BoundedVec<UnsafeCell<TablePlace>, MAX, P>` of the session's storage policy, a free
+place made in each row at the open (`OwnRows::free_in`) and never grown; its drop drops each face a
+place still holds, with its dial, where the `LentRows` over it drops nothing. The open lends it from
+the session's arena, a row for each place the registry lends the faces' tables at
+(`ArenaPlan::lay_face_places`, part `face places`, `CoopEngine::FACE_PLACE_BYTES`), or counts it
+of the allocator where the tables take their memory on use (`OwnTable::counted`), taking its rows
+at the table's making; a lend of fewer rows refuses the open, as any lend past the plan does
+(`engine.rs` @ `wz_runtime_coop::faces::OwnRows::free_in(rows, places).ok_or(refused)?`).
+The walk is `LentRows`'s: a face put at a far place lengthens it, a face taken out cuts it back,
+where `ReservedRows` pushed and truncated its `Vec`.
+
+Tests: `faces::tests::a_table_of_its_own_rows_makes_each_place_free_and_drops_its_faces` (a lend of
+two rows refuses three places; a face in row 0 and row 2 dropped with the rows),
+`faces::tests::a_table_of_many_faces_walks_its_places_up_to_the_last_face_held` (restated on
+`LentRows::walk`), every supervisor test of `faces.rs` over `OwnRows` of the allocator, and
+`tests::arena::the_round_forms_face_table_is_lent_a_row_for_each_place` (the plan's row, its count
+and bytes; built only where the links are tasks).
+
+Expected: the client unchanged (`OneRow`); the build whose read steps each face itself unchanged
+(`RowPlaces`, `ReservedRows` was not built there); the round form loses `ReservedRows`'s bodies
+and its `Vec` growth path for `LentRows`'s, which every other build that takes faces links already.

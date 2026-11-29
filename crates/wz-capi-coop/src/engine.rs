@@ -5500,6 +5500,11 @@ pub(crate) struct OpenHolds<'h> {
     /// place's first face.
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     pub(crate) direct_face: usize,
+    /// The place of one face where the links are tasks of the session and the face table keeps its
+    /// places in rows of its own, a row of the table the arena holds: a session whose tables take
+    /// their memory on use takes the table of the allocator.
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    pub(crate) face_place: usize,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -5598,6 +5603,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     plan.lay_direct_faces(holds.direct_face);
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    plan.lay_face_places(holds.face_place);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -7851,6 +7858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: Self::DIRECT_FACE_BYTES,
+            #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+            face_place: Self::FACE_PLACE_BYTES,
         }
     }
 
@@ -8167,8 +8176,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The faces' links keep the places the registry lends their tables at: one table of them.
-        #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         let places = lent.registry.face_places();
+        // Where the links are tasks of the session, each face's record is the only row it has: the
+        // face table keeps its places in rows of its own, a row for each place the registry lends
+        // the faces' tables at, lent from the session's arena (`ArenaPlan::lay_face_places`) or,
+        // where the tables take their memory on use, of the allocator at the table's making.
+        #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
+        let places = {
+            let places = lent.registry.face_places();
+            let bytes =
+                places.saturating_mul(core::mem::size_of::<transport::FacePlaceRow<L, C>>());
+            #[cfg(not(wz_on_use))]
+            let rows = lent
+                .arena
+                .arena_mut()
+                .lend::<transport::FacePlaceRow<L, C>, { usize::MAX }>(places)
+                .map_err(ArenaRefused::Lend)?;
+            #[cfg(wz_on_use)]
+            let rows = wz_session_core::bounded::BoundedVec::<
+                transport::FacePlaceRow<L, C>,
+                { usize::MAX },
+                crate::StatePolicy,
+            >::counted(places);
+            #[cfg(not(wz_on_use))]
+            let refused = lend_exhausted(bytes);
+            #[cfg(wz_on_use)]
+            let refused = heap_refused(bytes);
+            wz_runtime_coop::faces::OwnRows::free_in(rows, places).ok_or(refused)?
+        };
         // Each face's record lies in the read's row of the face, one table of the faces.
         // SAFETY: the rows were lent from the session's arena, or are made each in an allocation of
         // its own where the tables take their memory on use, for the session's life, and stay where
