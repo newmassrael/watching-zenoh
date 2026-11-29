@@ -168,6 +168,39 @@ pub trait LocalLivelinessSubscribers {
 
     /// The responder ended the history of the subscriber whose Interest is `interest_id`.
     fn mark_history_complete(&mut self, interest_id: u64);
+
+    /// Whether a peer token's news on `keyexpr`, which changes its key's holders as `holding`
+    /// says, is told to the rows at all. Subscribers that hear one peer's table tell every one; a
+    /// half that several faces share tells a key's `Put` at its first holder and its `Delete` at
+    /// its last, since a token on a key is present while any face holds one.
+    fn tells(&mut self, keyexpr: &str, holding: Holding) -> bool {
+        let _ = (keyexpr, holding);
+        true
+    }
+}
+
+/// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
+/// it, which a half several faces share counts ([`LocalLivelinessSubscribers::tells`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// A peer's table bound a token on the key: its `Put`.
+    Gained,
+    /// A peer's table let go of a token it held on the key, retracted or lost with its link: its
+    /// `Delete`.
+    Lost,
+    /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
+    /// changes no holder.
+    Unheld,
+}
+
+impl Holding {
+    /// The sample a row is told of the news.
+    pub fn kind(self) -> LivelinessSampleKind {
+        match self {
+            Self::Gained => LivelinessSampleKind::Put,
+            Self::Lost | Self::Unheld => LivelinessSampleKind::Delete,
+        }
+    }
 }
 
 /// How a liveliness subscriber's row is told a sample through the context `X` the fan is handed:
@@ -354,6 +387,35 @@ where
             held,
         )
     })
+}
+
+/// `tell_reached` of a peer token's news that changes its key's holders as `holding` says, told
+/// only where the subscribers say it is (`LocalLivelinessSubscribers::tells`): how many rows.
+#[cfg(feature = "storage-profile")]
+fn tell_holding<L: LocalLivelinessSubscribers, X>(
+    subs: &mut L,
+    cx: &mut X,
+    holding: Holding,
+    keyexpr: &str,
+    held: Option<&crate::key_arena::KeyRef>,
+    token_id: u64,
+    historical: bool,
+) -> usize
+where
+    L::Sink: LivelinessDelivered<X, L::RowId>,
+{
+    if !subs.tells(keyexpr, holding) {
+        return 0;
+    }
+    tell_reached(
+        subs,
+        cx,
+        holding.kind(),
+        keyexpr,
+        held,
+        token_id,
+        historical,
+    )
 }
 
 /// Per-subscriber slot. Private to this module; consumers interact
@@ -751,10 +813,10 @@ impl<const N: usize> LostTokens for OwedTokens<N> {
             }
             let row = self.rows.remove(0);
             // Live, as a held face's retraction is: every matching row hears it.
-            tell_reached(
+            tell_holding(
                 subs,
                 cx,
-                LivelinessSampleKind::Delete,
+                Holding::Lost,
                 crate::bounded::KeyBacking::as_str(&row.key),
                 crate::bounded::KeyBacking::held(&row.key),
                 row.id,
@@ -1850,15 +1912,7 @@ impl<P: Storage> PeerTokens<P> {
         let held = Self::tokens_ref(&self.table, &self.keys)
             .find(id)
             .and_then(crate::bounded::KeyBacking::held);
-        tell_reached(
-            subs,
-            cx,
-            LivelinessSampleKind::Put,
-            resolved,
-            held,
-            id,
-            historical,
-        );
+        tell_holding(subs, cx, Holding::Gained, resolved, held, id, historical);
     }
 
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
@@ -1958,16 +2012,21 @@ impl<P: Storage> PeerTokens<P> {
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
         let (id, removed) = self.unbind_undeclared(id, exts, peer_keyexpr_table);
+        let holding = if removed.is_some() {
+            Holding::Lost
+        } else {
+            Holding::Unheld
+        };
         let mut composed = KeyexprBuf::new();
         let Some(resolved) =
             Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed)
         else {
             return;
         };
-        tell_reached(
+        tell_holding(
             subs,
             cx,
-            LivelinessSampleKind::Delete,
+            holding,
             resolved,
             removed.as_ref().and_then(crate::bounded::KeyBacking::held),
             id,
@@ -2214,10 +2273,10 @@ impl<P: Storage> PeerTokens<P> {
                 // A link loss is a LIVE event — the peer's tokens are going
                 // away NOW — so it reaches every matching slot regardless of
                 // its history flag, exactly as the live `UndeclToken` fan does.
-                tell_reached(
+                tell_holding(
                     subs,
                     cx,
-                    LivelinessSampleKind::Delete,
+                    Holding::Lost,
                     keyexpr.as_ref(),
                     crate::bounded::KeyBacking::held(&keyexpr),
                     id,

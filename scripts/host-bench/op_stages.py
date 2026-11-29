@@ -32,6 +32,14 @@ instructions per get under a z_get of 3,860). Exclusive costs are additive whate
         unclassified functions of each arm; with --tsv, writes the rows stage, arm, instructions per
         operation to FILE. With --thread, the files a run under callgrind's --separate-threads=yes
         left, DIR/<OP>-<ARM>-<N>.callgrind-<T>: thread T's alone, or every thread's as one (all).
+    op_stages.py received --lo STEM --hi STEM --messages N --callback PATTERN --arm P|W [--top N] [--tsv FILE]
+        the window of one arm of pico-compare.sh subprofile by thread, from the window dump each of its
+        two runs left under --separate-threads=yes, STEM.callgrind.<part>-<T> (one part a run): the
+        receiving threads of each run, those that called the subscriber's callback (PATTERN) in the
+        window, and their instructions per received message, the larger run past the smaller over N
+        messages; every thread's total beside them, and the receiving threads' largest functions
+        (--top, 25) by exclusive Ir per message. With --tsv, appends the row arm, receiving Ir per
+        message, every thread's Ir per message to FILE.
     op_stages.py threads --run DIR --op OP --arm P|W --base N --count N --turn PATTERN [--tsv FILE]
         the line of one arm by thread, from the files of its two runs under --separate-threads=yes:
         each thread's instructions per operation, the calls of the functions PATTERN matches (a shell
@@ -431,6 +439,68 @@ def read_threads(run: pathlib.Path, op: str, arm: str, base: int, count: int,
     return ops, rows
 
 
+def window_thread_files(stem: pathlib.Path) -> dict[str, pathlib.Path]:
+    """The window dump a run under --separate-threads=yes left, by thread: STEM.callgrind.<part>-<T>
+    of the one part its window's close dumped, each keyed by its thread's number in two digits."""
+    prefix = stem.name + ".callgrind."
+    parts: dict[str, dict[str, pathlib.Path]] = {}
+    if stem.parent.is_dir():
+        for path in stem.parent.iterdir():
+            if not path.name.startswith(prefix):
+                continue
+            part, sep, thread = path.name[len(prefix):].partition("-")
+            if sep and part.isdigit() and thread.isdigit():
+                parts.setdefault(part, {})[f"{int(thread):02d}"] = path
+    if len(parts) != 1:
+        raise Refused(f"{stem}.callgrind.<part>-<thread>: {len(parts)} window dumps, not one (a run without "
+                      "--separate-threads=yes, or one whose window closed more than once)")
+    return next(iter(parts.values()))
+
+
+def read_received(stem: pathlib.Path, callback: str) -> tuple[list[tuple[str, int, int, str]], Profile]:
+    """Each thread of one run's window: its total, its calls of the callback and what it started in;
+    and the receiving threads, those with a call of the callback, as one profile."""
+    files = window_thread_files(stem)
+    rows, receiving = [], []
+    for thread in sorted(files):
+        prof = profile_of(files[thread])
+        calls = calls_of(prof, callback)
+        rows.append((thread, prof.total, calls, started_in(prof)))
+        if calls > 0:
+            receiving.append(prof)
+    if not receiving:
+        raise Refused(f"no thread of {stem}'s window called {callback}")
+    return rows, merged(receiving)
+
+
+def cmd_received(args: argparse.Namespace) -> int:
+    if args.arm not in ("P", "W"):
+        raise Refused(f"--arm {args.arm} is not P or W")
+    if args.messages <= 0:
+        raise Refused(f"--messages {args.messages}: the larger run received no more than the smaller one")
+    (lo_rows, lo_recv), (hi_rows, hi_recv) = (read_received(pathlib.Path(stem), args.callback)
+                                              for stem in (args.lo, args.hi))
+    per = (hi_recv.total - lo_recv.total) / args.messages
+    whole = (sum(r[1] for r in hi_rows) - sum(r[1] for r in lo_rows)) / args.messages
+    print(f"  callgrind sub={args.arm} by thread (--separate-threads=yes; over {args.messages} messages; "
+          f"receiving: the threads that called {args.callback} in the window):")
+    for label, rows in (("smaller", lo_rows), ("larger", hi_rows)):
+        for thread, total, calls, started in rows:
+            print(f"    {label} run, thread {thread}: Ir {total}, calls of the callback {calls}{'' if calls else ' (not receiving)'}; "
+                  f"started in {started}")
+    print(f"    receiving threads: Ir per received message {per:.1f} (smaller run {lo_recv.total}, larger {hi_recv.total})")
+    print(f"    every thread: Ir per received message {whole:.1f}")
+    print(f"    receiving threads, top {args.top} functions by exclusive Ir per received message:")
+    extra = {name: (hi_recv.exclusive.get(name, 0) - lo_recv.exclusive.get(name, 0)) / args.messages
+             for name in set(hi_recv.exclusive) | set(lo_recv.exclusive)}
+    for name, cost in sorted(extra.items(), key=lambda kv: (-kv[1], kv[0]))[:args.top]:
+        print(f"      {cost:14.1f}  {name}")
+    if args.tsv:
+        with open(args.tsv, "a", encoding="utf-8") as out:
+            out.write(f"{args.arm}\t{per:.1f}\t{whole:.1f}\n")
+    return 0
+
+
 def cmd_threads(args: argparse.Namespace) -> int:
     if args.arm not in ("P", "W"):
         raise Refused(f"--arm {args.arm} is not P or W")
@@ -635,6 +705,36 @@ def cmd_selftest() -> int:
         targs.arm = "X"
         refused("an arm that is not P or W", lambda: cmd_threads(targs))
 
+        # A subprofile window under --separate-threads=yes, one part a run: the program's thread, a
+        # thread that hands samples to the callback (here face_turn stands for it), one that does not,
+        # and in the larger run a second thread the callback was called on.
+        callback = turn
+        (run / "sub-W-2000.callgrind.1-01").write_text(thread_text("main", 1000, 0, 0, 0))
+        (run / "sub-W-2000.callgrind.1-02").write_text(thread_text("start_thread", 10, 100, 40, 400))
+        (run / "sub-W-2000.callgrind.1-03").write_text(thread_text("start_thread", 50, 0, 0, 0))
+        (run / "sub-W-12000.callgrind.1-01").write_text(thread_text("main", 1200, 0, 0, 0))
+        (run / "sub-W-12000.callgrind.1-02").write_text(thread_text("start_thread", 10, 600, 240, 2400))
+        (run / "sub-W-12000.callgrind.1-04").write_text(thread_text("start_thread", 5, 20, 10, 100))
+        rows, receiving = read_received(run / "sub-W-2000", callback)
+        expect("received: each thread of the window, its total and its calls of the callback",
+               [(r[0], r[1], r[2]) for r in rows], [("01", 1000, 0), ("02", 510, 40), ("03", 50, 0)])
+        expect("received: the receiving threads are those that called the callback", receiving.total, 510)
+        expect("received: two threads that called it are both receiving",
+               read_received(run / "sub-W-12000", callback)[1].total, 3135)
+        received_tsv = run / "received.tsv"
+        rargs = argparse.Namespace(lo=str(run / "sub-W-2000"), hi=str(run / "sub-W-12000"), messages=200,
+                                   callback=callback, arm="W", top=3, tsv=str(received_tsv))
+        expect("received exits 0 once read", cmd_received(rargs), 0)
+        expect("received: the receiving threads' and every thread's Ir per message, in the tsv",
+               received_tsv.read_text().splitlines(), ["W\t13.1\t13.9"])
+        refused("received: a stem with no window dump", lambda: read_received(run / "sub-P-2000", callback))
+        (run / "sub-W-2000.callgrind.2-01").write_text(thread_text("main", 1, 0, 0, 0))
+        refused("received: a run whose window closed twice", lambda: read_received(run / "sub-W-2000", callback))
+        refused("received: a window no thread of which called the callback",
+                lambda: read_received(run / "sub-W-12000", "no_such_callback"))
+        rargs.messages = 0
+        refused("received: no message past the smaller run", lambda: cmd_received(rargs))
+
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
     expect("the committed rules read whole and name the get's stages",
            "unclassified" in stage_order(committed, "get") and len(stage_order(committed, "get")) > 2, True)
@@ -651,10 +751,24 @@ def cmd_selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
-    if len(argv) < 2 or argv[1] not in ("read", "threads"):
+    if len(argv) < 2 or argv[1] not in ("read", "threads", "received"):
         print(__doc__, file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(prog=f"op_stages.py {argv[1]}")
+    if argv[1] == "received":
+        parser.add_argument("--lo", required=True)
+        parser.add_argument("--hi", required=True)
+        parser.add_argument("--messages", type=int, required=True)
+        parser.add_argument("--callback", required=True)
+        parser.add_argument("--arm", required=True)
+        parser.add_argument("--top", type=int, default=25)
+        parser.add_argument("--tsv", default="")
+        args = parser.parse_args(argv[2:])
+        try:
+            return cmd_received(args)
+        except (Refused, OSError, ValueError, IndexError) as err:
+            print(f"op_stages: REFUSED, {err}", file=sys.stderr)
+            return 2
     parser.add_argument("--run", required=True)
     parser.add_argument("--op", required=True)
     parser.add_argument("--base", type=int, required=True)

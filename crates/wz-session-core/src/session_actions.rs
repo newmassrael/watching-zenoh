@@ -53,6 +53,86 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
+/// The ids a node numbers its entities and its interests by, from one counter every link of the
+/// node takes them from ([`SessionLinkActions::share_node_ids`]): no two links of the node hand
+/// out one id, and a row of the application half the node's faces share is named alike on every
+/// link. zenoh's runtime issues entity and interest ids from one space
+/// (`zenoh/src/net/runtime/mod.rs` @ `next_id: AtomicU32::new(1), // 0 is reserved for routing core`):
+/// from 1, and here refused once every `u32` has been handed out rather than wrapped onto an id a
+/// live declaration holds.
+#[cfg(feature = "shared-application-half")]
+#[derive(Debug)]
+pub struct NodeIds {
+    next: AtomicU64,
+}
+
+#[cfg(feature = "shared-application-half")]
+impl NodeIds {
+    /// Ids from 1.
+    pub const fn new() -> Self {
+        Self {
+            next: AtomicU64::new(1),
+        }
+    }
+
+    /// The next id, now handed out; `None` once every one has been.
+    pub fn take(&self) -> Option<crate::wire_id::EntityId> {
+        take_u32_id(&self.next)
+    }
+
+    /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
+    pub fn next(&self) -> Option<crate::wire_id::EntityId> {
+        u32::try_from(self.next.load(Ordering::Relaxed)).ok()
+    }
+
+    /// Hand out ids from `next` on, or none with `None`: for a test that reaches the end of the
+    /// space. No id is 0, so ids from 0 are ids from 1.
+    pub fn hand_out_from(&self, next: Option<crate::wire_id::EntityId>) {
+        let at = match next {
+            Some(next) => u64::from(next.max(1)),
+            None => u64::from(u32::MAX).saturating_add(1),
+        };
+        self.next.store(at, Ordering::Relaxed);
+    }
+}
+
+#[cfg(feature = "shared-application-half")]
+impl Default for NodeIds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(all(test, feature = "shared-application-half"))]
+mod node_ids_tests {
+    use super::*;
+
+    /// Red on a `NodeIds::new` that starts anywhere but 1 (0 is the routing core's).
+    #[test]
+    fn a_node_hands_out_its_ids_from_one() {
+        let ids = NodeIds::new();
+        assert_eq!(ids.next(), Some(1));
+        assert_eq!(ids.take(), Some(1));
+        assert_eq!(ids.take(), Some(2));
+        assert_eq!(ids.next(), Some(3));
+    }
+
+    /// Red on a `hand_out_from` whose `None` arm leaves an id to take, or whose `Some(0)`
+    /// hands out 0.
+    #[test]
+    fn a_node_hands_out_its_last_id_and_then_nothing() {
+        let ids = NodeIds::new();
+        ids.hand_out_from(Some(u32::MAX));
+        assert_eq!(ids.take(), Some(u32::MAX));
+        assert_eq!(ids.take(), None);
+        assert_eq!(ids.next(), None, "a spent space stays spent");
+        ids.hand_out_from(None);
+        assert_eq!(ids.take(), None);
+        ids.hand_out_from(Some(0));
+        assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
+    }
+}
+
 #[cfg(test)]
 mod take_u32_id_tests {
     use super::*;
@@ -1146,6 +1226,14 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// `Self::alloc_next_entity_id` knows every id is spent.
     /// `Relaxed`; first call returns `0`.
     pub next_outbound_entity_id: AtomicU64,
+
+    /// The node's ids, for a link of a node whose faces share an application half: the token,
+    /// interest and entity ids are taken from them in place of the three counters above, so every
+    /// link of the node numbers from one space ([`NodeIds`]). `None` for a session alone, which
+    /// numbers its own. Installed before the session declares or asks anything
+    /// ([`SessionLinkActions::share_node_ids`]).
+    #[cfg(feature = "shared-application-half")]
+    node_ids: R::Mutex<Option<alloc::sync::Arc<NodeIds>>>,
 
     /// R311y205 (transport-multilink IMPL-2b-iii) — the aggregation link set: the
     /// `R::Shared<LinkState>` of every physical link that carries this ONE logical
@@ -3887,6 +3975,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 next_outbound_token_id: AtomicU64::new(1),
                 next_outbound_interest_id: AtomicU64::new(0),
                 next_outbound_entity_id: AtomicU64::new(0),
+                #[cfg(feature = "shared-application-half")]
+                node_ids: R::new_mutex(None::<alloc::sync::Arc<NodeIds>>),
                 // R311y205 (IMPL-2b-iii) — the aggregation link set starts
                 // EMPTY. A single-link session (every non-aggregating open,
                 // incl feature-on max_links=1) never registers a link here, so
@@ -4017,6 +4107,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ))]
             deferred_sends: crate::send_deferral::DeferredSends::new(),
         })
+    }
+}
+
+/// When a received transport message is stamped as the link's last receipt: at a reading of the
+/// session's clock taken at the stamp ([`ReadClock`]), or at the reading its receive took for the
+/// turn ([`TurnTime`]). A static choice of the receive, so one that reads the clock at the stamp
+/// carries no time through its decode: the receive of a loop that reads its clock once a turn hands
+/// that reading down, and one whose messages other than a `Frame` are rare keeps the decode's
+/// signature as it was.
+pub trait Receipt: Copy {
+    /// Stamp the link of `actions` as having received a message.
+    fn stamp<R: SessionRuntime, T: TimeSource>(self, actions: &SessionLinkActions<R, T>);
+}
+
+/// Stamp a message at a reading of the session's clock taken at the stamp.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadClock;
+
+impl Receipt for ReadClock {
+    #[inline]
+    fn stamp<R: SessionRuntime, T: TimeSource>(self, actions: &SessionLinkActions<R, T>) {
+        actions.stamp_rx_activity();
+    }
+}
+
+/// Stamp a message at the reading of the session's clock, in milliseconds, its receive took for
+/// the turn that read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnTime(pub u64);
+
+impl Receipt for TurnTime {
+    #[inline]
+    fn stamp<R: SessionRuntime, T: TimeSource>(self, actions: &SessionLinkActions<R, T>) {
+        actions.stamp_rx_activity_at(self.0);
     }
 }
 
@@ -8941,7 +9065,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the 712-byte frame in the frame of whatever inlines this.
         let parsed = parse_inbound_consuming(bytes);
         if let Ok((frame, _)) = &parsed {
-            self.observe_inbound(frame);
+            self.observe_inbound(frame, ReadClock);
         }
         parsed
     }
@@ -8953,26 +9077,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// parse is the deepest path of the fixed-memory client's stack.
     ///
     /// `out` is whatever it was when this returns `Err`; the handler records nothing then.
-    pub fn handle_inbound_consuming_into(
+    /// The message is stamped as received as `receipt` says ([`Receipt`]).
+    pub fn handle_inbound_consuming_into<X: Receipt>(
         &self,
         bytes: &[u8],
         out: &mut InboundFrame,
+        receipt: X,
     ) -> Result<usize, InboundParseError> {
         let used = crate::inbound::parse_inbound_consuming_into(bytes, out)?;
-        self.observe_inbound(out);
+        self.observe_inbound(out, receipt);
         Ok(used)
     }
 
     /// [`Self::handle_inbound_consuming_into`] over a unit that can be shared (see
     /// [`Self::handle_inbound_consuming_in`]).
     #[cfg(feature = "alloc")]
-    pub fn handle_inbound_consuming_in_into(
+    pub fn handle_inbound_consuming_in_into<X: Receipt>(
         &self,
         unit: &crate::link::RxBytes,
         out: &mut InboundFrame,
+        receipt: X,
     ) -> Result<usize, InboundParseError> {
         let used = crate::inbound::parse_inbound_consuming_in_into(unit, out)?;
-        self.observe_inbound(out);
+        self.observe_inbound(out, receipt);
         Ok(used)
     }
 
@@ -8987,7 +9114,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(InboundFrame, usize), InboundParseError> {
         let parsed = crate::inbound::parse_inbound_consuming_in(unit);
         if let Ok((frame, _)) = &parsed {
-            self.observe_inbound(frame);
+            self.observe_inbound(frame, ReadClock);
         }
         parsed
     }
@@ -8996,14 +9123,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `InboundFrame` is 712 bytes on the fixed profile, and a by-value pass (a parameter, a
     /// destructuring, a returned tuple) is one more such slot in the frame of the dispatch that
     /// inlines it.
-    fn observe_inbound(&self, frame: &InboundFrame) {
-        self.observe_control(&frame.control_facts());
+    fn observe_inbound<X: Receipt>(&self, frame: &InboundFrame, receipt: X) {
+        self.observe_control(&frame.control_facts(), receipt);
     }
 
     /// What the link records about one received transport message, whichever read it: the
-    /// handshake facts it carries and the RX-activity stamp. Total: a message read is always
-    /// taken, so it cannot fail.
-    pub(crate) fn observe_control(&self, facts: &crate::inbound::ControlFacts<'_>) {
+    /// handshake facts it carries and the RX-activity stamp, made as `receipt` says
+    /// ([`Receipt`]). Total: a message read is always taken, so it cannot fail.
+    pub(crate) fn observe_control<X: Receipt>(
+        &self,
+        facts: &crate::inbound::ControlFacts<'_>,
+        receipt: X,
+    ) {
         // Under `handshake-stray-message = ignore` an Init or Open that reaches an established
         // session belongs to an establishment that is over: it records no handshake fact and is
         // no sign of the peer's life, so it neither overwrites what the session negotiated nor
@@ -9141,26 +9272,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the FramingError projection anyway. R294 — the stamp shares
         // the monotonic epoch with the drive loop's clock.
         if !matches!(facts, crate::inbound::ControlFacts::Unread(_)) {
-            self.stamp_rx_activity();
+            receipt.stamp(self);
         }
     }
 
-    /// The RX-activity stamp [`Self::observe_inbound`] takes for every decoded
-    /// transport message but an unknown one. A `Frame` read where its unit lies
-    /// (`drive::dispatch_datagram`, under `codec-frame`) takes
-    /// [`Self::stamp_rx_activity_at`] instead, and nothing else from it here: a Frame
-    /// carries no handshake fact.
-    // Out of line: every receive path takes the stamp, and the clock read and lock it inlines
-    // were copied into each.
+    /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]).
+    // Out of line: every receive path that stamps so takes it, and the clock read and lock it
+    // inlines were copied into each.
     #[inline(never)]
     pub(crate) fn stamp_rx_activity(&self) {
         self.link.note_received_at(self.clock.now_monotonic_ms());
     }
 
-    /// [`Self::stamp_rx_activity`] at `now_ms`, a reading of this session's clock its caller
-    /// already holds: the receive in place stamps the time of the turn of input that read the
-    /// datagram, so a message on that path reads no clock.
-    #[cfg(feature = "codec-frame")]
+    /// The RX-activity stamp at `now_ms`, a reading of this session's clock its caller already
+    /// holds ([`TurnTime`]). A `Frame` read where its unit lies (`drive::dispatch_datagram`, under
+    /// `codec-frame`) takes it at the time of the turn that read the datagram, and nothing else of
+    /// [`Self::observe_control`]: a Frame carries no handshake fact.
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
         self.link.note_received_at(now_ms);
@@ -12306,6 +12433,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub type TokenId = u32;`): `None` once every one has been handed
     /// out, where upstream's counter wraps onto ids a live token may hold.
     pub fn alloc_next_token_id(&self) -> Option<u32> {
+        #[cfg(feature = "shared-application-half")]
+        if let Some(ids) = self.shared_node_ids() {
+            return ids.take();
+        }
         take_u32_id(&self.next_outbound_token_id)
     }
 
@@ -12317,6 +12448,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (cross-session collisions are keyed out by the accompanying zid).
     /// `None` once every `u32` has been handed out, as for a token id.
     pub fn alloc_next_entity_id(&self) -> Option<u32> {
+        #[cfg(feature = "shared-application-half")]
+        if let Some(ids) = self.shared_node_ids() {
+            return ids.take();
+        }
         take_u32_id(&self.next_outbound_entity_id)
     }
 
@@ -12342,7 +12477,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
+        #[cfg(feature = "shared-application-half")]
+        if let Some(ids) = self.shared_node_ids() {
+            return ids.take();
+        }
         take_u32_id(&self.next_outbound_interest_id)
+    }
+
+    /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a
+    /// link of a node whose faces share an application half, installed before its session
+    /// declares or asks anything, so that no id of the link's own counters is out.
+    #[cfg(feature = "shared-application-half")]
+    pub fn share_node_ids(&self, ids: alloc::sync::Arc<NodeIds>) {
+        R::with_mutex_mut(&self.node_ids, |slot| *slot = Some(ids));
+    }
+
+    /// The node's ids where this link takes its ids from them ([`Self::share_node_ids`]).
+    #[cfg(feature = "shared-application-half")]
+    fn shared_node_ids(&self) -> Option<alloc::sync::Arc<NodeIds>> {
+        R::with_mutex_mut(&self.node_ids, |slot| slot.clone())
     }
 
     /// R121e — encode + dispatch a `Push` (literal keyexpr, `Put`

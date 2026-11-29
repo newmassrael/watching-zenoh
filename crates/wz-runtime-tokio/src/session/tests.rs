@@ -1757,6 +1757,108 @@ fn a_callback_that_undeclares_itself_is_not_called_again_in_the_same_frame() {
     );
 }
 
+/// A shared callback hears a frame of plain Puts from the dispatch that matched it, before the
+/// dispatch returns: once a Put that routes, in the order they lie in the frame, with its key and
+/// payload, told that a key repeats only when it repeats the one it was handed just before. Red
+/// on a dispatch whose span does not hand over what its rows owed it.
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_it() {
+    let (session, _driver) = build_session();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let seen_cb = seen.clone();
+    let _sub = session
+        .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |sample| {
+            seen_cb.lock().unwrap().push((
+                sample.keyexpr().to_string(),
+                sample.payload().to_vec(),
+                sample.keyexpr_unchanged(),
+            ));
+        })
+        .expect("declared");
+
+    let first = plain_puts_frame(&[
+        (0, Some("home/a"), b"1"),
+        (0, Some("home/a"), b"2"),
+        (9, None, b"nobody declared 9"),
+        (0, Some("home/b"), b"3"),
+    ]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&first));
+    let second = plain_puts_frame(&[(0, Some("home/b"), b"4")]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
+
+    let want: Vec<(String, Vec<u8>, bool)> = [
+        ("home/a", "1", false),
+        ("home/a", "2", true),
+        ("home/b", "3", false),
+        ("home/b", "4", false),
+    ]
+    .iter()
+    .map(|(key, payload, same)| (key.to_string(), payload.as_bytes().to_vec(), *same))
+    .collect();
+    assert_eq!(*seen.lock().unwrap(), want);
+}
+
+/// A shared callback that undeclares its own subscriber in the middle of a frame is not handed
+/// the Puts after it: each owed Put reads the subscriber's latch before it is handed. Red on a
+/// hand-over that does not read the retirement.
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_shared_callback_that_undeclares_itself_is_not_handed_the_rest_of_its_frame() {
+    let (session, _driver) = build_session();
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (slot_cb, calls_cb) = (slot.clone(), calls.clone());
+    let sub = session
+        .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |_| {
+            calls_cb.fetch_add(1, Ordering::SeqCst);
+            if let Some(sub) = slot_cb.lock().unwrap().take() {
+                let sub: Subscriber<crate::runtime_impl::TokioRuntime> = sub;
+                sub.undeclare();
+            }
+        })
+        .expect("declared");
+    *slot.lock().unwrap() = Some(sub);
+
+    let outcome = plain_puts_frame(&[
+        (0, Some("home/a"), b"1"),
+        (0, Some("home/a"), b"2"),
+        (0, Some("home/a"), b"3"),
+    ]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the first call undeclared the subscriber; the two after it must not reach it"
+    );
+}
+
+/// A shared callback is handed a loopback publish, which no dispatch's span owes it, from the
+/// deferred queue the publish drains before it returns. Red on a sink that drops what no span
+/// is open for.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "pubsub-allow-loop"
+))]
+#[test]
+fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
+    let (session, _driver) = build_session();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let heard_cb = heard.clone();
+    let _sub = session
+        .declare_subscriber_shared("home/loop", SubscribeOptions::default(), move |sample| {
+            assert_eq!(sample.payload(), b"x");
+            heard_cb.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("declared");
+    session
+        .publish("home/loop", b"x", PublishOptions::put())
+        .unwrap();
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
 /// The lane reads an `M=0` alias, an id this session declared, as the owned path does.
 #[cfg(all(
     feature = "codec-push",
@@ -4011,6 +4113,27 @@ fn a_callback_that_drains_for_its_own_call_does_not_wait_for_itself() {
     };
     assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)), Ok(0));
     publisher.join().unwrap();
+}
+
+/// The drain that follows every dispatch reads one word when nothing is staged, which is the
+/// common case once a dispatch makes its subscribers' calls itself: it returns while another
+/// thread holds the observer, which it took before only to find the queue empty. Red on a drain
+/// that takes the observer before it knows something is staged.
+#[test]
+fn a_drain_with_nothing_staged_returns_while_the_observer_is_held() {
+    let (session, _driver) = build_session();
+    let held = session.observer().lock().unwrap();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let drainer = {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(session.drain_deferred_fires());
+        })
+    };
+    let heard = done.recv_timeout(std::time::Duration::from_secs(5));
+    drop(held);
+    drainer.join().unwrap();
+    assert_eq!(heard, Ok(0), "the drain waited for the observer");
 }
 
 /// R2953 (open-debt item 836) — a query this session asked of ITSELF and a
@@ -9855,6 +9978,372 @@ fn routed_subscriber_drop_emits_undecl_subscriber() {
     );
 }
 
+/// A subscriber's row and what a link was told of it go apart: the announcement tells the link
+/// the row's id and its drop retracts that id, leaving the row registered; the row's drop takes
+/// the subscription out of the table and sends nothing. Red on an announcement whose drop
+/// unregisters the row (`SubscriberAnnouncement`'s `Drop`), or on a row whose drop sends.
+#[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+#[test]
+fn a_subscriber_row_outlives_what_its_link_was_told_of_it() {
+    let (session, driver) = build_session();
+    let registered = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.subscribers.len())
+    };
+    let row = session
+        .register_subscriber_row_shared("home/temp", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(registered(&session), 1);
+    let told = session
+        .announce_subscriber_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    let (declared, undeclared) = wire_subscriber_declarations(&driver);
+    assert_eq!(declared.len(), 1, "one declaration for the row");
+    assert!(undeclared.is_empty());
+    drop(told);
+    let (_, undeclared) = wire_subscriber_declarations(&driver);
+    assert_eq!(undeclared, declared, "the retraction names the declared id");
+    assert_eq!(registered(&session), 1, "the row outlives its retraction");
+    let frames = driver.frame_count();
+    drop(row);
+    assert_eq!(registered(&session), 0, "the row's going unregisters it");
+    assert_eq!(
+        driver.frame_count(),
+        frames,
+        "the row's going tells no link"
+    );
+}
+
+/// A token's row and what a link was told of it go apart, under the id the caller issued: the
+/// announcement declares the row's id and its drop retracts that id, leaving the token held; the
+/// row's drop takes the token out of the registry and sends nothing. Red on an announcement under
+/// an id of the session's own counter (`announce_token_row`'s `row.id()`), on an announcement
+/// whose drop unregisters the row, or on a row whose drop sends.
+#[cfg(feature = "liveliness-token")]
+#[test]
+fn a_token_row_outlives_what_its_link_was_told_of_it() {
+    use crate::session_glue::{build_declare_token, build_undeclare_token};
+    let (session, driver) = build_session();
+    let held = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.local_tokens.keyexpr_for(7).map(str::to_owned))
+    };
+    let row = session
+        .register_token_row(7, "liveliness/row", LivelinessOptions::default())
+        .expect("the registry has room for one token");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(held(&session).as_deref(), Some("liveliness/row"));
+    let told = session
+        .announce_token_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    assert_eq!(driver.frame_count(), 1, "one declaration for the row");
+    let declared = build_declare_token(7, /*mapping_id=*/ 0, Some("liveliness/row"))
+        .unwrap()
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
+    assert!(
+        driver
+            .frame_bytes(0)
+            .windows(declared.len())
+            .any(|w| w == declared),
+        "the declaration carries the id the caller issued"
+    );
+    drop(told);
+    assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
+    let retracted = build_undeclare_token(7)
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
+    assert!(
+        driver
+            .frame_bytes(1)
+            .windows(retracted.len())
+            .any(|w| w == retracted),
+        "the retraction names the declared id"
+    );
+    assert_eq!(
+        held(&session).as_deref(),
+        Some("liveliness/row"),
+        "the row outlives its retraction"
+    );
+    drop(row);
+    assert_eq!(held(&session), None, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
+}
+
+/// An announcement the link refuses sends nothing and leaves the row held: a mapping the link
+/// does not know is refused before the declaration is built. Red on an announce that sends
+/// before it resolves the mapping, or that takes the row with its refusal.
+#[cfg(feature = "liveliness-token")]
+#[test]
+fn a_token_row_announced_under_an_unknown_mapping_is_refused_and_kept() {
+    let (session, driver) = build_session();
+    let row = session
+        .register_token_row(9, "liveliness/kept", LivelinessOptions::default())
+        .expect("the registry has room for one token");
+    let refused = session.announce_token_row(&row, 99, None);
+    assert!(
+        matches!(refused, Err(LivelinessAliasError::UnknownMapping(99))),
+        "the unknown mapping is the refusal"
+    );
+    assert_eq!(
+        driver.frame_count(),
+        0,
+        "a refused announcement sends nothing"
+    );
+    let still_held = session
+        .observer()
+        .lock()
+        .unwrap()
+        .read_app(|app_half| app_half.local_tokens.len());
+    assert_eq!(still_held, 1, "the row stays registered");
+}
+
+/// A build without the token feature holds no row and tells no link. Red on a
+/// `register_token_row` whose feature-off arm answers anything but `FeatureDisabled`.
+#[cfg(not(feature = "liveliness-token"))]
+#[test]
+fn a_token_row_is_refused_without_the_token_feature() {
+    let (session, driver) = build_session();
+    let before = driver.frame_count();
+    let refused = session.register_token_row(7, "liveliness/row", LivelinessOptions::default());
+    assert!(
+        matches!(refused, Err(LivelinessAliasError::FeatureDisabled)),
+        "liveliness-token off must refuse typed"
+    );
+    assert_eq!(driver.frame_count(), before, "and send nothing");
+}
+
+/// A liveliness subscriber's row is held under the id the caller issued, and a link is asked for
+/// it under that same id, the session's own interest counter untouched: the announcement's drop
+/// ends the interest and leaves the row registered; the row's drop unregisters it and sends
+/// nothing. Red on an announcement asked under an id of the session's own
+/// (`announce_liveliness_subscriber_row`'s `u64::from(row.id())`), on an announcement whose drop
+/// unregisters, or on a row whose drop sends.
+#[cfg(feature = "liveliness-subscriber")]
+#[test]
+fn a_liveliness_subscriber_row_outlives_what_its_link_was_asked_of_it() {
+    let (session, driver) = build_session();
+    session
+        .actions()
+        .next_outbound_interest_id
+        .store(40, Ordering::Relaxed);
+    let pattern_of = |session: &TokioSession| {
+        session.observer().lock().unwrap().read_app(|app_half| {
+            app_half
+                .liveliness_subscribers
+                .keyexpr(5)
+                .map(str::to_owned)
+        })
+    };
+    let row = session
+        .register_liveliness_subscriber_row(
+            5,
+            "live/row/**",
+            LivelinessSubscriberOptions::default(),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    assert_eq!(driver.frame_count(), 0, "a row alone asks no link");
+    assert_eq!(pattern_of(&session).as_deref(), Some("live/row/**"));
+    let asked = session
+        .announce_liveliness_subscriber_row(&row, 0, None)
+        .expect("the test link takes the interest");
+    assert_eq!(driver.frame_count(), 1, "one Interest for the row");
+    assert_eq!(
+        asked.interest_id(),
+        5,
+        "the link is asked under the row's id"
+    );
+    assert_eq!(
+        session
+            .actions()
+            .next_outbound_interest_id
+            .load(Ordering::Relaxed),
+        40,
+        "the session's own interest counter is not taken from"
+    );
+    drop(asked);
+    assert_eq!(
+        driver.frame_count(),
+        2,
+        "the announcement's drop ends the interest"
+    );
+    assert_eq!(
+        pattern_of(&session).as_deref(),
+        Some("live/row/**"),
+        "the row outlives what its link was asked"
+    );
+    drop(row);
+    assert_eq!(pattern_of(&session), None, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
+}
+
+/// Two links of one node take their token, interest and entity ids from the node's one space,
+/// and a session alone from its own counters. Red on an `alloc_next_*` that skips the node's
+/// ids (session_actions.rs `if let Some(ids) = self.shared_node_ids()`), or on a
+/// `share_node_ids` that leaves the slot empty.
+#[test]
+fn the_links_of_one_node_take_their_ids_from_one_space() {
+    let (a, _a_driver) = build_session();
+    let (b, _b_driver) = build_session();
+    let (alone, _alone_driver) = build_session();
+    let ids = Arc::new(wz_session_core::session_actions::NodeIds::new());
+    a.actions().share_node_ids(ids.clone());
+    b.actions().share_node_ids(ids.clone());
+    assert_eq!(a.actions().alloc_next_token_id(), Some(1));
+    assert_eq!(b.actions().alloc_next_interest_id(), Some(2));
+    assert_eq!(a.actions().alloc_next_entity_id(), Some(3));
+    assert_eq!(b.actions().alloc_next_token_id(), Some(4));
+    assert_eq!(ids.next(), Some(5), "every id came from the node's space");
+    assert_eq!(
+        a.actions().next_outbound_token_id.load(Ordering::Relaxed),
+        1,
+        "the link's own token counter is not taken from"
+    );
+    assert_eq!(
+        alone.actions().alloc_next_interest_id(),
+        Some(0),
+        "a session alone numbers its interests from its own counter"
+    );
+    assert_eq!(alone.actions().alloc_next_token_id(), Some(1));
+}
+
+/// A liveliness subscriber row with history is replayed the keys alive in the half its session
+/// reaches, one `Put` per key with `token_id` `0`, through the deferred queue; a row without
+/// history is replayed nothing. The peer holds two tokens on one key, so a replay of the peer's
+/// tokens would tell that key twice under their ids. Red on a `register_liveliness_subscriber_row`
+/// that replays `face.tokens` in place of `app.token_presence.replay_to`, or that replays a row
+/// registered without history.
+#[cfg(all(
+    feature = "liveliness-subscriber",
+    feature = "liveliness-token",
+    feature = "liveliness-history"
+))]
+#[test]
+fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
+    use crate::declare::LivelinessSampleKind;
+    use std::sync::Mutex;
+
+    let (session, _driver) = build_session();
+    for (id, key) in [(9, "live/held/a"), (10, "live/held/a"), (11, "live/held/b")] {
+        let declare = wz_codecs::declare::DeclareOwned {
+            header: 0,
+            interest_id: None,
+            extensions: None,
+            body: make_decl_token(id, key),
+        };
+        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+            priority: wz_session_core::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
+                Box::new(declare),
+            )],
+            has_ext: false,
+            extensions: Vec::new(),
+        };
+        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    }
+    type SampleLog = Arc<Mutex<Vec<(LivelinessSampleKind, String, u64)>>>;
+    let row_with = |id: u32, history: bool, log: &SampleLog| {
+        let log = log.clone();
+        session
+            .register_liveliness_subscriber_row(
+                id,
+                "live/held/**",
+                LivelinessSubscriberOptions::default().with_history(history),
+                move |sample| {
+                    log.lock().unwrap().push((
+                        sample.kind,
+                        sample.keyexpr.to_string(),
+                        sample.token_id,
+                    ));
+                },
+            )
+            .expect("the table has room")
+    };
+    let told: SampleLog = Arc::new(Mutex::new(Vec::new()));
+    let unasked: SampleLog = Arc::new(Mutex::new(Vec::new()));
+    let _with_history = row_with(30, true, &told);
+    let _without = row_with(31, false, &unasked);
+    session.drain_deferred_fires();
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![
+            (LivelinessSampleKind::Put, "live/held/a".to_string(), 0),
+            (LivelinessSampleKind::Put, "live/held/b".to_string(), 0)
+        ],
+        "one Put per key alive, under no face's token id"
+    );
+    assert!(
+        unasked.lock().unwrap().is_empty(),
+        "a row without history is replayed nothing"
+    );
+}
+
+/// A link that refuses the `Interest` leaves the row registered and holds no announcement.
+/// Red on an announce that takes the row with its refusal.
+#[cfg(feature = "liveliness-subscriber")]
+#[test]
+fn a_liveliness_subscriber_row_survives_a_refused_interest() {
+    let (session, driver) = build_session();
+    let row = session
+        .register_liveliness_subscriber_row(
+            6,
+            "live/kept",
+            LivelinessSubscriberOptions::default(),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    session.actions().link.tx.transport_available.close();
+    assert!(
+        session
+            .announce_liveliness_subscriber_row(&row, 0, None)
+            .is_err(),
+        "a closed link refuses the interest"
+    );
+    assert_eq!(driver.frame_count(), 0, "nothing reached the link");
+    let slots = session
+        .observer()
+        .lock()
+        .unwrap()
+        .read_app(|app_half| app_half.liveliness_subscribers.slot_count());
+    assert_eq!(slots, 1, "the row stays registered");
+}
+
+/// A build without the liveliness subscriber feature holds no row. Red on a
+/// `register_liveliness_subscriber_row` whose feature-off arm answers anything but
+/// `FeatureDisabled`.
+#[cfg(not(feature = "liveliness-subscriber"))]
+#[test]
+fn a_liveliness_subscriber_row_is_refused_without_the_feature() {
+    let (session, driver) = build_session();
+    let before = driver.frame_count();
+    let refused = session.register_liveliness_subscriber_row(
+        5,
+        "live/row/**",
+        LivelinessSubscriberOptions::default(),
+        |_| {},
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(LivelinessSubscriberAliasError::FeatureDisabled)
+        ),
+        "liveliness-subscriber off must refuse typed"
+    );
+    assert_eq!(driver.frame_count(), before, "and send nothing");
+}
+
 /// `aggregation/subscribers`: the subscribers under one aggregate put ONE
 /// `DeclSubscriber` on the wire, naming the aggregate, where they would put one
 /// each; the declaration is retracted with the last of them; a subscriber no
@@ -11429,6 +11918,42 @@ fn routed_queryable_drop_emits_undecl_queryable() {
         2,
         "Queryable Drop emits the matching UndeclQueryable (RAII retract)"
     );
+}
+
+/// A queryable's row and what a link was told of it go apart, as a subscriber's do: the
+/// announcement's drop sends the retraction and leaves the row registered; the row's drop takes
+/// the queryable out of the table and sends nothing. Red on an announcement whose drop
+/// unregisters the row (`QueryableAnnouncement`'s `Drop`), or on a row whose drop sends.
+#[cfg(all(
+    feature = "query-queryable",
+    feature = "declare-queryable",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
+    let (session, driver) = build_session();
+    let registered = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.queryables.len())
+    };
+    let row = session
+        .register_queryable_row("home/temp", QueryableOptions::default(), |_q, _r| {})
+        .expect("the table has room for one queryable");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(registered(&session), 1);
+    let told = session
+        .announce_queryable_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    assert_eq!(driver.frame_count(), 1, "the link is told of the row");
+    drop(told);
+    assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
+    assert_eq!(registered(&session), 1, "the row outlives its retraction");
+    drop(row);
+    assert_eq!(registered(&session), 0, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
 }
 
 #[cfg(all(feature = "query-queryable", feature = "declare-queryable"))]
@@ -13020,6 +13545,232 @@ fn liveliness_token_id_counter_independent_of_request_id() {
         "token id counter independent from request id counter"
     );
     std::mem::forget(t);
+}
+
+// ── matching listener rows apart from the links asked for them ──
+
+/// Hand `body`, a peer's declaration, to the session's remote subscriber table as its dispatch
+/// does, staging what the watches it moves fire; nothing is drained.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+fn stage_remote_subscriber(
+    session: &TokioSession,
+    body: &wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>,
+) {
+    session
+        .observer()
+        .lock()
+        .unwrap()
+        .with_parts(|app_half, face_half| {
+            app_half.remote_subscribers.dispatch_declare(
+                &mut *face_half.remote_subscribers,
+                body,
+                &hashbrown::HashMap::new(),
+            )
+        });
+}
+
+/// A matching row is registered with no link asked, an announcement asks one link and its drop
+/// ends the interest, and the row outlives it: it still hears a peer's subscriber after the
+/// announcement went, and nothing after its own drop. Red on an announcement whose drop takes
+/// the watch out (the row would not hear the peer), or a row whose drop leaves the watch in.
+#[cfg(all(
+    feature = "session-matching",
+    feature = "declare-subscriber",
+    feature = "declare-interest"
+))]
+#[test]
+fn a_matching_row_outlives_what_its_link_was_asked_of_it() {
+    use std::sync::{Arc, Mutex};
+
+    let (session, driver) = build_session();
+    let pubr = session.declare_publisher("match/row", PublishOptions::put());
+    let before = driver.frame_count();
+    let log: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let row = pubr
+        .register_matching_row({
+            let log = log.clone();
+            move |status: MatchingStatus| log.lock().unwrap().push(status.matching)
+        })
+        .expect("session-matching is on in this build");
+    assert_eq!(driver.frame_count(), before, "a row alone asks no link");
+    let asked = session
+        .announce_matching_row(&row)
+        .expect("the test link takes the interest");
+    assert_eq!(driver.frame_count(), before + 1, "one Interest for the row");
+    drop(asked);
+    assert_eq!(
+        driver.frame_count(),
+        before + 2,
+        "the announcement's drop ends the interest"
+    );
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/row"));
+    session.drain_deferred_fires();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![true],
+        "the row outlives what its link was asked"
+    );
+    drop(row);
+    stage_remote_subscriber(&session, &make_undecl_subscriber(1));
+    session.drain_deferred_fires();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![true],
+        "the row's drop takes its watch out"
+    );
+    assert_eq!(
+        driver.frame_count(),
+        before + 2,
+        "the row's drop tells no link"
+    );
+}
+
+/// What a callback holds, telling when it is let go of.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+struct Witness(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+impl Witness {
+    /// Used from the callback, so the closure holds the whole witness.
+    fn seen(&self) {}
+}
+
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+impl Drop for Witness {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A row retired from outside its callback, while a call of it runs on another thread, hands
+/// back a release whose wait returns only once that call has returned and the callback has been
+/// let go of. The call is held until the wait has begun, or until the retirer is past it, so the
+/// test ends either way. Red on a release that does not wait (`MatchingRowRelease::wait`): the
+/// retirer reads the callback still held.
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_retired_from_outside_waits_for_the_call_another_thread_runs() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{mpsc, Arc, OnceLock};
+
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/busy", PublishOptions::put());
+    let let_go_of: Arc<AtomicBool> = Arc::default();
+    let retired: Arc<AtomicBool> = Arc::default();
+    let waits: Arc<OnceLock<Arc<super::matching_listener::LetGo>>> = Arc::default();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let callback = {
+        let witness = Witness(let_go_of.clone());
+        let retired = retired.clone();
+        let waits = waits.clone();
+        move |_status: MatchingStatus| {
+            witness.seen();
+            entered_tx.send(()).expect("the test waits for the call");
+            let waits = waits.get().expect("set before the verdict is staged");
+            while !waits.waited_on() && !retired.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
+    };
+    let row = pubr
+        .register_matching_row(callback)
+        .expect("session-matching is on in this build");
+    assert!(waits.set(row.let_go()).is_ok(), "set once");
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/busy"));
+    std::thread::scope(|scope| {
+        let drainer = {
+            let session = session.clone();
+            scope.spawn(move || session.drain_deferred_fires())
+        };
+        entered_rx.recv().expect("the drainer runs the row's call");
+        assert!(
+            !let_go_of.load(Ordering::SeqCst),
+            "a call runs: its callback is held"
+        );
+        let retirer = scope.spawn(|| {
+            row.retire().wait();
+            let after_wait = let_go_of.load(Ordering::SeqCst);
+            retired.store(true, Ordering::SeqCst);
+            after_wait
+        });
+        assert!(
+            retirer.join().expect("the retirer"),
+            "the wait returned only once the callback was let go of"
+        );
+        drainer.join().expect("the drainer");
+    });
+}
+
+/// A row retired from inside its own call is not let go of while that call runs, and is let go
+/// of as it returns, so the release a caller there is handed has nothing left to wait for. Red on
+/// a retirement that drops the callback under the call (`DeferredListenerCell::kill` taking a
+/// callback that is out) or one that waits for itself (the test hangs).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_retired_inside_its_own_call_is_let_go_of_as_the_call_returns() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/self", PublishOptions::put());
+    let let_go_of: Arc<AtomicBool> = Arc::default();
+    let held_in_call: Arc<AtomicBool> = Arc::default();
+    let calls: Arc<Mutex<u32>> = Arc::default();
+    let rows: Arc<Mutex<Option<MatchingListenerRow>>> = Arc::default();
+    let releases: Arc<Mutex<Option<MatchingRowRelease>>> = Arc::default();
+    let callback = {
+        let witness = Witness(let_go_of.clone());
+        let let_go_of = let_go_of.clone();
+        let (held_in_call, calls, rows, releases) = (
+            held_in_call.clone(),
+            calls.clone(),
+            rows.clone(),
+            releases.clone(),
+        );
+        move |_status: MatchingStatus| {
+            witness.seen();
+            *calls.lock().unwrap() += 1;
+            let row = rows.lock().unwrap().take().expect("the row is in its slot");
+            *releases.lock().unwrap() = Some(row.retire());
+            held_in_call.store(!let_go_of.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    };
+    let row = pubr
+        .register_matching_row(callback)
+        .expect("session-matching is on in this build");
+    *rows.lock().unwrap() = Some(row);
+    stage_remote_subscriber(&session, &make_decl_subscriber(1, "match/self"));
+    session.drain_deferred_fires();
+    assert!(
+        held_in_call.load(Ordering::SeqCst),
+        "the callback is held while its own call runs"
+    );
+    assert!(
+        let_go_of.load(Ordering::SeqCst),
+        "and let go of as the call returned"
+    );
+    releases
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the call retired its row")
+        .wait();
+    stage_remote_subscriber(&session, &make_undecl_subscriber(1));
+    session.drain_deferred_fires();
+    assert_eq!(*calls.lock().unwrap(), 1, "a retired row is called no more");
+}
+
+/// A build without the subscriber registry or `session-matching` refuses a publisher's matching
+/// row by name. Red on a refusal of another kind, or a row made with no watch to hold.
+#[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
+#[test]
+fn a_matching_row_is_refused_without_the_feature() {
+    let (session, _driver) = build_session();
+    let pubr = session.declare_publisher("match/off", PublishOptions::put());
+    assert_eq!(
+        pubr.register_matching_row(|_| {}).err(),
+        Some(MatchingListenerError::FeatureDisabled)
+    );
 }
 
 // ── R311kh Publisher/Querier::declare_matching_listener ──

@@ -71,6 +71,9 @@
 //!   makes that the *only representable* drain: `take_batch` is
 //!   `pub(crate)` and `drain` is the sole public emptier, so a bypassing
 //!   take is a compile-time impossibility, not a convention to uphold.
+//!   A drain that finds nothing staged takes no lock at all: it reads the
+//!   count kept beside the jobs, and with nothing to take there is no
+//!   window to split.
 //! - **Ordering.** Jobs run in stage order — wire order across planes
 //!   (a matching flip staged before a decl fire runs before it). With
 //!   the observer-lock take, every batch is a whole number of complete
@@ -104,6 +107,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_runtime_core::Runtime;
 
@@ -114,11 +118,20 @@ use wz_runtime_core::Runtime;
 pub type FireJob = Box<dyn FnOnce() + Send + 'static>;
 
 /// Per-session staging queue for deferred callback fires. Cheap-`Clone`
-/// handle (an `Arc` over the runtime mutex); the session keeps one end,
+/// handle (an `Arc` over the queue's state); the session keeps one end,
 /// every deferred sink installed in a registry keeps another.
 pub struct DeferredFireQueue<R: Runtime> {
-    jobs: Arc<R::Mutex<Vec<FireJob>>>,
-    batches: Arc<R::Mutex<Batches>>,
+    state: Arc<QueueState<R>>,
+}
+
+/// What every handle on one queue shares.
+struct QueueState<R: Runtime> {
+    jobs: R::Mutex<Vec<FireJob>>,
+    /// How many jobs `jobs` holds: written with its lock held, at every change of it, and read
+    /// with no lock. A dispatch that makes its subscribers' calls itself stages nothing for most
+    /// frames, and its drain, and a sink asking whether anything waits, read this one word.
+    staged: AtomicUsize,
+    batches: R::Mutex<Batches>,
 }
 
 /// The batches the drainers have taken: how many, and which are still running.
@@ -141,6 +154,14 @@ struct Batches {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark(u64);
 
+/// What one take of the staged jobs came to.
+enum Taken {
+    /// A batch was taken and this many of its jobs ran.
+    Ran(usize),
+    /// Nothing was staged: the mark of the take that found so.
+    Empty(Mark),
+}
+
 /// A batch that is being run, which stops running when it is dropped, a job that panics included.
 struct RunningBatch<'a, R: Runtime> {
     queue: &'a DeferredFireQueue<R>,
@@ -149,7 +170,7 @@ struct RunningBatch<'a, R: Runtime> {
 
 impl<R: Runtime> Drop for RunningBatch<'_, R> {
     fn drop(&mut self) {
-        R::with_mutex_mut(&self.queue.batches, |batches| {
+        R::with_mutex_mut(&self.queue.state.batches, |batches| {
             batches.running.retain(|&running| running != self.number);
         });
     }
@@ -160,8 +181,7 @@ impl<R: Runtime> Drop for RunningBatch<'_, R> {
 impl<R: Runtime> Clone for DeferredFireQueue<R> {
     fn clone(&self) -> Self {
         Self {
-            jobs: Arc::clone(&self.jobs),
-            batches: Arc::clone(&self.batches),
+            state: Arc::clone(&self.state),
         }
     }
 }
@@ -176,8 +196,11 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// New empty queue.
     pub fn new() -> Self {
         Self {
-            jobs: Arc::new(R::new_mutex(Vec::new())),
-            batches: Arc::new(R::new_mutex(Batches::default())),
+            state: Arc::new(QueueState {
+                jobs: R::new_mutex(Vec::new()),
+                staged: AtomicUsize::new(0),
+                batches: R::new_mutex(Batches::default()),
+            }),
         }
     }
 
@@ -188,7 +211,10 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// release, so no path holds the queue lock and then wants the
     /// observer).
     pub fn stage(&self, job: FireJob) {
-        R::with_mutex_mut(&self.jobs, |jobs| jobs.push(job));
+        R::with_mutex_mut(&self.state.jobs, |jobs| {
+            jobs.push(job);
+            self.state.staged.store(jobs.len(), Ordering::Relaxed);
+        });
     }
 
     /// Swap the staged jobs out as one batch and return them, leaving
@@ -205,10 +231,11 @@ impl<R: Runtime> DeferredFireQueue<R> {
     pub(crate) fn take_batch(&self) -> Vec<FireJob> {
         // An empty list is left where it is: taking it would take the room the next stage
         // pushes into.
-        R::with_mutex_mut(&self.jobs, |jobs| {
+        R::with_mutex_mut(&self.state.jobs, |jobs| {
             if jobs.is_empty() {
                 Vec::new()
             } else {
+                self.state.staged.store(0, Ordering::Relaxed);
                 core::mem::take(jobs)
             }
         })
@@ -219,11 +246,49 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// subscriber receives. Kept only when nothing was staged meanwhile, which grew a list
     /// already.
     fn restore_storage(&self, mut ran: Vec<FireJob>) {
-        R::with_mutex_mut(&self.jobs, |jobs| {
+        R::with_mutex_mut(&self.state.jobs, |jobs| {
             if jobs.capacity() == 0 {
                 core::mem::swap(jobs, &mut ran);
             }
         });
+    }
+
+    /// Take the staged jobs as one batch while holding `serializer`, and run them with every lock
+    /// let go: how many ran, or the [`Mark`] of a take that found nothing staged.
+    ///
+    /// The mark is read in the same window of the serializer as the take, so a batch is either
+    /// before it (and was numbered when it was taken) or taken after this take found nothing.
+    fn run_batch<G>(&self, serializer: &<R as Runtime>::Mutex<G>) -> Taken
+    where
+        G: Send + 'static,
+    {
+        let (mut batch, number, mark) = R::with_mutex_mut(serializer, |_serialized| {
+            let batch = self.take_batch();
+            R::with_mutex_mut(&self.state.batches, |batches| {
+                let mark = Mark(batches.taken);
+                if batch.is_empty() {
+                    return (batch, None, mark);
+                }
+                let number = batches.taken;
+                batches.taken = batches.taken.saturating_add(1);
+                batches.running.push(number);
+                (batch, Some(number), mark)
+            })
+        });
+        let Some(number) = number else {
+            return Taken::Empty(mark);
+        };
+        let _running = RunningBatch {
+            queue: self,
+            number,
+        };
+        let mut ran = 0usize;
+        for job in batch.drain(..) {
+            job();
+            ran = ran.saturating_add(1);
+        }
+        self.restore_storage(batch);
+        Taken::Ran(ran)
     }
 
     /// THE single drain entry point: take the staged batch while holding
@@ -249,6 +314,12 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// staging against draining (the honest contract, zero coupling to
     /// the observer type).
     ///
+    /// A queue with nothing staged is read without taking any lock: the count beside the jobs is
+    /// zero, and there is nothing to take. Every site that stages drains after it, and that
+    /// drain's read of the count follows the store its own stage made, so it sees the job, or the
+    /// zero of a take by a drainer that runs it. A read with no lock is all the count needs: the
+    /// jobs themselves are only ever reached under their lock.
+    ///
     /// MUST be called with `serializer` RELEASED (the jobs run between
     /// re-takes may re-enter any serializer-locking API); calling it
     /// while holding `serializer` self-deadlocks on the first take.
@@ -256,46 +327,33 @@ impl<R: Runtime> DeferredFireQueue<R> {
     where
         G: Send + 'static,
     {
-        self.drain_marked(serializer).0
+        let mut fired = 0usize;
+        while !self.is_empty() {
+            match self.run_batch(serializer) {
+                Taken::Ran(ran) => fired = fired.saturating_add(ran),
+                // Another drainer took what was counted.
+                Taken::Empty(_) => break,
+            }
+        }
+        fired
     }
 
     /// [`Self::drain`], and the [`Mark`] of the take that found the queue empty: every batch
     /// another drainer took before it is one whose jobs may still be running when this returns,
     /// and [`Self::is_settled`] says when they are not.
     ///
-    /// The mark is read in the same window of the serializer as the take, so a batch is either
-    /// before it (and was numbered when it was taken) or taken after this call found nothing.
+    /// Every call takes the serializer at least once, a queue with nothing staged included: the
+    /// mark is read in the serializer's window, which is what orders it against every take.
     pub fn drain_marked<G>(&self, serializer: &<R as Runtime>::Mutex<G>) -> (usize, Mark)
     where
         G: Send + 'static,
     {
         let mut fired = 0usize;
         loop {
-            let (mut batch, number, mark) = R::with_mutex_mut(serializer, |_serialized| {
-                let batch = self.take_batch();
-                R::with_mutex_mut(&self.batches, |batches| {
-                    let mark = Mark(batches.taken);
-                    if batch.is_empty() {
-                        return (batch, None, mark);
-                    }
-                    let number = batches.taken;
-                    batches.taken = batches.taken.saturating_add(1);
-                    batches.running.push(number);
-                    (batch, Some(number), mark)
-                })
-            });
-            let Some(number) = number else {
-                return (fired, mark);
-            };
-            let _running = RunningBatch {
-                queue: self,
-                number,
-            };
-            for job in batch.drain(..) {
-                job();
-                fired = fired.saturating_add(1);
+            match self.run_batch(serializer) {
+                Taken::Ran(ran) => fired = fired.saturating_add(ran),
+                Taken::Empty(mark) => return (fired, mark),
             }
-            self.restore_storage(batch);
         }
     }
 
@@ -305,17 +363,18 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// A caller that waits on it must not be running a job itself: a job is part of a batch, and
     /// it would wait for itself.
     pub fn is_settled(&self, mark: Mark) -> bool {
-        R::with_mutex_mut(&self.batches, |batches| {
+        R::with_mutex_mut(&self.state.batches, |batches| {
             batches.running.iter().all(|&running| running >= mark.0)
         })
     }
 
-    /// Number of currently staged (not yet drained) jobs.
+    /// Number of currently staged (not yet drained) jobs, read with no lock: how many were staged
+    /// when it was read.
     pub fn len(&self) -> usize {
-        R::with_mutex_mut(&self.jobs, |jobs| jobs.len())
+        self.state.staged.load(Ordering::Relaxed)
     }
 
-    /// Whether no jobs are staged.
+    /// Whether no jobs are staged, read with no lock ([`Self::len`]).
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
