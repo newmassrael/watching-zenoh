@@ -792,6 +792,10 @@ files::decl_watch_doors::"
     # is built only with `router-node`, which no leg named, so its six tests were compiled by
     # none. The filter is the module path, so a test added there is covered.
     "wz-capi-core|hook|router-node|drive::router_node::"
+    # The extension listener rows the tokio engine's session holds (`advanced`, which names the
+    # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
+    # engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
+    "wz-capi-core|hook|advanced|faces::ext_listener_tests::"
     # A router node taken through the port's engine (`drive::router_node::engine::port_tests`):
     # a node and a registry client in one process over one link, which a build without
     # `transport-qos` does not have, so the module is compiled only with both features. The row
@@ -1033,6 +1037,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
     # build (`arena::tests::`, compiled with `advanced-cache`).
     "wz-capi-coop|hook|advanced|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it"
+    # The extension listener rows an advanced session holds of its own (`advanced`, which names the
+    # port's `ext-listeners`): a fixed table written in place at the open, which grows by no block
+    # and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
+    "wz-capi-coop|hook|advanced|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own"
     # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
     # `declarations-synced-event`): the router's declarations told to the watches of their kind,
     # what it held told first to a watch that came after, the end of its initial declarations told
