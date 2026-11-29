@@ -656,3 +656,20 @@ U4a, U4b (the same files), S5a (`wz-capi-port/src/lodge.rs`, `wz-ext-pubsub/src/
 `wz-capi-pico/src/advanced.rs`), U4c, U4d, U4e, U4f, and B8c last (`wz-runtime-tokio`,
 `wz-zenoh`, `wz-capi-c` as well). Every code step is written on the integration branch's tip, which
 moved `host.rs` and `advanced.rs` (the declaring request).
+
+### 10.7 Landed in this batch
+
+| commit | step | measurement point |
+|---|---|---|
+| `b3dd14cc47` | this section | (docs) |
+| `fc7f9d1c47` | B8a: one out-of-line `RecordRing::keep` with the room as data; `place` keeps through it | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0 |
+| `c8d544db1e` | U4b's parameters: `selector_params::each_param`, the cache's three parameters read in one walk | yes: expected -200 to -500 B (`param_value`'s three calls) |
+| `5e52ce7bc7` | the integration branch's tip `8db9b04200` merged under the lane | (merge) |
+| `25cbae9808` | U4g: the subscriber's four entities declared by one entry (`Declarer::entity`, `EntityRole`) | yes: expected -300 to -700 B, client 0 |
+
+Steps not written in this batch, and why: S5a (one count of the subscriber's part) read again against
+the lodge (`wz_capi_port::lodge`): a lent part's counts are the lodge's inlined atomics and the
+place's one hold, so making the place's count the lodge's moves a few hundred bytes at most and
+changes the lodge every ABI shares; it waits for main's per-body explain at this batch's tip
+before it is written. U4a, U4c, U4e and U4f are read on that explain too, and B8c (the heap
+placement, which moves neither nostd image) comes after them.
