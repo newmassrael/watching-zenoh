@@ -833,8 +833,6 @@ pub struct z_owned_closure_query_t {
     pub(crate) drop: crate::pubsub::z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_query_t);
-
 /// Loaned query closure (pico `z_loaned_closure_query_t`), same layout.
 #[repr(C)]
 pub struct z_loaned_closure_query_t {
@@ -1079,75 +1077,19 @@ crate::abi::impl_boxed_element!(
 
 // --- closure_query exports -------------------------------------------------
 
-/// Build an owned query closure from a callback + drop + context (pico
-/// `z_closure_query`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query(
-    closure: *mut z_owned_closure_query_t,
-    call: z_closure_query_callback_t,
-    drop: crate::pubsub::z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_query_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Invoke a query closure directly (pico `z_closure_query_call`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_call(
-    closure: *const z_loaned_closure_query_t,
-    query: *mut z_loaned_query_t,
-) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_OK;
-        }
-        if let Some(call) = (*closure).call {
-            call(query, (*closure).context);
-        }
-        Z_OK
-    });
-}
-
-/// Zero an owned query closure (pico `z_internal_closure_query_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_query_null(closure: *mut z_owned_closure_query_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// `true` iff the closure holds a callback (pico
-/// `z_internal_closure_query_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_query_check(
-    closure: *const z_owned_closure_query_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned query closure (pico `z_closure_query_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_loan(
-    closure: *const z_owned_closure_query_t,
-) -> *const z_loaned_closure_query_t {
-    closure as *const z_loaned_closure_query_t
-}
-
-/// Move-cast an owned query closure (pico `z_closure_query_move`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_move(
-    closure: *mut z_owned_closure_query_t,
-) -> *mut z_moved_closure_query_t {
-    closure as *mut z_moved_closure_query_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_query_t,
+    z_loaned_closure_query_t,
+    z_moved_closure_query_t,
+    z_closure_query_callback_t,
+    *mut z_loaned_query_t,
+    z_closure_query,
+    z_closure_query_call,
+    z_internal_closure_query_null,
+    z_internal_closure_query_check,
+    z_closure_query_loan,
+    z_closure_query_move
+);
 
 /// Take an owned query closure out of `src` into `dst` (pico
 /// `z_closure_query_take`).

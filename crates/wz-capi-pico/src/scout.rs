@@ -839,8 +839,6 @@ pub struct z_owned_closure_hello_t {
     pub(crate) drop: z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_hello_t);
-
 /// Loaned hello closure, same layout.
 #[repr(C)]
 pub struct z_loaned_closure_hello_t {
@@ -865,50 +863,19 @@ impl z_owned_closure_hello_t {
     }
 }
 
-/// Null an owned hello closure (pico `z_internal_closure_hello_null`).
-///
-/// # Safety
-/// `closure` must point to writable storage.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_hello_null(closure: *mut z_owned_closure_hello_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// Whether an owned hello closure carries a callback (pico
-/// `z_internal_closure_hello_check`).
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_hello_check(
-    closure: *const z_owned_closure_hello_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned hello closure (pico `z_closure_hello_loan`).
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_loan(
-    closure: *const z_owned_closure_hello_t,
-) -> *const z_loaned_closure_hello_t {
-    closure as *const z_loaned_closure_hello_t
-}
-
-/// Move an owned hello closure (pico `z_closure_hello_move`) — offset-0
-/// identity. THE symbol `z_scout.c` needs beyond the accessors: `z_closure`
-/// itself is a header macro, so only the move seam crosses the ABI.
-///
-/// # Safety
-/// `closure` must be a live owned hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_move(
-    closure: *mut z_owned_closure_hello_t,
-) -> *mut z_moved_closure_hello_t {
-    closure as *mut z_moved_closure_hello_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_hello_t,
+    z_loaned_closure_hello_t,
+    z_moved_closure_hello_t,
+    z_closure_hello_callback_t,
+    *mut z_loaned_hello_t,
+    z_closure_hello,
+    z_closure_hello_call,
+    z_internal_closure_hello_null,
+    z_internal_closure_hello_check,
+    z_closure_hello_loan,
+    z_closure_hello_move
+);
 
 /// Release an owned hello closure (pico `z_closure_hello_drop`): run the
 /// caller's `drop` on its context exactly once, then null the slot.
@@ -931,22 +898,6 @@ pub unsafe extern "C" fn z_closure_hello_take(
     src: *mut z_moved_closure_hello_t,
 ) {
     crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
-}
-
-/// Invoke a loaned hello closure (pico `z_closure_hello_call`).
-///
-/// # Safety
-/// `closure` and `hello` must be live.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_call(
-    closure: *const z_loaned_closure_hello_t,
-    hello: *mut z_loaned_hello_t,
-) {
-    if let Some(closure) = closure.as_ref() {
-        if let Some(call) = closure.call {
-            call(hello, closure.context);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1258,35 +1209,6 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
             (*src).handle = core::ptr::null_mut();
         }
         rc
-    })
-}
-
-/// Build an owned hello closure from a callback + drop + context (pico
-/// `z_closure_hello`).
-///
-/// R311y559 — the CONSTRUCTOR of a family whose `_call` / `_drop` / `_loan`
-/// half already existed. A pico program builds its scout closure with this
-/// function, so without it the whole scouting example could not link.
-///
-/// # Safety
-/// `closure` must be null or valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello(
-    closure: *mut z_owned_closure_hello_t,
-    call: z_closure_hello_callback_t,
-    drop: crate::pubsub::z_closure_drop_callback_t,
-    context: *mut core::ffi::c_void,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        if closure.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_hello_t {
-            context,
-            call,
-            drop,
-        };
-        crate::result::Z_OK
     })
 }
 

@@ -682,8 +682,6 @@ pub struct z_owned_closure_sample_t {
     pub(crate) drop: z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_sample_t);
-
 /// Loaned sample closure (pico `z_loaned_closure_sample_t`), same layout.
 #[repr(C)]
 pub struct z_loaned_closure_sample_t {
@@ -3751,58 +3749,19 @@ pub unsafe extern "C" fn z_undeclare_publisher(publisher: *mut z_moved_publisher
 
 // --- closure ---------------------------------------------------------------
 
-/// Build an owned sample closure from a callback + drop + context (pico
-/// `z_closure_sample`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample(
-    closure: *mut z_owned_closure_sample_t,
-    call: z_closure_sample_callback_t,
-    drop: z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_sample_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Zero an owned closure (pico `z_internal_closure_sample_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_sample_null(closure: *mut z_owned_closure_sample_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// `true` iff the closure holds a callback (pico
-/// `z_internal_closure_sample_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_sample_check(
-    closure: *const z_owned_closure_sample_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned closure (pico `z_closure_sample_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_loan(
-    closure: *const z_owned_closure_sample_t,
-) -> *const z_loaned_closure_sample_t {
-    closure as *const z_loaned_closure_sample_t
-}
-
-/// Move-cast an owned closure (pico `z_closure_sample_move`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_move(
-    closure: *mut z_owned_closure_sample_t,
-) -> *mut z_moved_closure_sample_t {
-    closure as *mut z_moved_closure_sample_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_sample_t,
+    z_loaned_closure_sample_t,
+    z_moved_closure_sample_t,
+    z_closure_sample_callback_t,
+    *mut z_loaned_sample_t,
+    z_closure_sample,
+    z_closure_sample_call,
+    z_internal_closure_sample_null,
+    z_internal_closure_sample_check,
+    z_closure_sample_loan,
+    z_closure_sample_move
+);
 
 /// Take an owned closure out of `src` into `dst` (pico
 /// `z_closure_sample_take`).
@@ -4368,31 +4327,6 @@ pub unsafe extern "C" fn z_sample_clone(
         <z_owned_sample_t>::facts(),
         <z_owned_sample_t>::keep_copy,
     )
-}
-
-/// Invoke a sample closure (pico `z_closure_sample_call`).
-///
-/// R311y559 — the `_call` half of the sample-closure family, which the zid and
-/// hello families already had. A program that forwards samples between closures
-/// — upstream's channel handlers do exactly this — could not link without it.
-///
-/// # Safety
-/// `closure` must be null or a live loaned sample closure; `sample` must be
-/// null or a live loaned sample.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_call(
-    closure: *const z_loaned_closure_sample_t,
-    sample: *mut z_loaned_sample_t,
-) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        if let Some(call) = (*closure).call {
-            call(sample, (*closure).context);
-        }
-        Z_OK
-    });
 }
 
 #[cfg(test)]

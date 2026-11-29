@@ -1239,81 +1239,30 @@ macro_rules! closure_family {
             }
         }
 
-        /// Build a closure from its parts.
-        #[no_mangle]
-        pub unsafe extern "C" fn $ctor(
-            closure: *mut $owned,
-            call: Callback<$arg>,
-            drop: z_closure_drop_callback_t,
-            context: *mut c_void,
-        ) -> ZResult {
-            if closure.is_null() {
-                return Z_ERR_NULL;
-            }
-            *closure = $owned {
-                context,
-                call,
-                drop,
-            };
-            Z_OK
-        }
-
-        /// Call a closure with `arg`.
-        #[no_mangle]
-        pub unsafe extern "C" fn $call(closure: *const $loaned, arg: *mut $arg) {
-            if closure.is_null() {
-                return;
-            }
-            if let Some(call) = (*closure).call {
-                call(arg, (*closure).context);
-            }
-        }
+        $crate::abi::impl_closure_doors!(
+            $owned,
+            $loaned,
+            $moved,
+            Callback<$arg>,
+            *mut $arg,
+            $ctor,
+            $call,
+            $null,
+            $check,
+            $loan,
+            $mv
+        );
 
         /// Release a closure: run its `drop(context)` once and null it.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure: *mut $moved) {
-            if closure.is_null() {
-                return;
-            }
-            let taken = core::mem::replace(&mut (*closure)._this, $owned::null_value());
-            if let Some(dropfn) = taken.drop {
-                dropfn(taken.context);
-            }
-        }
-
-        /// Borrow a closure — offset-0 identity.
-        #[no_mangle]
-        pub unsafe extern "C" fn $loan(closure: *const $owned) -> *const $loaned {
-            closure as *const $loaned
-        }
-
-        /// Move-cast a closure.
-        #[no_mangle]
-        pub unsafe extern "C" fn $mv(closure: *mut $owned) -> *mut $moved {
-            closure as *mut $moved
+            let _ = $crate::abi::closure_drop(closure.cast());
         }
 
         /// Take a moved closure, nulling the source so its `drop` runs once.
         #[no_mangle]
         pub unsafe extern "C" fn $take(closure: *mut $owned, src: *mut $moved) {
-            if closure.is_null() || src.is_null() {
-                return;
-            }
-            *closure = core::mem::replace(&mut (*src)._this, $owned::null_value());
-        }
-
-        /// Whether a closure carries a callback.
-        #[no_mangle]
-        pub unsafe extern "C" fn $check(closure: *const $owned) -> bool {
-            !closure.is_null() && (*closure).call.is_some()
-        }
-
-        /// Null a closure.
-        #[no_mangle]
-        pub unsafe extern "C" fn $null(closure: *mut $owned) {
-            if !closure.is_null() {
-                *closure = $owned::null_value();
-            }
+            $crate::abi::obj_move(closure.cast(), src.cast(), &$crate::abi::CLOSURE);
         }
     };
 }
