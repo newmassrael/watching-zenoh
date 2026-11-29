@@ -3632,6 +3632,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
+    /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
+    /// once at the open: each join holds a count of it.
+    #[cfg(feature = "group")]
+    group_pace: alloc::rc::Rc<dyn group::Pace>,
     /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
     #[cfg(wz_round)]
     links_settled: Option<LinksSettled>,
@@ -6917,7 +6921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         row: usize,
         join: GroupJoin,
-    ) -> Result<GroupJoining, OpenError> {
+    ) -> Result<GroupJoining<SinkOf<L>, C>, OpenError> {
         let halves = self
             .transport
             .open_group(&join.endpoint)
@@ -6943,18 +6947,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         >(resolve_limits(&self.config));
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
-        // itself, by the group's own write of its stage, on the same clock.
-        #[cfg(wz_round)]
-        let pace = alloc::rc::Rc::new(group::SessionPace {
-            local: self.local.clone(),
-            clock: self.clock.clone(),
-            waits: self.rooms.waits().clone(),
-        });
-        #[cfg(not(wz_round))]
-        let pace = alloc::rc::Rc::new(group::ClockPace {
-            clock: self.clock.clone(),
-            waits: self.rooms.waits().clone(),
-        });
+        // itself, by the group's own write of its stage, on the same clock: the session's one pace.
+        let pace = alloc::rc::Rc::clone(&self.group_pace);
         Ok(GroupJoining {
             face,
             join,
@@ -6968,6 +6962,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .transport
                 .group_at(face.at())
                 .map_or_else(group::member_place, GroupFace::members),
+            // The row the group held at its last join, which this join places its own in.
+            group_row: self.transport.group_at(face.at()).map_or_else(
+                || alloc::rc::Rc::new(group::GroupRow::vacant()),
+                GroupFace::group_row,
+            ),
             // SAFETY: a group's transport is driven by the session's step alone, under its lock;
             // the round's handle is held by the group, which the session's tasks hold, all dropped
             // before its state (`Core`'s fields), whose round's owner changes it no more.
@@ -7206,6 +7205,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(not(wz_round))]
         let outcome = group.take_outcome();
         if let Some(outcome) = outcome {
+            // What the join received is retired as its end is read: a join of the group again
+            // places its cells in the group's row, the ended join's own let go of.
+            #[cfg(feature = "resource-snapshot")]
+            self.retired_groups.retire(&group.ended_reading());
             self.lose_link(id);
             if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
                 self.rejoin_group_at(at, again_at(ms));
@@ -7244,9 +7247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     if let Some(ended) = self.transport.group_at_mut(at) {
                         // A change of a member untold outlives the join that ended in the
                         // group's member table, which the joined face holds and its session
-                        // renews.
-                        #[cfg(feature = "resource-snapshot")]
-                        self.retired_groups.retire(&ended.message_reading());
+                        // renews; what the join received was retired as its end was read.
                         *ended = joined;
                     }
                 }
@@ -8276,6 +8277,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             )))
         };
         let at = core_at.as_ptr();
+        // The one pace every join of a group waits with: made once for the session, each join
+        // holding a count of it, so no join makes one of its own (`Core::group_joining`).
+        #[cfg(all(feature = "group", wz_round))]
+        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::SessionPace {
+            local: local.clone(),
+            clock: clock.clone(),
+            waits: rooms.waits().clone(),
+        });
+        #[cfg(all(feature = "group", not(wz_round)))]
+        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::ClockPace {
+            clock: clock.clone(),
+            waits: rooms.waits().clone(),
+        });
         // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
         // that stays there, and so is each of its fields, its transport's and its session's: each
         // is written once below, in the order its makers need (the config and the policy read before
@@ -8351,6 +8365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
+            #[cfg(feature = "group")]
+            addr_of_mut!((*at).group_pace).write(group_pace);
             #[cfg(wz_round)]
             addr_of_mut!((*at).links_settled).write(None);
             #[cfg(not(wz_round))]
@@ -8447,6 +8463,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 released: _,
                 #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                     retired_groups: _,
+                #[cfg(feature = "group")]
+                    group_pace: _,
                 #[cfg(wz_round)]
                     links_settled: _,
                 #[cfg(not(wz_round))]
@@ -9050,6 +9068,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Some((at, group.at(), rests))
                 })
                 .collect()
+        })
+    }
+
+    /// Whether every group the session joined waits with the session's one pace, which the open
+    /// made, and none with one its join made.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn groups_wait_with_the_sessions_pace(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0.transport.joins_groups()
+                && core
+                    .0
+                    .transport
+                    .groups()
+                    .all(|group| group.waits_with(&core.0.group_pace))
         })
     }
 
@@ -11566,11 +11598,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if let Some(held) = unwatched.held {
                     core.let_go_of_keyexpr(held, tx);
                 }
-                // A listener's own filter asked no group.
+                // A listener's own filter asked no group; a filter's Interest, read off its row,
+                // ends on each group it asked.
                 #[cfg(feature = "group")]
-                if let WatchedRow::Filter(handle) = what {
+                if let (WatchedRow::Filter(_), Some(interest)) = (what, unwatched.interest_final) {
                     for group in core.transport.groups() {
-                        group.end_filter(row_id(handle));
+                        group.end_filter(u64::from(interest));
                     }
                 }
                 unwatched.row
@@ -11756,9 +11789,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .any(|group| group.declarations().asks_for_filters())
                 });
             #[cfg(feature = "group")]
-            if let Some(((plane, wire), handle)) = asked {
+            if let Some(((plane, wire), _)) = asked {
                 for group in core.transport.groups() {
-                    group.ask_filter(row_id(handle), u64::from(declared.id), plane, keyexpr, wire);
+                    group.ask_filter(u64::from(declared.id), plane, keyexpr, wire);
                 }
             }
             #[cfg(feature = "liveliness")]
@@ -11819,12 +11852,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let keyexpr_place = core.prefix_retraction(prefix);
                 let named_place = core.prefix_retraction(named);
                 // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them by the walk that retracts it from the faces
-                // (`Core::retract_at`).
+                // retracted from them from its row, read before the row goes: a group keeps no
+                // list of what it was told (`replay::retract_from_group`).
                 #[cfg(all(feature = "group", feature = "liveliness"))]
                 if row.table == DeclaredTable::LivelinessSubscribers {
                     for group in core.transport.groups() {
                         group.end_liveliness_ask(id);
+                    }
+                }
+                #[cfg(feature = "group")]
+                {
+                    let tables = tables(&core.session.registry);
+                    for group in core.transport.groups() {
+                        replay::retract_from_group(tables, group, row);
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.registry).undeclare_row(row)?;

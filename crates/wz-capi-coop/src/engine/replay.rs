@@ -759,22 +759,16 @@ impl Retract<'_> {
         }
     }
 
-    /// Tell it to `group`, as the group was told what went: an entity's retraction by the id the
-    /// group announced it under, and a key expression's; an Interest's Final is told no group, a
-    /// liveliness subscriber's ask of the groups being ended apart.
+    /// Tell it to `group`: a key expression's retraction. An entity's is told the groups from its
+    /// row before the row goes (`retract_from_group`), an Interest's Final is told no group, and a
+    /// liveliness subscriber's ask of the groups is ended apart.
     #[cfg(feature = "group")]
     fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         self,
         group: &super::group::GroupFace<K, C>,
     ) {
-        match self {
-            Self::Keyexpr(id) => group.retract_keyexpr(id),
-            Self::Interest(_) => {}
-            Self::Subscriber { id, .. } => group.retract(id),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { id, .. } => group.retract(id),
-            #[cfg(feature = "liveliness")]
-            Self::Token { id, .. } => group.retract(id),
+        if let Self::Keyexpr(id) = self {
+            group.retract_keyexpr(id);
         }
     }
 }
@@ -797,12 +791,42 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         }
         return;
     }
+    with_group_entity(tables, declared, |entity| group.announce(entity));
+}
+
+/// Tell `group` the retraction of the entity `declared` names, read off its row in `tables`
+/// before the row goes, as the group's declarations tell it (`GroupFace::retract`). A row of no
+/// entity a group is told of tells it nothing.
+#[cfg(feature = "group")]
+pub(super) fn retract_from_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    tables: &super::CoopTables,
+    group: &super::group::GroupFace<K, C>,
+    declared: DeclaredRow,
+) {
+    if matches!(
+        declared.table,
+        DeclaredTable::Keyexprs | DeclaredTable::LivelinessSubscribers
+    ) {
+        return;
+    }
+    with_group_entity(tables, declared, |entity| group.retract(entity));
+}
+
+/// Hand `tell` the entity `declared` names as a group is told of it, read off its row in
+/// `tables`: its kind, its id, its key and how the peers were told it, the key its retraction
+/// names and the traffic it takes. A row that names no entity hands nothing.
+#[cfg(feature = "group")]
+fn with_group_entity(
+    tables: &super::CoopTables,
+    declared: DeclaredRow,
+    tell: impl FnOnce(super::group::GroupEntity<'_>),
+) {
     let Some(declaration) = tables.declaration_of(declared) else {
         return;
     };
     let wire = super::group::wire_key_of(tables.wire_of(declaration.key));
     let retraction = tables.retraction_of(declaration.key);
-    group.announce(super::group::GroupEntity {
+    tell(super::group::GroupEntity {
         what: declaration.what,
         entity: declaration.id,
         keyexpr: declaration.key.as_str(),
