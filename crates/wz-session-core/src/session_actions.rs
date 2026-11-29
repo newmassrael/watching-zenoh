@@ -3041,15 +3041,14 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         let _ = self
             .dispatch_network_message_at(
                 DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::new(
-                    crate::transport_tx::Outbound {
-                        conduit: self.reply_conduit(qos.priority(), true),
-                        qos,
-                        size,
-                    },
+                crate::transport_tx::OutboundMessage::reply(
+                    qos,
+                    true,
+                    size,
                     class,
                     as_encoder(&|sink| writer.encode_tx(sink)),
-                ),
+                )
+                .on(self.reply_conduit(qos.priority(), true)),
             )
             .map(|_| ());
         #[cfg(feature = "transport-batching")]
@@ -10841,17 +10840,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = self.outbound_push_class(&push);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::new(
-                // R2923 — every arm's congestion control comes off the message's
-                // OWN ext_qos, as upstream's `congestion_control()` reads it
-                // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
-                // What THIS message can encode to, and not the codec's reserve hint for any message.
-                crate::transport_tx::Outbound::publication(
-                    priority,
-                    reliable,
-                    crate::declare_ext_qos::read_push_qos(&push),
-                    size_hint(|| crate::frame_encode::push_capacity_hint(&push)),
-                ),
+            // R2923 — every arm's congestion control comes off the message's
+            // OWN ext_qos, as upstream's `congestion_control()` reads it
+            // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
+            // What THIS message can encode to, and not the codec's reserve hint for any message.
+            crate::transport_tx::OutboundMessage::publication(
+                priority,
+                reliable,
+                crate::declare_ext_qos::read_push_qos(&push),
+                size_hint(|| crate::frame_encode::push_capacity_hint(&push)),
                 class,
                 as_encoder(&crate::frame_encode::push_body(&push)),
             ),
@@ -10874,15 +10871,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let encode_body = crate::frame_encode::push_body(push);
         self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                // What THIS message can encode to, and not the codec's reserve hint for any message
-                // (a delivered copy cost 2.4 KiB of buffer an eighteen-byte Put never filled).
-                crate::transport_tx::Outbound::publication(
-                    priority,
-                    reliable,
-                    crate::declare_ext_qos::read_push_qos(push),
-                    size_hint(|| crate::frame_encode::push_capacity_hint(push)),
-                ),
+            // What THIS message can encode to, and not the codec's reserve hint for any message
+            // (a delivered copy cost 2.4 KiB of buffer an eighteen-byte Put never filled).
+            crate::transport_tx::OutboundMessage::publication(
+                priority,
+                reliable,
+                crate::declare_ext_qos::read_push_qos(push),
+                size_hint(|| crate::frame_encode::push_capacity_hint(push)),
                 class,
                 as_encoder(&encode_body),
             ),
@@ -11318,13 +11313,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = crate::stats::NetworkStatsClass::unread();
         let ended = self.dispatch_network_message_at(
             DispatchStage::Probe,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound::publication(
-                    priority,
-                    reliable,
-                    encoded.qos(),
-                    size_hint(|| push.encoded_len()),
-                ),
+            crate::transport_tx::OutboundMessage::publication(
+                priority,
+                reliable,
+                encoded.qos(),
+                size_hint(|| push.encoded_len()),
                 class,
                 as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| push.write(sink)),
             ),
@@ -11975,16 +11968,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let len = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
         self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                // Declare = a control-plane message; zenoh `QoSType::DECLARE` = Control.
-                crate::transport_tx::Outbound::control(
-                    crate::declare_ext_qos::read_declare_qos(declare),
-                    reliable,
-                    len,
-                ),
-                // Control plane: `n_msgs` only, no payload cell (upstream's payload
-                // labels cover the four data kinds).
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
+            // Declare = a control-plane message; zenoh `QoSType::DECLARE` = Control.
+            crate::transport_tx::OutboundMessage::declaration(
+                crate::declare_ext_qos::read_declare_qos(declare),
+                reliable,
+                len,
                 as_encoder(&encode_body),
             ),
         )
@@ -12017,13 +12005,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound::control(
-                    what.qos(),
-                    true,
-                    size_hint(|| what.encoded_len()),
-                ),
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
+            crate::transport_tx::OutboundMessage::declaration(
+                what.qos(),
+                true,
+                size_hint(|| what.encoded_len()),
                 as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
             ),
         )
@@ -12071,14 +12056,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let len = size_hint(|| wz_codecs::oam::OamWire::measure(oam).len());
         self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                // OAM = a control-plane message; zenoh `QoSType::OAM` = Control.
-                crate::transport_tx::Outbound::control(
-                    crate::declare_ext_qos::read_oam_qos(oam),
-                    reliable,
-                    len,
-                ),
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Oam),
+            // OAM = a control-plane message; zenoh `QoSType::OAM` = Control.
+            crate::transport_tx::OutboundMessage::oam(
+                crate::declare_ext_qos::read_oam_qos(oam),
+                reliable,
+                len,
                 as_encoder(&encode_body),
             ),
         )
@@ -12123,8 +12105,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let len = size_hint(|| wz_codecs::request::RequestWire::measure(request).len());
         let ended = self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound::own_band(qos, reliable, len),
+            crate::transport_tx::OutboundMessage::query(
+                qos,
+                reliable,
+                len,
                 class,
                 as_encoder(&encode_body),
             ),
@@ -12181,15 +12165,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let len = size_hint(|| wz_codecs::response::ResponseWire::measure(response).len());
         let ended = self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound {
-                    conduit: self.reply_conduit(qos.priority(), reliable),
-                    qos,
-                    size: len,
-                },
+            crate::transport_tx::OutboundMessage::reply(
+                qos,
+                reliable,
+                len,
                 class,
                 as_encoder(&encode_body),
-            ),
+            )
+            .on(self.reply_conduit(qos.priority(), reliable)),
         )?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
@@ -12238,17 +12221,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
         self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound {
-                    conduit: self.reply_conduit(qos.priority(), reliable),
-                    qos,
-                    size: len,
-                },
-                // A pure correlation marker — no key expression and no payload, so
-                // it is control plane even though it closes a data-plane exchange.
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
+            crate::transport_tx::OutboundMessage::response_final(
+                qos,
+                reliable,
+                len,
                 as_encoder(&encode_body),
-            ),
+            )
+            .on(self.reply_conduit(qos.priority(), reliable)),
         )
     }
 
@@ -12293,14 +12272,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let len = size_hint(|| wz_codecs::interest::InterestWire::measure(interest).len());
         self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                // Interest carries `QoSType::DECLARE` = Control (zenoh interests.rs).
-                crate::transport_tx::Outbound::control(
-                    crate::declare_ext_qos::read_interest_qos(interest),
-                    reliable,
-                    len,
-                ),
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
+            // Interest carries `QoSType::DECLARE` = Control (zenoh interests.rs).
+            crate::transport_tx::OutboundMessage::interest(
+                crate::declare_ext_qos::read_interest_qos(interest),
+                reliable,
+                len,
                 as_encoder(&encode_body),
             ),
         )
@@ -12324,13 +12300,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound::control(
-                    qos,
-                    true,
-                    size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body))),
-                ),
-                crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
+            crate::transport_tx::OutboundMessage::interest(
+                qos,
+                true,
+                size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body))),
                 as_encoder(&encode_body),
             ),
         )
@@ -12636,14 +12609,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
         let sent = self.dispatch_network_message_at(
             stage,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound {
-                    conduit: Conduit::new(priority, reliable),
-                    qos,
-                    size,
-                },
-                class,
-                encode,
+            crate::transport_tx::OutboundMessage::publication(
+                priority, reliable, qos, size, class, encode,
             ),
         );
         let sent = match sent {
@@ -12772,18 +12739,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let class = crate::stats::NetworkStatsClass::unread();
             self.dispatch_network_message_at(
                 DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::new(
-                    // A Put built here carries no extension, so no `ext_qos`: the
-                    // default QoS, which `read_push_qos` answers for the same message.
-                    crate::transport_tx::Outbound::publication(
-                        priority,
-                        reliable,
-                        crate::sample::QosLevel::DEFAULT,
-                        size_hint(|| crate::lent_push::literal_put_len(keyexpr_suffix, value)),
-                    ),
+                // A Put built here carries no extension, so no `ext_qos`: the
+                // default QoS, which `read_push_qos` answers for the same message.
+                // The borrowed composition the multicast TX of a build with no
+                // allocator encodes too (`multicast_tx::MulticastTxPut`).
+                crate::transport_tx::OutboundMessage::publication(
+                    priority,
+                    reliable,
+                    crate::sample::QosLevel::DEFAULT,
+                    size_hint(|| crate::lent_push::literal_put_len(keyexpr_suffix, value)),
                     class,
-                    // The borrowed composition the multicast TX of a build with no
-                    // allocator encodes too (`multicast_tx::MulticastTxPut`).
                     as_encoder(&|sink| {
                         crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(sink)
                     }),
@@ -13004,13 +12969,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             self.dispatch_network_message_at(
                 DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::new(
-                    crate::transport_tx::Outbound::publication(
-                        Priority::DEFAULT,
-                        reliable,
-                        crate::sample::QosLevel::DEFAULT,
-                        size_hint(|| crate::lent_push::literal_del_len(keyexpr_suffix)),
-                    ),
+                crate::transport_tx::OutboundMessage::publication(
+                    Priority::DEFAULT,
+                    reliable,
+                    crate::sample::QosLevel::DEFAULT,
+                    size_hint(|| crate::lent_push::literal_del_len(keyexpr_suffix)),
                     crate::stats::NetworkStatsClass::unread(),
                     as_encoder(&|sink| crate::lent_push::literal_del(keyexpr_suffix)?.encode(sink)),
                 ),
@@ -15113,8 +15076,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::new(
-                crate::transport_tx::Outbound::own_band(qos, true, size),
+            crate::transport_tx::OutboundMessage::query(
+                qos,
+                true,
+                size,
                 class,
                 as_encoder(&|sink| writer.encode_tx(sink)),
             ),
@@ -15218,17 +15183,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
-                    crate::transport_tx::OutboundMessage::new(
-                        crate::transport_tx::Outbound {
-                            conduit: self.reply_conduit(qos.priority(), true),
-                            qos,
-                            size: len,
-                        },
-                        crate::stats::NetworkStatsClass::control(
-                            crate::stats::MessageLabel::ResponseFinal,
-                        ),
+                    crate::transport_tx::OutboundMessage::response_final(
+                        qos,
+                        true,
+                        len,
                         as_encoder(&encode),
-                    ),
+                    )
+                    .on(self.reply_conduit(qos.priority(), true)),
                 )
                 .map(|_| ());
         }

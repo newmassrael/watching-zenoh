@@ -383,18 +383,13 @@ pub fn multicast_tx_interest<R>(
 ) -> Option<R> {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
     let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage {
+    Some(f(&crate::transport_tx::OutboundMessage::interest(
         // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).
-        outbound: crate::transport_tx::Outbound::control(
-            crate::sample::QosLevel::DEFAULT,
-            true,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &body,
-        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
-            crate::stats::MessageLabel::Interest,
-        )),
-    }))
+        crate::sample::QosLevel::DEFAULT,
+        true,
+        crate::transport_tx::size_hint(|| size),
+        &body,
+    )))
 }
 
 /// `f` handed the answer to a member's interest in liveliness tokens for one held token, written
@@ -736,17 +731,12 @@ pub fn multicast_tx_declaration<R>(
     let declaration = declaration.parts()?;
     let size = encoded_size(&declaration)?;
     let qos = declaration.qos();
-    Some(f(&crate::transport_tx::OutboundMessage {
-        outbound: crate::transport_tx::Outbound::control(
-            qos,
-            true,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &declaration,
-        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
-            crate::stats::MessageLabel::Declare,
-        )),
-    }))
+    Some(f(&crate::transport_tx::OutboundMessage::declaration(
+        qos,
+        true,
+        crate::transport_tx::size_hint(|| size),
+        &declaration,
+    )))
 }
 
 /// `f` handed `reply`, written from its parts by the writer of its kind, as a message lent for
@@ -780,17 +770,12 @@ pub fn multicast_tx_response_final<R>(
 ) -> Option<R> {
     let body = crate::lent_control::ResponseFinalOf { request_id, qos };
     let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage {
-        outbound: crate::transport_tx::Outbound::own_band(
-            qos,
-            true,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &body,
-        count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::control(
-            crate::stats::MessageLabel::ResponseFinal,
-        )),
-    }))
+    Some(f(&crate::transport_tx::OutboundMessage::response_final(
+        qos,
+        true,
+        crate::transport_tx::size_hint(|| size),
+        &body,
+    )))
 }
 
 /// `f` handed a queryable's reply written from the parts its stage lends
@@ -805,15 +790,18 @@ pub fn multicast_tx_reply_parts<R>(
     let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
     let size = writer.encoded_len().ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
-    Some(f(&crate::transport_tx::OutboundMessage {
-        outbound: crate::transport_tx::Outbound::own_band(
-            parts.qos,
-            true,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &body,
-        count: multicast_tx_reply_count(&parts),
-    }))
+    // Counted as the owned `Response` the same parts build is.
+    #[cfg(feature = "transport-stats")]
+    let class = crate::network_message::reply_parts_stats_class(&parts);
+    #[cfg(not(feature = "transport-stats"))]
+    let class = crate::stats::NetworkStatsClass::unread();
+    Some(f(&crate::transport_tx::OutboundMessage::reply(
+        parts.qos,
+        true,
+        crate::transport_tx::size_hint(|| size),
+        class,
+        &body,
+    )))
 }
 
 /// `f` handed the get `writer` writes from its borrowed parts
@@ -833,15 +821,13 @@ pub fn multicast_tx_request<R>(
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Some(f(&crate::transport_tx::OutboundMessage {
-        outbound: crate::transport_tx::Outbound::own_band(
-            qos,
-            true,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &body,
-        count: crate::transport_tx::TxCount::new(class),
-    }))
+    Some(f(&crate::transport_tx::OutboundMessage::query(
+        qos,
+        true,
+        crate::transport_tx::size_hint(|| size),
+        class,
+        &body,
+    )))
 }
 
 /// [`crate::declare_build::build_group_announcement`] written from its parts
@@ -977,16 +963,14 @@ pub fn multicast_tx_publication<R>(
     );
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Ok(f(&crate::transport_tx::OutboundMessage {
-        outbound: crate::transport_tx::Outbound::publication(
-            priority,
-            reliable,
-            qos,
-            crate::transport_tx::size_hint(|| size),
-        ),
-        body: &body,
-        count: crate::transport_tx::TxCount::new(class),
-    }))
+    Ok(f(&crate::transport_tx::OutboundMessage::publication(
+        priority,
+        reliable,
+        qos,
+        crate::transport_tx::size_hint(|| size),
+        class,
+        &body,
+    )))
 }
 
 /// The most bytes `item`'s network message encodes to: what its frame is reserved by when it is
@@ -1217,23 +1201,6 @@ pub fn multicast_tx_count(item: &MulticastTxItem) -> crate::transport_tx::TxCoun
     }
 }
 
-/// What the counters take of the reply `parts` describes, written from them with no owned
-/// `Response`, as [`multicast_tx_count`] reads the owned one the same parts build: on the reply's
-/// own band, by its class.
-#[cfg(all(feature = "alloc", feature = "codec-response"))]
-pub fn multicast_tx_reply_count(
-    parts: &crate::reply_stage::ReplyParts<'_>,
-) -> crate::transport_tx::TxCount {
-    #[cfg(feature = "transport-stats")]
-    let class = crate::network_message::reply_parts_stats_class(parts);
-    #[cfg(not(feature = "transport-stats"))]
-    let class = {
-        let _ = parts;
-        crate::stats::NetworkStatsClass::unread()
-    };
-    crate::transport_tx::TxCount::new(class)
-}
-
 // ─────────── the pull seam of a build with no allocator ───────────
 //
 // A node with no allocator offers its group a Put borrowed over the text and the bytes the caller
@@ -1350,16 +1317,14 @@ pub fn multicast_tx_offer_encoded<R>(
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
         let size = crate::tx_buf::encoded_len(&body);
-        Some(f(&crate::transport_tx::OutboundMessage {
-            outbound: crate::transport_tx::Outbound::publication(
-                offer.priority,
-                offer.reliable,
-                crate::sample::QosLevel::DEFAULT,
-                crate::transport_tx::size_hint(|| size),
-            ),
-            body: &body,
-            count: crate::transport_tx::TxCount::new(crate::stats::NetworkStatsClass::unread()),
-        }))
+        Some(f(&crate::transport_tx::OutboundMessage::publication(
+            offer.priority,
+            offer.reliable,
+            crate::sample::QosLevel::DEFAULT,
+            crate::transport_tx::size_hint(|| size),
+            crate::stats::NetworkStatsClass::unread(),
+            &body,
+        )))
     }
     // The owned item has no variant without the heap: the seam yields nothing.
     #[cfg(all(
@@ -2591,7 +2556,12 @@ mod lent_get_tallies {
 
 /// A reply a group's dispatch stages is counted as its owned record is, whichever form it is
 /// handed in.
-#[cfg(all(test, feature = "transport-stats", feature = "codec-response"))]
+#[cfg(all(
+    test,
+    feature = "transport-stats",
+    feature = "codec-push",
+    feature = "codec-response"
+))]
 mod reply_tallies {
     use super::*;
     use crate::qos::{CongestionControl, Priority};
@@ -2650,7 +2620,10 @@ mod reply_tallies {
                     let parts = parts(keyexpr, body, attachment);
                     let expected = owned(&parts);
                     assert_eq!(
-                        read(&multicast_tx_reply_count(&parts)),
+                        read(
+                            &multicast_tx_reply_parts(parts, |m| m.count)
+                                .expect("written from its parts")
+                        ),
                         expected,
                         "{keyexpr}"
                     );
@@ -2666,11 +2639,13 @@ mod reply_tallies {
             0
         };
         assert_eq!(
-            read(&multicast_tx_reply_count(&parts(
-                "@/a",
-                PartsBody::Put(b"answer"),
-                Some(&b"att"[..])
-            ))),
+            read(
+                &multicast_tx_reply_parts(
+                    parts("@/a", PartsBody::Put(b"answer"), Some(&b"att"[..])),
+                    |m| m.count
+                )
+                .expect("written from its parts")
+            ),
             NetworkStatsClass::net(
                 MessageLabel::Reply,
                 StatMessage::Reply,
