@@ -143,9 +143,7 @@ unsafe impl Sync for CMissClosure {}
 /// Zero an owned miss closure (pico `ze_internal_closure_miss_null`).
 #[no_mangle]
 pub unsafe extern "C" fn ze_internal_closure_miss_null(closure: *mut ze_owned_closure_miss_t) {
-    if !closure.is_null() {
-        *closure = ze_owned_closure_miss_t::null_value();
-    }
+    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
 }
 
 /// `true` iff the owned miss closure carries a callback (pico
@@ -154,7 +152,7 @@ pub unsafe extern "C" fn ze_internal_closure_miss_null(closure: *mut ze_owned_cl
 pub unsafe extern "C" fn ze_internal_closure_miss_check(
     closure: *const ze_owned_closure_miss_t,
 ) -> bool {
-    guard_val(|| !closure.is_null() && (*closure).call.is_some())
+    crate::abi::closure_check(closure.cast())
 }
 
 /// Build an owned miss closure (pico `ze_closure_miss`).
@@ -200,27 +198,14 @@ pub unsafe extern "C" fn ze_closure_miss_take(
     dst: *mut ze_owned_closure_miss_t,
     src: *mut ze_moved_closure_miss_t,
 ) {
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    *dst = core::mem::replace(&mut (*src)._this, ze_owned_closure_miss_t::null_value());
+    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
 }
 
 /// Drop a moved miss closure (pico `ze_closure_miss_drop`), running its C
 /// `drop(context)` exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn ze_closure_miss_drop(closure: *mut ze_moved_closure_miss_t) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_OK;
-        }
-        let owned = &mut (*closure)._this;
-        if let Some(dropfn) = owned.drop {
-            dropfn(owned.context);
-        }
-        *owned = ze_owned_closure_miss_t::null_value();
-        Z_OK
-    });
+    let _ = crate::abi::closure_drop(closure.cast());
 }
 
 /// Invoke a miss closure directly (pico `ze_closure_miss_call`).
@@ -239,6 +224,10 @@ pub unsafe extern "C" fn ze_closure_miss_call(
         Z_OK
     });
 }
+
+// The miss closure's null, check, take and drop are every closure's bodies, which read its words
+// where the block lays them.
+crate::abi::closure_shares_the_block!(ze_owned_closure_miss_t);
 
 // ---------------------------------------------------------------------------
 // advanced publisher
@@ -643,86 +632,37 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     })
 }
 
-/// Zero an owned advanced publisher (pico `ze_internal_advanced_publisher_null`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_advanced_publisher_null(
-    pub_: *mut ze_owned_advanced_publisher_t,
-) {
-    if !pub_.is_null() {
-        *pub_ = ze_owned_advanced_publisher_t::null_value();
-    }
+/// What lets go of a live advanced publisher's handle, its family's drop: the publisher's entities
+/// are retracted in pico's order, then its place is given back.
+///
+/// # Safety
+/// `handle` is a live advanced publisher's state, let go of once.
+unsafe fn free_advanced_publisher(handle: *mut c_void) {
+    crate::object_slot::release_entity(handle.cast::<AdvPubState>());
 }
 
-/// `true` iff the owned advanced publisher is live.
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_advanced_publisher_check(
-    pub_: *const ze_owned_advanced_publisher_t,
-) -> bool {
-    guard_val(|| !pub_.is_null() && !(*pub_).handle.is_null())
-}
+crate::abi::impl_handle_ownership7!(
+    ze_owned_advanced_publisher_t,
+    ze_loaned_advanced_publisher_t,
+    ze_moved_advanced_publisher_t,
+    free_advanced_publisher,
+    ze_internal_advanced_publisher_null,
+    ze_internal_advanced_publisher_check,
+    ze_advanced_publisher_loan,
+    ze_advanced_publisher_loan_mut,
+    ze_advanced_publisher_move,
+    ze_advanced_publisher_take,
+    ze_advanced_publisher_drop
+);
 
-/// Borrow an advanced publisher (pico `ze_advanced_publisher_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_publisher_loan(
-    pub_: *const ze_owned_advanced_publisher_t,
-) -> *const ze_loaned_advanced_publisher_t {
-    pub_ as *const ze_loaned_advanced_publisher_t
-}
-
-/// Borrow an advanced publisher mutably.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_publisher_loan_mut(
-    pub_: *mut ze_owned_advanced_publisher_t,
-) -> *mut ze_loaned_advanced_publisher_t {
-    pub_ as *mut ze_loaned_advanced_publisher_t
-}
-
-/// Move-cast an advanced publisher.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_publisher_move(
-    pub_: *mut ze_owned_advanced_publisher_t,
-) -> *mut ze_moved_advanced_publisher_t {
-    pub_ as *mut ze_moved_advanced_publisher_t
-}
-
-/// Take a moved advanced publisher.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_publisher_take(
-    dst: *mut ze_owned_advanced_publisher_t,
-    src: *mut ze_moved_advanced_publisher_t,
-) {
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    (*dst).handle = (*src)._this.handle;
-    (*dst)._pad = (*src)._this._pad;
-    (*src)._this = ze_owned_advanced_publisher_t::null_value();
-}
-
-/// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`).
+/// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
+/// answering `Z_OK` on every path as pico's does.
 #[no_mangle]
 pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
     pub_: *mut ze_moved_advanced_publisher_t,
 ) -> ZResult {
-    guarded(|| {
-        if pub_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*pub_)._this.handle;
-        if !handle.is_null() {
-            // Retracts the publisher's entities in pico's order, then gives its place back.
-            crate::object_slot::release_entity(handle.cast::<AdvPubState>());
-            (*pub_)._this = ze_owned_advanced_publisher_t::null_value();
-        }
-        Z_OK
-    })
-}
-
-/// Drop an advanced publisher (pico `ze_advanced_publisher_drop`) — the same
-/// path as the explicit undeclare, deliberately.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_publisher_drop(pub_: *mut ze_moved_advanced_publisher_t) {
-    let _ = ze_undeclare_advanced_publisher(pub_);
+    crate::abi::obj_drop(pub_.cast(), ze_owned_advanced_publisher_t::facts());
+    Z_OK
 }
 
 /// Publish through an advanced publisher (pico `ze_advanced_publisher_put`).
@@ -1661,86 +1601,37 @@ fn fire_miss(slot: &MissRooms, miss: &Miss) {
     });
 }
 
-/// Zero an owned advanced subscriber.
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_advanced_subscriber_null(
-    subscriber: *mut ze_owned_advanced_subscriber_t,
-) {
-    if !subscriber.is_null() {
-        *subscriber = ze_owned_advanced_subscriber_t::null_value();
-    }
+/// What lets go of a live advanced subscriber's handle, its family's drop
+/// ([`free_advanced_subscriber`]).
+///
+/// # Safety
+/// `handle` is a live advanced subscriber's state, let go of once.
+unsafe fn drop_advanced_subscriber(handle: *mut c_void) {
+    free_advanced_subscriber(handle.cast::<AdvSubState>());
 }
 
-/// `true` iff the owned advanced subscriber is live.
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_advanced_subscriber_check(
-    subscriber: *const ze_owned_advanced_subscriber_t,
-) -> bool {
-    guard_val(|| !subscriber.is_null() && !(*subscriber).handle.is_null())
-}
+crate::abi::impl_handle_ownership7!(
+    ze_owned_advanced_subscriber_t,
+    ze_loaned_advanced_subscriber_t,
+    ze_moved_advanced_subscriber_t,
+    drop_advanced_subscriber,
+    ze_internal_advanced_subscriber_null,
+    ze_internal_advanced_subscriber_check,
+    ze_advanced_subscriber_loan,
+    ze_advanced_subscriber_loan_mut,
+    ze_advanced_subscriber_move,
+    ze_advanced_subscriber_take,
+    ze_advanced_subscriber_drop
+);
 
-/// Borrow an advanced subscriber (pico `ze_advanced_subscriber_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_subscriber_loan(
-    subscriber: *const ze_owned_advanced_subscriber_t,
-) -> *const ze_loaned_advanced_subscriber_t {
-    subscriber as *const ze_loaned_advanced_subscriber_t
-}
-
-/// Borrow an advanced subscriber mutably.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_subscriber_loan_mut(
-    subscriber: *mut ze_owned_advanced_subscriber_t,
-) -> *mut ze_loaned_advanced_subscriber_t {
-    subscriber as *mut ze_loaned_advanced_subscriber_t
-}
-
-/// Move-cast an advanced subscriber.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_subscriber_move(
-    subscriber: *mut ze_owned_advanced_subscriber_t,
-) -> *mut ze_moved_advanced_subscriber_t {
-    subscriber as *mut ze_moved_advanced_subscriber_t
-}
-
-/// Take a moved advanced subscriber.
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_subscriber_take(
-    dst: *mut ze_owned_advanced_subscriber_t,
-    src: *mut ze_moved_advanced_subscriber_t,
-) {
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    (*dst).handle = (*src)._this.handle;
-    (*dst)._pad = (*src)._this._pad;
-    (*src)._this = ze_owned_advanced_subscriber_t::null_value();
-}
-
-/// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`).
+/// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's drop,
+/// answering `Z_OK` on every path as pico's does.
 #[no_mangle]
 pub unsafe extern "C" fn ze_undeclare_advanced_subscriber(
     subscriber: *mut ze_moved_advanced_subscriber_t,
 ) -> ZResult {
-    guarded(|| {
-        if subscriber.is_null() {
-            return Z_OK;
-        }
-        let handle = (*subscriber)._this.handle;
-        if !handle.is_null() {
-            free_advanced_subscriber(handle.cast::<AdvSubState>());
-            (*subscriber)._this = ze_owned_advanced_subscriber_t::null_value();
-        }
-        Z_OK
-    })
-}
-
-/// Drop an advanced subscriber (pico `ze_advanced_subscriber_drop`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_advanced_subscriber_drop(
-    subscriber: *mut ze_moved_advanced_subscriber_t,
-) {
-    let _ = ze_undeclare_advanced_subscriber(subscriber);
+    crate::abi::obj_drop(subscriber.cast(), ze_owned_advanced_subscriber_t::facts());
+    Z_OK
 }
 
 // --- the sample-miss listener ----------------------------------------------
@@ -1959,6 +1850,30 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
+    detect_publishers_on(subscriber, Some(liveliness_subscriber), callback, options)
+}
+
+/// What both detection doors declare, the form as data: a liveliness subscriber on the
+/// publisher-detection key of `subscriber`'s key, made as the plain liveliness subscriber is. `out`
+/// is the handle the owned form writes; the background form has none, so it refuses a closed
+/// session (the count it keeps is read only while the session is open), its closure holds the
+/// session's count open until the row lets go of it, and its owner lets go of the place at once.
+/// Consumes the moved closure on every path.
+///
+/// R2959 — upstream builds this listener with the plain `z_liveliness_declare_subscriber`
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `z_liveliness_declare_subscriber(&sess_rc, liveliness_subscriber, z_keyexpr_loan(&keyexpr), callback, &opt);`),
+/// so it gets that call's whole-key declaration and interest on it.
+///
+/// # Safety
+/// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a
+/// valid moved closure, `options` null or valid, `out`'s handle null or writable.
+unsafe fn detect_publishers_on(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: Option<*mut z_owned_subscriber_t>,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
+) -> ZResult {
     guarded(|| {
         if callback.is_null() {
             return Z_ERR_NULL;
@@ -1968,24 +1883,18 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
         *owned = z_owned_closure_sample_t::null_value();
 
-        if liveliness_subscriber.is_null() {
+        if out.is_some_and(|handle| handle.is_null()) {
             return Z_ERR_NULL;
         }
         let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
             return Z_ERR_NULL;
         };
+        if out.is_none() && state.engine.is_closed() {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        }
         let ke = wz_ext_pubsub::advanced_ke::publisher_detection_ke(state.keyexpr());
-        let history = if options.is_null() {
-            false
-        } else {
-            (*options).history
-        };
-        // R2959 — upstream builds this listener with the plain
-        // `z_liveliness_declare_subscriber`
-        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `z_liveliness_declare_subscriber(&sess_rc, liveliness_subscriber, z_keyexpr_loan(&keyexpr), callback, &opt);`),
-        // so it gets that call's whole-key declaration and interest on it.
+        let history = !options.is_null() && (*options).history;
         // The subscriber's place is taken from its session before anything is declared, so a
         // session with no place left refuses the declaration and declares nothing.
         let engine = state.engine.clone();
@@ -1993,18 +1902,32 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             &engine,
             crate::object_slot::Kind::LivelinessSubscriber,
         ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        // SAFETY: the count kept in the state is its session's, read only for the background
+        // form, whose session was found open above.
+        let session = match out {
+            Some(_) => None,
+            None => state
+                .session
+                .map(|count| unsafe { crate::session::session_hold_let_go(count) }),
         };
         // Its closure lies in the place, as a session's own liveliness subscriber's does, and its
         // handle is let go of as that one's is.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &ke, None, closure, history, None,
+            &engine, slot, &ke, None, closure, history, session,
         ) {
             Ok(placed) => {
-                *liveliness_subscriber = z_owned_subscriber_t {
-                    handle: placed as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
+                match out {
+                    Some(handle) => {
+                        *handle = z_owned_subscriber_t {
+                            handle: placed as *mut c_void,
+                            _pad: [core::ptr::null_mut(); 3],
+                        };
+                    }
+                    // No handle will undeclare it: its owner lets go of it at once, with no wait.
+                    None => crate::object_slot::release_entity(placed),
+                }
                 Z_OK
             }
             Err(code) => code,
@@ -2326,51 +2249,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        // Consume the moved closure FIRST.
-        let owned = &mut (*callback)._this;
-        let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
-
-        let Some(state) =
-            crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_NULL;
-        };
-        // A closed session takes no declaration, and the count kept for it is read only while
-        // the session is open.
-        if state.engine.is_closed() {
-            return crate::result::Z_ERR_SESSION_CLOSED;
-        }
-        let keyexpr = state.keyexpr();
-        let detection = wz_ext_pubsub::advanced_ke::publisher_detection_ke(keyexpr);
-        let history = !options.is_null() && (*options).history;
-        let engine = state.engine.clone();
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            &engine,
-            crate::object_slot::Kind::LivelinessSubscriber,
-        ) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // SAFETY: the count kept in the state is its session's, read only while the session is
-        // open, as checked above.
-        let session = state
-            .session
-            .map(|count| unsafe { crate::session::session_hold_let_go(count) });
-        match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &detection, None, closure, history, session,
-        ) {
-            Ok(placed) => {
-                // No handle will undeclare it: its owner lets go of it at once, with no wait.
-                crate::object_slot::release_entity(placed);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    detect_publishers_on(subscriber, None, callback, options)
 }
 
 #[cfg(test)]
@@ -3731,5 +3610,217 @@ mod tests {
             z_session_drop(z_session_move(&mut session));
         }
         assert_eq!(kept_drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// The advanced publisher's and subscriber's families move the whole block and leave the source
+    /// null, null clears the whole block, check reads the handle, and drop and undeclare of a null
+    /// block or pointer answer `Z_OK` and touch nothing. Turned red by a family emitted over another
+    /// type's facts: the subscriber's block is shorter than the publisher's, so the publisher's take
+    /// over it would leave the last byte of the source's padding behind.
+    #[test]
+    fn the_advanced_families_move_and_null_their_whole_blocks() {
+        // A handle never read through: the blocks are moved and nulled, never let go of live.
+        let marker = core::ptr::NonNull::<u8>::dangling()
+            .as_ptr()
+            .cast::<c_void>();
+        let publisher_tail = PUBLISHER_PAD.checked_sub(1);
+        let mut src = ze_owned_advanced_publisher_t::null_value();
+        let mut dst = ze_owned_advanced_publisher_t::null_value();
+        src.handle = marker;
+        if let Some(last) = publisher_tail {
+            src._pad[last] = 7;
+        }
+        // SAFETY: owned blocks of this crate's layout whose handle no call reads through.
+        unsafe {
+            assert!(ze_internal_advanced_publisher_check(&src));
+            ze_advanced_publisher_take(&mut dst, ze_advanced_publisher_move(&mut src));
+            assert!(!ze_internal_advanced_publisher_check(&src));
+            assert_eq!(dst.handle, marker);
+            if let Some(last) = publisher_tail {
+                assert_eq!(dst._pad[last], 7, "take moves the block's last byte");
+                assert_eq!(src._pad[last], 0, "take leaves the whole source null");
+            }
+            ze_internal_advanced_publisher_null(&mut dst);
+            assert!(dst.handle.is_null());
+            if let Some(last) = publisher_tail {
+                assert_eq!(dst._pad[last], 0, "null clears the block's last byte");
+            }
+            ze_advanced_publisher_drop(ze_advanced_publisher_move(&mut dst));
+            assert_eq!(
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut dst)),
+                Z_OK
+            );
+            assert_eq!(ze_undeclare_advanced_publisher(core::ptr::null_mut()), Z_OK);
+        }
+
+        let subscriber_tail = SUBSCRIBER_PAD.checked_sub(1);
+        let mut src = ze_owned_advanced_subscriber_t::null_value();
+        let mut dst = ze_owned_advanced_subscriber_t::null_value();
+        src.handle = marker;
+        if let Some(last) = subscriber_tail {
+            src._pad[last] = 9;
+        }
+        // SAFETY: as above.
+        unsafe {
+            assert!(ze_internal_advanced_subscriber_check(&src));
+            ze_advanced_subscriber_take(&mut dst, ze_advanced_subscriber_move(&mut src));
+            assert!(!ze_internal_advanced_subscriber_check(&src));
+            assert_eq!(dst.handle, marker);
+            if let Some(last) = subscriber_tail {
+                assert_eq!(dst._pad[last], 9);
+                assert_eq!(src._pad[last], 0);
+            }
+            ze_internal_advanced_subscriber_null(&mut dst);
+            assert!(dst.handle.is_null());
+            ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&mut dst));
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut dst)),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+    }
+
+    /// The miss closure's family runs on every closure's bodies: take moves all three words and
+    /// leaves the source null, drop runs the program's `drop(context)` once and a second drop
+    /// nothing, and null forgets a closure without running it. Turned red by a take or a null over
+    /// facts short of the three words, which would leave the `drop` word behind.
+    #[test]
+    fn the_miss_closures_family_runs_on_the_closure_bodies() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn no_call(_miss: *const ze_miss_t, _context: *mut c_void) {}
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            // SAFETY: the context is the counter below, which outlives every closure over it.
+            let count = unsafe { &*context.cast::<AtomicUsize>() };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let drops = AtomicUsize::new(0);
+        let context = core::ptr::from_ref(&drops).cast_mut().cast::<c_void>();
+        let closure = || ze_owned_closure_miss_t {
+            context,
+            call: Some(no_call),
+            drop: Some(count_drop),
+        };
+        let mut src = closure();
+        let mut dst = ze_owned_closure_miss_t::null_value();
+        // SAFETY: owned closures of this crate's layout over a counter that outlives them.
+        unsafe {
+            assert!(ze_internal_closure_miss_check(&src));
+            ze_closure_miss_take(&mut dst, ze_closure_miss_move(&mut src));
+            assert!(!ze_internal_closure_miss_check(&src));
+            assert!(src.context.is_null() && src.drop.is_none());
+            assert!(dst.drop.is_some() && dst.context == context);
+            ze_closure_miss_drop(ze_closure_miss_move(&mut dst));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(!ze_internal_closure_miss_check(&dst));
+            ze_closure_miss_drop(ze_closure_miss_move(&mut dst));
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                1,
+                "a second drop runs nothing"
+            );
+
+            let mut forgotten = closure();
+            ze_internal_closure_miss_null(&mut forgotten);
+            assert!(forgotten.context.is_null() && forgotten.drop.is_none());
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "null runs nothing");
+        }
+    }
+
+    /// Both detection doors run the one body, which consumes the moved closure before any refusal:
+    /// a null callback is refused with `Z_ERR_NULL` and nothing run, and a null subscriber (both
+    /// forms) or a null handle to write (the owned form) is refused with `Z_ERR_NULL` after the
+    /// closure's `drop(context)` ran once and the moved closure was left null. Turned red by a
+    /// refusal in `detect_publishers_on` moved above the closure's consumption, which leaves the
+    /// closure undropped.
+    #[test]
+    fn a_refused_detection_consumes_its_closure_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            // SAFETY: the context is the counter below, which outlives every closure over it.
+            let count = unsafe { &*context.cast::<AtomicUsize>() };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let drops = AtomicUsize::new(0);
+        let moved = || z_moved_closure_sample_t {
+            _this: z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&drops).cast_mut().cast::<c_void>(),
+                call: None,
+                drop: Some(count_drop),
+            },
+        };
+        let mut handle = z_owned_subscriber_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: null loans and options, moved closures over a counter that outlives them, and a
+        // handle the doors may write.
+        unsafe {
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    &mut handle,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers_background(
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 0, "no closure, nothing run");
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    &mut handle,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(
+                callback._this.drop.is_none(),
+                "the moved closure is left null"
+            );
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 2);
+
+            let mut callback = moved();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers_background(
+                    core::ptr::null(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(drops.load(Ordering::SeqCst), 3);
+            assert!(handle.handle.is_null(), "no refusal writes the handle");
+        }
     }
 }
