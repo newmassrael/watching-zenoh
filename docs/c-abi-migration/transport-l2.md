@@ -131,7 +131,7 @@ per call is the call's context):
    the link's write half (`LinkTx`), which a link and a group already share (`GroupTx` is today the
    group's form of exactly this pair); the limits settled at establishment or at the join; the peer rows
    (one for a unicast link, the members for a group).
-2. **One peer row.** `PeerRx<W>`: zid, whatami, the gates (`RxConduitWords<W>`), the markers rule and
+2. **One peer row.** `PeerRx<W>` (`crates/wz-session-core/src/peer_rx.rs`, defined first so the group lane builds its member rows on it): zid, whatami, the gates (`RxConduitWords<W>`), the markers rule and
    patch, the last-heard stamp and the lease it is held to, the chains by channel. A unicast transport
    has one, a group's members are its rows; the admit of a frame and the stage of a fragment are one body
    each over a `&PeerRx`.
