@@ -3671,12 +3671,17 @@ static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     background: None,
 };
 
-/// A refused publisher door's options: their moved encoding taken and let go of.
+/// A refused publisher door's options: their moved encoding taken and let go of. The encoding
+/// alone, not the options read whole as the declaration reads them: the levels are plain values
+/// a refusal has nothing to let go of, and reading them here was a second copy of that reading.
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
 unsafe fn drop_publisher_options(_callback: *mut c_void, options: *const c_void) {
-    drop(PublisherQos::declared_by(options.cast()));
+    let options = options.cast::<z_publisher_options_t>();
+    if !options.is_null() {
+        drop(crate::encoding::take_moved_encoding((*options).encoding));
+    }
 }
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken, the
