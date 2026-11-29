@@ -136,10 +136,17 @@ constants there).
 | commit | step | what | tests |
 |---|---|---|---|
 | `69fab84797` | the design | sections 1 to 4 | none |
-| (next commit) | C1 | `OpenSnapshots` in `wz-capi-pico` `session.rs`: `OpenRequest` carries the snapshots as one value, zero-sized in a build without `engine-tokio`, `config-policy` and `config-limits`, whose `policy()` and `limits()` are `opening_policy()` and `opening_limits()`; the pair `resolve_open` composed in every other build. `open_on_coop` and `open_on_tokio` read the two from it | `open_snapshot_tests::a_region_build_opens_under_the_snapshots_its_config_resolves_to` (red if `OpenSnapshots` is not zero-sized there, or reads other values than `resolve_open` composes for an empty config and one naming a mode and an endpoint); `a_build_that_states_snapshots_opens_under_what_it_stated` (red if the stating builds read the build's constants) |
+| `002b0bf59e` | C1 | `OpenSnapshots` in `wz-capi-pico` `session.rs`: `OpenRequest` carries the snapshots as one value, zero-sized in a build without `engine-tokio`, `config-policy` and `config-limits`, whose `policy()` and `limits()` are `opening_policy()` and `opening_limits()`; the pair `resolve_open` composed in every other build. `open_on_coop` and `open_on_tokio` read the two from it | `open_snapshot_tests::a_region_build_opens_under_the_snapshots_its_config_resolves_to` (red if `OpenSnapshots` is not zero-sized there, or reads other values than `resolve_open` composes for an empty config and one naming a mode and an endpoint); `a_build_that_states_snapshots_opens_under_what_it_stated` (red if the stating builds read the build's constants) |
+| `f8e22aa75d` | the client case's build | `LinkPhase` imported in `wz-capi-coop` `engine::direct` under `any(feature = "listen", feature = "group")`, the cfg of both its reads; every build without either (the client case, `wz-capi-coop` alone, `wz-capi-pico` with `os-host,link-udp`) failed on the unused import under `-D warnings` | none of its own: the builds that failed |
 
-**C1, expected, not measured.** `pico-client-coop-nostd` and `pico-api-coop-nostd` (both region
-builds): doors -150 to -400 (`open_request` no longer writes a `SessionPolicy` and a `SessionLimits`
+**C1, measured by main at `002b0bf59e`.** `pico-api-coop-nostd`: 651,212 B against main's
+658,075 (-6,863); the figure holds the two merged lanes' steps (client-transport, open-next) as well
+as C1, so C1's share is not read apart from it. `pico-client-coop-nostd` did not build at
+`002b0bf59e` (the import `f8e22aa75d` fixes), so the client's figure, the one C2 waits on, is
+main's measure of `f8e22aa75d` or later.
+
+**C1, expected for the client, not measured.** `pico-client-coop-nostd` and
+`pico-api-coop-nostd` (both region builds): doors -150 to -400 (`open_request` no longer writes a `SessionPolicy` and a `SessionLimits`
 into its result; `z_open` reads neither back and folds `pico_unicast_batch`, `pico_lease_ms`,
 `pico_keep_alive`, `pico_link_rx`, `pico_link_policy`, `pico_session_timeouts` and the two
 timeouts to constants of the build); other areas 0. Open Ir -40 to -120 (one write and one read of
