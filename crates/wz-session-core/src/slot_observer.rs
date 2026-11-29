@@ -669,13 +669,19 @@ pub struct SlotObserverOf<
     pub(crate) token_holders: TokenHolders,
 }
 
-/// The faces' peers holding a token on each key, counted by a half several faces share: a token
-/// on a key is present while any of them holds one, as zenoh's is, so the key's `Put` is told at
-/// its first holder and its `Delete` at its last. Each face's tables still keep their own tokens,
-/// which its link's loss retracts alone.
+/// The faces' peers holding a token on each key, counted by a half several faces share, by the link
+/// of the face that holds it: a token on a key is present while any of them holds one, as zenoh's
+/// is, so a row is told the key's `Put` at its first holder among the faces its links admit and
+/// its `Delete` at the last. Each face's tables still keep their own tokens, which its link's loss
+/// retracts alone.
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
 pub(crate) struct TokenHolders {
-    held: alloc::collections::BTreeMap<alloc::string::String, u32>,
+    /// Each key held, with how many tokens on it the faces of each link hold; a key no face holds
+    /// any more is taken out, and so is a link that holds none on it.
+    held: alloc::collections::BTreeMap<
+        alloc::string::String,
+        alloc::vec::Vec<(crate::link_restriction::FaceLink, u32)>,
+    >,
 }
 
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
@@ -686,37 +692,81 @@ impl TokenHolders {
         }
     }
 
-    /// Count what a token's news does to the holders of `keyexpr`: whether the rows are told.
+    /// Count what a token's news from the face of `face` does to the holders of `keyexpr`:
+    /// whether the count saw the holder the news changes, `false` only for a holder lost that it
+    /// never counted bound.
     fn count(
         &mut self,
         keyexpr: &str,
+        face: crate::link_restriction::FaceLink,
         holding: crate::declare::liveliness_subscriber::Holding,
     ) -> bool {
         use crate::declare::liveliness_subscriber::Holding;
         match holding {
             Holding::Gained => {
-                if let Some(holders) = self.held.get_mut(keyexpr) {
-                    *holders = holders.saturating_add(1);
-                    return false;
+                if !self.held.contains_key(keyexpr) {
+                    self.held.insert(keyexpr.into(), alloc::vec::Vec::new());
                 }
-                self.held.insert(keyexpr.into(), 1);
+                let Some(faces) = self.held.get_mut(keyexpr) else {
+                    return true;
+                };
+                match faces.iter_mut().find(|(link, _)| *link == face) {
+                    Some((_, holders)) => *holders = holders.saturating_add(1),
+                    None => faces.push((face, 1)),
+                }
                 true
             }
-            Holding::Lost => match self.held.get_mut(keyexpr) {
-                Some(holders) => match holders.checked_sub(1).filter(|left| *left > 0) {
-                    Some(left) => {
-                        *holders = left;
-                        false
-                    }
-                    None => {
-                        self.held.remove(keyexpr);
-                        true
-                    }
-                },
-                // A token the count never saw bound is told as one peer's table tells it.
-                None => true,
-            },
-            Holding::Unheld => !self.held.contains_key(keyexpr),
+            Holding::Lost => {
+                let Some(faces) = self.held.get_mut(keyexpr) else {
+                    return false;
+                };
+                let Some((_, holders)) = faces.iter_mut().find(|(link, _)| *link == face) else {
+                    return false;
+                };
+                *holders = holders.saturating_sub(1);
+                faces.retain(|(_, holders)| *holders > 0);
+                if faces.is_empty() {
+                    self.held.remove(keyexpr);
+                }
+                true
+            }
+            Holding::Unheld => true,
+        }
+    }
+
+    /// How many tokens on `keyexpr` the faces `links` admits hold.
+    fn held_through(&self, keyexpr: &str, links: crate::link_restriction::RowLinks) -> u32 {
+        self.held.get(keyexpr).map_or(0, |faces| {
+            faces
+                .iter()
+                .filter(|(link, _)| links.admits(*link))
+                .fold(0u32, |sum, (_, holders)| sum.saturating_add(*holders))
+        })
+    }
+
+    /// Whether a row of `links` is told a token's news on `keyexpr` from the face of `face`,
+    /// which changed the key's holders as `holding` says and was counted already (`seen`, as
+    /// [`Self::count`] answered): only through a face the row admits, a `Put` when the news made
+    /// the first holder among the faces the row admits, a `Delete` when none of them holds the key
+    /// after it. A holder lost that the count never saw is told as one peer's table tells it.
+    fn tells(
+        &self,
+        keyexpr: &str,
+        face: crate::link_restriction::FaceLink,
+        holding: crate::declare::liveliness_subscriber::Holding,
+        seen: bool,
+        links: crate::link_restriction::RowLinks,
+    ) -> bool {
+        use crate::declare::liveliness_subscriber::Holding;
+        if !links.admits(face) {
+            return false;
+        }
+        if !seen {
+            return true;
+        }
+        match holding {
+            Holding::Gained => self.held_through(keyexpr, links) == 1,
+            Holding::Lost | Holding::Unheld => self.held_through(keyexpr, links) == 0,
         }
     }
 }
@@ -742,9 +792,9 @@ impl<'a> TokenPresence<'a> {
         self.holders.held.keys().map(alloc::string::String::as_str)
     }
 
-    /// Tell subscriber `interest_id` of `subs` a `Put` of each held key its pattern meets, in
-    /// key order, through `cx`: how many. Each sample's `token_id` is `0`, as no one face's id
-    /// names a key that several faces may hold.
+    /// Tell subscriber `interest_id` of `subs` a `Put` of each held key its pattern meets and some
+    /// face its links admit holds, in key order, through `cx`: how many. Each sample's `token_id`
+    /// is `0`, as no one face's id names a key that several faces may hold.
     pub fn replay_to<L, X>(self, subs: &mut L, cx: &mut X, interest_id: u64) -> usize
     where
         L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers,
@@ -753,11 +803,14 @@ impl<'a> TokenPresence<'a> {
         use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
         use crate::declare::liveliness_subscriber::LivelinessDelivered;
         let mut told = 0usize;
+        let links = subs.links_of(interest_id);
         for key in self.keys() {
             let Some(pattern) = subs.pattern_of(interest_id) else {
                 break;
             };
-            if !crate::keyexpr_match::keyexpr_intersects(pattern, key) {
+            if !crate::keyexpr_match::keyexpr_intersects(pattern, key)
+                || self.holders.held_through(key, links) == 0
+            {
                 continue;
             }
             let Some((id, row)) = subs.row_of(interest_id) else {
@@ -814,6 +867,30 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
         self.subs.pattern_of(interest_id)
     }
 
+    fn links_of(&self, interest_id: u64) -> crate::link_restriction::RowLinks {
+        self.subs.links_of(interest_id)
+    }
+
+    fn fire_news<D>(
+        &mut self,
+        keyexpr: &str,
+        holding: crate::declare::liveliness_subscriber::Holding,
+        from: crate::declare::liveliness_subscriber::NewsFrom,
+        deliver: D,
+    ) -> usize
+    where
+        D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>),
+    {
+        let seen = self.holders.count(keyexpr, from.face, holding);
+        let holders = &*self.holders;
+        let face = from.face;
+        let admits = move |links: crate::link_restriction::RowLinks| {
+            holders.tells(keyexpr, face, holding, seen, links)
+        };
+        self.subs
+            .fire_matching(keyexpr, from.historical, admits, deliver)
+    }
+
     fn row_of(
         &mut self,
         interest_id: u64,
@@ -823,14 +900,6 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
 
     fn mark_history_complete(&mut self, interest_id: u64) {
         self.subs.mark_history_complete(interest_id);
-    }
-
-    fn tells(
-        &mut self,
-        keyexpr: &str,
-        holding: crate::declare::liveliness_subscriber::Holding,
-    ) -> bool {
-        self.holders.count(keyexpr, holding) && self.subs.tells(keyexpr, holding)
     }
 }
 
@@ -3866,32 +3935,122 @@ mod tests {
         );
     }
 
-    /// The count of a key's holders: the first holder and the last are told, the ones between are
-    /// not; a holder the count never saw is told as one peer's table tells it; a retraction of a
-    /// token no table held is told only while no face holds its key. Each assertion is red on the
-    /// arm of `TokenHolders::count` it names answering the other way.
+    /// The count of a key's holders, read by a row that admits every face: the first holder and
+    /// the last are told, the ones between are not; a holder the count never saw is told as one
+    /// peer's table tells it; a retraction of a token no table held is told only while no face
+    /// holds its key. Each assertion is red on the arm of `TokenHolders::tells` it names
+    /// answering the other way.
     #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
     #[test]
     fn the_holders_of_a_key_tell_its_first_and_its_last() {
         use crate::declare::liveliness_subscriber::Holding;
+        use crate::link_restriction::{FaceLink, RowLinks};
         let mut holders = TokenHolders::new();
-        assert!(holders.count("t/a", Holding::Gained), "the first holder");
-        assert!(!holders.count("t/a", Holding::Gained), "a second holder");
+        let mut news = |key: &str, holding: Holding| {
+            let seen = holders.count(key, FaceLink::UNNAMED, holding);
+            holders.tells(key, FaceLink::UNNAMED, holding, seen, RowLinks::ANY)
+        };
+        assert!(news("t/a", Holding::Gained), "the first holder");
+        assert!(!news("t/a", Holding::Gained), "a second holder");
         assert!(
-            !holders.count("t/a", Holding::Unheld),
+            !news("t/a", Holding::Unheld),
             "an unheld retraction of a key a face holds"
         );
-        assert!(!holders.count("t/a", Holding::Lost), "not the last holder");
-        assert!(holders.count("t/a", Holding::Lost), "the last holder");
+        assert!(!news("t/a", Holding::Lost), "not the last holder");
+        assert!(news("t/a", Holding::Lost), "the last holder");
         assert!(
-            holders.count("t/a", Holding::Unheld),
+            news("t/a", Holding::Unheld),
             "an unheld retraction of a key no face holds"
         );
-        assert!(
-            holders.count("t/b", Holding::Lost),
-            "a holder the count never saw"
+        assert!(news("t/b", Holding::Lost), "a holder the count never saw");
+        assert!(news("t/a", Holding::Gained), "present again");
+    }
+
+    /// Rows restricted to one link each and a row that admits every face, over one key two faces
+    /// hold: each row is told the key's `Put` at the first holder among the faces it admits and
+    /// its `Delete` at the last of them, and nothing through a face it does not admit. Red on
+    /// `TokenHolders::held_through` summing every link's holders (the second face's `Put` and the
+    /// first face's `Delete` are not told to the row of that face alone), or on `tells` without
+    /// its `links.admits(face)` test (a row is told through a face it does not admit).
+    #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
+    #[test]
+    fn a_row_is_told_a_keys_first_and_last_holder_among_the_faces_it_admits() {
+        use crate::declare::liveliness_subscriber::{
+            BoxedLivelinessSampleSink, Holding, LivelinessSubscriberTable,
+            LocalLivelinessSubscribers, NewsFrom,
+        };
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+        let mut table: LivelinessSubscriberTable<BoxedLivelinessSampleSink> =
+            LivelinessSubscriberTable::with_sink_backing();
+        let sink = || BoxedLivelinessSampleSink::new(|_sample| {});
+        for (id, links) in [(1, only(1)), (2, only(2)), (3, RowLinks::ANY)] {
+            assert_eq!(
+                table.register_unreplayed_linked(id, "t/a", false, links, sink()),
+                Ok(true)
+            );
+        }
+        let mut holders = TokenHolders::new();
+        let mut news = |holding: Holding, slot: u8| {
+            let mut counted = CountedSubscribers {
+                subs: &mut table,
+                holders: &mut holders,
+            };
+            let from = NewsFrom {
+                historical: false,
+                face: FaceLink::of(LinkSlot::new(slot)),
+            };
+            let mut told = Vec::new();
+            let fired = counted.fire_news("t/a", holding, from, |id, _row| told.push(id));
+            assert_eq!(fired, told.len());
+            told
+        };
+        assert_eq!(news(Holding::Gained, 1), [1, 3], "the first holder");
+        assert_eq!(news(Holding::Gained, 2), [2], "the first through slot 2");
+        assert_eq!(news(Holding::Lost, 1), [1], "slot 1's last holder");
+        assert_eq!(news(Holding::Lost, 2), [2, 3], "the key's last holder");
+        assert_eq!(news(Holding::Unheld, 1), [1, 3], "no face holds it");
+    }
+
+    /// A history subscriber restricted to one link is replayed only the keys a face of that link
+    /// holds: `t/a`, held through slot 1, and not `t/b`, held through slot 2 alone. Red on
+    /// `TokenPresence::replay_to` without its `held_through(key, links) == 0` skip (both keys
+    /// replayed).
+    #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
+    #[test]
+    fn a_restricted_history_is_replayed_only_the_keys_its_links_hold() {
+        use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+        use crate::declare::liveliness_subscriber::{
+            BoxedLivelinessSampleSink, Holding, LivelinessSubscriberTable,
+        };
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let told = told.clone();
+            BoxedLivelinessSampleSink::new(move |sample: LivelinessSample<'_>| {
+                told.lock()
+                    .unwrap()
+                    .push((sample.kind, sample.keyexpr.to_string()));
+            })
+        };
+        let mut table: LivelinessSubscriberTable<BoxedLivelinessSampleSink> =
+            LivelinessSubscriberTable::with_sink_backing();
+        let links = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+        assert_eq!(
+            table.register_unreplayed_linked(4, "t/*", true, links, sink),
+            Ok(true)
         );
-        assert!(holders.count("t/a", Holding::Gained), "present again");
+        let mut holders = TokenHolders::new();
+        holders.count("t/a", FaceLink::of(LinkSlot::new(1)), Holding::Gained);
+        holders.count("t/b", FaceLink::of(LinkSlot::new(2)), Holding::Gained);
+        let presence = TokenPresence::of(&holders);
+        assert_eq!(presence.keys().collect::<Vec<_>>(), vec!["t/a", "t/b"]);
+        assert_eq!(presence.replay_to(&mut table, &mut (), 4), 1);
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![(LivelinessSampleKind::Put, "t/a".to_string())]
+        );
     }
 
     /// A history subscriber registered in a half two faces share is replayed each key some face's

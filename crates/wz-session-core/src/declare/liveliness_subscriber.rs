@@ -175,18 +175,33 @@ pub trait LocalLivelinessSubscribers {
     /// The responder ended the history of the subscriber whose Interest is `interest_id`.
     fn mark_history_complete(&mut self, interest_id: u64);
 
-    /// Whether a peer token's news on `keyexpr`, which changes its key's holders as `holding`
-    /// says, is told to the rows at all. Subscribers that hear one peer's table tell every one; a
-    /// half that several faces share tells a key's `Put` at its first holder and its `Delete` at
-    /// its last, since a token on a key is present while any face holds one.
-    fn tells(&mut self, keyexpr: &str, holding: Holding) -> bool {
-        let _ = (keyexpr, holding);
-        true
+    /// The links of the subscriber whose Interest is `interest_id`: [`RowLinks::ANY`] for a table
+    /// whose rows keep none, and for an id no row holds.
+    fn links_of(&self, interest_id: u64) -> RowLinks {
+        let _ = interest_id;
+        RowLinks::ANY
+    }
+
+    /// Hand `deliver` each row a peer token's news on `keyexpr` from `from` is told to, the
+    /// news changing its key's holders as `holding` says: how many. Subscribers that hear one
+    /// peer's table are told every one, as [`Self::fire_matching`] hands the rows the news's face
+    /// reaches; a half several faces share counts each key's holders by the link of their face and
+    /// tells a row a key's `Put` at its first holder among the faces the row admits and its
+    /// `Delete` at the last, since a token on a key is present while any face holds one.
+    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
+    where
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+        Self: Sized,
+    {
+        let _ = holding;
+        let face = from.face;
+        let admits = move |links: RowLinks| links.admits(face);
+        self.fire_matching(keyexpr, from.historical, admits, deliver)
     }
 }
 
 /// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
-/// it, which a half several faces share counts ([`LocalLivelinessSubscribers::tells`]).
+/// it, which a half several faces share counts ([`LocalLivelinessSubscribers::fire_news`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holding {
     /// A peer's table bound a token on the key: its `Put`.
@@ -418,7 +433,7 @@ where
 }
 
 /// `tell_reached` of a peer token's news that changes its key's holders as `holding` says, told
-/// only where the subscribers say it is (`LocalLivelinessSubscribers::tells`): how many rows.
+/// to the rows the subscribers say it is (`LocalLivelinessSubscribers::fire_news`): how many.
 #[cfg(feature = "storage-profile")]
 fn tell_holding<L: LocalLivelinessSubscribers, X>(
     subs: &mut L,
@@ -432,10 +447,20 @@ fn tell_holding<L: LocalLivelinessSubscribers, X>(
 where
     L::Sink: LivelinessDelivered<X, L::RowId>,
 {
-    if !subs.tells(keyexpr, holding) {
-        return 0;
-    }
-    tell_reached(subs, cx, holding.kind(), keyexpr, held, token_id, from)
+    let kind = holding.kind();
+    subs.fire_news(keyexpr, holding, from, |id, row| {
+        L::Sink::tell_held(
+            cx,
+            id,
+            row,
+            LivelinessSample {
+                kind,
+                keyexpr,
+                token_id,
+            },
+            held,
+        )
+    })
 }
 
 /// Per-subscriber slot. Private to this module; consumers interact
@@ -1819,6 +1844,13 @@ impl<C: LivelinessSampleSink, P: Storage> LocalLivelinessSubscribers
         self.keyexpr(interest_id)
     }
 
+    fn links_of(&self, interest_id: u64) -> RowLinks {
+        self.slots
+            .iter()
+            .find(|slot| slot.interest_id == interest_id)
+            .map_or(RowLinks::ANY, |slot| slot.links)
+    }
+
     fn row_of(&mut self, interest_id: u64) -> Option<(u64, RowAccess<'_, C>)> {
         self.slots
             .iter_mut()
@@ -2458,6 +2490,10 @@ impl<P: Storage> PeerTokens<P> {
     where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
+        // A row is replayed only the tokens of a face its links admit.
+        if !subs.links_of(interest_id).admits(self.face) {
+            return 0;
+        }
         // S9a — replayed in ascending token id, one at a time, with nothing collected: each round
         // finds the lowest matching id above the last one fired.
         let mut replayed = 0usize;
