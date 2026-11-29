@@ -237,7 +237,7 @@ client 178,498):
 | `f3cd67207f` (RS2) | 607,851 (-4,791) | 178,498 (0) |
 | `051d10419d` (RS2 to RS3b, the walk) | 605,764 (-6,878) | 178,341 (-157) |
 | `e6208eaed7` (with the scan and the repeats as ids, taken back after) | 605,439 (-7,203) | 178,763 (+265) |
-| `d60ad8a3fc` (the take-back, the single copies) | main's reading | main's reading |
+| `d60ad8a3fc` (the take-back, the single copies) | 606,576 (-6,066) | 178,300 (-198) |
 
 The stores' remaining share lies in the per-kind entity bodies (section 9), the entity machine
 lane's step.
