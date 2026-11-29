@@ -1,0 +1,42 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-9-query", "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+- Land integration int-1128n: the twin's structure steps that measured smaller under the owner's ruling of the ultimate structure (twin-budget.md 3.0: one transport state per link, one session with every face a row, thin doors, no case may grow).
+- Admitted only steps measured against one base (main 93f372edb) that shrink the client case and the API twin or hold them while fixing a defect. Result at the tip: client 178,498 (base 182,670), API twin 612,342 (base 658,075), open Ir W/P 0.82 (base 1.06), 64 B receive Ir W/P 0.78.
+- Carried, not landed: get-querier (twin above base), twin-advanced (reds), codec F2..F5 (wait for SCE per-arm writers), capi-c-engine after f3608ba257 (link restriction and flip under measure).
+'''
+changes = '''
+- Merge origin/main into int-1128n.
+- fix(session-core): Name a declaration table's kind only where it is read.
+- Merge capi-c-engine f3608ba257 into int-1128n.
+- Merge twin-sessions ab85514e5a into int-1128n.
+- fix(engine): Take an entity's order where its declaring call made it.
+- fix(engine): Let the two declaration orders inline into their doors.
+- fix(engine): Answer each kind's declaration as the port names it.
+- fix(session-core): Keep the Interest's name inlined in its one caller.
+- fix(engine): Admit a subscriber before its row is made, as it was.
+- fix(session-core): Let a filter that asks nothing spend no id again.
+- fix(session-core): Ask one own-half body of every kind's table.
+- fix(engine): Let the close walk only the kinds of rows the build keeps.
+- fix(session-core): Let the compiler place put_filter again.
+- fix(session-core): Let the compiler place undeclare_row again.
+- fix(session-core): Keep the close from copying the undeclarations.
+- fix(session-core): Put every write filter by one insert body.
+- fix(engine): Keep the three declaration orders out of line again.
+- fix(engine): Read a filter's wire key as is, and drop a stale import.
+- fix(engine): Name a subscriber's handle only where the round reads it.
+- Merge branch 'twin-doors-1128' into twin-tables-1128.
+- test(engine): Build the stops test only where a later leg asks it.
+- fix(engine): Number a put's take by a saturating add.
+- fix(engine): Let a dial-only build's face set go by its own drop.
+- Merge remote-tracking branch 'origin/main' into twin-driver-1128.
+- Merge origin/main 7dad16d25f into twin-driver-1128.
+- Fix on the integration: the router get kept a leg minter the one-callback change removed (wz-zenoh).
+- Fix on the integration: a declaration table names its kind only where it is read (dead code in the runtime-coop build).
+- Merge of main: the stack call contract text keeps both sides.
+'''
+verification = '''
+- Measured on bx per lane and on the integration (int4..int8): every crate the lanes touch tested and clippy-checked per crate and per feature arm (pico client arm, coop group and threads, tokio, capi-core, capi-c, ext-pubsub, zenoh API); fmt; stack bound selftest and contract; size ledger on pico-client-coop-nostd and pico-api-coop-nostd; opprofile open; subprofile 64. A group test that judged its wait on an empty condition and a quiet-session test judged by wall clock were rewritten to judge by events.
+'''
+carry = '''
+- Carry: capi-c-engine flip (shared half owns one deferred queue under its lock; row-level link restriction measured next); twin-sessions fragments through the links' fragment_in_place and one sink for the work form; twin-tables T6c (peer pools, B11's files) and the twin's +456 from the wrapper inlining; get-querier twin +429; codec F2..F5 on SCE per-arm writers (codec ADR with R1, R2, R4, R5, R6); SCE 0168 stage 1 consumer measure to report; mcu-executor-diet step 3 Layer Q; quiet-session test residual ~10 s bound exposure.
+'''
