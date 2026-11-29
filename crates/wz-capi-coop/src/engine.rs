@@ -11594,6 +11594,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .is_some_and(|order| counted_locally(order.table()));
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         let mut refused = None;
+        // A token's key the ABI named it by, which the token's row does not keep: held to the end
+        // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
         let declared = self.live_on_link(|core, tx| {
@@ -11772,8 +11774,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         drop(unmade);
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         drop(refused);
-        #[cfg(feature = "liveliness")]
-        drop(unkept);
         let declared = match declared {
             Some(Ok(declared)) => declared,
             Some(Err(why)) => return Err(why),

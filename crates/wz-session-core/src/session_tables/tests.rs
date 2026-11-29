@@ -3024,7 +3024,7 @@ fn lent_tables_lie_where_their_description_counts_them() {
     );
     let lines = SessionTables::<Calls, Lent>::places(0, 0);
     let region = SessionTables::<Calls, Region>::places(0, 0);
-    let counts = rows.counts();
+    let counts = SessionTables::<Calls, Lent>::row_counts(&rows);
     assert_eq!(lines.seq_lines().len(), region.seq_lines().len());
     for (line, placed) in lines.seq_lines().iter().zip(region.seq_lines()) {
         assert_eq!(
@@ -4719,13 +4719,14 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     }
     let fire = |tables: &mut Tables, remote: bool, target: Option<QueryTarget>| {
         let mut asked = Vec::new();
-        let fired = tables.queryables.fire_matching_queryables(
-            "q/a",
-            KeyFacts::of("q/a"),
-            remote,
-            target,
-            |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
-        );
+        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.subscribers)
+            .fire_matching_queryables(
+                "q/a",
+                KeyFacts::of("q/a"),
+                remote,
+                target,
+                |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
+            );
         assert_eq!(fired, asked.len());
         asked
     };
@@ -4734,8 +4735,8 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     assert_eq!(fire(&mut tables, false, None), [1, 3]);
     #[cfg(feature = "storage-profile")]
     {
-        assert!(tables.queryables.has_local_queryable("q/a", false));
-        assert!(!tables.queryables.has_local_queryable("elsewhere", false));
+        assert!(tables.queryables().has_local_queryable("q/a", false));
+        assert!(!tables.queryables().has_local_queryable("elsewhere", false));
     }
 }
 
@@ -6005,8 +6006,8 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
     assert!(tables.subscribers().contains(three.handle));
 }
 
-/// A call one pin of the latched tables begins, of either kind.
-type PinnedCall = <Listener<CClosure<u32>, CClosure<u32>> as RowCallback>::Call;
+/// A call one pin of the latched tables begins, of any kind.
+type PinnedCall = <SubscriberCallback<Latched> as RowCallback>::Call;
 
 /// The numbers of the rows `calls` were begun on, in their order.
 fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
@@ -6025,7 +6026,7 @@ fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
 fn end_all<const N: usize>(calls: &mut BoundedVec<PinnedCall, N, Static>) -> bool {
     let mut drained = false;
     while let Some(call) = calls.pop() {
-        drained |= ended::<Listener<CClosure<u32>, CClosure<u32>>>(call);
+        drained |= ended::<SubscriberCallback<Latched>>(call);
     }
     drained
 }

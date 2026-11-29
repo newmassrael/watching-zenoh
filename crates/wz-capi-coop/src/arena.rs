@@ -2780,7 +2780,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn put_entities(&mut self) {
         // The session's one table set, holding the kinds moved onto it so far: the write filters,
         // the matching listeners and the Interests they hold among them.
-        let tables = self.sized(registry_bytes(&self.tables().counts()));
+        let tables = self.sized(registry_bytes(&crate::engine::CoopTables::row_counts(
+            &self.tables(),
+        )));
         self.put(ArenaPart::SessionTables, 1, tables);
         // The keys of those rows and of every other keyed row of the session, in one area that a
         // key takes a block of as long as it is held (`TableLender::keys`), not a row of

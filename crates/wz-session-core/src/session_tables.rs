@@ -3057,7 +3057,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The rows of the one table of entities `rows` gives: a subscriber's each and, where the
     /// tables keep them, a liveliness subscriber's each, a token's each and a queryable's each.
-    fn subscriber_rows(rows: &TableRows) -> usize {
+    const fn subscriber_rows(rows: &TableRows) -> usize {
         let live = if Self::LIVELINESS_ROWS {
             rows.liveliness_subscribers
         } else {
@@ -3073,6 +3073,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .saturating_add(live)
             .saturating_add(tokens)
             .saturating_add(queryables)
+    }
+
+    /// The counts the lines of these tables' description are lent for `rows` ([`Self::places`]):
+    /// [`TableRows::counts`], and the one table of entities lent the rows of the kinds these
+    /// tables keep alone, none for a kind the build lays out that they keep none of.
+    pub const fn row_counts(rows: &TableRows) -> RowCounts {
+        rows.counts()
+            .with(RowCount::EntityRows, Self::subscriber_rows(rows))
     }
 
     /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
@@ -5238,7 +5246,7 @@ impl<F: RowCallbacks> SessionTables<F, Lent> {
                 core::ptr::NonNull::from(&mut tables).cast::<u8>(),
                 keys,
                 &Self::LINES,
-                &rows.counts(),
+                &Self::row_counts(rows),
                 &mut lend,
             );
         }
@@ -5251,7 +5259,7 @@ impl<F: RowCallbacks> SessionTables<F, Lent> {
     /// past the address space. A const fn, so a build whose limits are fixed lays its session's
     /// arena out when it compiles.
     pub const fn arena_bytes(rows: &TableRows) -> Option<usize> {
-        seq_bytes(Self::LINES.seq_lines(), &rows.counts())
+        seq_bytes(Self::LINES.seq_lines(), &Self::row_counts(rows))
     }
 }
 
@@ -5340,12 +5348,13 @@ const fn counted(columns: [SeqPlace; 2], count: RowCount) -> [SeqPlace; 2] {
 }
 
 impl TableRows {
-    /// The counts the lines of the tables' description are lent ([`SessionTables::places`]).
+    /// The counts the lines of the tables' description are lent ([`SessionTables::places`]) but
+    /// the one table of entities', whose rows are of the kinds the tables keep
+    /// ([`SessionTables::row_counts`]).
     pub const fn counts(&self) -> RowCounts {
         RowCounts::NONE
             .with(RowCount::Keyexprs, self.keyexprs)
             .with(RowCount::Subscribers, self.subscribers)
-            .with(RowCount::EntityRows, self.entity_rows())
             .with(RowCount::WriteFilters, self.write_filters())
             .with(RowCount::MatchingListeners, self.matching_listeners)
             .with(RowCount::PendingGets, self.pending_gets())

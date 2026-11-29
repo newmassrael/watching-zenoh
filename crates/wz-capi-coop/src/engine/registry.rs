@@ -819,9 +819,7 @@ impl Registry {
         // The rows each line of the registry's description is lent: the application's tables' and
         // lists', the session's own gets', a set for each set and a mark for each past the dial
         // role's, and a table owed for each row of the session's pool of its peers' tokens.
-        let counts = rows
-            .app
-            .counts()
+        let counts = super::CoopTables::row_counts(&rows.app)
             .and(&App::list_counts(limits)?)
             .and(&rows.gets.rows.counts())
             .with(RowCount::FaceSets, rows.peers.sets())
@@ -2780,7 +2778,7 @@ mod tests {
     fn registry_counts(faces: usize, pools: PeerPoolRows) -> RowCounts {
         let rows = observer_rows();
         let peers = test_peers(faces, pools, true);
-        rows.counts()
+        super::super::CoopTables::row_counts(&rows)
             .and(&App::list_counts(&SessionLimits::defaults()).expect("the build's watchers"))
             .and(&test_gets(faces).rows.counts())
             .with(RowCount::FaceSets, peers.sets())
@@ -3589,7 +3587,7 @@ mod tests {
             "the lists are the engine's own observer's"
         );
         let tables_rows = observer_rows();
-        let tables = registry_bytes(&tables_rows.counts());
+        let tables = registry_bytes(&super::super::CoopTables::row_counts(&tables_rows));
         assert_eq!(
             tables,
             CoopTables::arena_bytes(&tables_rows),
