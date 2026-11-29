@@ -1905,12 +1905,15 @@ pub enum TakenRow<F: RowCallbacks> {
     Token,
     /// A liveliness subscriber's callback.
     LivelinessSubscriber(F::LivelinessSubscriber),
+    /// A write filter, which calls nothing: only its refused declaration hands it back, a filter
+    /// standing being undeclared by [`SessionTables::unwatch`].
+    WriteFilter,
 }
 
 /// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): its kind the
 /// variant, and what its row keeps beside its key the variant's fields, so a declaration of any
 /// kind is one call.
-pub enum EntityAsk<F: RowCallbacks> {
+pub enum EntityAsk<'a, F: RowCallbacks> {
     /// A subscriber taking what `origin` admits.
     Subscriber {
         /// The origin of the traffic it takes.
@@ -1935,6 +1938,20 @@ pub enum EntityAsk<F: RowCallbacks> {
         history: bool,
         /// Its callback.
         callback: F::LivelinessSubscriber,
+    },
+    /// The write filter of a publisher or a querier, counting what `plane` does, the session's
+    /// own entities too with `count_local`, holding an Interest named as `ask` says, or none for
+    /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
+    /// the Interests' table and holds the declaration its key is named by, the form's `prefix`;
+    /// it is retracted as its Interest's end, so the form's `own` and `retraction` name nothing
+    /// of it. It calls nothing.
+    WriteFilter {
+        /// What it counts.
+        plane: Plane,
+        /// Whether the session's own entities count.
+        count_local: bool,
+        /// How its Interest is named, `None` for none.
+        ask: Option<InterestName<'a>>,
     },
 }
 
@@ -3160,12 +3177,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare the entity `ask` names on `key`, of whichever kind it is, as that kind's own
     /// declaration does ([`Self::declare_subscriber`] and its kin): one answer for every kind, its
-    /// row named by its table. A refusal hands back what the caller drops ([`TakenRow`]).
+    /// row named by its table. A refusal hands back what the caller drops ([`TakenRow`]). A write
+    /// filter is numbered by its Interest's id, or, when it asks nothing, by an id it spends all
+    /// the same, as zenoh-pico's `_z_add_interest` takes one before it decides whether to send.
     pub fn declare_entity(
         &mut self,
         key: &str,
         form: KeyForm,
-        ask: EntityAsk<F>,
+        ask: EntityAsk<'_, F>,
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
         match ask {
             EntityAsk::Subscriber { origin, callback } => self
@@ -3192,6 +3211,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .declare_liveliness_subscriber(key, history, form, callback)
                 .map(Declared::entity)
                 .map_err(|refused| refused.taking(TakenRow::LivelinessSubscriber)),
+            EntityAsk::WriteFilter {
+                plane,
+                count_local,
+                ask,
+            } => self.declare_entity_filter(key, form, plane, count_local, ask),
+        }
+    }
+
+    /// The write filter arm of [`Self::declare_entity`]. The id spent by one that asks nothing is
+    /// taken first, so none left refuses it with nothing kept, and given back when the filter is
+    /// refused after, so a refused filter spends none.
+    fn declare_entity_filter(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        plane: Plane,
+        count_local: bool,
+        ask: Option<InterestName<'_>>,
+    ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
+        let refused = |why: RegisterError| -> Refused<TakenRow<F>> {
+            Refused {
+                why,
+                callback: TakenRow::WriteFilter,
+            }
+        };
+        let ids = self.next_entity;
+        // No id is spent where the filter holds an Interest, whose id numbers it: `0`, which no
+        // entity is numbered by, stands for none, and a filter given an ask holds one.
+        let spent = match ask {
+            Some(_) => 0,
+            None => match self.next_entity.take() {
+                Some(id) => id,
+                None => return Err(refused(RegisterError::IdsExhausted)),
+            },
+        };
+        match self.put_filter(
+            plane,
+            key,
+            count_local,
+            ask,
+            form.prefix,
+            FilterOwner::Entity,
+        ) {
+            Ok((watching, row_key)) => Ok(DeclaredEntity {
+                row: DeclaredRow::of(watching.handle),
+                id: watching.interest.map_or(spent, |opened| opened.id),
+                key: row_key,
+            }),
+            Err(why) => {
+                if ask.is_none() {
+                    self.next_entity = ids;
+                }
+                Err(refused(why))
+            }
         }
     }
 
@@ -3535,6 +3608,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         own: Option<KeyexprHandle>,
         owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
+        self.put_filter(plane, key, count_local, ask, own, owner)
+            .map(|(watching, _)| watching)
+    }
+
+    /// [`Self::declare_filter`], with the filter's key as its row keeps it, read where the row was
+    /// put, as an entity's is ([`Declared::key`]).
+    fn put_filter(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        ask: Option<InterestName<'_>>,
+        own: Option<KeyexprHandle>,
+        owner: FilterOwner,
+    ) -> Result<(Watching<kind::WriteFilter>, RowKey), RegisterError> {
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
         match self.kept_write_filters() {
@@ -3567,18 +3655,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(None),
         };
-        let inserted = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.insert(row).ok());
-        let handle = inserted.ok_or(RegisterError::TableFull)?;
+        let (handle, row_key) = {
+            let vacant = self
+                .kept_write_filters_mut()
+                .and_then(|filters| filters.vacant())
+                .ok_or(RegisterError::TableFull)?;
+            let (handle, row) = vacant.insert(row);
+            (handle, RowKey::of(row.key(), row.own()))
+        };
         hold_keyexpr(&self.keyexprs, own);
-        Ok(Watching {
-            handle,
-            interest: interest.map(|held| OpenedInterest {
+        Ok((
+            Watching {
                 handle,
-                id: held.id,
-            }),
-        })
+                interest: interest.map(|held| OpenedInterest {
+                    handle,
+                    id: held.id,
+                }),
+            },
+            row_key,
+        ))
     }
 
     /// Undeclare the write filter `handle` names, and every matching listener declared on it:

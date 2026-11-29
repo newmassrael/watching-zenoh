@@ -6291,6 +6291,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
                 TakenRow::Queryable(n) => (1, n),
                 TakenRow::Token => (2, 0),
                 TakenRow::LivelinessSubscriber(n) => (3, n),
+                TakenRow::WriteFilter => (4, 0),
             };
             (undeclared.id, kind, callback)
         })
@@ -6393,6 +6394,70 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert!(matches!(refused.callback, TakenRow::Token));
+}
+
+/// A write filter is declared by the one declaration of every kind: its row is in the Interests'
+/// table, holds the declaration its key is named by, and is numbered by its Interest, or by the id
+/// it spends when it asks nothing; a refused one spends none and hands back a filter's nothing.
+///
+/// # Control
+///
+/// An arm of `SessionTables::declare_entity` that put the filter in another table reds `table`;
+/// one that held the form's `own` in place of its `prefix` reds `held`; one that spent no id
+/// for a filter asking nothing reds `spent`; one that kept the id a refused filter took reds
+/// `given back`.
+#[test]
+fn a_write_filter_is_declared_by_the_one_declaration() {
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/f").unwrap();
+    let filter = |ask| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask,
+    };
+    let form = KeyForm {
+        prefix: Some(declared.handle),
+        ..KeyForm::default()
+    };
+    let asking = tables
+        .declare_entity("demo/f", form, filter(Some(InterestName::whole("demo/f"))))
+        .unwrap();
+    assert_eq!(asking.row.table, DeclaredTable::Interests, "table");
+    assert_eq!(asking.id, 1);
+    let handle: WriteFilterHandle = asking.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert_eq!(row.interest().map(|interest| interest.id), Some(asking.id));
+    assert_eq!(row.own(), Some(declared.handle), "held");
+    assert_eq!(asking.key.held, Some(declared.handle));
+    // SAFETY: the row the key was read off stands.
+    assert_eq!(unsafe { asking.key.text() }, "demo/f");
+
+    let quiet = tables
+        .declare_entity("demo/q", KeyForm::default(), filter(None))
+        .unwrap();
+    assert_eq!(quiet.id, 2, "spent");
+    let handle: WriteFilterHandle = quiet.row.handle().unwrap();
+    assert!(tables
+        .write_filters()
+        .get(handle)
+        .unwrap()
+        .interest()
+        .is_none());
+    let token = tables
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .unwrap();
+    assert_eq!(token.id, 3);
+
+    let mut fixed = SessionTables::<Calls, Static>::new();
+    let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
+    let refused = fixed
+        .declare_entity(&long, KeyForm::default(), filter(None))
+        .unwrap_err();
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    let token = fixed
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .unwrap();
+    assert_eq!(token.id, 1, "given back");
 }
 
 /// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
