@@ -118,8 +118,8 @@ pub use wz_codecs::wire_const;
 // callers of those param bundles name the role from this crate's surface.
 pub use wz_codecs::whatami::WhatAmI;
 
-/// The session core's diagnostics, compiled in with the `log` feature and out without it
-/// (`diag_warn!`, `diag_debug!`).
+// The session core's diagnostics, compiled in with the `log` feature and out without it
+// (`diag_warn!`, `diag_debug!`).
 pub mod diag;
 
 // R221 — zenoh keyexpr structural canonicalization mirror.
@@ -168,18 +168,18 @@ pub mod keyexpr_prefix;
 #[cfg(feature = "routing-namespace")]
 pub mod namespace;
 
-/// Capacity-generic backing store (`BoundedVec<T, N>`) for the
-/// application-layer registries: `alloc::Vec` on the AP profile,
-/// `heapless::Vec<T, N>` on the MCU no-heap profile (§2.3 / §2.4).
-/// Unconditional — the type exists in every profile so registry code
-/// names one backing-agnostic container regardless of the `alloc`
-/// feature. First step of the session-core no-alloc gating: provides
-/// the seam the 25 currently alloc-gated modules migrate onto.
+// Capacity-generic backing store (`BoundedVec<T, N>`) for the
+// application-layer registries: `alloc::Vec` on the AP profile,
+// `heapless::Vec<T, N>` on the MCU no-heap profile (§2.3 / §2.4).
+// Unconditional — the type exists in every profile so registry code
+// names one backing-agnostic container regardless of the `alloc`
+// feature. First step of the session-core no-alloc gating: provides
+// the seam the 25 currently alloc-gated modules migrate onto.
 pub mod bounded;
 
-/// The key arena of a session: one span of its arena that the rows of its tables keep their keys
-/// in, each row a [`key_arena::KeyRef`] of a few words rather than a buffer of the longest key.
-/// Unconditional, like [`bounded`].
+// The key arena of a session: one span of its arena that the rows of its tables keep their keys
+// in, each row a [`key_arena::KeyRef`] of a few words rather than a buffer of the longest key.
+// Unconditional, like [`bounded`].
 pub mod key_arena;
 
 // The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
@@ -194,27 +194,27 @@ pub mod on_use;
 #[cfg(all(test, feature = "alloc"))]
 mod test_heap;
 
-/// The pools of rows the faces of a session share: a slab of rows of one kind lent from the
-/// session's arena once, each table that keeps its rows there a list of the rows it holds
-/// ([`row_pool::PooledRows`]). Unconditional, like [`bounded`], whose lent policy keeps a peer's
-/// tables in them in a build with `peer-row-pools`; a build without it links none of it.
+// The pools of rows the faces of a session share: a slab of rows of one kind lent from the
+// session's arena once, each table that keeps its rows there a list of the rows it holds
+// ([`row_pool::PooledRows`]). Unconditional, like [`bounded`], whose lent policy keeps a peer's
+// tables in them in a build with `peer-row-pools`; a build without it links none of it.
 pub mod row_pool;
 
-/// The callback a row of the session's tables owns, a C closure's three values or a Rust closure,
-/// and the latch its calls are counted on, so a row is let go of after its last call (P11).
-/// Unconditional, like [`slot_map`]: on a target with no atomic read-modify-write the latch is a
-/// count the tables' lock guards.
+// The callback a row of the session's tables owns, a C closure's three values or a Rust closure,
+// and the latch its calls are counted on, so a row is let go of after its last call (P11).
+// Unconditional, like [`slot_map`]: on a target with no atomic read-modify-write the latch is a
+// count the tables' lock guards.
 pub mod row_callback;
 
-/// Fixed-capacity slot maps: rows named by generation-checked handles, pinned while a call of
-/// what they own runs, kept as the storage policy keeps a table. Unconditional, like [`bounded`];
-/// a build that holds no slot map links none of it.
+// Fixed-capacity slot maps: rows named by generation-checked handles, pinned while a call of
+// what they own runs, kept as the storage policy keeps a table. Unconditional, like [`bounded`];
+// a build that holds no slot map links none of it.
 pub mod slot_map;
 
-/// The session's one table set (`docs/c-abi-l3-tables.md`): its key expression declarations,
-/// entities, Interests, write filters, matching listeners and pending gets, each in one row of one
-/// [`slot_map::SlotMap`]. Unconditional, like [`slot_map`]; no engine drives it yet, so no build
-/// links it.
+// The session's one table set (`docs/c-abi-l3-tables.md`): its key expression declarations,
+// entities, Interests, write filters, matching listeners and pending gets, each in one row of one
+// [`slot_map::SlotMap`]. Unconditional, like [`slot_map`]; no engine drives it yet, so no build
+// links it.
 pub mod session_tables;
 
 // The session's state as its layer holds it, apart from the links and the engine that drives
@@ -222,35 +222,35 @@ pub mod session_tables;
 // the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
 pub mod session_state;
 
-/// One value placed in a span of a session's arena, owned by one owner and reached by handles that
-/// count nothing: what a session keeps in its arena that its tasks and its engine reach alike.
-/// Unconditional, like [`bounded`].
+// One value placed in a span of a session's arena, owned by one owner and reached by handles that
+// count nothing: what a session keeps in its arena that its tasks and its engine reach alike.
+// Unconditional, like [`bounded`].
 pub mod placed;
 
-/// A place a value the session owns is lent in for the length of a step, to the tasks an executor
-/// polls with nothing but their context: the reassembly Router of a unicast receive and an
-/// engine's tables. Gated on `alloc`: the place is shared by the tasks that look in it.
+// A place a value the session owns is lent in for the length of a step, to the tasks an executor
+// polls with nothing but their context: the reassembly Router of a unicast receive and an
+// engine's tables. Gated on `alloc`: the place is shared by the tasks that look in it.
 #[cfg(feature = "alloc")]
 pub mod step_lend;
 
-/// Byte storage an image declares and a link borrows (`ByteCells`, `ByteBuf`): the buffers of a
-/// link stay in the image's `.bss` and the link holds a claim on them, so the link is a few words
-/// and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
+// Byte storage an image declares and a link borrows (`ByteCells`, `ByteBuf`): the buffers of a
+// link stay in the image's `.bss` and the link holds a claim on them, so the link is a few words
+// and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
 pub mod byte_cells;
 
-/// R311gb (Track 2 no-alloc gating) — deploy-declared capacity
-/// constants: the SSOT for the bounded backing sizes (`N`) the
-/// registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].
-/// Unconditional (plain `usize` consts). A registry field binds a
-/// const directly (`BoundedVec<_, { caps::MAX_X }>`) — no `const N`
-/// type parameter, since one machine per sidecar (§2.1) means no
-/// per-instance capacity divergence. See the module docs for the
-/// const-vs-type-parameter rationale.
+// R311gb (Track 2 no-alloc gating) — deploy-declared capacity
+// constants: the SSOT for the bounded backing sizes (`N`) the
+// registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].
+// Unconditional (plain `usize` consts). A registry field binds a
+// const directly (`BoundedVec<_, { caps::MAX_X }>`) — no `const N`
+// type parameter, since one machine per sidecar (§2.1) means no
+// per-instance capacity divergence. See the module docs for the
+// const-vs-type-parameter rationale.
 pub mod caps;
 
-/// The policies of a build: behaviour beyond upstream's, each a typed field of
-/// [`policy::SessionPolicy`] whose default is upstream's behaviour unless the
-/// build states otherwise. Unconditional, no_std and no_alloc, like [`caps`].
+// The policies of a build: behaviour beyond upstream's, each a typed field of
+// [`policy::SessionPolicy`] whose default is upstream's behaviour unless the
+// build states otherwise. Unconditional, no_std and no_alloc, like [`caps`].
 pub mod policy;
 
 // Where a policy's or a limit's value is decided: the build's domain of each policy, the value
@@ -286,29 +286,29 @@ pub mod policy_document;
 #[doc(hidden)]
 pub mod limit_corpus;
 
-/// How fast the fragments of one message leave a datagram link: the rule of the
-/// `datagram-fragment-pacing` policy, over a clock the engine hands it. Unconditional, no_std
-/// and no_alloc.
+// How fast the fragments of one message leave a datagram link: the rule of the
+// `datagram-fragment-pacing` policy, over a clock the engine hands it. Unconditional, no_std
+// and no_alloc.
 pub mod fragment_pacing;
 
-/// A bound on how many of one kind of resource a session holds live at once
-/// (a querier is one): [`quota::Quota`], a counting semaphore that never waits and does no
-/// synchronisation, so each runtime composes it with its own `Mutex`. Its bound is a limit's
-/// quota ([`limit_binding::Quota`]), whose no bound is upstream's behaviour. Unconditional,
-/// no_std and no_alloc.
+// A bound on how many of one kind of resource a session holds live at once
+// (a querier is one): [`quota::Quota`], a counting semaphore that never waits and does no
+// synchronisation, so each runtime composes it with its own `Mutex`. Its bound is a limit's
+// quota ([`limit_binding::Quota`]), whose no bound is upstream's behaviour. Unconditional,
+// no_std and no_alloc.
 pub mod quota;
 
-/// A position in the sequence of declarations a node owes a peer: [`replay_cursor::ReplayCursor`],
-/// the part of paced declaration sync (`declaration-sync-pacing`) that every host shares.
-/// It holds no list, clock or heap and does no I/O, so a host with no allocator uses it as it is.
-/// Unconditional, no_std and no_alloc.
+// A position in the sequence of declarations a node owes a peer: [`replay_cursor::ReplayCursor`],
+// the part of paced declaration sync (`declaration-sync-pacing`) that every host shares.
+// It holds no list, clock or heap and does no I/O, so a host with no allocator uses it as it is.
+// Unconditional, no_std and no_alloc.
 pub mod replay_cursor;
 
-/// The bookkeeping of a bounded lane between the receive path and the task that runs a
-/// subscriber's callbacks: [`delivery_lane::DeliveryLane`]. It counts events, bytes and callbacks
-/// against three bounds and says where a sample's bytes go; the bytes are the host's. It reads no
-/// clock, starts no task and allocates nothing, so every host uses the one set of rules.
-/// Unconditional, no_std and no_alloc.
+// The bookkeeping of a bounded lane between the receive path and the task that runs a
+// subscriber's callbacks: [`delivery_lane::DeliveryLane`]. It counts events, bytes and callbacks
+// against three bounds and says where a sample's bytes go; the bytes are the host's. It reads no
+// clock, starts no task and allocates nothing, so every host uses the one set of rules.
+// Unconditional, no_std and no_alloc.
 pub mod delivery_lane;
 
 // The closed key set (`key-set-closed`). These three modules are documented from inside
@@ -339,51 +339,51 @@ pub mod shared_key_ids;
 // Unconditional, no_std and no_alloc. Documented from inside, as `limits` is.
 pub mod replay_pacing;
 
-/// Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-/// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-/// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), the view that hides a
-/// timestamp ([`timestamp_visibility::HiddenTimestamp`]), and the conversion of a time in
-/// milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and no_alloc.
+// Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
+// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), the view that hides a
+// timestamp ([`timestamp_visibility::HiddenTimestamp`]), and the conversion of a time in
+// milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and no_alloc.
 pub mod timestamp_visibility;
 
-/// Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
-/// seam the admin writers emit through, `String` on the growable profile and
-/// [`text_out::FixedText`] (inline bytes that refuse and count what does not fit,
-/// never cut short in silence) on the fixed one. Unconditional, like [`bounded`].
+// Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
+// seam the admin writers emit through, `String` on the growable profile and
+// [`text_out::FixedText`] (inline bytes that refuse and count what does not fit,
+// never cut short in silence) on the fixed one. Unconditional, like [`bounded`].
 pub mod text_out;
 
-/// Fixed-memory step S9a — the id-keyed tables a PEER writes (its keyexpr
-/// aliases, the subscribers, queryables and tokens it declares to us), as ONE
-/// container over two backings: the `hashbrown` map the AP always held, and
-/// [`id_map::FixedIdMap`] (inline rows, a full table is a counted refusal) on
-/// the fixed backing ([`bounded::ENFORCES_CAPACITY`]). Unconditional, like
-/// [`bounded`], so the registries name one backing-agnostic table.
+// Fixed-memory step S9a — the id-keyed tables a PEER writes (its keyexpr
+// aliases, the subscribers, queryables and tokens it declares to us), as ONE
+// container over two backings: the `hashbrown` map the AP always held, and
+// [`id_map::FixedIdMap`] (inline rows, a full table is a counted refusal) on
+// the fixed backing ([`bounded::ENFORCES_CAPACITY`]). Unconditional, like
+// [`bounded`], so the registries name one backing-agnostic table.
 pub mod id_map;
 
-/// What a fixed pool says of itself, the same way for every pool (`pool-monitor`): its capacity,
-/// the entries it holds, the most it has held and the entries it refused
-/// ([`pool_gauge::PoolStat`]), and the mark that is the only thing a pool stores for it
-/// ([`pool_gauge::HighWater`], zero-sized without the feature). Unconditional, like [`bounded`],
-/// so every pool names one type.
+// What a fixed pool says of itself, the same way for every pool (`pool-monitor`): its capacity,
+// the entries it holds, the most it has held and the entries it refused
+// ([`pool_gauge::PoolStat`]), and the mark that is the only thing a pool stores for it
+// ([`pool_gauge::HighWater`], zero-sized without the feature). Unconditional, like [`bounded`],
+// so every pool names one type.
 pub mod pool_gauge;
 
-/// Frame boundaries over bytes that already arrived, for every length-prefixed stream link
-/// ([`stream_window::RxWindow`]): the host's reader and a node's reader run the same machine.
-/// Unconditional, no_std and no_alloc; the `Vec` carry exists with the `alloc` feature.
+// Frame boundaries over bytes that already arrived, for every length-prefixed stream link
+// ([`stream_window::RxWindow`]): the host's reader and a node's reader run the same machine.
+// Unconditional, no_std and no_alloc; the `Vec` carry exists with the `alloc` feature.
 pub mod stream_window;
 
-/// W3 bounded owned-mirror adapters (`owned_bytes` / `owned_string`) for
-/// the builders that copy caller data into SCE's no-alloc bounded codec
-/// owned fields (SCE pin 7a94d084a). Public so the AP runtime
-/// (`wz-runtime-tokio` `session_glue`) hand-assembling the same `*Owned`
-/// wire mirrors reuses the single SSOT adapter rather than duplicating the
-/// bound/error mapping.
+// W3 bounded owned-mirror adapters (`owned_bytes` / `owned_string`) for
+// the builders that copy caller data into SCE's no-alloc bounded codec
+// owned fields (SCE pin 7a94d084a). Public so the AP runtime
+// (`wz-runtime-tokio` `session_glue`) hand-assembling the same `*Owned`
+// wire mirrors reuses the single SSOT adapter rather than duplicating the
+// bound/error mapping.
 pub mod codec_owned;
 
-/// The storage profile the owned parts of a transport message are held at
-/// (the heap with an allocator, the node's deployment without one), named in
-/// one place for every transport module. Unconditional, like the extension
-/// modules that name it.
+// The storage profile the owned parts of a transport message are held at
+// (the heap with an allocator, the node's deployment without one), named in
+// one place for every transport module. Unconditional, like the extension
+// modules that name it.
 pub mod transport_profile;
 
 // R311gb (Track 2) — shared `RegisterError` taxonomy for the bounded
@@ -482,14 +482,14 @@ pub mod selector_params;
 // wz-ext-pubsub's cache filter both go through. No clock here; the caller names its instant type.
 pub mod time_range;
 
-/// R311y833 — the requester-side reply-keyexpr contract
-/// ([`reply_acceptance::ReplyKeyExpr`] + the acceptance policy a pending z_get
-/// registers with). zenoh states it as a GUARANTEE of `get()` itself and both
-/// upstreams enforce it in their reply dispatchers; wz enforced it only inside
-/// the C ABI shim, so the native `Session::query` delivered replies keyed
-/// outside the query. Lives here, beside [`selector_params`], because the
-/// opt-out travels as the bare `_anyke` selector parameter — one value read by
-/// the responder and by the requester's own gate.
+// R311y833 — the requester-side reply-keyexpr contract
+// ([`reply_acceptance::ReplyKeyExpr`] + the acceptance policy a pending z_get
+// registers with). zenoh states it as a GUARANTEE of `get()` itself and both
+// upstreams enforce it in their reply dispatchers; wz enforced it only inside
+// the C ABI shim, so the native `Session::query` delivered replies keyed
+// outside the query. Lives here, beside [`selector_params`], because the
+// opt-out travels as the bare `_anyke` selector parameter — one value read by
+// the responder and by the requester's own gate.
 pub mod reply_acceptance;
 
 // R223 — zenoh-style locality filter (no_std + no_alloc; pure enum + helpers).
@@ -517,22 +517,22 @@ pub mod admission_retry;
 // without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod atomic_tx;
 
-/// Reliability hint shared by LinkDriver outbound + Sample inbound.
-/// no_std + no_alloc clean (pure enum + helper); unconditional.
+// Reliability hint shared by LinkDriver outbound + Sample inbound.
+// no_std + no_alloc clean (pure enum + helper); unconditional.
 pub mod reliability;
 
-/// R311y819 — the §2.5 RNG plugin-tier PORT: the shape a profile's entropy
-/// source has, so the per-handshake cookie / challenge nonces are drawn at
-/// construction on the MCU profile too and not left as deploy constants.
-/// Round 11 put RNG in the plugin tier for implementation multiplicity, so the
-/// no_std core declares the seam rather than naming a source. Pure no_std +
-/// no_alloc (one trait, one payload-free error); unconditional.
+// R311y819 — the §2.5 RNG plugin-tier PORT: the shape a profile's entropy
+// source has, so the per-handshake cookie / challenge nonces are drawn at
+// construction on the MCU profile too and not left as deploy constants.
+// Round 11 put RNG in the plugin tier for implementation multiplicity, so the
+// no_std core declares the seam rather than naming a source. Pure no_std +
+// no_alloc (one trait, one payload-free error); unconditional.
 pub mod entropy;
 
-/// R2914 — the time-since-epoch PORT ([`epoch::EpochSource`]): the seam a
-/// profile plugs its wall clock into, beside the entropy port above and for
-/// the same reason -- the source is the board's, the shape is the core's. Pure
-/// no_std + no_alloc; unconditional.
+// R2914 — the time-since-epoch PORT ([`epoch::EpochSource`]): the seam a
+// profile plugs its wall clock into, beside the entropy port above and for
+// the same reason -- the source is the board's, the shape is the core's. Pure
+// no_std + no_alloc; unconditional.
 pub mod epoch;
 
 // A ring of fixed-size event records with one producer and any number of readers (the event
@@ -572,25 +572,25 @@ mod feature_bits_generated;
 #[cfg(any(target_has_atomic = "64", feature = "no_std"))]
 pub mod interval_meter;
 
-/// A1a — modular sequence-number arithmetic (zenoh-pico
-/// `transport/utils.c` mirror): the `seq_num_res` ring masks + the
-/// half-window `precedes` ordering every RX SN gate shares. First
-/// consumer is the multicast data plane's per-peer Frame admission.
-/// Pure no_std + no_alloc; unconditional.
+// A1a — modular sequence-number arithmetic (zenoh-pico
+// `transport/utils.c` mirror): the `seq_num_res` ring masks + the
+// half-window `precedes` ordering every RX SN gate shares. First
+// consumer is the multicast data plane's per-peer Frame admission.
+// Pure no_std + no_alloc; unconditional.
 pub mod sn;
 
-/// R311gb-2 — `SampleKind` discriminant (Put/Del), hoisted out of the
-/// `alloc`-gated `sample` module so the no-alloc `sink::SampleView`
-/// accessor contract can name it on every profile. Pure `Copy` enum;
-/// unconditional. `sample` re-exports it for path compatibility.
+// R311gb-2 — `SampleKind` discriminant (Put/Del), hoisted out of the
+// `alloc`-gated `sample` module so the no-alloc `sink::SampleView`
+// accessor contract can name it on every profile. Pure `Copy` enum;
+// unconditional. `sample` re-exports it for path compatibility.
 pub mod sample_kind;
 
-/// R311ec — QoS packed-byte value types (`Priority` +
-/// `CongestionControl`): the two enum components of the zenoh-pico qos
-/// packed byte not already covered by `reliability`. Pure no_std +
-/// no_alloc (const wire helpers); unconditional. First DP3 leaf lifted
-/// from `wz-runtime-tokio::session_glue` toward the runtime-agnostic
-/// Session/actions split.
+// R311ec — QoS packed-byte value types (`Priority` +
+// `CongestionControl`): the two enum components of the zenoh-pico qos
+// packed byte not already covered by `reliability`. Pure no_std +
+// no_alloc (const wire helpers); unconditional. First DP3 leaf lifted
+// from `wz-runtime-tokio::session_glue` toward the runtime-agnostic
+// Session/actions split.
 pub mod qos;
 
 // R311y435 — the handshake-negotiated capability SET (`SessionOffer`) plus the
@@ -602,20 +602,20 @@ pub mod qos;
 // `SessionLinkActions::apply_offer` can STAGE, not what the caller can NAME).
 pub mod transport_mode;
 
-/// R311ed — session `CloseReason` discriminator (byte-valued enum whose
-/// discriminants are upstream's close-reason wire values; the session FSM's
-/// four close-reason mutators set four of them). Pure no_std
-/// + no_alloc; unconditional. Second DP3 leaf lifted from
-/// `wz-runtime-tokio::session_glue`; the Close codec encode stays in the
-/// tokio crate next to the rest of the Close path.
+// R311ed — session `CloseReason` discriminator (byte-valued enum whose
+// discriminants are upstream's close-reason wire values; the session FSM's
+// four close-reason mutators set four of them). Pure no_std
+// + no_alloc; unconditional. Second DP3 leaf lifted from
+// `wz-runtime-tokio::session_glue`; the Close codec encode stays in the
+// tokio crate next to the rest of the Close path.
 pub mod close_reason;
 
-/// R311ee — per-role ext-chain dispatch discriminator (`ExtChainRole`,
-/// a four-variant `Copy` enum for the InitSyn/InitAck/OpenSyn/OpenAck
-/// negotiation frames). Pure no_std + no_alloc; unconditional. DP3 leaf
-/// lifted from `wz-runtime-tokio::session_glue`; the per-role slot
-/// storage + encoder read path stay in the tokio crate (they hold an
-/// `R::Mutex`).
+// R311ee — per-role ext-chain dispatch discriminator (`ExtChainRole`,
+// a four-variant `Copy` enum for the InitSyn/InitAck/OpenSyn/OpenAck
+// negotiation frames). Pure no_std + no_alloc; unconditional. DP3 leaf
+// lifted from `wz-runtime-tokio::session_glue`; the per-role slot
+// storage + encoder read path stay in the tokio crate (they hold an
+// `R::Mutex`).
 pub mod ext_chain_role;
 
 // R311ef — script-action dispatch trace counters (`ActionTrace`, a bag
@@ -630,21 +630,21 @@ pub mod action_trace;
 // `R::Mutex<ScoutTrace>` slot stays in `wz-runtime-tokio::scouting_glue`.
 pub mod scout_trace;
 
-/// R311ep — per-deploy active-scouting parameters (`ScoutParams`:
-/// version / what / zid). Pure owned value type; alloc-gated (Vec zid).
-/// The scouting-side sibling of [`session_init_params`]; drives the
-/// active-mode Scout frame emit (docs/scouting-fsm.md §2.4.1).
+// R311ep — per-deploy active-scouting parameters (`ScoutParams`:
+// version / what / zid). Pure owned value type; alloc-gated (Vec zid).
+// The scouting-side sibling of [`session_init_params`]; drives the
+// active-mode Scout frame emit (docs/scouting-fsm.md §2.4.1).
 #[cfg(feature = "alloc")]
 pub mod scout_params;
 
-/// Round C — per-deploy multicast-transport JOIN parameters
-/// (`MulticastParams`: version / whatami / zid / lease / join cadence).
-/// Pure owned value type; alloc-gated (Vec zid), like `scout_params`. The
-/// inputs the AP multicast drive loop (`wz-runtime-tokio::multicast_glue`)
-/// packs into each periodic JOIN beacon (session-fsm §3.1/§3.2). The `zid` is
-/// [`session_init_params::SessionBytes`]: a `Vec` on the heap profile and an array
-/// on the per-session slot profile, so the module compiles on either (fixed-memory
-/// step S9e).
+// Round C — per-deploy multicast-transport JOIN parameters
+// (`MulticastParams`: version / whatami / zid / lease / join cadence).
+// Pure owned value type; alloc-gated (Vec zid), like `scout_params`. The
+// inputs the AP multicast drive loop (`wz-runtime-tokio::multicast_glue`)
+// packs into each periodic JOIN beacon (session-fsm §3.1/§3.2). The `zid` is
+// [`session_init_params::SessionBytes`]: a `Vec` on the heap profile and an array
+// on the per-session slot profile, so the module compiles on either (fixed-memory
+// step S9e).
 #[cfg(feature = "storage-profile")]
 pub mod multicast_params;
 
@@ -709,13 +709,13 @@ pub mod raweth_link;
 #[cfg(feature = "transport-link-ws")]
 pub mod ws_link;
 
-/// R311eg — peer-advertised InitSyn capability snapshot (`PeerInitCaps`,
-/// three integer fields + a `from_init_body` decoder). Pure no_std +
-/// no_alloc; unconditional AND feature-independent (R311kl removed the
-/// R311cb `transport-batching` gate over the batch_size honoring —
-/// negotiation is core transport, pico parity). DP3 leaf lifted from
-/// `wz-runtime-tokio::session_glue` (the live
-/// `R::Mutex<Option<PeerInitCaps>>` slot stays in the tokio crate).
+// R311eg — peer-advertised InitSyn capability snapshot (`PeerInitCaps`,
+// three integer fields + a `from_init_body` decoder). Pure no_std +
+// no_alloc; unconditional AND feature-independent (R311kl removed the
+// R311cb `transport-batching` gate over the batch_size honoring —
+// negotiation is core transport, pico parity). DP3 leaf lifted from
+// `wz-runtime-tokio::session_glue` (the live
+// `R::Mutex<Option<PeerInitCaps>>` slot stays in the tokio crate).
 pub mod peer_init_caps;
 
 // R311ei — anti-amplification cookie signing key (`SigningKey` +
@@ -729,66 +729,66 @@ pub mod peer_init_caps;
 #[cfg(feature = "storage-profile")]
 pub mod signing_key;
 
-/// R2760 — the accept cookie that CARRIES the acceptor's state, so the
-/// acceptor need not remember it between InitAck and OpenSyn.
-///
-/// Gated with [`signing_key`] and for its reason: the cookie is a `Vec<u8>`
-/// authenticated by that module's `SigningKey`, so the two share a footing.
-/// And with `accept-cookie`, the stateless acceptor that alone mints and reads
-/// one: a build without it holds every accept itself and links no cookie codec.
+// R2760 — the accept cookie that CARRIES the acceptor's state, so the
+// acceptor need not remember it between InitAck and OpenSyn.
+//
+// Gated with [`signing_key`] and for its reason: the cookie is a `Vec<u8>`
+// authenticated by that module's `SigningKey`, so the two share a footing.
+// And with `accept-cookie`, the stateless acceptor that alone mints and reads
+// one: a build without it holds every accept itself and links no cookie codec.
 #[cfg(all(feature = "storage-profile", feature = "accept-cookie"))]
 pub mod accept_cookie;
 
-/// R2762 — the per-extension ACCEPT STATE seam the cookie is meant to carry.
-///
-/// Deliberately NOT gated with `accept_cookie` above, and the difference is
-/// the point: that module authenticates a `Vec<u8>` and needs an allocator,
-/// while this one writes through `SceSink` and reads through `SceCursor`, so
-/// it is expressible on the no-alloc Inline profile — the profile where the
-/// cookie's declared capacity is hard rather than advisory.
+// R2762 — the per-extension ACCEPT STATE seam the cookie is meant to carry.
+//
+// Deliberately NOT gated with `accept_cookie` above, and the difference is
+// the point: that module authenticates a `Vec<u8>` and needs an allocator,
+// while this one writes through `SceSink` and reads through `SceCursor`, so
+// it is expressible on the no-alloc Inline profile — the profile where the
+// cookie's declared capacity is hard rather than advisory.
 pub mod accept_state;
 
-/// The zid a credential's public key names, and whether a claimed zid is it
-/// (decision D1 of `docs/session-lifecycle-intent.md`). Ungated for the reason
-/// [`accept_state`] is: the rule allocates nothing, the MCU profile shares it,
-/// and the `sha2` it hashes with is already a dependency of every build.
+// The zid a credential's public key names, and whether a claimed zid is it
+// (decision D1 of `docs/session-lifecycle-intent.md`). Ungated for the reason
+// [`accept_state`] is: the rule allocates nothing, the MCU profile shares it,
+// and the `sha2` it hashes with is already a dependency of every build.
 pub mod credential_identity;
 
-/// What a handshake step does with a handshake message it does not await (the
-/// `handshake-stray-message` policy). Ungated: a pure judgement on values.
+// What a handshake step does with a handshake message it does not await (the
+// `handshake-stray-message` policy). Ungated: a pure judgement on values.
 pub mod handshake_stray;
-/// A session's own zid as a value that is one to sixteen bytes by construction.
-/// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
-/// the fixed-memory profile keeps the same value in the session's storage.
+// A session's own zid as a value that is one to sixteen bytes by construction.
+// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
+// the fixed-memory profile keeps the same value in the session's storage.
 pub mod session_zid;
 // The zid a node derives from its address and listener ports under the `zid-derivation`
 // policy's `address-ports` value. Ungated: pure arithmetic on values, no allocation.
 pub mod zid_derivation;
 
-/// The rule an identity's two files are provisioned by (make both, keep both, refuse half), and
-/// the words a maker refuses with: shared by a declared node's `--make-identity` and the C
-/// library's identity door. Ungated for the reason [`credential_identity`] is.
+// The rule an identity's two files are provisioned by (make both, keep both, refuse half), and
+// the words a maker refuses with: shared by a declared node's `--make-identity` and the C
+// library's identity door. Ungated for the reason [`credential_identity`] is.
 pub mod identity_provision;
 
-/// Which of two links to one node a session keeps: the first up, and of two that went opposite
-/// ways the one the lower zid dialled, which both ends read alike (`docs/capi-pico-on-coop-engine.md`,
-/// step L5). The rule is ungated (it reads two zids and two directions and allocates nothing); the
-/// table that asks it while a link is being established (`LinkBook`, `LinkRegistry`) is the heap
-/// profile's, and is the one table both the tokio runtime's nodes and the cooperative engine use.
+// Which of two links to one node a session keeps: the first up, and of two that went opposite
+// ways the one the lower zid dialled, which both ends read alike (`docs/capi-pico-on-coop-engine.md`,
+// step L5). The rule is ungated (it reads two zids and two directions and allocates nothing); the
+// table that asks it while a link is being established (`LinkBook`, `LinkRegistry`) is the heap
+// profile's, and is the one table both the tokio runtime's nodes and the cooperative engine use.
 pub mod link_admission;
 
-/// A zid's candidate locators as soft state, each confirmed by a source and
-/// expiring unless confirmed again (decision D3 of
-/// `docs/session-lifecycle-intent.md`). Ungated: a fixed number of rows and no
-/// allocator, so the fixed-memory profile holds the same table.
+// A zid's candidate locators as soft state, each confirmed by a source and
+// expiring unless confirmed again (decision D3 of
+// `docs/session-lifecycle-intent.md`). Ungated: a fixed number of rows and no
+// allocator, so the fixed-memory profile holds the same table.
 pub mod locator_directory;
 
-/// R311ej — per-deploy session handshake parameters (`SessionInitParams`:
-/// version / whatami / zid / resolutions / lease / cookie + signing
-/// key). Pure owned value type; alloc-gated (Vec zid/cookie + SigningKey).
-/// DP3 leaf lifted from `wz-runtime-tokio::session_glue`; unblocked by
-/// R311ei moving SigningKey here. No codec coupling — drives the session
-/// FSM identically on the tokio (AP) and lwIP (MCU) runtimes.
+// R311ej — per-deploy session handshake parameters (`SessionInitParams`:
+// version / whatami / zid / resolutions / lease / cookie + signing
+// key). Pure owned value type; alloc-gated (Vec zid/cookie + SigningKey).
+// DP3 leaf lifted from `wz-runtime-tokio::session_glue`; unblocked by
+// R311ei moving SigningKey here. No codec coupling — drives the session
+// FSM identically on the tokio (AP) and lwIP (MCU) runtimes.
 #[cfg(feature = "storage-profile")]
 pub mod session_init_params;
 
@@ -799,23 +799,23 @@ pub mod session_init_params;
 #[cfg(feature = "storage-profile")]
 pub mod link;
 
-/// What a session reports of the peers it holds: a snapshot of each established face and its
-/// links, and the event a watcher is told when one comes up or goes down. Read off the
-/// session's own actions, so no engine owns the model.
+// What a session reports of the peers it holds: a snapshot of each established face and its
+// links, and the event a watcher is told when one comes up or goes down. Read off the
+// session's own actions, so no engine owns the model.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face;
 
-/// The watchers of a session's faces and the events queued for them ([`face`]), under a lock the
-/// engine names ([`plane_lock`]). Gated as [`face`] is.
+// The watchers of a session's faces and the events queued for them ([`face`]), under a lock the
+// engine names ([`plane_lock`]). Gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face_plane;
 
-/// The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
-/// is a trait and needs no feature.
+// The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
+// is a trait and needs no feature.
 pub mod plane_lock;
 
-/// The legs of a session's gets still pending on its faces, and the faces' tables they are
-/// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
+// The legs of a session's gets still pending on its faces, and the faces' tables they are
+// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
 pub mod pending_get;
 
 // The legs of the gets pending on one face: which of its peer's answers names which get of the
@@ -823,112 +823,112 @@ pub mod pending_get;
 // bounded table.
 pub mod get_legs;
 
-/// The session's round of deliveries: what the session hands its callbacks under its lock, held
-/// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
-/// record it keeps named by the engine. Its rows are shared with the deliveries across threads,
-/// so it is gated as [`face`] is.
+// The session's round of deliveries: what the session hands its callbacks under its lock, held
+// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
+// record it keeps named by the engine. Its rows are shared with the deliveries across threads,
+// so it is gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod round;
 
-/// The answering end of the session's queries: the Finals its queryables still owe, held by link
-/// generation and request id, the generation each query belongs to, and the calls a get of the
-/// session's own hands its queryables. Gated as [`round`] is, which holds the queries.
+// The answering end of the session's queries: the Finals its queryables still owe, held by link
+// generation and request id, the generation each query belongs to, and the calls a get of the
+// session's own hands its queryables. Gated as [`round`] is, which holds the queries.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod query_plane;
 
-/// R3011 (open-debt item 850) — the receive-side storage profile: a decoded
-/// message whose byte fields are ranges of the frame it was decoded from, built
-/// on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason
-/// `RxBytes`' lent arm is: `Arc` needs pointer-width atomics.
+// R3011 (open-debt item 850) — the receive-side storage profile: a decoded
+// message whose byte fields are ranges of the frame it was decoded from, built
+// on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason
+// `RxBytes`' lent arm is: `Arc` needs pointer-width atomics.
 #[cfg(feature = "rx-shared-bytes")]
 pub mod rx_profile;
 
-/// R2928 — a pushed message's congestion outcome and deadline, shared by the
-/// unicast session and the multicast transmission pipeline. Alloc-gated with
-/// the two modules it reads ([`link`] and [`session_init_params`]).
+// R2928 — a pushed message's congestion outcome and deadline, shared by the
+// unicast session and the multicast transmission pipeline. Alloc-gated with
+// the two modules it reads ([`link`] and [`session_init_params`]).
 #[cfg(feature = "storage-profile")]
 pub mod tx_deadline;
 
-/// Inbound-parse error surface + ext-chain depth ceiling. Precursor
-/// for the NetworkMessage / DriverLoopOutcome dispatch cluster.
-/// no_std clean (core::fmt + core::error::Error); unconditional.
+// Inbound-parse error surface + ext-chain depth ceiling. Precursor
+// for the NetworkMessage / DriverLoopOutcome dispatch cluster.
+// no_std clean (core::fmt + core::error::Error); unconditional.
 pub mod parse_error;
 
-/// SSOT for the zenoh `iext` extension-header vocabulary (the spec-frozen
-/// encoding-marker bits + the id-field accessor). Unconditional — these are
-/// protocol constants shared by every ext codec; `ext_nodeid` (codec-gated)
-/// re-exports from here so a gated-out consumer (the session-extauth auth
-/// dispatch / codec) reaches them without re-deriving the bits. `pub` like the
-/// sibling `wz_codecs::wire_const` wire vocabulary, so the spec constants are
-/// not dead-code-flagged in feature configs that use only a subset.
+// SSOT for the zenoh `iext` extension-header vocabulary (the spec-frozen
+// encoding-marker bits + the id-field accessor). Unconditional — these are
+// protocol constants shared by every ext codec; `ext_nodeid` (codec-gated)
+// re-exports from here so a gated-out consumer (the session-extauth auth
+// dispatch / codec) reaches them without re-deriving the bits. `pub` like the
+// sibling `wz_codecs::wire_const` wire vocabulary, so the spec constants are
+// not dead-code-flagged in feature configs that use only a subset.
 pub mod ext_header;
 
-/// The per-carrier extension NAME table — what an id means in the chain it was
-/// read from. UNCONDITIONAL for the reason [`ext_header`] is: it reads only
-/// header bytes, so an observer build that implements none of these
-/// capabilities still names them.
+// The per-carrier extension NAME table — what an id means in the chain it was
+// read from. UNCONDITIONAL for the reason [`ext_header`] is: it reads only
+// header bytes, so an observer build that implements none of these
+// capabilities still names them.
 pub mod ext_name;
 
-/// R311y630 (§14.1) — the MANDATORY-extension admission rule: which decoded
-/// extension chains a conforming PARTICIPANT must refuse, as distinct from
-/// which ones a decoder can read.
-///
-/// UNCONDITIONAL for the same reason [`ext_header`] is, and one more: the rule
-/// reads only extension HEADER bytes, so it needs neither a codec feature nor
-/// the `alloc` storage profile, and every consumer — the participant seam, the
-/// passive analyzer, the driving oracle — reaches one copy of it.
+// R311y630 (§14.1) — the MANDATORY-extension admission rule: which decoded
+// extension chains a conforming PARTICIPANT must refuse, as distinct from
+// which ones a decoder can read.
+//
+// UNCONDITIONAL for the same reason [`ext_header`] is, and one more: the rule
+// reads only extension HEADER bytes, so it needs neither a codec feature nor
+// the `alloc` storage profile, and every consumer — the participant seam, the
+// passive analyzer, the driving oracle — reaches one copy of it.
 pub mod ext_admit;
 
-/// The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
-/// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
-/// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
-/// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
-/// builds this crate, compiles none of them.
+// The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
+// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
+// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
+// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
+// builds this crate, compiles none of them.
 #[cfg(feature = "ext-body-rules")]
 mod ext_body_rules;
 
-/// The widths of a key expression's scope and a request's id, zenoh's `ExprId`
-/// and `RequestId`. Unconditional: every build that names either holds it at
-/// the width the wire carries.
+// The widths of a key expression's scope and a request's id, zenoh's `ExprId`
+// and `RequestId`. Unconditional: every build that names either holds it at
+// the width the wire carries.
 pub mod wire_id;
 
-/// The key expression a network message names, as the wire carries it, with no value for the id
-/// `0` and no text. Unconditional: the builders of every message that names a key take it.
+// The key expression a network message names, as the wire carries it, with no value for the id
+// `0` and no text. Unconditional: the builders of every message that names a key take it.
 pub mod wire_key;
 
-/// A key a session sends as one value: its whole text and the wire form that names it, made
-/// together so they agree. Unconditional, as [`wire_key`] is.
+// A key a session sends as one value: its whole text and the wire form that names it, made
+// together so they agree. Unconditional, as [`wire_key`] is.
 pub mod named_key;
 
-/// The identity of a unicast datagram link: the one remote end it carries a
-/// session with, fixed once known, and the `InitSyn` header test that binds an
-/// accepting link. Every stack's datagram driver admits what it takes through
-/// it, so the rule is decided once.
-///
-/// UNCONDITIONAL for [`ext_admit`]'s reason: it reads one header byte and an
-/// address, so it needs neither a codec feature nor the `alloc` storage profile.
+// The identity of a unicast datagram link: the one remote end it carries a
+// session with, fixed once known, and the `InitSyn` header test that binds an
+// accepting link. Every stack's datagram driver admits what it takes through
+// it, so the rule is decided once.
+//
+// UNCONDITIONAL for [`ext_admit`]'s reason: it reads one header byte and an
+// address, so it needs neither a codec feature nor the `alloc` storage profile.
 pub mod datagram_peer;
 
-/// For how many sessions a node's control work fits the CPU it was promised: the
-/// liveness bound (the keepalives of `N` sessions fit the declared share), the
-/// service bound (the loop returns to a face within a declared wait), and the
-/// effective `max_sessions` as the smaller of those and the configured one.
-///
-/// UNCONDITIONAL for [`datagram_peer`]'s reason: integers only, no codec feature
-/// and no `alloc`, so every profile computes the same number from the same inputs.
+// For how many sessions a node's control work fits the CPU it was promised: the
+// liveness bound (the keepalives of `N` sessions fit the declared share), the
+// service bound (the loop returns to a face within a declared wait), and the
+// effective `max_sessions` as the smaller of those and the configured one.
+//
+// UNCONDITIONAL for [`datagram_peer`]'s reason: integers only, no codec feature
+// and no `alloc`, so every profile computes the same number from the same inputs.
 pub mod capacity;
 
-/// SSOT for the transport-message extension CHAIN codec (the Z-flag-gated
-/// `ExtEntry` list). Shared by `handshake_encode` (outbound), `inbound`
-/// (inbound), and `auth_dispatch` (the Z_EXT_AUTH inner method chain).
-///
-/// The union of `codec-*` gates this once carried — grown twice (R311y605
-/// JOIN, R311y607 SCOUT and HELLO, each found only by a feature-SUBSET build)
-/// — collapsed when `parse_inbound` gained its UNCONDITIONAL arm:
-/// transport OAM (`T_MID_OAM`) needs no generated body codec, only this chain
-/// decoder and a VLE read, so every `alloc` build now has a consumer and there
-/// is no longer a list to grow. `alloc` is the real dependency and always was:
-/// the decoder returns an owned `Vec` of entries.
+// SSOT for the transport-message extension CHAIN codec (the Z-flag-gated
+// `ExtEntry` list). Shared by `handshake_encode` (outbound), `inbound`
+// (inbound), and `auth_dispatch` (the Z_EXT_AUTH inner method chain).
+//
+// The union of `codec-*` gates this once carried — grown twice (R311y605
+// JOIN, R311y607 SCOUT and HELLO, each found only by a feature-SUBSET build)
+// — collapsed when `parse_inbound` gained its UNCONDITIONAL arm:
+// transport OAM (`T_MID_OAM`) needs no generated body codec, only this chain
+// decoder and a VLE read, so every `alloc` build now has a consumer and there
+// is no longer a list to grow. `alloc` is the real dependency and always was:
+// the decoder returns an owned `Vec` of entries.
 #[cfg(feature = "storage-profile")]
 mod ext_chain;
 
@@ -936,17 +936,17 @@ mod ext_chain;
 #[cfg(test)]
 mod ext_chains_cfg;
 
-/// Lease-deadline check outcome (R77 helper surface). no_std +
-/// no_alloc clean (pure enum); unconditional.
+// Lease-deadline check outcome (R77 helper surface). no_std +
+// no_alloc clean (pure enum); unconditional.
 pub mod lease;
 
-/// R311y605 — the JOIN datagram DECODE, gated on `codec-join` alone.
-///
-/// Hoisted out of [`multicast_join`] (which needs `session-multicast` for its
-/// encode + validate halves) when a second, non-participant consumer arrived:
-/// the passive observer's [`inbound::parse_inbound`], which reported every JOIN
-/// as `Unknown { mid: 0x07 }`. Re-exported from [`multicast_join`], so that
-/// module remains the JOIN wire SSOT for a participant reader.
+// R311y605 — the JOIN datagram DECODE, gated on `codec-join` alone.
+//
+// Hoisted out of [`multicast_join`] (which needs `session-multicast` for its
+// encode + validate halves) when a second, non-participant consumer arrived:
+// the passive observer's [`inbound::parse_inbound`], which reported every JOIN
+// as `Unknown { mid: 0x07 }`. Re-exported from [`multicast_join`], so that
+// module remains the JOIN wire SSOT for a participant reader.
 #[cfg(feature = "codec-join")]
 pub mod join_decode;
 
@@ -990,13 +990,13 @@ pub mod scouting_message;
 #[cfg(all(feature = "alloc", feature = "codec-scout", feature = "codec-hello"))]
 pub mod scout_responder;
 
-/// R2334 — the INITIATOR's counterpart to [`scout_responder`]: why a datagram
-/// that reached a scouting window advanced nothing.
-///
-/// Gated identically, and for the identical reason — it reads a Scout (to tell
-/// our own looped-back question from a stranger's) and is consulted by the loop
-/// that is waiting for a Hello, so a build with one codec has no verdict to
-/// give rather than half of one.
+// R2334 — the INITIATOR's counterpart to [`scout_responder`]: why a datagram
+// that reached a scouting window advanced nothing.
+//
+// Gated identically, and for the identical reason — it reads a Scout (to tell
+// our own looped-back question from a stranger's) and is consulted by the loop
+// that is waiting for a Hello, so a build with one codec has no verdict to
+// give rather than half of one.
 #[cfg(all(feature = "alloc", feature = "codec-scout", feature = "codec-hello"))]
 pub mod scout_initiator;
 
@@ -1070,9 +1070,9 @@ pub mod send_wire_error;
 #[cfg(feature = "storage-profile")]
 pub mod sample;
 
-/// An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
-/// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
-/// reaches it (see the module's own header).
+// An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
+// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
+// reaches it (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
@@ -1088,18 +1088,18 @@ pub mod publish_options;
 #[cfg(feature = "alloc")]
 pub mod handed;
 
-/// What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
-/// default timeout, the consolidation a requester transmits and applies). Moved down from
-/// `wz-runtime-tokio`, which re-exports it, so a session on any runtime asks with one set of
-/// rules.
+// What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
+// default timeout, the consolidation a requester transmits and applies). Moved down from
+// `wz-runtime-tokio`, which re-exports it, so a session on any runtime asks with one set of
+// rules.
 #[cfg(feature = "alloc")]
 pub mod query_options;
 
-/// How a declaration names its key on the wire: the key a retraction names, and the form of a
-/// matching Interest. Moved down from `wz-runtime-tokio`, which re-exports both, so a C ABI over
-/// the cooperative engine hands them to an engine without naming that one. Unconditional, as
-/// [`session_tables`] is: their rows keep the key a retraction names; the Interest's form, which
-/// keeps text of its own, comes with `session-matching`, and so with `alloc`.
+// How a declaration names its key on the wire: the key a retraction names, and the form of a
+// matching Interest. Moved down from `wz-runtime-tokio`, which re-exports both, so a C ABI over
+// the cooperative engine hands them to an engine without naming that one. Unconditional, as
+// [`session_tables`] is: their rows keep the key a retraction names; the Interest's form, which
+// keeps text of its own, comes with `session-matching`, and so with `alloc`.
 pub mod declare_form;
 
 // §5.19 — predefined Encoding constants + the MIME id<->str table, the wz mirror
@@ -1111,17 +1111,17 @@ pub mod declare_form;
 #[cfg(feature = "storage-profile")]
 pub mod encoding;
 
-/// zid <-> zenoh `ZenohId` Display hex — the SSOT recipe for rendering a
-/// length-trimmed wire zid as the string zenoh prints (and parsing it back).
-/// FOUNDATIONAL (always-on under `alloc`); `storage_replication` re-exports it,
-/// and the admin space (§5.23) reads it without the storage gate. Gated on
-/// `alloc` (it builds a `String`).
+// zid <-> zenoh `ZenohId` Display hex — the SSOT recipe for rendering a
+// length-trimmed wire zid as the string zenoh prints (and parsing it back).
+// FOUNDATIONAL (always-on under `alloc`); `storage_replication` re-exports it,
+// and the admin space (§5.23) reads it without the storage gate. Gated on
+// `alloc` (it builds a `String`).
 #[cfg(feature = "storage-profile")]
 pub mod zid_hex;
 
-/// R311y50 — the SSOT JSON string-literal escaper shared by the hand-rolled
-/// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`).
-/// `alloc`-only; ungated by any admin/routing cfg so every emitter reaches it.
+// R311y50 — the SSOT JSON string-literal escaper shared by the hand-rolled
+// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`).
+// `alloc`-only; ungated by any admin/routing cfg so every emitter reaches it.
 #[cfg(feature = "storage-profile")]
 pub mod json;
 
@@ -1136,27 +1136,27 @@ pub mod json;
 #[cfg(feature = "alloc")]
 pub mod doc_out;
 
-/// R311y842 — the READ direction of [`json`]: a hand-rolled JSON5 reader, so
-/// the stock zenoh config an operator already holds is an INPUT to wz rather
-/// than only ever an output of it. `alloc`-only, same as its emit twin.
+// R311y842 — the READ direction of [`json`]: a hand-rolled JSON5 reader, so
+// the stock zenoh config an operator already holds is an INPUT to wz rather
+// than only ever an output of it. `alloc`-only, same as its emit twin.
 #[cfg(feature = "alloc")]
 pub mod json5;
 
-/// R2824 — the grammar of `json5` with no allocator: the scans both the tree
-/// builder and the no-heap readers walk, so there is one JSON5 in this crate.
-/// Unconditional, because it needs nothing.
+// R2824 — the grammar of `json5` with no allocator: the scans both the tree
+// builder and the no-heap readers walk, so there is one JSON5 in this crate.
+// Unconditional, because it needs nothing.
 pub mod json5_lex;
 
-/// R2830 — the connection-retry schedule (zenoh's `ConnectionRetryConf`),
-/// moved from wz-runtime-tokio so the MCU connection manager re-dials on the
-/// same arithmetic the AP's re-dial substrates use. Unconditional: it needs
-/// nothing but `core`.
+// R2830 — the connection-retry schedule (zenoh's `ConnectionRetryConf`),
+// moved from wz-runtime-tokio so the MCU connection manager re-dials on the
+// same arithmetic the AP's re-dial substrates use. Unconditional: it needs
+// nothing but `core`.
 pub mod retry_period;
 
-/// The list of endpoints a node holds sessions with, with no allocator. Filled by upstream's
-/// `connect/endpoints` config write (the wz-admin crate's `admin_connect`, whose
-/// `adminspace-write` turns this feature on) or by a firmware that dials a router it was built to
-/// know; nothing in it is the admin space's, so it has a feature of its own.
+// The list of endpoints a node holds sessions with, with no allocator. Filled by upstream's
+// `connect/endpoints` config write (the wz-admin crate's `admin_connect`, whose
+// `adminspace-write` turns this feature on) or by a firmware that dials a router it was built to
+// know; nothing in it is the admin space's, so it has a feature of its own.
 #[cfg(feature = "connect-endpoints")]
 pub mod connect_endpoints;
 
@@ -1171,71 +1171,71 @@ pub mod connect_endpoints;
 #[cfg(feature = "alloc")]
 pub mod wz_root;
 
-/// Shared slice-based VLE decoder (the `SceCursor::read_vle_u64` borrowed-slice
-/// twin) — the SSOT for parsing a varint out of an already-buffered ext body.
-/// `pub` for the `read_zbuf` / `write_zbuf` "one zenoh ZBuf" framing primitive,
-/// consumed across the crate boundary by the AP-only pubkey auth method (the
-/// VLE u64 helpers stay `pub(crate)`); the rest is crate-internal.
+// Shared slice-based VLE decoder (the `SceCursor::read_vle_u64` borrowed-slice
+// twin) — the SSOT for parsing a varint out of an already-buffered ext body.
+// `pub` for the `read_zbuf` / `write_zbuf` "one zenoh ZBuf" framing primitive,
+// consumed across the crate boundary by the AP-only pubkey auth method (the
+// VLE u64 helpers stay `pub(crate)`); the rest is crate-internal.
 #[cfg(feature = "storage-profile")]
 pub mod vle;
 
-/// R311y68 — `ext-pubsub-serde-codec` (§5.25): the Zenoh Serialization
-/// Format codec (`z_serialize` / `z_deserialize`), the leaf prerequisite
-/// for the advanced pub/sub miss-detection heartbeat. Reuses the
-/// [`vle`] VLE SSOT for its `VarInt` length prefix. The `= ["alloc"]`
-/// feature implies `alloc`, so the gate subsumes the allocator need.
+// R311y68 — `ext-pubsub-serde-codec` (§5.25): the Zenoh Serialization
+// Format codec (`z_serialize` / `z_deserialize`), the leaf prerequisite
+// for the advanced pub/sub miss-detection heartbeat. Reuses the
+// [`vle`] VLE SSOT for its `VarInt` length prefix. The `= ["alloc"]`
+// feature implies `alloc`, so the gate subsumes the allocator need.
 #[cfg(feature = "ext-pubsub-serde-codec")]
 pub mod serde_codec;
 
-/// R74 / R311di-11 — `NetworkMessage` application-layer envelope batch
-/// + `parse_frame_payload` dispatcher. Uses `Box<Request>` etc. so
-/// gated on `alloc`. Body variants (Request / Push / Response /
-/// ResponseFinal / Declare) are individually `codec-*`-gated per the
-/// 3-stage feature-forwarding chain. The `Oam`, `Interest`, and
-/// `Unknown` variants stay unconditional. Re-exported from
-/// wz-runtime-tokio at `crate::session_glue::NetworkMessage` for
-/// callsite compatibility with the query / declare / tests modules.
+// R74 / R311di-11 — `NetworkMessage` application-layer envelope batch
+// + `parse_frame_payload` dispatcher. Uses `Box<Request>` etc. so
+// gated on `alloc`. Body variants (Request / Push / Response /
+// ResponseFinal / Declare) are individually `codec-*`-gated per the
+// 3-stage feature-forwarding chain. The `Oam`, `Interest`, and
+// `Unknown` variants stay unconditional. Re-exported from
+// wz-runtime-tokio at `crate::session_glue::NetworkMessage` for
+// callsite compatibility with the query / declare / tests modules.
 #[cfg(feature = "storage-profile")]
 pub mod network_message;
 
-/// R3011 (open-debt item 850) — the data-plane owned wire types
-/// (`PushOwned`, `RequestOwned`, `ResponseOwned` and their bodies) spelled at
-/// the storage profile a receive path hands up, under the short names the
-/// generated types have.
+// R3011 (open-debt item 850) — the data-plane owned wire types
+// (`PushOwned`, `RequestOwned`, `ResponseOwned` and their bodies) spelled at
+// the storage profile a receive path hands up, under the short names the
+// generated types have.
 #[cfg(feature = "storage-profile")]
 pub mod wire;
 
-/// R76 / R83 / R311di-12 — `DriverLoopOutcome` + `IterationEvent`
-/// driver-loop observer surface. Wraps `Vec<NetworkMessage>` +
-/// `Vec<ExtEntry>` (FramePayload variant) so alloc-gated.
-/// Runtime-agnostic; the wz-runtime-tokio side keeps the concrete
-/// `poll_and_dispatch_one` + `drive_session_until_terminal` loop
-/// machinery that constructs these values.
+// R76 / R83 / R311di-12 — `DriverLoopOutcome` + `IterationEvent`
+// driver-loop observer surface. Wraps `Vec<NetworkMessage>` +
+// `Vec<ExtEntry>` (FramePayload variant) so alloc-gated.
+// Runtime-agnostic; the wz-runtime-tokio side keeps the concrete
+// `poll_and_dispatch_one` + `drive_session_until_terminal` loop
+// machinery that constructs these values.
 #[cfg(feature = "storage-profile")]
 pub mod driver_loop;
 
-/// R311y784 / R311y787 — the multicast departure observer surface
-/// (`MulticastPeerId` / `MulticastPeerLost` / `MulticastPeerLostReason`).
-/// Authored inside [`driver_loop`] and moved out of it: the types are
-/// allocation-free, but their PRODUCER is `multicast_dispatch`, which
-/// compiles on the no-alloc MCU profile where the alloc-gated `driver_loop`
-/// does not exist — so the observer surface is UNGATED and `driver_loop`
-/// re-exports it for the alloc-side consumers.
-///
-/// (`multicast_dispatch` is a code span, not an intra-doc link: it is
-/// `session-multicast`-gated and absent from the default-feature rustdoc run
-/// Layer C1bz measures.)
+// R311y784 / R311y787 — the multicast departure observer surface
+// (`MulticastPeerId` / `MulticastPeerLost` / `MulticastPeerLostReason`).
+// Authored inside [`driver_loop`] and moved out of it: the types are
+// allocation-free, but their PRODUCER is `multicast_dispatch`, which
+// compiles on the no-alloc MCU profile where the alloc-gated `driver_loop`
+// does not exist — so the observer surface is UNGATED and `driver_loop`
+// re-exports it for the alloc-side consumers.
+//
+// (`multicast_dispatch` is a code span, not an intra-doc link: it is
+// `session-multicast`-gated and absent from the default-feature rustdoc run
+// Layer C1bz measures.)
 pub mod multicast_peer_lost;
 
-/// R2728 (§5.21 `router-multicast-faces`) — the multicast ARRIVAL observer
-/// surface (`MulticastPeerArrived`), the admitting twin of
-/// [`multicast_peer_lost`]. Ungated and allocation-free for the same reason
-/// that one is: its producer is the multicast Router, which compiles on the
-/// no-alloc MCU profile where `driver_loop` does not exist.
-///
-/// (`multicast_dispatch` is a code span, not an intra-doc link: it is
-/// `session-multicast`-gated and absent from the default-feature rustdoc run
-/// Layer C1bz measures.)
+// R2728 (§5.21 `router-multicast-faces`) — the multicast ARRIVAL observer
+// surface (`MulticastPeerArrived`), the admitting twin of
+// [`multicast_peer_lost`]. Ungated and allocation-free for the same reason
+// that one is: its producer is the multicast Router, which compiles on the
+// no-alloc MCU profile where `driver_loop` does not exist.
+//
+// (`multicast_dispatch` is a code span, not an intra-doc link: it is
+// `session-multicast`-gated and absent from the default-feature rustdoc run
+// Layer C1bz measures.)
 pub mod multicast_peer_arrived;
 
 // Inbound transport-frame decode SSOT (`parse_inbound` + `InboundFrame`
@@ -1250,51 +1250,51 @@ pub mod multicast_peer_arrived;
 #[cfg(feature = "storage-profile")]
 pub mod inbound;
 
-/// The flags a data send reads before any lock: a link's [`send_gate::SendGate`] and a
-/// session's [`send_gate::Latch`] for a close ordered for congestion. Unconditional, no_std and
-/// no_alloc: a gate is an `AtomicBool`, which every target the crate builds for loads and
-/// stores, and a latch is the runtime's flag ([`runtime_cell::FlagCell`]).
+// The flags a data send reads before any lock: a link's [`send_gate::SendGate`] and a
+// session's [`send_gate::Latch`] for a close ordered for congestion. Unconditional, no_std and
+// no_alloc: a gate is an `AtomicBool`, which every target the crate builds for loads and
+// stores, and a latch is the runtime's flag ([`runtime_cell::FlagCell`]).
 pub mod send_gate;
 
-/// The flags and words a session's holders write without a lock, as an atomic or as a cell,
-/// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
+// The flags and words a session's holders write without a lock, as an atomic or as a cell,
+// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
 
-/// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
-/// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
-/// [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No
-/// allocation and no runtime, so it is unconditional; only the `Vec` impl
-/// needs `alloc`.
+// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
+// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
+// [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No
+// allocation and no runtime, so it is unconditional; only the `Vec` impl
+// needs `alloc`.
 pub mod tx_buf;
 
-/// A slot a link lent for one outbound frame, as a [`tx_buf::TxBuf`]: the
-/// session half of `BoxedLinkDriver::tx_slot_acquire` (ARCHITECTURE section
-/// 9.1, "the codec writes directly into a pool slot"). It allocates nothing
-/// itself (it is a pointer into memory the link owns) and is gated with
-/// `link`, the module that defines the link driver trait it borrows.
+// A slot a link lent for one outbound frame, as a [`tx_buf::TxBuf`]: the
+// session half of `BoxedLinkDriver::tx_slot_acquire` (ARCHITECTURE section
+// 9.1, "the codec writes directly into a pool slot"). It allocates nothing
+// itself (it is a pointer into memory the link owns) and is gated with
+// `link`, the module that defines the link driver trait it borrows.
 #[cfg(feature = "storage-profile")]
 pub mod tx_lease;
 
-/// Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
-/// the `encode_frame_with_*` family) hoisted from
-/// `wz-runtime-tokio::session_glue` so the session action layer shares
-/// one outbound encode SSOT across the tokio (AP) and lwIP (MCU)
-/// profiles. Owned `Vec` output, so alloc-gated like `inbound` /
-/// `network_message`.
+// Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
+// the `encode_frame_with_*` family) hoisted from
+// `wz-runtime-tokio::session_glue` so the session action layer shares
+// one outbound encode SSOT across the tokio (AP) and lwIP (MCU)
+// profiles. Owned `Vec` output, so alloc-gated like `inbound` /
+// `network_message`.
 #[cfg(feature = "storage-profile")]
 pub mod frame_encode;
 
-/// Outbound transport-handshake / close / keepalive frame encoders
-/// (`encode_init` / `encode_open` / `encode_close` /
-/// `encode_keep_alive`) hoisted from
-/// `wz-runtime-tokio::session_glue` so the session action layer shares
-/// one transport-message encode SSOT across the tokio (AP) and lwIP
-/// (MCU) profiles. Owned `Vec` output, so alloc-gated like
-/// `frame_encode`; additionally gated on at least one t_msg emitter
-/// feature so the module is absent (rather than empty) under a
-/// data-plane-only subset (R311kx adds `transport-keepalive` to the
-/// union — its `encode_keep_alive` is a const 1-byte header, no codec
-/// body).
+// Outbound transport-handshake / close / keepalive frame encoders
+// (`encode_init` / `encode_open` / `encode_close` /
+// `encode_keep_alive`) hoisted from
+// `wz-runtime-tokio::session_glue` so the session action layer shares
+// one transport-message encode SSOT across the tokio (AP) and lwIP
+// (MCU) profiles. Owned `Vec` output, so alloc-gated like
+// `frame_encode`; additionally gated on at least one t_msg emitter
+// feature so the module is absent (rather than empty) under a
+// data-plane-only subset (R311kx adds `transport-keepalive` to the
+// union — its `encode_keep_alive` is a const 1-byte header, no codec
+// body).
 #[cfg(all(
     feature = "storage-profile",
     any(
@@ -1306,8 +1306,8 @@ pub mod frame_encode;
 ))]
 pub mod handshake_encode;
 
-/// The handshake's transport messages as `handshake_encode` writes them and
-/// `inbound` reads them, against the documents that state each whole message.
+// The handshake's transport messages as `handshake_encode` writes them and
+// `inbound` reads them, against the documents that state each whole message.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -1319,9 +1319,9 @@ pub mod handshake_encode;
 ))]
 mod transport_message_parity;
 
-/// The scouting messages as `scout_responder` writes them and
-/// `scouting_message` reads them, against the documents that state each
-/// whole message.
+// The scouting messages as `scout_responder` writes them and
+// `scouting_message` reads them, against the documents that state each
+// whole message.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -1330,8 +1330,8 @@ mod transport_message_parity;
 ))]
 mod scouting_message_parity;
 
-/// The Frame and Fragment headers as `frame_encode` writes them and `inbound`
-/// reads them, against the documents that state each header.
+// The Frame and Fragment headers as `frame_encode` writes them and `inbound`
+// reads them, against the documents that state each header.
 #[cfg(all(
     test,
     feature = "transport-qos",
@@ -1340,30 +1340,30 @@ mod scouting_message_parity;
 ))]
 mod transport_header_parity;
 
-/// Item 895 — transport messages written from EXPLICIT fields (every semantic
-/// field set by the caller, every derived byte computed here) and the stream
-/// prefix a link puts in front of them. The session TX path's
-/// `handshake_encode` / `frame_encode` decide things a session decides; this is
-/// the same wire for a caller that decides everything itself. Behind its own
-/// feature because it selects the writers' codecs as a set.
+// Item 895 — transport messages written from EXPLICIT fields (every semantic
+// field set by the caller, every derived byte computed here) and the stream
+// prefix a link puts in front of them. The session TX path's
+// `handshake_encode` / `frame_encode` decide things a session decides; this is
+// the same wire for a caller that decides everything itself. Behind its own
+// feature because it selects the writers' codecs as a set.
 #[cfg(feature = "transport-compose")]
 pub mod transport_compose;
 
-/// R311y816 — the Open-body `initial_sn` derivation (zenoh `compute_sn`),
-/// the ring origin an OpenSyn / OpenAck announces and the TX counter is
-/// seeded from. Gated on `codec-open-body` alone: it is the Open body's own
-/// field, it needs no allocator, and the `sha3` dependency rides the same
-/// feature so a profile without the Open body (the multicast-only MCU
-/// artifact the Layer Q footprint gate measures) links no Keccak.
+// R311y816 — the Open-body `initial_sn` derivation (zenoh `compute_sn`),
+// the ring origin an OpenSyn / OpenAck announces and the TX counter is
+// seeded from. Gated on `codec-open-body` alone: it is the Open body's own
+// field, it needs no allocator, and the `sha3` dependency rides the same
+// feature so a profile without the Open body (the multicast-only MCU
+// artifact the Layer Q footprint gate measures) links no Keccak.
 #[cfg(feature = "codec-open-body")]
 pub mod initial_sn;
 
-/// Outbound pub/sub `Push` network-message builders (`build_push_*` +
-/// the `_with_meta` family) hoisted from
-/// `wz-runtime-tokio::session_glue` so both runtime profiles share one
-/// Push-builder SSOT. Owned `Vec` output (alloc-gated) and `codec-push`
-/// gated — the whole module is dead under a subset that does not compose
-/// the pub/sub data plane.
+// Outbound pub/sub `Push` network-message builders (`build_push_*` +
+// the `_with_meta` family) hoisted from
+// `wz-runtime-tokio::session_glue` so both runtime profiles share one
+// Push-builder SSOT. Owned `Vec` output (alloc-gated) and `codec-push`
+// gated — the whole module is dead under a subset that does not compose
+// the pub/sub data plane.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub mod push_build;
 
@@ -1374,26 +1374,26 @@ pub mod push_build;
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub mod encoded_push;
 
-/// A literal-keyexpr `Put` as the codec's BORROWED `Push` over the caller's own text
-/// and bytes: what a send with no allocator encodes where the heap profile builds
-/// `push_build::build_push_literal`'s owned message. One composition for the unicast
-/// lend-only send and the multicast no-allocator TX. `codec-push` gated.
+// A literal-keyexpr `Put` as the codec's BORROWED `Push` over the caller's own text
+// and bytes: what a send with no allocator encodes where the heap profile builds
+// `push_build::build_push_literal`'s owned message. One composition for the unicast
+// lend-only send and the multicast no-allocator TX. `codec-push` gated.
 #[cfg(feature = "codec-push")]
 pub mod lent_push;
 
-/// The lane of a data stream: a frame every record of which is a plain `Put` (a `Push`
-/// carrying a `Put` with at most the QoS extension), read by the one reader of a Push and kept
-/// as the places of each record's key and payload; `None` for a frame with any other record,
-/// which the owned parse reads.
+// The lane of a data stream: a frame every record of which is a plain `Put` (a `Push`
+// carrying a `Put` with at most the QoS extension), read by the one reader of a Push and kept
+// as the places of each record's key and payload; `None` for a frame with any other record,
+// which the owned parse reads.
 pub mod plain_push;
 
-/// The payload of a Put body and the one rule that picks between its two wire
-/// layouts (a length and bytes, or the slices a shared-memory Put carries).
-/// `MsgPutOwned` holds the chain and the payload as one of two arms; every site
-/// that builds or reads a Put's payload or chain goes through here. Gated
-/// on either Put-carrying codec: a Push body and a Reply body both hold one.
-/// R3044 -- and on the Query's, whose value is the same list of slices after the
-/// same marker and is read by the same walk (`collect_slices`).
+// The payload of a Put body and the one rule that picks between its two wire
+// layouts (a length and bytes, or the slices a shared-memory Put carries).
+// `MsgPutOwned` holds the chain and the payload as one of two arms; every site
+// that builds or reads a Put's payload or chain goes through here. Gated
+// on either Put-carrying codec: a Push body and a Reply body both hold one.
+// R3044 -- and on the Query's, whose value is the same list of slices after the
+// same marker and is read by the same walk (`collect_slices`).
 #[cfg(all(
     feature = "storage-profile",
     any(
@@ -1412,42 +1412,42 @@ pub mod put_payload;
 #[cfg(feature = "storage-profile")]
 pub mod wireexpr_build;
 
-/// Shared `ext_nodeid` routing-context chain codec (P4 routing) — the SSOT
-/// for the `zextz64!(0x3, true)` NodeId extension Push and Declare both carry,
-/// plus the per-entry chain `Z`-bit normalisation. `push_routing_context` /
-/// `declare_routing_context` / `request_routing_context` / `push_build`
-/// delegate here instead of each re-implementing the chain edits (R311ru
-/// consolidation of the prior triplication).
-///
-/// R311y801 — gated on `alloc` ALONE. It used to additionally require one of
-/// `codec-push` / `codec-declare` / `codec-request` / `codec-response`, which
-/// named its callers rather than its needs: every type this module touches
-/// (`ExtEntryOwned`, `ExtZint`, [`ext_header`]) is ungated. The narrower gate
-/// became wrong when `interest_build` — which carries NO codec gate, mirroring
-/// the ungated `frame_encode::encode_frame_with_interest` — started stamping
-/// the `ext_qos` chain, so an `alloc`-only build reached a chain edit that did
-/// not exist. Widening costs nothing: the items are `pub`, so no configuration
-/// gains a dead-code finding.
+// Shared `ext_nodeid` routing-context chain codec (P4 routing) — the SSOT
+// for the `zextz64!(0x3, true)` NodeId extension Push and Declare both carry,
+// plus the per-entry chain `Z`-bit normalisation. `push_routing_context` /
+// `declare_routing_context` / `request_routing_context` / `push_build`
+// delegate here instead of each re-implementing the chain edits (R311ru
+// consolidation of the prior triplication).
+//
+// R311y801 — gated on `alloc` ALONE. It used to additionally require one of
+// `codec-push` / `codec-declare` / `codec-request` / `codec-response`, which
+// named its callers rather than its needs: every type this module touches
+// (`ExtEntryOwned`, `ExtZint`, [`ext_header`]) is ungated. The narrower gate
+// became wrong when `interest_build` — which carries NO codec gate, mirroring
+// the ungated `frame_encode::encode_frame_with_interest` — started stamping
+// the `ext_qos` chain, so an `alloc`-only build reached a chain edit that did
+// not exist. Widening costs nothing: the items are `pub`, so no configuration
+// gains a dead-code finding.
 #[cfg(feature = "storage-profile")]
 pub mod ext_nodeid;
 
-/// A list a message holds, kept within its bound as a type: how this crate reads, makes and edits
-/// one.
+// A list a message holds, kept within its bound as a type: how this crate reads, makes and edits
+// one.
 #[cfg(feature = "storage-profile")]
 pub mod held_list;
 
-/// The timestamp stack a Push, a Request or a Response may carry (extension `0x7`): the bytes of
-/// its body, and its place in a chain of extensions. What a node records in it, and with what
-/// clock, is the host's.
+// The timestamp stack a Push, a Request or a Response may carry (extension `0x7`): the bytes of
+// its body, and its place in a chain of extensions. What a node records in it, and with what
+// clock, is the host's.
 #[cfg(feature = "pubsub-ts-stack")]
 pub mod ts_stack;
 
-/// QueryableInfo (`complete` / `distance`) extension on a DeclareQueryable
-/// (P4 routing, QueryTarget::BestMatching) — `read_queryable_info` /
-/// `set_queryable_info` over the body's ext chain, a thin projection of the
-/// shared [`ext_nodeid`] z64-chain SSOT. Gated on `storage-profile` +
-/// `codec-declare` (the carrier codec); the two functions over the owned chain
-/// need `alloc`, the packing and the borrowed read do not.
+// QueryableInfo (`complete` / `distance`) extension on a DeclareQueryable
+// (P4 routing, QueryTarget::BestMatching) — `read_queryable_info` /
+// `set_queryable_info` over the body's ext chain, a thin projection of the
+// shared [`ext_nodeid`] z64-chain SSOT. Gated on `storage-profile` +
+// `codec-declare` (the carrier codec); the two functions over the owned chain
+// need `alloc`, the packing and the borrowed read do not.
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub mod queryable_info;
 
@@ -1467,102 +1467,102 @@ pub mod push_routing_context;
 #[cfg(all(feature = "alloc", feature = "codec-linkstate"))]
 pub mod linkstate_oam;
 
-/// Outbound DECLARE / UNDECLARE network-message builders
-/// (`build_declare_*` / `build_undeclare_*` / `build_declare_final`)
-/// hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
-/// share one DECLARE-builder SSOT. Owned `Vec` output (alloc-gated) and
-/// `codec-declare` gated. Distinct from the `declare` module (the
-/// remote-declaration registries) — this is the outbound encode side.
+// Outbound DECLARE / UNDECLARE network-message builders
+// (`build_declare_*` / `build_undeclare_*` / `build_declare_final`)
+// hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
+// share one DECLARE-builder SSOT. Owned `Vec` output (alloc-gated) and
+// `codec-declare` gated. Distinct from the `declare` module (the
+// remote-declaration registries) — this is the outbound encode side.
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 pub mod declare_build;
 
-/// Declare routing-context source `node_id` (P4 routing, linkstate port step
-/// c3c-3 atom3a): `read_declare_source` / `set_declare_source` over the
-/// Declare `ext_nodeid` extension — the control-plane forward seam naming the
-/// spanning-tree root a linkstate-peer floods a SOURCED subscription
-/// declaration along (the Declare twin of `push_routing_context`).
-/// `codec-declare` gated (the declaration carrier the routing context rides)
-/// and owned `Vec` output (alloc-gated).
+// Declare routing-context source `node_id` (P4 routing, linkstate port step
+// c3c-3 atom3a): `read_declare_source` / `set_declare_source` over the
+// Declare `ext_nodeid` extension — the control-plane forward seam naming the
+// spanning-tree root a linkstate-peer floods a SOURCED subscription
+// declaration along (the Declare twin of `push_routing_context`).
+// `codec-declare` gated (the declaration carrier the routing context rides)
+// and owned `Vec` output (alloc-gated).
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 pub mod declare_routing_context;
 
-/// Declare `ext_keyexpr` extension (P4 routing, c3c-3 debt A1 — subscription
-/// lifecycle): `build_ext_keyexpr` / `read_ext_keyexpr` over the
-/// `_z_decl_ext_keyexpr` keyexpr extension a SOURCED `UndeclareSubscriber`
-/// carries — the keyexpr IS the sourced-subscription identity (`id == 0`), so a
-/// transit linkstate peer resolves which interest to withdraw from this ext.
-/// `codec-declare` gated; the builders and readers over the owned chain are
-/// alloc-gated, the layout constants and the borrowed resolve are not.
+// Declare `ext_keyexpr` extension (P4 routing, c3c-3 debt A1 — subscription
+// lifecycle): `build_ext_keyexpr` / `read_ext_keyexpr` over the
+// `_z_decl_ext_keyexpr` keyexpr extension a SOURCED `UndeclareSubscriber`
+// carries — the keyexpr IS the sourced-subscription identity (`id == 0`), so a
+// transit linkstate peer resolves which interest to withdraw from this ext.
+// `codec-declare` gated; the builders and readers over the owned chain are
+// alloc-gated, the layout constants and the borrowed resolve are not.
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub mod declare_ext_keyexpr;
 
-/// Declare `ext_qos` extension (R311y801): `QOS_DECLARE` /
-/// `read_declare_qos` / `set_declare_qos` over the `zextz64!(0x1, false)` QoS
-/// extension zenoh stamps on the Declare ENVELOPE — `Priority::Control` plus
-/// `CongestionControl::Block`, the class that keeps a declaration out of the
-/// drop-on-congestion band. Every `declare_build` envelope carries it; the
-/// module owns the value, the header byte and the omit-on-DEFAULT rule.
-/// `alloc`-gated only — the Interest arm rides the SAME extension (upstream's
-/// Interest codec compares against `declare::ext::QoSType`), and
-/// `wz_codecs::interest` carries no codec feature gate; the `DeclareOwned`-typed
-/// items inside are `codec-declare`-gated individually.
+// Declare `ext_qos` extension (R311y801): `QOS_DECLARE` /
+// `read_declare_qos` / `set_declare_qos` over the `zextz64!(0x1, false)` QoS
+// extension zenoh stamps on the Declare ENVELOPE — `Priority::Control` plus
+// `CongestionControl::Block`, the class that keeps a declaration out of the
+// drop-on-congestion band. Every `declare_build` envelope carries it; the
+// module owns the value, the header byte and the omit-on-DEFAULT rule.
+// `alloc`-gated only — the Interest arm rides the SAME extension (upstream's
+// Interest codec compares against `declare::ext::QoSType`), and
+// `wz_codecs::interest` carries no codec feature gate; the `DeclareOwned`-typed
+// items inside are `codec-declare`-gated individually.
 #[cfg(feature = "storage-profile")]
 pub mod declare_ext_qos;
 
-/// Outbound INTEREST network-message builders
-/// (`build_interest_liveliness_subscriber` / `_get` / `build_interest_final`)
-/// hoisted from `wz-runtime-tokio::session_glue`. `InterestOwned` output, so
-/// alloc-gated; the builders carry no codec feature gate (mirroring the
-/// ungated `frame_encode::encode_frame_with_interest`).
+// Outbound INTEREST network-message builders
+// (`build_interest_liveliness_subscriber` / `_get` / `build_interest_final`)
+// hoisted from `wz-runtime-tokio::session_glue`. `InterestOwned` output, so
+// alloc-gated; the builders carry no codec feature gate (mirroring the
+// ungated `frame_encode::encode_frame_with_interest`).
 #[cfg(feature = "storage-profile")]
 pub mod interest_build;
 
-/// Outbound RESPONSE-FINAL network-message builder
-/// (`build_response_final`). Separate from `response_build` because
-/// `codec-response-final` is an independent feature from `codec-response`.
+// Outbound RESPONSE-FINAL network-message builder
+// (`build_response_final`). Separate from `response_build` because
+// `codec-response-final` is an independent feature from `codec-response`.
 #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub mod response_final_build;
 
-/// Fixed-memory step S9d -- the control messages (a `Declare`, an `Interest`, a
-/// `ResponseFinal`) written as the codec's BORROWED views over the caller's own
-/// text, ready to encode into the slot a link lends, where `declare_build`,
-/// `interest_build` and `response_final_build` make the owned mirror (a `String`
-/// and a `Vec` per message) and encode that. Byte-equal to those builders, which
-/// the module's tests hold for every input they take. The Declare family is
-/// `codec-declare`-gated and the `ResponseFinal` writer `codec-response-final`-gated,
-/// as their builders are.
+// Fixed-memory step S9d -- the control messages (a `Declare`, an `Interest`, a
+// `ResponseFinal`) written as the codec's BORROWED views over the caller's own
+// text, ready to encode into the slot a link lends, where `declare_build`,
+// `interest_build` and `response_final_build` make the owned mirror (a `String`
+// and a `Vec` per message) and encode that. Byte-equal to those builders, which
+// the module's tests hold for every input they take. The Declare family is
+// `codec-declare`-gated and the `ResponseFinal` writer `codec-response-final`-gated,
+// as their builders are.
 #[cfg(feature = "storage-profile")]
 pub mod lent_control;
 
-/// Fixed-memory step S9e -- a reply a queryable staged, written as the codec's
-/// BORROWED `Response` from the stage's own row ([`reply_stage::ReplyParts`]), where
-/// `QueryReply::into_response` makes the owned mirror (a copy of every field, twice)
-/// and encodes that. Byte-equal to it, which the module's tests hold for every
-/// combination the stage can describe; the drain of a node with no allocator
-/// ([`slot_observer`]) sends through it.
+// Fixed-memory step S9e -- a reply a queryable staged, written as the codec's
+// BORROWED `Response` from the stage's own row ([`reply_stage::ReplyParts`]), where
+// `QueryReply::into_response` makes the owned mirror (a copy of every field, twice)
+// and encodes that. Byte-equal to it, which the module's tests hold for every
+// combination the stage can describe; the drain of a node with no allocator
+// ([`slot_observer`]) sends through it.
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub mod lent_response;
 
-/// A `get` written into the slot its link lends from its borrowed description
-/// ([`query_parts::GetParts`]), with nothing allocated. Byte-equal to the owned builder, which
-/// the module's tests hold for every combination its description can state.
+// A `get` written into the slot its link lends from its borrowed description
+// ([`query_parts::GetParts`]), with nothing allocated. Byte-equal to the owned builder, which
+// the module's tests hold for every combination its description can state.
 #[cfg(all(feature = "storage-profile", feature = "codec-request"))]
 pub mod lent_request;
 
-/// What a `get` asks, every field borrowed: the one description a query is written from on a
-/// link, read from a program's options or from a session API's metadata.
+// What a `get` asks, every field borrowed: the one description a query is written from on a
+// link, read from a program's options or from a session API's metadata.
 #[cfg(feature = "storage-profile")]
 pub mod query_parts;
 
-/// R310.5a / R311di-13 — `resolve_wireexpr` peer-keyexpr-table
-/// lookup shared across the four remote-declaration registries.
-/// Pure HashMap + Wireexpr projection; alloc-gated (returns
-/// `Option<String>`).
+// R310.5a / R311di-13 — `resolve_wireexpr` peer-keyexpr-table
+// lookup shared across the four remote-declaration registries.
+// Pure HashMap + Wireexpr projection; alloc-gated (returns
+// `Option<String>`).
 #[cfg(feature = "storage-profile")]
 pub mod wireexpr_resolve;
 
-/// The key expressions a session declared, by the id it gave each: the session's own id space,
-/// kept once, by the link that declares them or by the session for all its links.
+// The key expressions a session declared, by the id it gave each: the session's own id space,
+// kept once, by the link that declares them or by the session for all its links.
 #[cfg(feature = "storage-profile")]
 pub mod declared_keyexprs;
 
@@ -1612,12 +1612,12 @@ pub mod pubsub;
 #[cfg(feature = "alloc")]
 pub mod source_info_ext;
 
-/// SSOT for the attachment extension wire shape. Gated on the
-/// `attachment-bytes` catalog primitive that the `pubsub-attachment` /
-/// `query-attachment` consumer features select; owns the one encode /
-/// decode pair the Push / Query × encode / decode sites previously each
-/// re-derived. Sibling of `source_info_ext`. A build without a heap holds the
-/// reader of an attachment where its frame lies; the rest is the heap's.
+// SSOT for the attachment extension wire shape. Gated on the
+// `attachment-bytes` catalog primitive that the `pubsub-attachment` /
+// `query-attachment` consumer features select; owns the one encode /
+// decode pair the Push / Query × encode / decode sites previously each
+// re-derived. Sibling of `source_info_ext`. A build without a heap holds the
+// reader of an attachment where its frame lies; the rest is the heap's.
 #[cfg(feature = "attachment-bytes")]
 pub mod attachment;
 
@@ -1631,30 +1631,30 @@ pub mod attachment;
 #[cfg(all(feature = "alloc", feature = "query-value"))]
 pub mod query_value_ext;
 
-/// SSOT for the Z_EXT_AUTH establishment extension wire shape. Gated on the
-/// `session-extauth` catalog primitive (AP-only — zenoh-pico has no auth);
-/// owns the one encode / decode pair for the `(0x3, ENC_ZBUF, ExtZbuf body)`
-/// auth ext on the Init / Open carrier. Sibling of `attachment` (same ExtZbuf
-/// shape, distinct carrier + ext id space). The method-agnostic dispatch and
-/// the concrete methods (usrpwd / pubkey) are follow-on atoms consuming it.
+// SSOT for the Z_EXT_AUTH establishment extension wire shape. Gated on the
+// `session-extauth` catalog primitive (AP-only — zenoh-pico has no auth);
+// owns the one encode / decode pair for the `(0x3, ENC_ZBUF, ExtZbuf body)`
+// auth ext on the Init / Open carrier. Sibling of `attachment` (same ExtZbuf
+// shape, distinct carrier + ext id space). The method-agnostic dispatch and
+// the concrete methods (usrpwd / pubkey) are follow-on atoms consuming it.
 #[cfg(feature = "session-extauth")]
 pub mod extauth;
 
-/// SSOT for the Z_EXT_LOWLATENCY establishment ext (`transport-lowlatency`) —
-/// the wz mirror of zenoh `init::ext::LowLatency` / `open::ext::LowLatency`
-/// (`zextunit!(0x5,false)`). The codec layer (the `0x5` unit ext + the peer-offer
-/// projector); the per-session `is_lowlatency` runtime state, the offer/`&=`
-/// negotiation, and the lean no-Frame tx / rx data path live in `session_actions`
-/// / `drive`.
-/// R311xr — SSOT for the zero-payload UNIT capability-ext mechanism (encode +
-/// presence-detect) shared by the lowlatency / compression / shm establishment
-/// negotiations; each per-capability module keeps its named id + wrapper and
-/// delegates the identical mechanism here.
-/// R311y578 — `reassembly` / `transport-fragmentation` joined the gate: the
-/// Fragment chain-boundary markers ([`extfragment`], ids `0x2` / `0x3`) are
-/// unit exts in the Fragment message's own id space and share the identical
-/// encode + identity-detect mechanism, so they delegate here rather than
-/// re-deriving the third copy of it.
+// SSOT for the Z_EXT_LOWLATENCY establishment ext (`transport-lowlatency`) —
+// the wz mirror of zenoh `init::ext::LowLatency` / `open::ext::LowLatency`
+// (`zextunit!(0x5,false)`). The codec layer (the `0x5` unit ext + the peer-offer
+// projector); the per-session `is_lowlatency` runtime state, the offer/`&=`
+// negotiation, and the lean no-Frame tx / rx data path live in `session_actions`
+// / `drive`.
+// R311xr — SSOT for the zero-payload UNIT capability-ext mechanism (encode +
+// presence-detect) shared by the lowlatency / compression / shm establishment
+// negotiations; each per-capability module keeps its named id + wrapper and
+// delegates the identical mechanism here.
+// R311y578 — `reassembly` / `transport-fragmentation` joined the gate: the
+// Fragment chain-boundary markers ([`extfragment`], ids `0x2` / `0x3`) are
+// unit exts in the Fragment message's own id space and share the identical
+// encode + identity-detect mechanism, so they delegate here rather than
+// re-deriving the third copy of it.
 #[cfg(any(
     feature = "transport-lowlatency",
     feature = "session-extcompression",
@@ -1665,11 +1665,11 @@ pub mod extauth;
 ))]
 pub mod unit_ext;
 
-/// R311y578 — SSOT for the `T_MID_FRAGMENT` message's OWN ext id space: the
-/// `0x2 First` chain-start marker and the `0x3 Drop` chain-abandon marker
-/// (zenoh `fragment::ext::{First,Drop}`). The TX emit has carried `First`
-/// since R311y206; this module is where the RX INTERPRETATION reads both,
-/// and where the reassembly Router's chain-boundary rules anchor.
+// R311y578 — SSOT for the `T_MID_FRAGMENT` message's OWN ext id space: the
+// `0x2 First` chain-start marker and the `0x3 Drop` chain-abandon marker
+// (zenoh `fragment::ext::{First,Drop}`). The TX emit has carried `First`
+// since R311y206; this module is where the RX INTERPRETATION reads both,
+// and where the reassembly Router's chain-boundary rules anchor.
 #[cfg(any(feature = "reassembly", feature = "transport-fragmentation"))]
 pub mod extfragment;
 
@@ -1761,13 +1761,13 @@ pub mod byte_log;
 #[cfg(feature = "dissect")]
 pub mod dissect;
 
-/// The field tree as a selector's path sees it, and the declared shape of every
-/// tree [`dissect`] can produce.
+// The field tree as a selector's path sees it, and the declared shape of every
+// tree [`dissect`] can produce.
 #[cfg(feature = "dissect")]
 pub mod dissect_schema;
 
-/// A reproducible source of message-shaped bytes, for the property tests that
-/// walk every shape the dissection can produce.
+// A reproducible source of message-shaped bytes, for the property tests that
+// walk every shape the dissection can produce.
 #[cfg(feature = "dissect")]
 pub mod wire_noise;
 
@@ -1789,29 +1789,29 @@ pub mod passive_keyexpr;
 // for honouring the markers without refusing every patch-0 peer's chains.
 pub mod extpatch;
 
-/// What an Init ext chain OFFERS for QoS, read the way upstream reads it: the
-/// unit `QoS`, the z64 `QoSLink` and the `QoSLink` body that says "no QoS". It
-/// is the one question a session's `qos` is the `&=` of. UNGATED, unlike
-/// `extqos`, which sends and negotiates: the passive observer folds both Inits
-/// of a handshake in a build that selects no QoS feature, and `extqos` reads
-/// through this module so that the two cannot disagree.
+// What an Init ext chain OFFERS for QoS, read the way upstream reads it: the
+// unit `QoS`, the z64 `QoSLink` and the `QoSLink` body that says "no QoS". It
+// is the one question a session's `qos` is the `&=` of. UNGATED, unlike
+// `extqos`, which sends and negotiates: the passive observer folds both Inits
+// of a handshake in a build that selects no QoS feature, and `extqos` reads
+// through this module so that the two cannot disagree.
 pub mod extqos_offer;
 
-/// SSOT for the `0x8` REGION-NAME establishment ext — a node's region
-/// identity, announced on Init and read off the peer's. The pin GREW this
-/// extension (it is absent from the 1.5.0 establishment `ext/` tree), and
-/// zenoh is its only reference: zenoh-pico has no region identity at all.
+// SSOT for the `0x8` REGION-NAME establishment ext — a node's region
+// identity, announced on Init and read off the peer's. The pin GREW this
+// extension (it is absent from the 1.5.0 establishment `ext/` tree), and
+// zenoh is its only reference: zenoh-pico has no region identity at all.
 pub mod extregion;
 
-/// SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
-/// a unicast session lands in — `sessions[].region` in `local_data`. Added by
-/// the pin with its gateway plane; zenoh is its only reference.
+// SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
+// a unicast session lands in — `sessions[].region` in `local_data`. Added by
+// the pin with its gateway plane; zenoh is its only reference.
 pub mod extbound;
 
-/// Which region a remote lands in when a node partitions its south into
-/// subregions by rule: the pin's `compute_region_of` with its filters, whole.
-/// [`extbound::region_and_bound_of`] is the same question for a node on the
-/// `auto` preset. Pure and not yet called on a live session.
+// Which region a remote lands in when a node partitions its south into
+// subregions by rule: the pin's `compute_region_of` with its filters, whole.
+// [`extbound::region_and_bound_of`] is the same question for a node on the
+// `auto` preset. Pure and not yet called on a live session.
 #[cfg(feature = "storage-profile")]
 pub mod region_partition;
 
@@ -1838,51 +1838,51 @@ pub mod extqos;
 #[cfg(feature = "transport-compression")]
 pub mod compression;
 
-/// R311y9 — per-session transport byte/message counters (`transport-stats`) —
-/// the wz mirror of zenoh's `zenoh-transport` `stats` feature. Additive
-/// instrumentation counting wire bytes + messages at the `send_wire` (TX) /
-/// `dispatch_link_event` (RX) seams, with a public snapshot accessor. Off by
-/// default; the adminspace consumer stays P4.
-/// R311y810 — the MODULE is unconditional; only the counting half
-/// (`stats::TransportStats`, the atomics and the `inc_*` seams) is gated.
-/// `stats::TransportStatsReport` is a four-integer snapshot with no
-/// feature-dependent behaviour, and a consumer that carries one in a struct
-/// field must be able to name the type in EVERY feature combination — the same
-/// reason `locator::AnyLocator`'s `Serial` / `Unixsock` variants are
-/// unconditional while their backends are gated. Gating the type instead is how
-/// a cfg-gated pub struct field appears, which is the C1bf hazard class.
-/// (Code spans, not links: the counting half is gated and this doc is read in
-/// the default-feature rustdoc Layer C1bz measures.)
+// R311y9 — per-session transport byte/message counters (`transport-stats`) —
+// the wz mirror of zenoh's `zenoh-transport` `stats` feature. Additive
+// instrumentation counting wire bytes + messages at the `send_wire` (TX) /
+// `dispatch_link_event` (RX) seams, with a public snapshot accessor. Off by
+// default; the adminspace consumer stays P4.
+// R311y810 — the MODULE is unconditional; only the counting half
+// (`stats::TransportStats`, the atomics and the `inc_*` seams) is gated.
+// `stats::TransportStatsReport` is a four-integer snapshot with no
+// feature-dependent behaviour, and a consumer that carries one in a struct
+// field must be able to name the type in EVERY feature combination — the same
+// reason `locator::AnyLocator`'s `Serial` / `Unixsock` variants are
+// unconditional while their backends are gated. Gating the type instead is how
+// a cfg-gated pub struct field appears, which is the C1bf hazard class.
+// (Code spans, not links: the counting half is gated and this doc is read in
+// the default-feature rustdoc Layer C1bz measures.)
 pub mod stats;
 
-/// R2821 — the pin's node-wide stats REGISTRY: transports and links as
-/// partitions of labelled families, collected and written as the OpenMetrics
-/// document a zenoh node built with `stats` serves on its admin metrics key.
-/// Pure data and encoding (`alloc` only, time supplied by the caller), so the
-/// runtime owns where it lives and how it is shared.
+// R2821 — the pin's node-wide stats REGISTRY: transports and links as
+// partitions of labelled families, collected and written as the OpenMetrics
+// document a zenoh node built with `stats` serves on its admin metrics key.
+// Pure data and encoding (`alloc` only, time supplied by the caller), so the
+// runtime owns where it lives and how it is shared.
 #[cfg(feature = "alloc")]
 pub mod stats_registry;
 
-/// SSOT for the Z_EXT_COMPRESSION establishment ext (`session-extcompression`) —
-/// the wz mirror of zenoh `init::ext::Compression` (`zextunit!(0x6,false)`). The
-/// codec layer (the 0x6 unit ext + the peer-offer projector); the per-session
-/// `is_compression` state, the `&=` negotiation, and the lz4 data path live in
-/// `session_actions` / `drive` / `compression`.
+// SSOT for the Z_EXT_COMPRESSION establishment ext (`session-extcompression`) —
+// the wz mirror of zenoh `init::ext::Compression` (`zextunit!(0x6,false)`). The
+// codec layer (the 0x6 unit ext + the peer-offer projector); the per-session
+// `is_compression` state, the `&=` negotiation, and the lz4 data path live in
+// `session_actions` / `drive` / `compression`.
 #[cfg(feature = "session-extcompression")]
 pub mod extcompression;
 
-/// SSOT for the scoped same-host SHM descriptor + the Put-body `ext_shm` 0x2
-/// marker + the [`extshm::ShmResolver`] no_std/std seam (`transport-shm`) — the
-/// wz mirror of zenoh's zero-copy SHM payload (a descriptor on the wire + an
-/// mmap'd segment off /dev/shm). The std POSIX segment lives in
-/// `wz-runtime-tokio::shm_provider` behind the resolver trait.
+// SSOT for the scoped same-host SHM descriptor + the Put-body `ext_shm` 0x2
+// marker + the [`extshm::ShmResolver`] no_std/std seam (`transport-shm`) — the
+// wz mirror of zenoh's zero-copy SHM payload (a descriptor on the wire + an
+// mmap'd segment off /dev/shm). The std POSIX segment lives in
+// `wz-runtime-tokio::shm_provider` behind the resolver trait.
 #[cfg(feature = "transport-shm")]
 pub mod extshm;
 
-/// What a reader of an extension chain asks of one entry (identifier, encoding,
-/// the bytes of a plain ZBuf body), implemented by the generic entry and by the
-/// Query's own, so the attachment, source-info and value helpers shared across
-/// messages read either (R3044).
+// What a reader of an extension chain asks of one entry (identifier, encoding,
+// the bytes of a plain ZBuf body), implemented by the generic entry and by the
+// Query's own, so the attachment, source-info and value helpers shared across
+// messages read either (R3044).
 pub mod ext_view;
 
 // The method-agnostic Z_EXT_AUTH dispatch kernel — the wz mirror of zenoh
@@ -1934,14 +1934,14 @@ pub mod response_build;
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub mod request_build;
 
-/// Request routing-context source `node_id` (P4 routing, query-routing atom
-/// 2a): `read_request_source` / `set_request_source` over the Request
-/// `ext_nodeid` extension — the seam naming the spanning-tree root a
-/// linkstate-peer relays a ROUTED Query (`Request`) along, toward the matching
-/// queryables (the Request twin of `push_routing_context` /
-/// `declare_routing_context`). `codec-request` gated (the Query carrier the
-/// routing context rides); the functions over the owned Request are alloc-gated, the
-/// borrowed read of the target is not.
+// Request routing-context source `node_id` (P4 routing, query-routing atom
+// 2a): `read_request_source` / `set_request_source` over the Request
+// `ext_nodeid` extension — the seam naming the spanning-tree root a
+// linkstate-peer relays a ROUTED Query (`Request`) along, toward the matching
+// queryables (the Request twin of `push_routing_context` /
+// `declare_routing_context`). `codec-request` gated (the Query carrier the
+// routing context rides); the functions over the owned Request are alloc-gated, the
+// borrowed read of the target is not.
 #[cfg(all(feature = "storage-profile", feature = "codec-request"))]
 pub mod request_routing_context;
 
@@ -1968,10 +1968,10 @@ pub mod request_routing_context;
 // `codec-response-final`. Runtime-agnostic (`FnMut + Send`, no async).
 pub mod query;
 
-/// Fixed-memory step S9a — what a peer's queries make the session OWE it: the
-/// replies a queryable has staged and the `ResponseFinal`s that follow them, as a
-/// `Vec` on the growable backing and as tables of declared capacity on the fixed
-/// one, where a reply or a request that does not fit is refused and counted.
+// Fixed-memory step S9a — what a peer's queries make the session OWE it: the
+// replies a queryable has staged and the `ResponseFinal`s that follow them, as a
+// `Vec` on the growable backing and as tables of declared capacity on the fixed
+// one, where a reply or a request that does not fit is refused and counted.
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 
@@ -1980,16 +1980,16 @@ pub mod reply_stage;
 #[cfg(feature = "storage-profile")]
 pub mod reply_pass;
 
-/// What a consolidating get holds back, and the one rule it holds by: the owned replies of one get
-/// on the heap, or the rows of the session's one table of held replies, with no allocation.
+// What a consolidating get holds back, and the one rule it holds by: the owned replies of one get
+// on the heap, or the rows of the session's one table of held replies, with no allocation.
 #[cfg(feature = "storage-profile")]
 pub mod reply_hold;
 
-/// Fixed-memory step S9a — every table a PEER writes, or that is owed to one
-/// peer, for ONE session: its keyexpr aliases, the declarations it made to us, its
-/// interests and what is staged back, the replies and `Final`s its queries owe.
-/// The per-session half of what the observer used to hold process-wide; the
-/// session slot owns one under `session-slot`.
+// Fixed-memory step S9a — every table a PEER writes, or that is owed to one
+// peer, for ONE session: its keyexpr aliases, the declarations it made to us, its
+// interests and what is staged back, the replies and `Final`s its queries owe.
+// The per-session half of what the observer used to hold process-wide; the
+// session slot owns one under `session-slot`.
 #[cfg(feature = "storage-profile")]
 pub mod peer_tables;
 
@@ -2008,12 +2008,12 @@ pub mod peer_tables;
 // magnitude is no longer stated four ways.
 pub mod ntp64;
 
-/// Round 311wa — the shared no_std bincode-1.3 wire primitives (the single
-/// LE-fixint cursor + length helpers + the multi-consumer widths) the wire
-/// codecs build on, so the bincode-1.3 framing contract lives in one place.
-/// Public under `wire-bincode`: two of its three consumers, the storage plane's
-/// replication digest and aligner, are above the core since the server-layer
-/// split and turn it on; the third, `ext-pubsub-group-membership`, implies it.
+// Round 311wa — the shared no_std bincode-1.3 wire primitives (the single
+// LE-fixint cursor + length helpers + the multi-consumer widths) the wire
+// codecs build on, so the bincode-1.3 framing contract lives in one place.
+// Public under `wire-bincode`: two of its three consumers, the storage plane's
+// replication digest and aligner, are above the core since the server-layer
+// split and turn it on; the third, `ext-pubsub-group-membership`, implies it.
 #[cfg(feature = "wire-bincode")]
 pub mod wire_bincode;
 
@@ -2099,13 +2099,13 @@ pub mod observer;
 #[cfg(feature = "alloc")]
 pub mod session_memory;
 
-/// Fixed-memory step S9a — the observer of the fixed-memory profile: what the
-/// APPLICATION registers, once per process, with every table a peer writes taken
-/// out into the session slot ([`peer_tables`]) and the requester-side registries
-/// beside the session ([`slot_observer::Requesters`]). Its dispatch and drain take
-/// the session's tables as arguments, in the AP observer's order and by its rules.
-/// On either backing: the fixed one for a node with no allocator, and the heap's for an engine
-/// that holds several peers in one session (`tests/it/files/slot_observer_heap.rs`).
+// Fixed-memory step S9a — the observer of the fixed-memory profile: what the
+// APPLICATION registers, once per process, with every table a peer writes taken
+// out into the session slot ([`peer_tables`]) and the requester-side registries
+// beside the session ([`slot_observer::Requesters`]). Its dispatch and drain take
+// the session's tables as arguments, in the AP observer's order and by its rules.
+// On either backing: the fixed one for a node with no allocator, and the heap's for an engine
+// that holds several peers in one session (`tests/it/files/slot_observer_heap.rs`).
 #[cfg(feature = "storage-profile")]
 pub mod slot_observer;
 
@@ -2151,14 +2151,14 @@ pub mod reassembly_slot {
 #[cfg(feature = "reassembly")]
 pub mod chain_staging;
 
-/// R311y713 (§B7) — what a reassembly sweep gave up on, as a value.
-///
-/// UNGATED, unlike the Router it describes: the verbs that return it
-/// (`PassiveSession::observe_at_counting` and friends) are ungated on the
-/// R311y655 rule that a caller must not have to know which features this
-/// binary carries, and a return type gated more narrowly than its function
-/// breaks precisely the feature arm between the two — measured, on
-/// `--features dissect` without `reassembly`.
+// R311y713 (§B7) — what a reassembly sweep gave up on, as a value.
+//
+// UNGATED, unlike the Router it describes: the verbs that return it
+// (`PassiveSession::observe_at_counting` and friends) are ungated on the
+// R311y655 rule that a caller must not have to know which features this
+// binary carries, and a return type gated more narrowly than its function
+// breaks precisely the feature arm between the two — measured, on
+// `--features dissect` without `reassembly`.
 pub mod chain_loss;
 
 #[cfg(feature = "reassembly")]
@@ -2238,15 +2238,15 @@ pub mod session_fsm_unicast {
 #[cfg(feature = "session-unicast")]
 pub mod session_timeouts;
 
-/// chunk-5 — runtime-agnostic `SessionLinkActions` bundle + the
-/// `SessionActionsBinding` newtype carrying the engine-free
-/// [`session_fsm_unicast::SessionFsmUnicastActions`] trait impl (the 18
-/// `<sce:action>` native operations + the accept-side admission guards).
-/// Gated on `session-unicast` (the generated FSM trait the binding impls)
-/// + `alloc` (the bundle owns `Vec` / `HashMap` / `String` staging slots).
-/// The concrete `R = TokioRuntime` constructor (`new_session_actions`) and
-/// the `Engine`-bound `new_session_engine` factory stay AP-side in
-/// `wz-runtime-tokio::session_glue` (they name tokio / sce-rust-runtime types).
+// chunk-5 — runtime-agnostic `SessionLinkActions` bundle + the
+// `SessionActionsBinding` newtype carrying the engine-free
+// [`session_fsm_unicast::SessionFsmUnicastActions`] trait impl (the 18
+// `<sce:action>` native operations + the accept-side admission guards).
+// Gated on `session-unicast` (the generated FSM trait the binding impls)
+// + `alloc` (the bundle owns `Vec` / `HashMap` / `String` staging slots).
+// The concrete `R = TokioRuntime` constructor (`new_session_actions`) and
+// the `Engine`-bound `new_session_engine` factory stay AP-side in
+// `wz-runtime-tokio::session_glue` (they name tokio / sce-rust-runtime types).
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod session_actions;
 
@@ -2266,10 +2266,10 @@ pub mod transport_tx;
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 pub mod send_deferral;
 
-/// Fixed-memory step S5 — the per-session slot: storage of fixed size that holds
-/// one session (its link driver, its entropy source and the bundle that drives it)
-/// and frees it when the last handle goes. Only under the `session-slot`
-/// selector, which is the MCU profile's and never a library crate's.
+// Fixed-memory step S5 — the per-session slot: storage of fixed size that holds
+// one session (its link driver, its entropy source and the bundle that drives it)
+// and frees it when the last handle goes. Only under the `session-slot`
+// selector, which is the MCU profile's and never a library crate's.
 #[cfg(all(feature = "session-unicast", feature = "session-slot"))]
 pub mod session_slot;
 
@@ -2287,46 +2287,46 @@ pub mod session_slot;
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub mod reconnect;
 
-/// What a session still waits for from its peer before its declarations are SYNCED:
-/// [`declaration_sync::DeclarationSync`], the interests it sent whose final has not arrived, each
-/// with a deadline (`DECLARATION_SYNC_FINAL_TIMEOUT_MS`). Pure: it reads no clock.
+// What a session still waits for from its peer before its declarations are SYNCED:
+// [`declaration_sync::DeclarationSync`], the interests it sent whose final has not arrived, each
+// with a deadline (`DECLARATION_SYNC_FINAL_TIMEOUT_MS`). Pure: it reads no clock.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub mod declaration_sync;
 
-/// Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_link_event`
-/// (the synchronous body of the AP `poll_and_dispatch_one`) + the const-generic
-/// `report_outcome_reassembling` (reassembly-pool ingest) so the lwIP MCU sync
-/// loop (Stage 4) and the tokio async loop share one dispatch SSOT. Gated like
-/// [`session_actions`] (it names the FSM engine + the action bundle).
+// Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_link_event`
+// (the synchronous body of the AP `poll_and_dispatch_one`) + the const-generic
+// `report_outcome_reassembling` (reassembly-pool ingest) so the lwIP MCU sync
+// loop (Stage 4) and the tokio async loop share one dispatch SSOT. Gated like
+// [`session_actions`] (it names the FSM engine + the action bundle).
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod drive;
 
-/// The unicast session's own timers (handshake, lease, keep-alive, the application layer's wake),
-/// which every drive loop asks when it may wait and tells the time. Gated like [`drive`], whose
-/// comparators it sequences.
+// The unicast session's own timers (handshake, lease, keep-alive, the application layer's wake),
+// which every drive loop asks when it may wait and tells the time. Gated like [`drive`], whose
+// comparators it sequences.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod transport_timers;
 
-/// The receive half of a unicast session's transport, as one value: the reassembly Router, the
-/// record buffer and the path counts of a receive in place (`rx-in-place`), which a driver hands
-/// bytes and the time. Gated like [`drive`], whose dispatch it sequences.
+// The receive half of a unicast session's transport, as one value: the reassembly Router, the
+// record buffer and the path counts of a receive in place (`rx-in-place`), which a driver hands
+// bytes and the time. Gated like [`drive`], whose dispatch it sequences.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod unicast_rx;
 
-/// Where a session's unicast transport lies and how its driver, its machine's binding and its
-/// send reach it: by `&mut`, lent by its one owner. Gated like [`unicast_rx`].
+// Where a session's unicast transport lies and how its driver, its machine's binding and its
+// send reach it: by `&mut`, lent by its one owner. Gated like [`unicast_rx`].
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod transport_place;
 
-/// The unicast transport of the session over one link as one value: its receive and its timers,
-/// handed the link's datagrams and the time. Gated like [`unicast_rx`].
+// The unicast transport of the session over one link as one value: its receive and its timers,
+// handed the link's datagrams and the time. Gated like [`unicast_rx`].
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod unicast_transport;
 
-/// The words of the session lifecycle that need no allocator: the open verdict, the
-/// refusals, the open key and the capability document. Unconditional, so a node of the
-/// fixed-memory profile answers an open in the words the heap profile does;
-/// `lifecycle_query` re-exports it.
+// The words of the session lifecycle that need no allocator: the open verdict, the
+// refusals, the open key and the capability document. Unconditional, so a node of the
+// fixed-memory profile answers an open in the words the heap profile does;
+// `lifecycle_query` re-exports it.
 pub mod lifecycle_wire;
 
 // The lifecycle contract for every verb (decision D7): the request a transport reads
@@ -2460,9 +2460,9 @@ pub mod peer_connection {
     ));
 }
 
-/// The duties a generated machine's action bodies record for its host to
-/// perform after the event (the multicast machines and the peer connection
-/// machine). Gated on the features whose modules build such a machine.
+// The duties a generated machine's action bodies record for its host to
+// perform after the event (the multicast machines and the peer connection
+// machine). Gated on the features whose modules build such a machine.
 #[cfg(any(
     feature = "session-unicast",
     feature = "session-multicast",
@@ -2666,9 +2666,9 @@ pub mod app_link_table;
 #[cfg(feature = "app-link")]
 pub mod app_transport;
 
-/// The peers a node is told to hold, each with its [`peer_connection`]
-/// machine, in a table of fixed capacity (decision D5). Gated as the machine
-/// is.
+// The peers a node is told to hold, each with its [`peer_connection`]
+// machine, in a table of fixed capacity (decision D5). Gated as the machine
+// is.
 #[cfg(feature = "session-unicast")]
 pub mod peer_table;
 
@@ -2712,11 +2712,11 @@ pub mod face_send;
 #[cfg(all(test, feature = "session-unicast"))]
 mod machine_class_tests;
 
-/// The host of the peer machines, written once for every profile (decision D5 of
-/// `docs/session-lifecycle-intent.md`): the bookkeeping of which face a dial
-/// opened, which peer each held face is held for and which retry timer is still its
-/// peer's, in fixed-capacity tables, with what differs between profiles answered
-/// through a port. Gated as `peer_table` is.
+// The host of the peer machines, written once for every profile (decision D5 of
+// `docs/session-lifecycle-intent.md`): the bookkeeping of which face a dial
+// opened, which peer each held face is held for and which retry timer is still its
+// peer's, in fixed-capacity tables, with what differs between profiles answered
+// through a port. Gated as `peer_table` is.
 #[cfg(feature = "session-unicast")]
 pub mod peer_planner;
 
@@ -2769,15 +2769,15 @@ pub mod session_slot_pool_mcu {
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
 
-/// The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
-/// host lets the table grow. Crate-private; the dispatcher's own storage.
+// The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
+// host lets the table grow. Crate-private; the dispatcher's own storage.
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
-/// Open-debt item 913 — each multicast member's declarations kept apart for the session's
-/// observer, which sees no member: the dispatcher scopes their ids by member and retracts what a
-/// departing member held. Crate-private; reached through
-/// `multicast_dispatch::MulticastDispatcher::scope_member_declarations`.
+// Open-debt item 913 — each multicast member's declarations kept apart for the session's
+// observer, which sees no member: the dispatcher scopes their ids by member and retracts what a
+// departing member held. Crate-private; reached through
+// `multicast_dispatch::MulticastDispatcher::scope_member_declarations`.
 #[cfg(all(
     feature = "session-multicast",
     feature = "alloc",
@@ -2815,10 +2815,10 @@ pub mod multicast_join;
 ))]
 pub mod multicast_rx;
 
-/// R2848 — the recording seam of a multicast transport's counts: what the
-/// shared RX dispatch ([`multicast_rx`]) and both drive loops report each
-/// datagram, transport message, network message and peer change into. `()`
-/// records nothing. Gated as its first consumer, [`multicast_rx`], is.
+// R2848 — the recording seam of a multicast transport's counts: what the
+// shared RX dispatch ([`multicast_rx`]) and both drive loops report each
+// datagram, transport message, network message and peer change into. `()`
+// records nothing. Gated as its first consumer, [`multicast_rx`], is.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-join",

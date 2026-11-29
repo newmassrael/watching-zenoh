@@ -223,17 +223,17 @@ pub mod eth_rx_pool_mcu {
     ));
 }
 
-/// ARCHITECTURE section 9.2 -- the receive pool: the generated
-/// [`eth_rx_pool_mcu`], installed over storage the firmware places, as the
-/// buffers a descriptor-ring MAC's receive ring draws from
-/// ([`wz_runtime_core::MacRxPool`]).
+// ARCHITECTURE section 9.2 -- the receive pool: the generated
+// [`eth_rx_pool_mcu`], installed over storage the firmware places, as the
+// buffers a descriptor-ring MAC's receive ring draws from
+// ([`wz_runtime_core::MacRxPool`]).
 #[cfg(feature = "mac-rx-pool")]
 pub mod mac_rx_pool;
 
-/// ARCHITECTURE section 9.1 -- the transmit pool: with one installed, a datagram
-/// a socket sends ([`LwipUdpSocket::send_to`]) is copied into a slot of
-/// [`session_tx_pool_mcu`] when it fits one, and the slot's generated lifecycle
-/// follows the frame to the MAC and back.
+// ARCHITECTURE section 9.1 -- the transmit pool: with one installed, a datagram
+// a socket sends ([`LwipUdpSocket::send_to`]) is copied into a slot of
+// [`session_tx_pool_mcu`] when it fits one, and the slot's generated lifecycle
+// follows the frame to the MAC and back.
 #[cfg(feature = "tx-pool")]
 pub mod tx_pool;
 
@@ -252,13 +252,13 @@ pub mod rx_pool;
 // `62794d8c4b`.
 pub mod rx_ring;
 
-/// R2835 — an Ethernet netif whose MAC is a Rust driver: the interface a
-/// node reaches anything outside its own process through.
+// R2835 — an Ethernet netif whose MAC is a Rust driver: the interface a
+// node reaches anything outside its own process through.
 pub mod ethernet;
 
-/// Round 3277 -- fixed-memory step S7: address-stable storage for what lwIP
-/// keeps a pointer to (a socket's state, a netif's MAC), claimed out of a
-/// `static` the image declares, so the link owns no heap.
+// Round 3277 -- fixed-memory step S7: address-stable storage for what lwIP
+// keeps a pointer to (a socket's state, a netif's MAC), claimed out of a
+// `static` the image declares, so the link owns no heap.
 pub mod static_slots;
 
 // One TCP connection over lwIP's raw API as a non-blocking byte stream (`tcp::LwipTcpSocket`), the

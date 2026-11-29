@@ -737,8 +737,8 @@ pub struct SubInterestRefusals {
     pub announcements: u32,
 }
 
-/// ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
-/// lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
+// lends ([`IterationEvent::InPlace`]).
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")

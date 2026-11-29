@@ -1547,8 +1547,8 @@ impl ReplyReceive {
     }
 }
 
-/// ARCHITECTURE section 9.2 -- the delivery of a Response the in-place receive
-/// path lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the delivery of a Response the in-place receive
+// path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 mod in_place;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]

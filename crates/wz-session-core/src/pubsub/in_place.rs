@@ -19,8 +19,9 @@
 //! changes; one that keeps the sample copies it
 //! ([`Sample::from_view`](crate::sample::Sample::from_view)).
 //!
-//! What it delivers is what [`SubscriberRegistry::dispatch_push`] delivers for
-//! the owned projection of the same record, field for field: the keyexpr by
+//! What it delivers is what
+//! [`SubscriberRegistry::dispatch_push`](crate::pubsub::SubscriberRegistry::dispatch_push)
+//! delivers for the owned projection of the same record, field for field: the keyexpr by
 //! the same resolution rule, the kind, the payload, the reliability, and under
 //! the same features the QoS, attachment, source info, timestamp and encoding,
 //! with the same self-echo rule. The two timestamp and encoding hints own heap
