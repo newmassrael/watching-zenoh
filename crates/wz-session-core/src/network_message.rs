@@ -186,8 +186,6 @@ macro_rules! own_wire {
     any(
         feature = "alloc",
         all(
-            feature = "rx-lent-control",
-            // Named by the arms of the pull's `lend_next`, each of which is a kind the build reads.
             any(
                 feature = "codec-request",
                 all(feature = "codec-push", feature = "rx-push"),
@@ -216,10 +214,10 @@ use wz_codecs::wire_const;
 ///
 /// The heap profile's message: each variant owns its decoded record (boxed, and
 /// the unknown record's bytes in a `Vec`). The per-session slot profile has no
-/// such value: it reads every record where its frame lies (`RecordForm::LentControl`)
+/// such value: it reads every record where its frame lies
 /// and hands the lent view over.
 #[cfg(feature = "alloc")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NetworkMessage {
     /// Network MID `_Z_MID_N_REQUEST` (0x1C). Carries a query / put /
     /// del wrapped in a Wireexpr + request-id envelope with response
@@ -293,62 +291,6 @@ pub enum NetworkMessage {
     /// losing data; the parse stops here to avoid mis-cursor-advancing
     /// across an unknown body length.
     Unknown { mid: u8, body: Vec<u8> },
-}
-
-/// A [`NetworkMessage`] borrowed: each variant's record by reference. What a reader that only
-/// reads a message takes (an interceptor, the egress gate), so a message its sender holds by
-/// value, or as its record alone, is read where it is and never boxed to be asked of.
-#[cfg(feature = "alloc")]
-#[derive(Debug, Clone, Copy)]
-pub enum MessageRef<'a> {
-    /// A `Request`.
-    #[cfg(feature = "codec-request")]
-    Request(&'a RequestOwned<WireStorage>),
-    /// A `Push`.
-    #[cfg(feature = "codec-push")]
-    Push(&'a PushOwned<WireStorage>),
-    /// A `ResponseFinal`.
-    #[cfg(feature = "codec-response-final")]
-    ResponseFinal(&'a ResponseFinalOwned),
-    /// An `Oam`.
-    Oam(&'a OamOwned),
-    /// An `Interest`.
-    Interest(&'a InterestOwned),
-    /// A `Response`.
-    #[cfg(feature = "codec-response")]
-    Response(&'a ResponseOwned<WireStorage>),
-    /// A `Declare`.
-    #[cfg(feature = "codec-declare")]
-    Declare(&'a DeclareOwned),
-    /// A message of an id with no decoder, as [`NetworkMessage::Unknown`] holds it.
-    Unknown {
-        /// Its id.
-        mid: u8,
-        /// Its bytes.
-        body: &'a [u8],
-    },
-}
-
-#[cfg(feature = "alloc")]
-impl NetworkMessage {
-    /// The message borrowed ([`MessageRef`]).
-    pub fn view(&self) -> MessageRef<'_> {
-        match self {
-            #[cfg(feature = "codec-request")]
-            Self::Request(request) => MessageRef::Request(request),
-            #[cfg(feature = "codec-push")]
-            Self::Push(push) => MessageRef::Push(push),
-            #[cfg(feature = "codec-response-final")]
-            Self::ResponseFinal(response_final) => MessageRef::ResponseFinal(response_final),
-            Self::Oam(oam) => MessageRef::Oam(oam),
-            Self::Interest(interest) => MessageRef::Interest(interest),
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => MessageRef::Response(response),
-            #[cfg(feature = "codec-declare")]
-            Self::Declare(declare) => MessageRef::Declare(declare),
-            Self::Unknown { mid, body } => MessageRef::Unknown { mid: *mid, body },
-        }
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -498,39 +440,6 @@ impl NetworkMessage {
             Self::Unknown { .. } => ExtAdmission::Unjudged,
         }
     }
-}
-
-/// [`NetworkMessage::ext_admission`] for a Declare read where its frame lies.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-declare",
-    feature = "rx-control",
-    feature = "rx-lent-control",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-fn declare_view_admission(
-    declare: &wz_codecs::lent::Declare<'_>,
-) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::DeclarationKind as K;
-    use wz_codecs::lent::DeclareVariant as B;
-    let (kind, chain) = match &declare.body {
-        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.entries()),
-        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.entries()),
-        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.entries()),
-        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.entries()),
-        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.entries()),
-        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.entries()),
-        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.entries()),
-        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.entries()),
-        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => {
-            (K::Final, d.extensions.entries())
-        }
-    };
-    crate::ext_admit::judge_declare_chains(declare.extensions.entries(), kind, chain)
 }
 
 /// The verdict on a Push: its own chain, then the chain of the body it carries
@@ -751,13 +660,7 @@ fn request_view_admission(
     test,
     feature = "codec-frame",
     feature = "codec-response",
-    any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        feature = "rx-response"
-    ),
+    feature = "rx-response",
     any(
         test,
         feature = "session-unicast",
@@ -1128,6 +1031,64 @@ pub fn push_as_routed(push: &PushOwned<WireStorage>) -> Option<PushOwned<WireSto
         }
     }
     Some(push)
+}
+
+/// Whether a Push read where its frame lies is routed as it came: none of its chains carries an
+/// entry a router drops ([`as_routed`]), so the record needs no owned form to be routed. Read
+/// in one walk of each chain, by the rule [`routing_drops_at`] applies to a held one.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub fn push_view_is_as_routed(push: &wz_codecs::push::PushView<'_>) -> bool {
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    use wz_codecs::push::PushViewVariant as B;
+    let body = match &push.body {
+        B::CodecZenohMsgPut(put) | B::Default { body: put, .. } => routing_drops_in(
+            C::Zenoh(Z::Put),
+            crate::put_payload::view_chain(put)
+                .map(|(rest, _)| sce_forge_runtime::codec::Entries::entries(rest))
+                .into_iter()
+                .flatten(),
+        ),
+        B::CodecZenohMsgDel(del) => routing_drops_in(
+            C::Zenoh(Z::Del),
+            crate::ext_view::walked(del.extensions.as_ref()),
+        ),
+    };
+    !body
+        && !routing_drops_in(
+            C::Network(N::Push),
+            crate::ext_view::walked(push.extensions.as_ref()),
+        )
+}
+
+/// [`routing_drops`] over the entries a chain yields, in one walk: an extension the carrier
+/// declares carried twice, or one it does not declare on a carrier whose readers skip it. That is
+/// whether [`routing_drops_at`] drops any entry, read without a slice to look ahead in.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+fn routing_drops_in<E: crate::ext_view::ExtEntryView>(
+    carrier: crate::ext_admit::ExtCarrier,
+    chain: impl IntoIterator<Item = E>,
+) -> bool {
+    let Some(declared) = crate::ext_admit::declared_identities(carrier) else {
+        return false;
+    };
+    // The identities met so far, one bit each.
+    let mut seen = [0u64; 4];
+    for entry in chain {
+        let eid = entry.eid();
+        if declared.contains(&eid) || wz_declared(carrier).contains(&eid) {
+            let bit = 1u64 << (eid & 63);
+            let Some(word) = seen.get_mut(usize::from(eid >> 6)) else {
+                continue;
+            };
+            if *word & bit != 0 {
+                return true;
+            }
+            *word |= bit;
+        } else if !matches!(carrier, crate::ext_admit::ExtCarrier::Zenoh(_)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a router drops an entry of `chain`, a chain of the message `carrier` names
@@ -1520,138 +1481,8 @@ fn absorb_unknown(cursor: &mut SceCursor<'_>, out: &mut impl RecordOut) -> Resul
     out.put(NetworkMessage::Unknown { mid, body })
 }
 
-/// The one-record buffer of the record-at-a-time walk
-/// ([`try_for_each_record`], the receive path `drive::dispatch_datagram`): each
-/// record is decoded into it, handed over, and cleared before the next.
-///
-/// A `Vec` on every build but `bounded-heapless`, where it is a `heapless::Vec`
-/// of one that lives inside the value that holds it, so a session pump placed in
-/// a `static` carries its record buffer with it and the walk takes nothing from
-/// a heap to begin. Make one with [`new_record_buf`], the only spelling that does
-/// not name the backing.
-#[cfg(all(
-    feature = "codec-frame",
-    all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ),
-    not(feature = "bounded-heapless")
-))]
-pub type RecordBuf = Vec<NetworkMessage>;
-/// See the growable form of this alias.
-#[cfg(all(
-    feature = "codec-frame",
-    all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ),
-    feature = "bounded-heapless"
-))]
-pub type RecordBuf = heapless::Vec<NetworkMessage, 1>;
-
-/// The record buffer of a build whose walk decodes no record into an owned message:
-/// nothing. A build with no allocator has no owned message (`NetworkMessage` is the
-/// heap profile's), and a heap build that lends every record (`rx-lent-control`, with
-/// no owned reader kept for the counters of `transport-stats` or the strip of
-/// `routing-namespace`) never puts one here (its walk has the one form that lends
-/// every kind), so the walk reads every record where it lies and the buffer is a marker the
-/// walk and the pump that holds it still pass around, one value of no size. A list of
-/// owned messages there would link their drop for a list that is always empty.
-#[cfg(all(
-    feature = "codec-frame",
-    not(all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ))
-))]
-#[derive(Debug, Default)]
-pub struct RecordBuf;
-
-#[cfg(all(
-    feature = "codec-frame",
-    not(all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ))
-))]
-impl RecordBuf {
-    /// Empty the buffer: it holds nothing, so there is nothing to do.
-    pub fn clear(&mut self) {}
-}
-
-/// An empty [`RecordBuf`]. The growable form reserves its one slot here, once,
-/// so a walk that decodes an owned record never grows it.
-#[cfg(feature = "codec-frame")]
-pub fn new_record_buf() -> RecordBuf {
-    #[cfg(all(
-        all(
-            feature = "alloc",
-            any(
-                test,
-                not(feature = "rx-lent-control"),
-                feature = "transport-stats",
-                feature = "routing-namespace"
-            )
-        ),
-        not(feature = "bounded-heapless")
-    ))]
-    {
-        Vec::with_capacity(1)
-    }
-    #[cfg(all(
-        all(
-            feature = "alloc",
-            any(
-                test,
-                not(feature = "rx-lent-control"),
-                feature = "transport-stats",
-                feature = "routing-namespace"
-            )
-        ),
-        feature = "bounded-heapless"
-    ))]
-    {
-        heapless::Vec::new()
-    }
-    #[cfg(not(all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    )))]
-    {
-        RecordBuf
-    }
-}
-
-/// Where a decode puts the message it has projected: the batch decode's `Vec`
-/// and the walk's [`RecordBuf`] are both this, so the per-MID decoder is written
-/// once. A full output is a refusal the decoder returns, never a drop: the walk
-/// empties its one-record buffer before every decode, so the refusal is only
-/// reachable by a caller that did not.
+/// Where a decode puts the message it has projected: the batch decode's `Vec`.
+/// A full output is a refusal the decoder returns, never a drop.
 #[cfg(all(feature = "alloc", feature = "codec-frame"))]
 trait RecordOut {
     fn put(&mut self, message: NetworkMessage) -> Result<(), CodecError>;
@@ -1668,104 +1499,6 @@ impl RecordOut for Vec<NetworkMessage> {
     }
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "bounded-heapless"
-))]
-impl<const N: usize> RecordOut for heapless::Vec<NetworkMessage, N> {
-    #[inline(always)]
-    fn put(&mut self, message: NetworkMessage) -> Result<(), CodecError> {
-        self.push(message).map_err(|_| CodecError::TooManyElements)
-    }
-}
-
-/// Walk a `Frame.payload` one record at a time: decode the next record into
-/// `record` (emptied first), judge it as [`admit_frame_payload_in`] judges a
-/// batch, and hand it to `each` before the following one is decoded.
-///
-/// The participant walk of a receive path that dispatches each record as it is
-/// decoded (`drive::dispatch_datagram`): what it holds at any moment is one
-/// record, however many the peer put in the frame, where [`parse_frame_payload`]
-/// holds all of them at once in a list whose length the peer chose. zenoh-pico
-/// receives a frame the same way, decoding and handling one network message at
-/// a time (`src/transport/unicast/rx.c` @
-/// `// Handle all the zenoh message, one by one`).
-///
-/// The records it hands over are the ones [`parse_frame_payload`] decodes, in
-/// the same order, by the same per-MID decoder. What differs is the failure: a
-/// record that does not decode, or that carries an extension a participant
-/// must refuse, ends the walk with that error AFTER the records before it were
-/// handed over, as pico's loop returns from the middle of a frame; the batch
-/// decode refuses the whole frame before any record is acted on. An unknown
-/// MID is absorbed with the rest of the payload into one
-/// [`NetworkMessage::Unknown`], handed over, and ends the walk, as in the batch
-/// decode.
-///
-/// How the walk hands a record over ([`WalkedRecord`]). With
-/// [`RecordForm::Lent`], a Push, a Request and a Response are not projected into
-/// their owned messages at all: each is decoded where the payload lies and lent
-/// for the call, so nothing of it is copied (ARCHITECTURE section 9.2). Every
-/// other record is the build's [`WireStorage`] copy of the payload's bytes either
-/// way, and so is every record with [`RecordForm::Owned`]: the payload need only
-/// outlive the walk.
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecordForm {
-    /// Every record is decoded into its owned message: the form of a build that has no record to
-    /// lend (no `rx-lent-control` and no lendable codec), of a message rejoined from fragments
-    /// whose namespace is stripped off its owned outcome (`reassembly` with
-    /// `routing-namespace`), and of the tests. Any other build lends what it can, and has no use
-    /// for it.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            test,
-            all(
-                not(feature = "rx-lent-control"),
-                not(any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response"
-                ))
-            ),
-            all(feature = "reassembly", feature = "routing-namespace")
-        )
-    ))]
-    Owned,
-    /// A Push, a Request and a Response are decoded where the payload lies and
-    /// lent.
-    #[cfg(all(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response"
-        )
-    ))]
-    Lent,
-    /// The form of a build that lends its control records (`rx-lent-control`,
-    /// which the slot profile selects): EVERY record is decoded where the payload
-    /// lies and lent, the control kinds (a Declare, an Interest, a ResponseFinal)
-    /// beside the data kinds, and nothing is projected into an owned message at all. A
-    /// record this build reads no further (an Oam, which has no consumer, or a
-    /// MID it has no decoder for, whose length is unknowable) is judged where
-    /// that is possible and skipped, so the walk allocates nothing whatever the
-    /// peer put in the frame ([`WalkedRecord::Skipped`]).
-    #[cfg(feature = "rx-lent-control")]
-    LentControl,
-}
-
 /// A Push as the receive path's reader read it where its frame lies: the codec's view, and what the
 /// delivery reads of its chains, picked out as the reader decoded each entry ([`PushExts`]), so
 /// the delivery reads no chain of it again.
@@ -1774,13 +1507,7 @@ pub(crate) enum RecordForm {
 #[cfg(feature = "codec-push")]
 #[cfg_attr(
     not(all(
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        ),
+        feature = "rx-push",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1797,6 +1524,10 @@ pub(crate) struct PushRead<'f> {
     pub(crate) view: wz_codecs::push::PushView<'f>,
     /// What the delivery reads of its chains.
     pub(crate) exts: PushExts<'f>,
+    /// The bytes after the key expression as they arrived: the Push's extensions, then its body.
+    /// Read before any namespace is stripped off the view's key, so they are the sender's.
+    #[cfg(wz_relay_wire)]
+    pub(crate) tail: &'f [u8],
 }
 
 /// The extensions of a Push its delivery reads, each the LAST entry of its identity in its chain,
@@ -1807,13 +1538,7 @@ pub(crate) struct PushRead<'f> {
 #[cfg(feature = "codec-push")]
 #[cfg_attr(
     not(all(
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        ),
+        feature = "rx-push",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1843,9 +1568,8 @@ pub(crate) struct PushExts<'f> {
     _frame: core::marker::PhantomData<&'f [u8]>,
 }
 
-/// One record the walk hands over: the one owned message in the caller's
-/// buffer, or a record read where the payload lies ([`RecordForm::Lent`],
-/// [`RecordForm::LentControl`]).
+/// One record the walk hands over: a record read where the payload lies, or a record no reader
+/// reads further.
 ///
 /// Two lifetimes, because the codec's lent messages are invariant in the bytes
 /// they are read from: `'r` is the record's own borrow, the walk's local binding
@@ -1877,93 +1601,29 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         core::convert::Infallible,
         core::marker::PhantomData<(&'r (), &'f ())>,
     ),
-    /// The record's owned message, the one entry of the buffer.
-    #[cfg(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ))]
-    Owned(&'r mut RecordBuf),
-    /// A Push read where the payload lies, valid for the call: its view, which holds its extension
-    /// chains as the bytes they occupy and not as entries, so it is a few words however long a
-    /// chain the protocol lets a peer send, and the extensions its delivery reads, picked out as
-    /// they were decoded. A chain longer than the node stores inline is lent like any other, on a
-    /// build with no allocator too (the slot profile): the protocol bounds a chain by nothing and
-    /// upstream reads it whole, as a lent Request's is read.
-    #[cfg(all(
-        feature = "codec-push",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        )
-    ))]
-    Push(&'r PushRead<'f>),
-    /// A Request read where the payload lies, valid for the call: its view, which holds its extension
-    /// chains as the bytes they occupy and not as entries (the eager record is 1.8 KB).
-    #[cfg(feature = "codec-request")]
-    Request(&'r wz_codecs::request::RequestView<'f>),
-    /// A Response decoded where the payload lies, valid for the call.
-    #[cfg(all(
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        )
-    ))]
-    Response(&'r wz_codecs::response::ResponseView<'f>),
-    /// A Declare decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-declare",
-        feature = "rx-control"
-    ))]
-    Declare(&'r wz_codecs::lent::Declare<'f>),
-    /// A ResponseFinal decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-response-final",
-        feature = "rx-response"
-    ))]
-    ResponseFinal(&'r wz_codecs::response_final::ResponseFinalView<'f>),
-    /// An Interest decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-    Interest(&'r wz_codecs::interest::InterestView<'f>),
-    /// An Oam decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]), in a build with the transport counters: no consumer reads
-    /// it further, and it is handed over as itself so the counters read the band it carries, as
-    /// they read the owned Oam's. A build without them hands it over as [`Self::Skipped`].
-    #[cfg(all(
-        feature = "rx-lent-control",
+    /// A record read where the payload lies, valid for the call, as the one view every receiver
+    /// reads ([`crate::driver_loop::RecordView`]): the walk hands it on as it was read, and the
+    /// sink is lent the same view with the frame's place, so no kind is matched to be handed on.
+    #[cfg(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
         feature = "rx-control",
-        feature = "transport-stats",
-        feature = "alloc"
+        all(feature = "codec-response-final", feature = "rx-response")
     ))]
-    Oam(&'r wz_codecs::oam::OamView<'f>),
+    Lent(crate::driver_loop::RecordView<'r, 'f>),
     /// A record the walk read and no consumer reads further: the tail of a payload
     /// that opens with a MID this build has no decoder for (the walk ends there, as
-    /// the owned walk's `Unknown` ends it) ([`RecordForm::LentControl`]). It carries
+    /// the owned walk's `Unknown` ends it). It carries
     /// nothing: the point of handing it over is that the walk counts it as a record,
     /// as it counts the owned `Unknown` it replaces.
-    #[cfg(feature = "rx-lent-control")]
     Skipped,
 }
 
-/// The records are copies of the payload's bytes (the build's [`WireStorage`])
-/// except one lent under [`RecordForm::Lent`], which is the payload's own
-/// bytes. Either way the payload need only outlive the walk.
-///
-/// A lent record is judged by the same rule as an owned one
-/// (`judge_push_chains`, `judge_request_chains`, `judge_response_chains`), so an
-/// extension a participant must refuse ends the walk at the same record on both
-/// forms.
+/// Each record is lent where the payload lies, for the call; the payload need only outlive the
+/// walk. A lent record is judged by the same rule as an owned one (`judge_push_chains`,
+/// `judge_request_chains`, `judge_response_chains`), so an extension a participant must refuse
+/// ends the walk at the record the batch decode refuses.
 // Read by the walk tests, each of which needs records to lend and a heap to keep what it saw.
 #[cfg(all(
     feature = "codec-frame",
@@ -1973,7 +1633,6 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         feature = "codec-push",
         all(feature = "codec-request", feature = "codec-response"),
         all(
-            feature = "rx-lent-control",
             feature = "rx-control",
             feature = "rx-response",
             feature = "codec-declare",
@@ -1984,11 +1643,9 @@ pub(crate) enum WalkedRecord<'r, 'f> {
 ))]
 pub(crate) fn for_each_record<'f>(
     payload: &'f [u8],
-    record: &mut RecordBuf,
-    form: RecordForm,
     mut each: impl FnMut(WalkedRecord<'_, 'f>),
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    try_for_each_record(payload, record, form, |one| {
+    try_for_each_record(payload, |one| {
         each(one);
         Ok(())
     })
@@ -2026,17 +1683,15 @@ pub(crate) fn is_transport_mid(mid: u8) -> bool {
 ))]
 pub(crate) fn try_for_each_record<'f>(
     payload: &'f [u8],
-    record: &mut RecordBuf,
-    form: RecordForm,
     mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<usize, crate::parse_error::InboundParseError> {
     try_for_each_record_while(
         payload,
-        record,
-        form,
         |one| each(one).map(|()| true),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |_: &RecordClass<'_>| {},
+        #[cfg(feature = "routing-namespace")]
+        &mut (),
     )
     .map(|(read, _)| read)
 }
@@ -2064,23 +1719,95 @@ pub(crate) fn try_for_each_record<'f>(
 ))]
 pub(crate) fn try_for_each_record_while<'f>(
     payload: &'f [u8],
-    record: &mut RecordBuf,
-    form: RecordForm,
     mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<bool, crate::parse_error::InboundParseError>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &RecordClass<'_>,
     ),
+    #[cfg(feature = "routing-namespace")] ingress: &mut dyn crate::namespace::LentIngress,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    // The session's namespace is asked of each record before it is lent ([`Admitting`]), which
+    // counts what the transport counted, the records the namespace drops among them.
+    #[cfg(feature = "routing-namespace")]
+    {
+        let mut admitting = Admitting {
+            each: &mut each,
+            ingress,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted,
+        };
+        walk_records(payload, &mut admitting)
+    }
     // A record the walk lends is counted by its class, read off the record as it was decoded; an
     // owned record is counted by the consumer it is handed to.
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "alloc",
+        not(feature = "routing-namespace")
+    ))]
     let mut each = |one: WalkedRecord<'_, 'f>| {
         if let Some(class) = RecordClass::of_lent(&one) {
             counted(&class);
         }
         each(one)
     };
-    walk_records(payload, record, form, &mut each)
+    #[cfg(not(feature = "routing-namespace"))]
+    walk_records(payload, &mut each)
+}
+
+/// The consumer of a walk on a session with a namespace: each record is offered to the namespace
+/// (`ingress`) before it is lent, and one it drops is still counted, as the transport counted it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "routing-namespace",
+    any(
+        all(test, feature = "alloc"),
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
+    )
+))]
+struct Admitting<'c, E> {
+    each: &'c mut E,
+    ingress: &'c mut dyn crate::namespace::LentIngress,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    counted: &'c mut dyn FnMut(&RecordClass<'_>),
+}
+
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "routing-namespace",
+    any(
+        all(test, feature = "alloc"),
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
+    )
+))]
+impl<'f, E> EachRecord<'f> for Admitting<'_, E>
+where
+    E: FnMut(WalkedRecord<'_, 'f>) -> Result<bool, crate::parse_error::InboundParseError>,
+{
+    fn take_record(
+        &mut self,
+        one: WalkedRecord<'_, 'f>,
+    ) -> Result<bool, crate::parse_error::InboundParseError> {
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        if let Some(class) = RecordClass::of_lent(&one) {
+            (self.counted)(&class);
+        }
+        (self.each)(one)
+    }
+
+    fn ingress(&mut self) -> Option<&mut dyn crate::namespace::LentIngress> {
+        Some(&mut *self.ingress)
+    }
+
+    fn refuse_record(&mut self, one: WalkedRecord<'_, 'f>) {
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        if let Some(class) = RecordClass::of_lent(&one) {
+            (self.counted)(&class);
+        }
+        #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+        let _ = one;
+    }
 }
 
 /// What a record walk hands each record to, and what ends the walk: `Ok(false)` before the
@@ -2103,6 +1830,17 @@ trait EachRecord<'f> {
         &mut self,
         one: WalkedRecord<'_, 'f>,
     ) -> Result<bool, crate::parse_error::InboundParseError>;
+
+    /// The session's namespace, asked of each record before it is lent, which strips the record's
+    /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
+    #[cfg(feature = "routing-namespace")]
+    fn ingress(&mut self) -> Option<&mut dyn crate::namespace::LentIngress> {
+        None
+    }
+
+    /// `one`, which the namespace dropped ([`Self::ingress`]): read, and handed to no reader.
+    #[cfg(feature = "routing-namespace")]
+    fn refuse_record(&mut self, _one: WalkedRecord<'_, 'f>) {}
 }
 
 #[cfg(all(
@@ -2143,170 +1881,14 @@ where
 #[inline(never)]
 fn walk_records<'f>(
     payload: &'f [u8],
-    record: &mut RecordBuf,
-    form: RecordForm,
     each: &mut dyn EachRecord<'f>,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    match form {
-        #[cfg(feature = "rx-lent-control")]
-        RecordForm::LentControl => {
-            record.clear();
-            pull::hand_records(payload, each)
-        }
-        #[cfg(all(
-            feature = "alloc",
-            any(
-                test,
-                all(
-                    not(feature = "rx-lent-control"),
-                    not(any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response"
-                    ))
-                ),
-                all(feature = "reassembly", feature = "routing-namespace")
-            )
-        ))]
-        RecordForm::Owned => walk_kept_records(payload, record, form, each),
-        #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response"
-            )
-        ))]
-        RecordForm::Lent => walk_kept_records(payload, record, form, each),
-    }
+    pull::hand_records(payload, each)
 }
 
-/// The walk of the forms that keep a record they do not lend as its owned message
-/// ([`RecordForm::Owned`], [`RecordForm::Lent`]).
+/// The pull of a payload's records, every kind lent.
 #[cfg(all(
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
-    any(
-        all(
-            feature = "alloc",
-            any(
-                test,
-                all(
-                    not(feature = "rx-lent-control"),
-                    not(any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response"
-                    ))
-                ),
-                all(feature = "reassembly", feature = "routing-namespace")
-            )
-        ),
-        all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response"
-            )
-        )
-    )
-))]
-fn walk_kept_records<'f>(
-    payload: &'f [u8],
-    record: &mut RecordBuf,
-    form: RecordForm,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::parse_error::InboundParseError;
-    let mut stopped = false;
-    // What the consumer said when it took the last record: whether it takes another.
-    let mut go_on = true;
-    // Without a lendable codec there is nothing to lend, and every form is owned.
-    #[cfg(not(all(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response"
-        )
-    )))]
-    let _ = form;
-    let mut cursor = SceCursor::new(payload);
-    while cursor.remaining() > 0 {
-        // The one read of the record's id, which every reader below is handed.
-        let mid = cursor.peek_u8().map_err(InboundParseError::Codec)? & 0x1F;
-        // A transport message is not a record of this frame: the walk ends before it, and the
-        // caller, who is told how far the walk got, goes on from there.
-        if is_transport_mid(mid) {
-            break;
-        }
-        if !go_on {
-            stopped = true;
-            break;
-        }
-        #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response"
-            )
-        ))]
-        if form == RecordForm::Lent {
-            if let Some(more) = lend_record(mid, &mut cursor, each)? {
-                go_on = more;
-                continue;
-            }
-        }
-        // Only an owned record is decoded into the buffer, so only it clears it first.
-        record.clear();
-        let decoded =
-            decode_one_record(&mut cursor, record, NO_ORIGIN).map_err(InboundParseError::Codec)?;
-        if decoded == Decoded::Unknown {
-            absorb_unknown(&mut cursor, record).map_err(InboundParseError::Codec)?;
-        }
-        if let Some(refusal) = decoded.refusal(record.last()) {
-            record.clear();
-            return Err(refusal);
-        }
-        match each.take_record(WalkedRecord::Owned(record)) {
-            Ok(more) => go_on = more,
-            Err(stop) => {
-                record.clear();
-                return Err(stop);
-            }
-        }
-        if decoded == Decoded::Unknown {
-            break;
-        }
-    }
-    record.clear();
-    // How much of the payload the walk read: all of it, or up to the transport message that
-    // ended it, or up to the record the consumer took no more after.
-    Ok((payload.len().saturating_sub(cursor.remaining()), stopped))
-}
-
-/// The pull of a payload's records on the form that lends every kind.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2314,66 +1896,6 @@ fn walk_kept_records<'f>(
     )
 ))]
 mod pull;
-
-/// The lent half of [`try_for_each_record`]: when the record at the cursor is of
-/// a kind the walk lends (`mid`), decode it where the payload lies, judge it by
-/// the owned rule, hand it to `each`, and answer what `each` said of taking another;
-/// `None` for any other kind, which the caller decodes owned.
-///
-/// Each kind is decoded in a function of its own, never inlined: a decoded
-/// Request or Response is a wide value (inline extension chains), and kept out of
-/// line it occupies the stack only while that one record is handed over, not
-/// for the whole walk.
-#[cfg(all(
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
-    feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response"
-    )
-))]
-fn lend_record<'f>(
-    mid: u8,
-    cursor: &mut SceCursor<'f>,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<Option<bool>, crate::parse_error::InboundParseError> {
-    match mid {
-        #[cfg(all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        ))]
-        wire_const::N_MID_PUSH => lend_push(cursor, each).map(Some),
-        #[cfg(feature = "codec-request")]
-        wire_const::N_MID_REQUEST => lend_request(cursor, each).map(Some),
-        #[cfg(all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        ))]
-        wire_const::N_MID_RESPONSE => lend_response(cursor, each).map(Some),
-        _ => Ok(None),
-    }
-}
 
 /// The refusal a lent record's admission makes, as the owned walk makes it.
 #[cfg(all(
@@ -2383,35 +1905,12 @@ fn lend_record<'f>(
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    // The union of its callers, the lent readers of each kind.
     any(
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        ),
+        all(feature = "codec-push", feature = "rx-push"),
         feature = "codec-request",
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        ),
-        all(
-            feature = "codec-response-final",
-            feature = "rx-response",
-            feature = "rx-lent-control"
-        ),
-        all(feature = "rx-control", feature = "rx-lent-control")
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
     )
 ))]
 fn admit_lent(
@@ -2450,13 +1949,7 @@ fn admit_lent(
     all(
         feature = "codec-frame",
         feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        ),
+        feature = "rx-response",
         any(
             test,
             feature = "session-unicast",
@@ -2500,13 +1993,7 @@ mod request_read;
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",
-    any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        feature = "rx-response"
-    ),
+    feature = "rx-response",
     any(
         test,
         feature = "session-unicast",
@@ -2523,13 +2010,7 @@ mod response_read;
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-push",
-    any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        feature = "rx-push"
-    ),
+    feature = "rx-push",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2545,10 +2026,25 @@ fn read_push<'f>(
     // chain inline at the node's capacity, so it was filled from a template of that size for every
     // record and refused a chain past it, which the protocol bounds by nothing. The reader judges
     // the chains as it reads them, and keeps the entries the delivery reads as it decodes them.
-    let PushRead { view, exts } = push;
+    #[cfg(wz_relay_wire)]
+    let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
+    let PushRead {
+        view,
+        exts,
+        #[cfg(wz_relay_wire)]
+        tail,
+    } = push;
     *exts = PushExts::default();
     let admission = push_read::read_push_view(cursor, view, exts)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
+    #[cfg(wz_relay_wire)]
+    {
+        let read = record.len().saturating_sub(cursor.remaining());
+        *tail = record
+            .get(..read)
+            .and_then(|record| crate::routed_push::tail_of(record, view))
+            .unwrap_or_default();
+    }
     admit_lent(admission)
 }
 
@@ -2585,13 +2081,7 @@ fn read_request<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",
-    any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
-        feature = "rx-response"
-    ),
+    feature = "rx-response",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2614,7 +2104,6 @@ fn read_response<'f>(
     feature = "codec-frame",
     feature = "codec-response-final",
     feature = "rx-response",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2639,7 +2128,6 @@ fn read_response_final<'f>(
     feature = "codec-frame",
     feature = "codec-declare",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2649,19 +2137,39 @@ fn read_response_final<'f>(
 #[inline(never)]
 fn read_declare<'f>(
     cursor: &mut SceCursor<'f>,
-    declare: &mut wz_codecs::lent::Declare<'f>,
+    declare: &mut wz_codecs::declare::DeclareView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Into the caller's binding: `Declare::decode` builds a default, decodes into it, and returns
-    // it by value, which is a copy of the largest message a record can be.
-    wz_codecs::lent::Declare::decode_into(cursor, declare)
+    // Read as its view, its own chain judged in the read's one walk and its declaration's screened
+    // there, as an Interest is: the lent record held both chains at the node's capacity, filled for
+    // every Declare, and walked both a second time to be judged.
+    use crate::ext_admit::{ChainAdmission, DeclarationKind as K};
+    use wz_codecs::declare::DeclareViewVariant as B;
+    let header = cursor
+        .peek_u8()
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(declare_view_admission(declare))
+    let mut hook = ChainAdmission::declare(header);
+    wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
+        .map_err(crate::parse_error::InboundParseError::Codec)?;
+    let (kind, chain) = match &declare.body {
+        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_ref()),
+        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_ref()),
+        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_ref()),
+        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_ref()),
+        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_ref()),
+        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_ref()),
+        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_ref()),
+        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_ref()),
+        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => (K::Final, d.extensions.as_ref()),
+    };
+    admit_lent(hook.declaration_verdict(
+        kind,
+        chain.map(|chain| crate::ext_view::walked(Some(chain))),
+    ))
 }
 
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2684,7 +2192,6 @@ fn read_interest<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2702,78 +2209,6 @@ fn read_oam<'f>(
     wz_codecs::oam::OamView::decode_with(cursor, oam, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(hook.verdict())
-}
-
-// The kinds the walk that keeps its other records lends ([`RecordForm::Lent`]), each into a binding
-// of its own frame, held only while its record is handed over.
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-push",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-#[inline(never)]
-fn lend_push<'f>(
-    cursor: &mut SceCursor<'f>,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
-    let mut push = PushRead::<'f>::default();
-    read_push(cursor, &mut push)?;
-    each.take_record(WalkedRecord::Push(&push))
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-request",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-#[inline(never)]
-fn lend_request<'f>(
-    cursor: &mut SceCursor<'f>,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
-    let mut request = wz_codecs::request::RequestView::<'f>::default();
-    read_request(cursor, &mut request)?;
-    each.take_record(WalkedRecord::Request(&request))
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-response",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-#[inline(never)]
-fn lend_response<'f>(
-    cursor: &mut SceCursor<'f>,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
-    let mut response = wz_codecs::response::ResponseView::<'f>::default();
-    read_response(cursor, &mut response)?;
-    each.take_record(WalkedRecord::Response(&response))
 }
 
 /// R311y578 — why a batch parse stopped short of the payload's end.
@@ -3227,6 +2662,44 @@ fn decode_one_record(
     Ok(Decoded::Unjudged)
 }
 
+/// The owned message of a control record lent where its frame lies (a Declare, an Interest, a
+/// ResponseFinal, an Oam), projected as the owned walk projects the same record
+/// ([`decode_one_record`]): what [`crate::driver_loop::InPlaceRecord::to_message`] hands a host
+/// that needs one record's owned form. `None` for a record of another kind.
+#[cfg(all(feature = "alloc", feature = "codec-frame"))]
+pub(crate) fn control_message_of(
+    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+) -> Option<NetworkMessage> {
+    use crate::transport_profile::TransportStorage;
+    #[cfg(feature = "codec-declare")]
+    if let Some(declare) = record.declare() {
+        let mut lent = wz_codecs::declare::DeclareIn::<LentHeap<'_>>::default();
+        declare.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Declare(Box::new(owned)));
+    }
+    if let Some(interest) = record.interest() {
+        let mut lent = wz_codecs::interest::InterestIn::<LentHeap<'_>>::default();
+        interest.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Interest(owned));
+    }
+    #[cfg(feature = "codec-response-final")]
+    if let Some(response_final) = record.response_final() {
+        let mut lent = wz_codecs::response_final::ResponseFinalIn::<LentHeap<'_>>::default();
+        response_final.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::ResponseFinal(owned));
+    }
+    if let Some(oam) = record.oam() {
+        let mut lent = wz_codecs::oam::OamIn::<LentHeap<'_>>::default();
+        oam.into_builder(&mut lent).ok()?;
+        let owned = lent.try_into_owned_in::<TransportStorage>().ok()?;
+        return Some(NetworkMessage::Oam(owned));
+    }
+    None
+}
+
 // ── R311y582 — A1: a chain that never terminated must not reach a consumer.
 //    A rule that is merely PRESENT proves nothing, so each leg damages one
 //    thing and is paired with the control that leaves it green.
@@ -3340,6 +2813,7 @@ mod chain_saturation_tests {
 
     /// The chain headers (the shared-memory marker's at its place) and the
     /// inline payload of the Put a Push record carries.
+    #[cfg(feature = "rx-push")]
     fn put_reading(msg: &NetworkMessage) -> (Vec<u8>, Option<Vec<u8>>) {
         match msg {
             NetworkMessage::Push(p) => match &p.body {
@@ -3355,6 +2829,7 @@ mod chain_saturation_tests {
 
     /// The chain headers and the inline payload of the Put a lent Push carries, read where the
     /// frame lies: [`put_reading`] of its view. The fixtures carry no shared-memory marker.
+    #[cfg(feature = "rx-push")]
     fn put_view_reading(push: &wz_codecs::push::PushView<'_>) -> (Vec<u8>, Option<Vec<u8>>) {
         match &push.body {
             wz_codecs::push::PushViewVariant::CodecZenohMsgPut(put) => (
@@ -3380,7 +2855,8 @@ mod chain_saturation_tests {
     /// extensions than a node stores of a chain is lent like any other, read
     /// whole as the batch decode reads it, and the walk goes on from its end.
     /// Turned red by a lent form that holds the chain at the node's capacity,
-    /// which hands the long Push over owned.
+    /// which refuses the long Push.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_lent_walk_lends_a_push_past_what_a_node_stores_and_goes_on_after_it() {
         let depth = crate::ext_chain::NETWORK_EXT_CHAIN_DEPTH;
@@ -3396,10 +2872,11 @@ mod chain_saturation_tests {
             let expected = put_reading(&batch[1]);
             assert_eq!(expected.0.len(), count, "the batch decode reads it whole");
             assert_eq!(expected.1.as_deref(), Some(&[0xAAu8, 0xBB, 0xCC][..]));
-            let mut record = new_record_buf();
             let mut seen: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
-            let result = for_each_record(&wire, &mut record, RecordForm::Lent, |one| match one {
-                WalkedRecord::Push(push) => seen.push(put_view_reading(&push.view)),
+            let result = for_each_record(&wire, |one| match one {
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
+                    seen.push(put_view_reading(&push.view))
+                }
                 #[allow(unreachable_patterns)]
                 _ => panic!("only Pushes were encoded, and each is lent"),
             });
@@ -3415,6 +2892,7 @@ mod chain_saturation_tests {
     /// where the codec's cursor goes on: a frame of Puts with and without the QoS extension, with
     /// a suffix and in either mapping, around a Put with a chain of its own, each lent record equal
     /// to the codec's decode of the same bytes in turn.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_lent_walk_hands_each_push_over_as_the_codec_reads_it() {
         let ours = [0x9du8, 3, 0x21, 0x1a, 0x01, 3, b'a', b'b', b'c'];
@@ -3438,10 +2916,9 @@ mod chain_saturation_tests {
             );
         }
         assert_eq!(expected.len(), 5);
-        let mut record = new_record_buf();
         let mut seen = Vec::new();
-        let result = for_each_record(&wire, &mut record, RecordForm::Lent, |one| {
-            if let WalkedRecord::Push(push) = one {
+        let result = for_each_record(&wire, |one| {
+            if let WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) = one {
                 seen.push(push.view.clone());
             } else {
                 panic!("only Pushes were encoded, and each is lent");
@@ -3455,15 +2932,14 @@ mod chain_saturation_tests {
     /// past what a node stores of a chain as it lends any other: the view reads
     /// the chain where it lies. Turned red by a lent form that holds the chain
     /// at the node's capacity, which refuses the second Push.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-push"))]
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_slot_walk_lends_a_push_past_what_a_node_stores() {
         let depth = crate::ext_chain::NETWORK_EXT_CHAIN_DEPTH;
         let wire = [push_with_put_exts(depth), push_with_put_exts(depth + 1)].concat();
-        let mut record = new_record_buf();
         let mut chains: Vec<usize> = Vec::new();
-        let result = for_each_record(&wire, &mut record, RecordForm::LentControl, |one| {
-            if let WalkedRecord::Push(push) = one {
+        let result = for_each_record(&wire, |one| {
+            if let WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) = one {
                 chains.push(put_view_reading(&push.view).0.len());
             }
         });
@@ -4215,13 +3691,11 @@ where
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 #[derive(Debug, Clone, PartialEq)]
@@ -4235,13 +3709,11 @@ pub(crate) struct RecordClass<'k> {
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 impl<'k> RecordClass<'k> {
@@ -4256,12 +3728,8 @@ impl<'k> RecordClass<'k> {
 
     /// A control record of `label`, its band read off its chain.
     #[cfg(any(
-        all(feature = "rx-lent-control", feature = "rx-control"),
-        all(
-            feature = "rx-lent-control",
-            feature = "codec-response-final",
-            feature = "rx-response"
-        )
+        feature = "rx-control",
+        all(feature = "codec-response-final", feature = "rx-response")
     ))]
     fn control<E: crate::ext_view::ExtEntryView>(
         label: crate::stats::MessageLabel,
@@ -4278,77 +3746,54 @@ impl<'k> RecordClass<'k> {
     pub(crate) fn of_lent(one: &WalkedRecord<'_, 'k>) -> Option<Self> {
         match one {
             WalkedRecord::Never(never, _) => match *never {},
-            #[cfg(all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ))]
-            WalkedRecord::Owned(_) => None,
-            #[cfg(all(
-                feature = "codec-push",
-                any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
-                    feature = "rx-push"
-                )
-            ))]
-            WalkedRecord::Push(push) => Some(lent_push_class(&push.view)),
-            #[cfg(feature = "codec-request")]
-            WalkedRecord::Request(request) => Some(lent_request_class(request)),
-            #[cfg(all(
-                feature = "codec-response",
-                any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
-                    feature = "rx-response"
-                )
-            ))]
-            WalkedRecord::Response(response) => Some(lent_response_class(response)),
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-declare",
-                feature = "rx-control"
-            ))]
-            WalkedRecord::Declare(declare) => Some(Self::control(
-                crate::stats::MessageLabel::Declare,
-                declare
-                    .extensions
-                    .as_ref()
-                    .map_or(&[][..], |chain| {
-                        sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                    })
-                    .iter(),
-            )),
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-response-final",
-                feature = "rx-response"
-            ))]
-            WalkedRecord::ResponseFinal(response_final) => Some(Self::control(
-                crate::stats::MessageLabel::ResponseFinal,
-                crate::ext_view::walked(response_final.extensions.as_ref()),
-            )),
-            #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-            WalkedRecord::Interest(interest) => Some(Self::control(
-                crate::stats::MessageLabel::Interest,
-                crate::ext_view::walked(interest.extensions.as_ref()),
-            )),
-            #[cfg(all(
-                feature = "rx-lent-control",
+            #[cfg(any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response"),
                 feature = "rx-control",
-                feature = "transport-stats",
-                feature = "alloc"
+                all(feature = "codec-response-final", feature = "rx-response")
             ))]
-            WalkedRecord::Oam(oam) => Some(Self::control(
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Never(never, _)) => match *never {},
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
+                Some(lent_push_class(&push.view))
+            }
+            #[cfg(feature = "codec-request")]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
+                Some(lent_request_class(request))
+            }
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
+                Some(lent_response_class(response))
+            }
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::Declare,
+                    crate::ext_view::walked(declare.extensions.as_ref()),
+                ))
+            }
+            #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(response_final)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::ResponseFinal,
+                    crate::ext_view::walked(response_final.extensions.as_ref()),
+                ))
+            }
+            #[cfg(feature = "rx-control")]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(interest)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::Interest,
+                    crate::ext_view::walked(interest.extensions.as_ref()),
+                ))
+            }
+            #[cfg(feature = "rx-control")]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(oam)) => Some(Self::control(
                 crate::stats::MessageLabel::Oam,
                 crate::ext_view::walked(oam.extensions.as_ref()),
             )),
             // A MID this build has no decoder for: the owned walk's `Unknown`, which carries no
             // extension to read a band off.
-            #[cfg(feature = "rx-lent-control")]
             WalkedRecord::Skipped => Some(Self {
                 class: crate::stats::NetworkStatsClass::undecoded(),
                 priority: crate::qos::Priority::DEFAULT,
@@ -4364,59 +3809,37 @@ impl<'k> RecordClass<'k> {
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        )
+        feature = "codec-push",
+        feature = "rx-push"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        )
+        feature = "codec-response",
+        feature = "rx-response"
     )
 ))]
 fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
@@ -4434,59 +3857,37 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        )
+        feature = "codec-push",
+        feature = "rx-push"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        )
+        feature = "codec-response",
+        feature = "rx-response"
     )
 ))]
 fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
@@ -4516,64 +3917,38 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        )
+        feature = "codec-push",
+        feature = "rx-push"
     ),
-    any(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            all(
-                feature = "codec-response",
-                any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
-                    feature = "rx-response"
-                )
-            )
+    all(
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            all(
-                feature = "transport-stats",
-                feature = "alloc",
-                all(
-                    feature = "codec-frame",
-                    any(
-                        test,
-                        feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
-                    )
-                ),
-                feature = "codec-request"
-            ),
-            feature = "request-put-del"
-        )
+        feature = "codec-response",
+        feature = "rx-response"
+    ),
+    all(
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        ),
+        feature = "codec-request",
+        feature = "request-put-del"
     )
 ))]
 const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_header::EXT_FLAG_M;
@@ -4582,24 +3957,14 @@ const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_hea
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    all(
-        feature = "codec-push",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        )
-    )
+    feature = "codec-push",
+    feature = "rx-push"
 ))]
 fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> {
     use crate::stats::{MessageLabel, StatMessage};
@@ -4622,69 +3987,63 @@ fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> 
     }
 }
 
+/// [`push_stats_class_under`] of a Push read as its view: the class of the Put a router sends a leaf
+/// under `keyexpr`, the key it resolved, read off the Push where its frame lies.
+#[cfg(all(wz_relay_wire, feature = "transport-stats"))]
+pub fn push_view_stats_class_under(
+    push: &wz_codecs::push::PushView<'_>,
+    keyexpr: &str,
+) -> crate::stats::NetworkStatsClass {
+    use crate::stats::{MessageLabel, StatMessage};
+    use wz_codecs::push::PushViewVariant as V;
+    let space = crate::stats::StatSpace::of_keyexpr(keyexpr);
+    match &push.body {
+        V::CodecZenohMsgPut(put) | V::Default { body: put, .. } => {
+            put_view_class(MessageLabel::Put, StatMessage::Put, space, put)
+        }
+        V::CodecZenohMsgDel(del) => del_view_class(MessageLabel::Del, StatMessage::Del, space, del),
+    }
+}
+
 /// The class of a Put read as its view: [`put_stats_class`]'s rules, the payload inline or as its
 /// slices, and the attachment beside it.
 #[cfg(any(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        )
+        feature = "codec-response",
+        feature = "rx-response"
     ),
     all(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            feature = "codec-request"
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
+        feature = "codec-request",
         feature = "request-put-del"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        )
-    ),
+        feature = "codec-push",
+        feature = "rx-push"
+    )
 ))]
 fn put_view_class(
     kind: crate::stats::MessageLabel,
@@ -4692,18 +4051,11 @@ fn put_view_class(
     space: crate::stats::StatSpace,
     put: &wz_codecs::msg_put::MsgPutView<'_>,
 ) -> crate::stats::NetworkStatsClass {
-    use wz_codecs::msg_put::MsgPutExtensionsHas0x12 as Layout;
-    let (payload, sliced) = match &put.extensions_has_0x12 {
-        Layout::NotHas0x12 { payload, .. } => (payload.into_inner().len(), false),
-        Layout::Has0x12 { slices, .. } => (
-            slices
-                .inner()
-                .iter()
-                .map(|slice| crate::put_payload::slice_len(&slice))
-                .sum(),
-            true,
-        ),
-    };
+    let payload = crate::put_payload::view_payload_len(put);
+    let sliced = matches!(
+        put.extensions_has_0x12,
+        wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 { .. }
+    );
     let entries = || {
         crate::put_payload::view_chain(put)
             .map(|(rest, _)| sce_forge_runtime::codec::Entries::entries(rest))
@@ -4734,63 +4086,39 @@ fn put_view_class(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
-        )
+        feature = "codec-response",
+        feature = "rx-response"
     ),
     all(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            feature = "codec-request"
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
+        feature = "codec-request",
         feature = "request-put-del"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        )
-    ),
+        feature = "codec-push",
+        feature = "rx-push"
+    )
 ))]
 fn del_view_class(
     kind: crate::stats::MessageLabel,
@@ -4813,13 +4141,11 @@ fn del_view_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4842,13 +4168,11 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4886,13 +4210,11 @@ fn request_body_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4901,25 +4223,8 @@ fn query_view_class(
     query: &wz_codecs::query::QueryView<'_>,
 ) -> crate::stats::NetworkStatsClass {
     use crate::stats::{MessageLabel, StatMessage};
-    use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
-    use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;
     let entries = || crate::ext_view::walked(query.extensions.as_deref());
-    let value =
-        crate::ext_view::last_by_eid_in(entries(), crate::ext_header::body_eid::QUERY_VALUE)
-            .map_or(0, |ext| match &ext.body {
-                QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(zbuf) => match &zbuf.after_shm {
-                    QueryValueZbufAfterShm::NotAfterShm { value } => {
-                        crate::encoding::split_value_body(value.into_inner())
-                            .map_or(0, |(_, payload)| payload.len())
-                    }
-                    QueryValueZbufAfterShm::AfterShm { slices, .. } => slices
-                        .inner()
-                        .iter()
-                        .map(|slice| crate::put_payload::slice_len(&slice))
-                        .sum(),
-                },
-                _ => 0,
-            });
+    let value = crate::ext_view::query_view_value_len(query);
     stats_class_marked_in(
         MessageLabel::Query,
         StatMessage::Query,
@@ -4937,24 +4242,14 @@ fn query_view_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    all(
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        )
-    )
+    feature = "codec-response",
+    feature = "rx-response"
 ))]
 fn lent_response_class<'f>(response: &wz_codecs::response::ResponseView<'f>) -> RecordClass<'f> {
     use crate::stats::{MessageLabel, StatMessage};
@@ -4999,7 +4294,13 @@ fn lent_response_class<'f>(response: &wz_codecs::response::ResponseView<'f>) -> 
 // The record-at-a-time walk against the batch decode it must agree with, and
 // the one place it is meant to differ: a failure ends it AFTER the records
 // before it were handed over.
-#[cfg(all(test, feature = "alloc", feature = "codec-frame"))]
+// The walk reads an Oam where its frame lies only where control records are read off the wire.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "rx-control"
+))]
 mod record_walk_tests {
     use super::*;
     use alloc::vec;
@@ -5012,9 +4313,8 @@ mod record_walk_tests {
         .encode_to_vec()
     }
 
-    /// What `for_each_record` hands over, one entry per call: the OAM id, or
-    /// the MID of an absorbed unknown record. Also checks every call carries
-    /// exactly one record.
+    /// What `for_each_record` hands over, one entry per call: the OAM id, or `('-', 0)` for the
+    /// skipped tail a MID with no decoder begins.
     fn walk(
         payload: &[u8],
     ) -> (
@@ -5032,36 +4332,16 @@ mod record_walk_tests {
         Vec<(char, u64)>,
         Result<usize, crate::parse_error::InboundParseError>,
     ) {
-        let mut record = new_record_buf();
         let mut seen = Vec::new();
-        let result = try_for_each_record(payload, &mut record, RecordForm::Owned, |one| {
-            // Without a lendable codec the owned form is the only one there is.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "rx-lent-control"
-            ))]
-            let WalkedRecord::Owned(one) = one
-            else {
-                panic!("an owned walk lends nothing");
-            };
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "rx-lent-control"
-            )))]
-            let WalkedRecord::Owned(one) = one;
-            assert_eq!(one.len(), 1, "one record per call");
-            seen.push(match &one[0] {
-                NetworkMessage::Oam(o) => ('o', o.id),
-                NetworkMessage::Unknown { mid, .. } => ('u', u64::from(*mid)),
-                other => panic!("unexpected record {other:?}"),
+        let result = try_for_each_record(payload, |one| {
+            seen.push(match one {
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(o)) => ('o', o.id),
+                WalkedRecord::Skipped => ('-', 0),
+                #[allow(unreachable_patterns)]
+                _ => panic!("only Oams were encoded"),
             });
             Ok(())
         });
-        assert!(record.is_empty(), "the buffer is handed back empty");
         (seen, result)
     }
 
@@ -5101,57 +4381,20 @@ mod record_walk_tests {
         );
     }
 
-    /// Exhaustion of the pump's record buffer, case R5 of the pool design. The
-    /// buffer holds ONE record whatever the peer put in the frame: a frame of many
-    /// records goes through it one record at a time, so what a peer sends cannot
-    /// fill it.
+    /// A frame of many records is read one record at a time where it lies, so what a peer sends
+    /// fills nothing the walk holds.
     #[test]
-    fn a_frame_of_many_records_goes_through_the_one_record_buffer_one_at_a_time() {
+    fn a_frame_of_many_records_is_read_one_record_at_a_time() {
         const RECORDS: u64 = 64;
         let payload: Vec<u8> = (0..RECORDS).flat_map(oam_record).collect();
-        assert_eq!(
-            new_record_buf().capacity(),
-            1,
-            "the buffer holds one record, however many a frame carries"
-        );
         let (seen, result) = walk(&payload);
         assert!(result.is_ok());
         assert_eq!(seen.len(), RECORDS as usize, "every record was handed over");
         assert_eq!(seen.last(), Some(&('o', RECORDS - 1)), "in wire order");
     }
 
-    /// The other half: a caller that does NOT hand the buffer back (the walk
-    /// clears it before every decode, so only a caller that decodes past it can
-    /// meet this) is refused the next record as `TooManyElements`, an explicit
-    /// error, and the record the buffer holds is kept. On the fixed backing the
-    /// buffer cannot grow, so there is nothing else it could do.
-    #[cfg(feature = "bounded-heapless")]
-    #[test]
-    fn a_record_buffer_that_is_full_refuses_the_next_record_and_keeps_its_own() {
-        let payload = [oam_record(1), oam_record(2)].concat();
-        let mut cursor = SceCursor::new(&payload);
-        let mut record = new_record_buf();
-        assert!(matches!(
-            decode_one_record(&mut cursor, &mut record, NO_ORIGIN),
-            Ok(Decoded::Unjudged)
-        ));
-        assert_eq!(record.len(), 1, "the buffer is full");
-        assert!(
-            matches!(
-                decode_one_record(&mut cursor, &mut record, NO_ORIGIN),
-                Err(CodecError::TooManyElements)
-            ),
-            "the second record has nowhere to go"
-        );
-        assert_eq!(record.len(), 1, "a refusal grows nothing");
-        match &record[0] {
-            NetworkMessage::Oam(oam) => assert_eq!(oam.id, 1, "and keeps the record it held"),
-            other => panic!("unexpected record {other:?}"),
-        }
-    }
-
     /// A Push record as a peer sends it, on `key`.
-    #[cfg(feature = "codec-push")]
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     fn push_record(key: &str) -> Vec<u8> {
         crate::push_build::build_push_literal(key, b"v")
             .expect("build")
@@ -5161,61 +4404,54 @@ mod record_walk_tests {
     }
 
     /// A consumer that takes no more ends the walk before the next record: the walk says it
-    /// stopped with records unread and how far it read, on the owned form and the lent one. The
-    /// control takes another each time and reads the payload whole. Turned red by a walk that
-    /// reads on past the record its consumer took no more after.
-    #[cfg(feature = "codec-push")]
+    /// stopped with records unread and how far it read. The control takes another each time and
+    /// reads the payload whole. Turned red by a walk that reads on past the record its consumer
+    /// took no more after.
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     #[test]
     fn the_walk_ends_after_the_record_its_consumer_takes_no_more_after() {
         let first = push_record("a/1");
         let payload = [first.clone(), push_record("a/2")].concat();
-        for form in [RecordForm::Owned, RecordForm::Lent] {
-            let mut record = new_record_buf();
-            let mut taken = 0usize;
-            let result = try_for_each_record_while(
-                &payload,
-                &mut record,
-                form,
-                |_| {
-                    taken += 1;
-                    Ok(false)
-                },
-                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                &mut |_: &RecordClass<'_>| {},
-            );
-            assert_eq!(result.ok(), Some((first.len(), true)), "{form:?}");
-            assert_eq!(taken, 1, "{form:?}");
-        }
-        let mut record = new_record_buf();
+        let mut taken = 0usize;
         let result = try_for_each_record_while(
             &payload,
-            &mut record,
-            RecordForm::Lent,
-            |_| Ok(true),
-            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            |_| {
+                taken += 1;
+                Ok(false)
+            },
+            #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
+        );
+        assert_eq!(result.ok(), Some((first.len(), true)));
+        assert_eq!(taken, 1);
+        let result = try_for_each_record_while(
+            &payload,
+            |_| Ok(true),
+            #[cfg(feature = "transport-stats")]
+            &mut |_: &RecordClass<'_>| {},
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
         );
         assert_eq!(result.ok(), Some((payload.len(), false)));
     }
 
-    /// The lent walk hands a Push over where the payload lies and every other
-    /// record owned, in wire order; the owned walk hands the same records owned.
-    #[cfg(feature = "codec-push")]
+    /// The walk lends a Push and an Oam where the payload lies, in wire order.
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     #[test]
-    fn the_lent_walk_lends_each_push_and_owns_the_rest_in_order() {
+    fn the_walk_lends_each_push_and_oam_in_order() {
         let payload = [push_record("a/1"), oam_record(2), push_record("a/3")].concat();
-        let mut record = new_record_buf();
         let mut seen: Vec<(char, alloc::string::String)> = Vec::new();
-        let result = for_each_record(&payload, &mut record, RecordForm::Lent, |one| match one {
-            WalkedRecord::Push(push) => {
+        let result = for_each_record(&payload, |one| match one {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
                 let (_, suffix, _) =
                     crate::wireexpr_resolve::id_suffix_and_space_viewed(&push.view.keyexpr.body);
                 seen.push(('p', suffix.expect("a key").into()));
             }
-            WalkedRecord::Owned(one) => match &one[0] {
-                NetworkMessage::Oam(o) => seen.push(('o', alloc::format!("{}", o.id))),
-                other => panic!("only the OAM is owned: {other:?}"),
-            },
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(o)) => {
+                seen.push(('o', alloc::format!("{}", o.id)));
+            }
             #[allow(unreachable_patterns)]
             _ => panic!("only Pushes and an OAM were encoded"),
         });
@@ -5224,23 +4460,19 @@ mod record_walk_tests {
             seen,
             vec![('p', "a/1".into()), ('o', "2".into()), ('p', "a/3".into())]
         );
-        // The owned walk owns all three, the Pushes included.
-        let mut owned = 0;
-        let result = for_each_record(&payload, &mut record, RecordForm::Owned, |one| match one {
-            WalkedRecord::Owned(_) => owned += 1,
-            _ => panic!("an owned walk lends nothing"),
-        });
-        assert!(result.is_ok());
-        assert_eq!(owned, 3);
     }
 
     /// A build with the transport counters counts each record the walk lends by its class, read off
     /// the record as the walk decoded it, and the class is the one the owned message of the same
-    /// bytes is counted by: the class, the band and the key read the same for one batch walked lent
-    /// and walked owned, so the counters do not depend on the form the build receives in. The
-    /// batch holds two Pushes and an Oam, and with their codecs a Query on a band of its own, a
-    /// Reply with an attachment and an Err.
-    #[cfg(all(feature = "transport-stats", feature = "codec-push"))]
+    /// bytes is counted by: the class, the band and the key read the same for the batch walked lent
+    /// and the batch decoded whole. The batch holds two Pushes and an Oam, and with their codecs a
+    /// Query on a band of its own, a Reply with an attachment and an Err.
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "codec-push",
+        feature = "rx-push",
+        feature = "rx-response"
+    ))]
     #[test]
     fn a_lent_record_is_counted_as_the_same_record_walked_owned() {
         type Counted = (
@@ -5291,73 +4523,45 @@ mod record_walk_tests {
             );
         }
         let payload = records.concat();
-        let counted = |form: RecordForm| -> (Vec<Counted>, usize) {
-            let seen = core::cell::RefCell::new(Vec::new());
-            let lent = core::cell::Cell::new(0);
-            let mut record = new_record_buf();
-            let result = try_for_each_record_while(
-                &payload,
-                &mut record,
-                form,
-                |one| {
-                    if let WalkedRecord::Owned(owned) = one {
-                        for message in owned.iter() {
-                            seen.borrow_mut().push((
-                                stats_class(message, |_id| None),
-                                network_message_priority(message),
-                                stats_keyexpr(message, |_id| None),
-                            ));
-                        }
-                    }
-                    Ok(true)
-                },
-                &mut |class: &RecordClass<'_>| {
-                    lent.set(lent.get() + 1);
-                    seen.borrow_mut()
-                        .push((class.class, class.priority, class.keyexpr()));
-                },
-            );
-            assert!(result.is_ok());
-            (seen.into_inner(), lent.get())
-        };
-        let (owned, none_lent) = counted(RecordForm::Owned);
-        assert_eq!(
-            owned.len(),
-            records.len(),
-            "the owned walk counts every record it owns"
+        let owned: Vec<Counted> = parse_frame_payload(&payload)
+            .expect("the batch decodes")
+            .iter()
+            .map(|message| {
+                (
+                    stats_class(message, |_id| None),
+                    network_message_priority(message),
+                    stats_keyexpr(message, |_id| None),
+                )
+            })
+            .collect();
+        let mut lent: Vec<Counted> = Vec::new();
+        let result = try_for_each_record_while(
+            &payload,
+            |_| Ok(true),
+            &mut |class: &RecordClass<'_>| {
+                lent.push((class.class, class.priority, class.keyexpr()))
+            },
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
         );
-        assert_eq!(none_lent, 0, "an owned walk lends nothing to count");
-        let (lent, lent_count) = counted(RecordForm::Lent);
+        assert!(result.is_ok());
         assert_eq!(
-            lent_count,
-            records.len() - 1,
-            "every record but the Oam was lent and counted by its class"
+            lent.len(),
+            records.len(),
+            "every record was lent and counted"
         );
         assert_eq!(
             lent, owned,
-            "a lent batch counts as the same batch walked owned"
+            "a lent batch counts as the same batch decoded whole"
         );
-        // The form that lends every kind lends the Oam too, and counts its band as the owned walk.
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "rx-control",
-            feature = "rx-push",
-            feature = "rx-response"
-        ))]
-        {
-            let (all_lent, every) = counted(RecordForm::LentControl);
-            assert_eq!(every, records.len(), "every record was lent");
-            assert_eq!(all_lent, owned, "and counts as the batch walked owned");
-        }
     }
 
-    /// The slot profile's walk ([`RecordForm::LentControl`]): every kind this
+    /// The walk: every kind this
     /// build decodes is lent where the payload lies, and what no consumer reads is
     /// skipped, so the walk builds no owned message at all.
     // The walk lends a Declare and an Interest only with `rx-control` and a ResponseFinal only with
     // `rx-response`; without them it skips the kind, and the walk this compares has nothing to lend.
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "rx-control",
         feature = "rx-response",
         feature = "codec-declare",
@@ -5369,9 +4573,9 @@ mod record_walk_tests {
         use crate::declare_build::{build_declare_final, build_declare_subscriber};
         use crate::interest_build::build_interest_subscribers;
         use crate::parse_error::InboundParseError;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
         use wz_codecs::ext_unit::ExtUnit;
-        use wz_codecs::lent::DeclareVariant;
 
         fn declare_bytes(declare: &crate::transport_profile::owned::DeclareOwned) -> Vec<u8> {
             declare.try_as_borrowed().expect("a view").encode_to_vec()
@@ -5405,52 +4609,27 @@ mod record_walk_tests {
         /// names the record.
         fn tag(one: WalkedRecord<'_, '_>) -> (char, u64) {
             match one {
-                WalkedRecord::Declare(d) => match &d.body {
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(d)) => match &d.body {
                     DeclareVariant::CodecZenohDeclSubscriber(s) => ('s', s.id),
                     DeclareVariant::CodecZenohDeclFinal(_) => ('f', 0),
                     other => panic!("an unexpected declaration {other:?}"),
                 },
-                WalkedRecord::Interest(i) => ('i', i.interest_id),
-                WalkedRecord::ResponseFinal(r) => ('r', u64::from(r.request_id)),
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(i)) => {
+                    ('i', i.interest_id)
+                }
+                WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(r)) => {
+                    ('r', u64::from(r.request_id))
+                }
                 WalkedRecord::Skipped => ('-', 0),
-                #[cfg(all(feature = "rx-control", feature = "transport-stats", feature = "alloc"))]
-                WalkedRecord::Oam(_) => ('-', 0),
-                WalkedRecord::Owned(_) => panic!("the control walk owns nothing"),
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(o)) => ('o', o.id),
                 #[allow(unreachable_patterns)]
                 _ => panic!("a kind this test did not encode"),
             }
         }
 
-        fn walk(
-            payload: &[u8],
-            form: RecordForm,
-        ) -> (Vec<(char, u64)>, Result<(), InboundParseError>) {
-            let mut record = new_record_buf();
+        fn walk(payload: &[u8]) -> (Vec<(char, u64)>, Result<(), InboundParseError>) {
             let mut seen = Vec::new();
-            let result = for_each_record(payload, &mut record, form, |one| match one {
-                WalkedRecord::Owned(one) => {
-                    // The owned walk's own records, tagged the same way so the two
-                    // walks can be compared.
-                    seen.push(match &one[0] {
-                        NetworkMessage::Declare(d) => match &d.body {
-                            wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(
-                                s,
-                            ) => ('s', s.id),
-                            wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(_) => {
-                                ('f', 0)
-                            }
-                            other => panic!("an unexpected declaration {other:?}"),
-                        },
-                        NetworkMessage::Interest(i) => ('i', i.interest_id),
-                        NetworkMessage::ResponseFinal(r) => ('r', u64::from(r.request_id)),
-                        NetworkMessage::Oam(_) | NetworkMessage::Unknown { .. } => ('-', 0),
-                        // The data kinds, in a build that selects their codecs.
-                        #[allow(unreachable_patterns)]
-                        other => panic!("an unexpected record {other:?}"),
-                    });
-                }
-                other => seen.push(tag(other)),
-            });
+            let result = for_each_record(payload, |one| seen.push(tag(one)));
             (seen, result)
         }
 
@@ -5474,18 +4653,13 @@ mod record_walk_tests {
         #[test]
         fn the_control_walk_lends_every_kind_in_wire_order_and_owns_nothing() {
             let payload = every_kind();
-            let (lent, result) = walk(&payload, RecordForm::LentControl);
+            let (lent, result) = walk(&payload);
             assert!(result.is_ok());
             assert_eq!(
                 lent,
-                vec![('s', 7), ('i', 9), ('r', 5), ('-', 0), ('f', 0)],
-                "(kind, id) of each record, an Oam skipped"
+                vec![('s', 7), ('i', 9), ('r', 5), ('o', 2), ('f', 0)],
+                "(kind, id) of each record, the Oam lent to the heap host as the rest are"
             );
-            // The owned walk reads the same records in the same order, so the lent
-            // one is not a different reading.
-            let (owned, result) = walk(&payload, RecordForm::Owned);
-            assert!(result.is_ok());
-            assert_eq!(owned, lent, "the owned walk reads the same records");
         }
 
         /// The pull reads each record where it lies as it reads its kind, and hands over what the
@@ -5508,7 +4682,7 @@ mod record_walk_tests {
                 Some((records.len(), false)),
                 "up to the KeepAlive"
             );
-            let (walked, result) = walk(&payload, RecordForm::LentControl);
+            let (walked, result) = walk(&payload);
             assert!(result.is_ok());
             assert_eq!(seen, walked, "the walk hands over what the pull reads");
         }
@@ -5560,45 +4734,35 @@ mod record_walk_tests {
         }
 
         #[test]
-        fn an_unknown_mid_is_skipped_and_ends_the_walk_as_the_owned_walk_ends() {
+        fn an_unknown_mid_is_skipped_and_ends_the_walk() {
             // 0x15 is a network MID no codec here decodes; whatever follows it is
             // part of its unknowable body.
             let payload = [subscriber(7), alloc::vec![0x15, 0x01, 0x02], subscriber(8)].concat();
-            let (lent, result) = walk(&payload, RecordForm::LentControl);
+            let (lent, result) = walk(&payload);
             assert!(result.is_ok());
             assert_eq!(
                 lent,
                 vec![('s', 7), ('-', 0)],
                 "the tail is one skipped record"
             );
-            let (owned, result) = walk(&payload, RecordForm::Owned);
-            assert!(result.is_ok());
-            assert_eq!(owned, lent, "the owned walk ends where the lent one does");
         }
 
         #[test]
         fn a_record_that_does_not_decode_ends_the_control_walk_after_the_ones_before_it() {
             let mut payload = subscriber(7);
             payload.push(wire_const::N_MID_DECLARE);
-            let (lent, result) = walk(&payload, RecordForm::LentControl);
+            let (lent, result) = walk(&payload);
             assert_eq!(lent, vec![('s', 7)], "the record before it was handed over");
             assert!(
                 matches!(result, Err(InboundParseError::Codec(_))),
                 "then the walk ends with the decode error: {result:?}"
             );
-            let (owned, owned_result) = walk(&payload, RecordForm::Owned);
-            assert_eq!(
-                (owned, owned_result),
-                (lent, result),
-                "as the owned walk does"
-            );
         }
 
-        /// A mandatory extension nobody defines refuses the message on every kind,
-        /// on the lent walk exactly as on the owned one: the same error, after the
-        /// same records.
+        /// A mandatory extension nobody defines refuses the message on every kind, after the
+        /// records before it.
         #[test]
-        fn a_mandatory_extension_nobody_defines_refuses_each_control_kind_as_the_owned_walk_does() {
+        fn a_mandatory_extension_nobody_defines_refuses_each_control_kind() {
             let before = subscriber(1);
             let declare = {
                 let mut d = build_declare_final();
@@ -5642,8 +4806,7 @@ mod record_walk_tests {
                 ("oam", oam),
             ] {
                 let payload = [before.clone(), bad].concat();
-                let (lent, lent_result) = walk(&payload, RecordForm::LentControl);
-                let (owned, owned_result) = walk(&payload, RecordForm::Owned);
+                let (lent, lent_result) = walk(&payload);
                 assert_eq!(
                     lent,
                     vec![('s', 1)],
@@ -5654,24 +4817,17 @@ mod record_walk_tests {
                         lent_result,
                         Err(InboundParseError::UnknownMandatoryExt { .. })
                     ),
-                    "{name}: the lent walk refuses: {lent_result:?}"
-                );
-                assert_eq!(
-                    (owned, owned_result),
-                    (lent, lent_result),
-                    "{name}: the owned walk refuses alike"
+                    "{name}: the walk refuses: {lent_result:?}"
                 );
             }
         }
 
         /// An Interest whose chain carries the node id, the one mandatory extension an Interest
-        /// declares, is handed over by the lent walk as by the owned one: its chain is judged
-        /// against the Interest's own space. Turned red if `read_interest` judges against another
+        /// declares, is handed over: its chain is judged against the Interest's own space. Turned red if `read_interest` judges against another
         /// carrier (`ChainAdmission::new(C::Network(N::Interest))`): an Oam or a declaration
         /// declares no node id, so the lent walk would refuse it.
         #[test]
-        fn an_interests_node_id_is_judged_against_the_interests_space_as_the_owned_walk_judges_it()
-        {
+        fn an_interests_node_id_is_judged_against_the_interests_space() {
             let interest = {
                 let mut i = build_interest_subscribers(3, true, true, 0, Some("k")).expect("build");
                 i.extensions = Some(crate::held_list::one_entry(ExtEntryOwned {
@@ -5684,26 +4840,20 @@ mod record_walk_tests {
                 interest_bytes(&i)
             };
             let payload = [subscriber(1), interest].concat();
-            let (lent, lent_result) = walk(&payload, RecordForm::LentControl);
+            let (lent, lent_result) = walk(&payload);
             assert_eq!(
-                (&lent, &lent_result),
-                (&vec![('s', 1), ('i', 3)], &Ok(())),
-                "the Interest is handed over"
-            );
-            assert_eq!(
-                walk(&payload, RecordForm::Owned),
                 (lent, lent_result),
-                "as the owned walk hands it over"
+                (vec![('s', 1), ('i', 3)], Ok(())),
+                "the Interest is handed over"
             );
         }
     }
 
     /// A Push whose own chain carries an unknown MANDATORY extension ends the
-    /// walk at that record with the same refusal on both forms, after the
-    /// records before it.
-    #[cfg(feature = "codec-push")]
+    /// walk at that record with its refusal, after the records before it.
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     #[test]
-    fn a_push_a_participant_must_refuse_ends_both_walks_at_the_same_record() {
+    fn a_push_a_participant_must_refuse_ends_the_walk_at_its_record() {
         let plain = push_record("a/1");
         let built = crate::push_build::build_push_literal("a/2", b"v").expect("build");
         let mut refused = built.try_as_borrowed().expect("a view");
@@ -5718,25 +4868,28 @@ mod record_walk_tests {
         refused.header |= 0x80;
         let refused = refused.encode_to_vec();
         let payload = [plain, refused, push_record("a/3")].concat();
-        let walk = |form| {
-            let mut record = new_record_buf();
-            let mut handed = 0;
-            let result = for_each_record(&payload, &mut record, form, |_| handed += 1);
-            (handed, alloc::format!("{result:?}"))
-        };
-        let lent = walk(RecordForm::Lent);
-        assert_eq!(lent.0, 1, "the record before it was handed over");
-        assert!(lent.1.contains("UnknownMandatoryExt"), "{}", lent.1);
-        assert_eq!(lent, walk(RecordForm::Owned), "the owned walk stops alike");
+        let mut handed = 0;
+        let result = for_each_record(&payload, |_| handed += 1);
+        assert_eq!(handed, 1, "the record before it was handed over");
+        assert!(
+            matches!(
+                result,
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { .. })
+            ),
+            "{result:?}"
+        );
     }
 
-    /// The lent walk lends a Request and a Response where the payload lies and
-    /// owns the rest, in wire order, and the owned walk owns all of them; a
-    /// Request or a Response a participant must refuse ends both walks at the
-    /// same record, after the records before it.
-    #[cfg(all(feature = "codec-request", feature = "codec-response"))]
+    /// The walk lends a Request, an Oam and a Response where the payload lies, in wire order; a
+    /// Request or a Response a participant must refuse ends the walk at its record, after the
+    /// records before it.
+    #[cfg(all(
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "rx-response"
+    ))]
     #[test]
-    fn the_lent_walk_lends_requests_and_responses_and_refuses_them_alike() {
+    fn the_walk_lends_requests_and_responses_and_refuses_them_alike() {
         let request = crate::request_build::RequestQueryBuilder::new(
             3,
             crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
@@ -5753,33 +4906,22 @@ mod record_walk_tests {
         let rq = request.try_as_borrowed().expect("a view").encode_to_vec();
         let rs = response.try_as_borrowed().expect("a view").encode_to_vec();
         let payload = [rq.clone(), oam_record(2), rs.clone()].concat();
-        let mut record = new_record_buf();
         let mut seen: Vec<char> = Vec::new();
-        let result = for_each_record(&payload, &mut record, RecordForm::Lent, |one| match one {
-            WalkedRecord::Request(request) => {
+        let result = for_each_record(&payload, |one| match one {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 assert_eq!(request.rid, 3);
                 seen.push('q');
             }
-            WalkedRecord::Response(response) => {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
                 assert_eq!(response.request_id, 3);
                 seen.push('r');
             }
-            WalkedRecord::Owned(one) => match &one[0] {
-                NetworkMessage::Oam(_) => seen.push('o'),
-                other => panic!("only the OAM is owned: {other:?}"),
-            },
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(_)) => seen.push('o'),
             #[allow(unreachable_patterns)]
             _ => panic!("no Push was encoded"),
         });
         assert!(result.is_ok());
         assert_eq!(seen, vec!['q', 'o', 'r']);
-        let mut owned = 0;
-        let result = for_each_record(&payload, &mut record, RecordForm::Owned, |one| match one {
-            WalkedRecord::Owned(_) => owned += 1,
-            _ => panic!("an owned walk lends nothing"),
-        });
-        assert!(result.is_ok());
-        assert_eq!(owned, 3);
 
         // Id 0xF, mandatory (0x10), unit encoding: defined by no network message.
         // The entry takes the profile of the borrowed message it goes into.
@@ -5795,28 +4937,28 @@ mod record_walk_tests {
         bad_response.header |= 0x80;
         for bad in [bad_request.encode_to_vec(), bad_response.encode_to_vec()] {
             let payload = [rq.clone(), bad, rs.clone()].concat();
-            let walk = |form| {
-                let mut record = new_record_buf();
-                let mut handed = 0;
-                let result = for_each_record(&payload, &mut record, form, |_| handed += 1);
-                (handed, alloc::format!("{result:?}"))
-            };
-            let lent = walk(RecordForm::Lent);
-            assert_eq!(lent.0, 1, "the record before it was handed over");
-            assert!(lent.1.contains("UnknownMandatoryExt"), "{}", lent.1);
-            assert_eq!(lent, walk(RecordForm::Owned), "the owned walk stops alike");
+            let mut handed = 0;
+            let result = for_each_record(&payload, |_| handed += 1);
+            assert_eq!(handed, 1, "the record before it was handed over");
+            assert!(
+                matches!(
+                    result,
+                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { .. })
+                ),
+                "{result:?}"
+            );
         }
     }
 
     #[test]
-    fn an_unknown_mid_is_handed_over_with_the_rest_and_ends_the_walk() {
+    fn an_unknown_mid_is_skipped_with_the_rest_and_ends_the_walk() {
         // MID 0x18 is neither a network MID nor a transport one and has no envelope decoder: its
-        // length is unknowable, so it and the OAM after it are one absorbed record, as in the
-        // batch decode.
+        // length is unknowable, so it and the OAM after it are one skipped record, as the batch
+        // decode absorbs them.
         let payload = [oam_record(4), vec![0x18, 0xAB], oam_record(5)].concat();
         let (seen, result) = walk(&payload);
         assert!(result.is_ok());
-        assert_eq!(seen, vec![('o', 4), ('u', 0x18)]);
+        assert_eq!(seen, vec![('o', 4), ('-', 0)]);
         let batch = parse_frame_payload(&payload).expect("the batch decodes");
         assert!(
             matches!(&batch[1], NetworkMessage::Unknown { mid: 0x18, body } if body.len() == payload.len() - oam_record(4).len()),
@@ -7210,6 +6352,53 @@ mod repeated_extension_tests {
         );
     }
 
+    /// A Push read where its frame lies is routed as it came exactly when the same Push held
+    /// whole is (`as_routed` answers `None`): a chain that carries each declared extension once
+    /// is; one that carries the QoS twice, or a Del whose chain carries the source info twice, is
+    /// not. Turned red by a view predicate that misses a repetition the held rule drops.
+    #[test]
+    fn a_push_read_where_it_lies_is_as_routed_exactly_when_the_held_push_is() {
+        let with_chain = |entries: Vec<ExtEntryOwned<WireStorage>>| {
+            let mut push = crate::push_build::build_push_literal("k", b"v").expect("a literal put");
+            push.extensions = Some(chain(entries));
+            crate::ext_nodeid::sync_header_z(&mut push.header, true);
+            push
+        };
+        let once = with_chain(alloc::vec![z64(QOS, 5), z64(NODE_ID, 7)]);
+        let twice = with_chain(alloc::vec![z64(QOS, 5), z64(QOS, 2)]);
+        let mut del = crate::push_build::build_push_del_literal("k").expect("a literal del");
+        match &mut del.body {
+            crate::wire::PushOwnedVariant::CodecZenohMsgDel(body) => {
+                body.extensions = Some(chain(alloc::vec![
+                    zbuf(SOURCE_INFO, &source_info(1)),
+                    zbuf(SOURCE_INFO, &source_info(2)),
+                ]));
+                crate::ext_nodeid::sync_header_z(&mut body.header, true);
+            }
+            _ => panic!("a literal del carries a Del"),
+        }
+        for (case, push, routed_as_it_came) in [
+            ("once", once, true),
+            ("twice", twice, false),
+            ("del", del, false),
+        ] {
+            let held = NetworkMessage::Push(alloc::boxed::Box::new(push.clone()));
+            assert_eq!(
+                super::as_routed(&held).is_none(),
+                routed_as_it_came,
+                "{case}: the held rule"
+            );
+            let wire = push.wire();
+            let view = wz_codecs::push::PushView::decode(&mut SceCursor::new(&wire))
+                .expect("the Push decodes where it lies");
+            assert_eq!(
+                super::push_view_is_as_routed(&view),
+                routed_as_it_came,
+                "{case}: the view reads as the held rule"
+            );
+        }
+    }
+
     /// The Push (`commons/zenoh-codec/src/network/push.rs` @ `ext_qos = q;` and
     /// `ext_nodeid = nid;`) and the Del it carries (`commons/zenoh-codec/src/zenoh/del.rs` @
     /// `ext_sinfo = Some(s);` and `ext_attachment = Some(a);`).
@@ -7773,25 +6962,22 @@ mod repeated_extension_tests {
     }
 
     /// A message's readings a participant may act on: the batch decode held and judged as a batch,
-    /// and the record walk that lends each record where its frame lies and the one that owns it.
-    fn refusals(wire: &[u8]) -> [Result<(), crate::parse_error::InboundParseError>; 3] {
-        use super::{for_each_record, new_record_buf, RecordForm};
+    /// and the record walk that lends each record where its frame lies.
+    #[cfg(all(feature = "rx-push", feature = "rx-response"))]
+    fn refusals(wire: &[u8]) -> [Result<(), crate::parse_error::InboundParseError>; 2] {
+        use super::for_each_record;
         let held = parse_frame_payload(wire)
             .expect("the record decodes")
             .iter()
             .find_map(|message| message.ext_admission().refusal())
             .map_or(Ok(()), Err);
-        let walk = |form| {
-            let mut record = new_record_buf();
-            let mut handed = 0usize;
-            let result = for_each_record(wire, &mut record, form, |_| handed += 1);
-            assert!(
-                result.is_ok() || handed == 0,
-                "a refused record is not handed over"
-            );
-            result
-        };
-        [held, walk(RecordForm::Lent), walk(RecordForm::Owned)]
+        let mut handed = 0usize;
+        let walked = for_each_record(wire, |_| handed += 1);
+        assert!(
+            walked.is_ok() || handed == 0,
+            "a refused record is not handed over"
+        );
+        [held, walked]
     }
 
     /// A declared extension whose LAST entry its reader refuses refuses the whole message on every
@@ -7801,6 +6987,8 @@ mod repeated_extension_tests {
     /// `commons/zenoh-codec/src/network/request.rs` @ `_ => return Err(DidntRead),`,
     /// `commons/zenoh-codec/src/zenoh/mod.rs` @ `let sn: u32 = self.codec.read(&mut *reader)?;`).
     /// The same message with that entry well formed is admitted on every reading.
+    // The walk reads a Push only with `rx-push` and a Response only with `rx-response`.
+    #[cfg(all(feature = "rx-push", feature = "rx-response"))]
     #[test]
     fn a_malformed_last_entry_refuses_the_message_on_every_reading() {
         use crate::ext_header::ext_eid;
@@ -7870,10 +7058,10 @@ mod repeated_extension_tests {
         for (what, good, bad, eid) in cases {
             assert_eq!(
                 refusals(&good),
-                [Ok(()); 3],
+                [Ok(()); 2],
                 "{what}: the well-formed control"
             );
-            assert_eq!(refusals(&bad), [Err(MalformedExt { eid }); 3], "{what}");
+            assert_eq!(refusals(&bad), [Err(MalformedExt { eid }); 2], "{what}");
         }
     }
 

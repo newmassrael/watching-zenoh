@@ -70,11 +70,6 @@ if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)
     ${WZ_SOCKET_HOOKS}
     ${node_address_hooks} wzApplicationGetZid)
 
-  # The session reads each datagram where the link holds it (CONFIG_WZ_RX_IN_PLACE).
-  if(CONFIG_WZ_RX_IN_PLACE)
-    list(APPEND backend_feature rx-in-place)
-  endif()
-
   # The runtime takes no interrupt lock (CONFIG_WZ_SINGLE_CONTEXT): only the node's thread calls into it.
   if(CONFIG_WZ_SINGLE_CONTEXT)
     list(APPEND backend_feature single-context)

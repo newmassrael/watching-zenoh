@@ -54,7 +54,7 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false }
 # engine lends every link its slots from the session's arena (`arena`), so a send builds no frame
 # on the heap while a slot is free. A link that lends none still sends: the session builds its
 # frame itself and counts why, unless the build selects `tx-lend-only` below.
-# `rx-lent-control`: every record of a frame the engine reads in place is lent to the session's
+# Every record of a frame the engine reads in place is lent to the session's
 # tables, the declarations, interests and response finals too, so the build links no owned decode
 # of a frame's records (the receive is in place, below; `transport-stats` keeps its counters').
 # The queryables a peer declares (`declare-queryable`) are not here: a querier's write filter and
@@ -68,7 +68,6 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "alloc",
     "transport-tx-lend",
-    "rx-lent-control",
     "codec-keep-alive",
     "codec-close",
     "codec-push",
@@ -98,13 +97,11 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `host-lock` comes with `std` below: on a host the runtime's critical sections are a lock of the
 # process and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU
 # image links its own.
-# The receive is in place (`rx-in-place`): each inbound datagram is read where the link's buffer
-# holds it, its records handed to the session's tables lent and one at a time, so a link keeps a
-# datagram its session stopped in and none is copied to wait (the delivery lane's gate). The one
-# receive of the C ABI's engine.
+# A session that reassembles stages its fragments into a slot table of its own
+# (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
     "alloc",
-    "rx-in-place",
+    "reassembly-slots",
     "transport-batching",
 ] }
 # The engine's 64-bit counters (entity ids, link generations): native where the target has a

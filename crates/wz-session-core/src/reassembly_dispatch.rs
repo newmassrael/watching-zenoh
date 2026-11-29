@@ -1791,6 +1791,10 @@ where
     /// the staging half of the `begin_chain`, `append_fragment_payload` and
     /// `finalize_message` duties.
     ///
+    /// The bytes are the ones the Router asked the room for before it drove the machine
+    /// (`Self::chain_admits`), so they are staged without asking it again
+    /// ([`ChainStaging::append_fitted`]): one room test a fragment.
+    ///
     /// `false` when the arena refuses the bytes, which it said would fit
     /// before the machine was driven: an arena whose `fits` and `append`
     /// disagree. The caller ends the chain.
@@ -1804,7 +1808,7 @@ where
         let Some(open) = slots.get_mut(idx).and_then(|slot| slot.open.as_mut()) else {
             return false;
         };
-        if staging.append(&mut open.chain, payload).is_err() {
+        if staging.append_fitted(&mut open.chain, payload).is_err() {
             return false;
         }
         open.last_sn = sn;
@@ -3794,6 +3798,103 @@ mod duty_tests {
     }
 
     type Refusing = ReassemblyDispatcher<1, 64, RefusingStaging<1, 64>>;
+
+    /// The heap arena, counting how its bytes are staged: by `append`, which asks the room, or by
+    /// `append_fitted`, which stages bytes the Router asked the room for.
+    struct CountingStaging<const SLOTS: usize, const CAP: usize> {
+        inner: HeapStaging<SLOTS, CAP>,
+        appended: usize,
+        fitted: usize,
+    }
+
+    impl<const SLOTS: usize, const CAP: usize> BuildsOwnStorage<SLOTS, CAP>
+        for CountingStaging<SLOTS, CAP>
+    {
+        fn new() -> Self {
+            Self {
+                inner: <HeapStaging<SLOTS, CAP> as BuildsOwnStorage<SLOTS, CAP>>::new(),
+                appended: 0,
+                fitted: 0,
+            }
+        }
+    }
+
+    impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP>
+        for CountingStaging<SLOTS, CAP>
+    {
+        type Chain = crate::chain_staging::HeapChain<CAP>;
+
+        fn acquire(&mut self) -> Option<Self::Chain> {
+            self.inner.acquire()
+        }
+
+        fn release(&mut self, chain: Self::Chain) {
+            self.inner.release(chain)
+        }
+
+        fn append(
+            &mut self,
+            chain: &mut Self::Chain,
+            payload: &[u8],
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            self.appended += 1;
+            self.inner.append(chain, payload)
+        }
+
+        fn append_fitted(
+            &mut self,
+            chain: &mut Self::Chain,
+            payload: &[u8],
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            self.fitted += 1;
+            self.inner.append(chain, payload)
+        }
+
+        fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
+            self.inner.bytes(chain)
+        }
+
+        fn buf<'a>(
+            &'a mut self,
+            chain: &'a mut Self::Chain,
+            want: usize,
+        ) -> Result<&'a mut [u8], crate::chain_staging::StagingError> {
+            self.inner.buf(chain, want)
+        }
+
+        fn commit(
+            &mut self,
+            chain: &mut Self::Chain,
+            filled: usize,
+        ) -> Result<(), crate::chain_staging::StagingError> {
+            self.inner.commit(chain, filled)
+        }
+
+        fn available(&self) -> usize {
+            self.inner.available()
+        }
+    }
+
+    /// Each fragment of a chain is staged by the arena's `append_fitted`, the Router having asked
+    /// its room once before driving the machine, and never by an `append` that asks it again.
+    /// Turned red by a stage that calls `append`.
+    #[test]
+    fn a_chains_fragments_are_staged_without_asking_their_room_twice() {
+        let mut d = ReassemblyDispatcher::<1, 64, CountingStaging<1, 64>>::new(
+            ReassemblyConfig::new(2, 5_000),
+        );
+        assert_eq!(
+            d.ingest(frag(1, 1, b"aa"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        let mut delivered = Vec::new();
+        let _ = d.ingest(frag(2, 0, b"bb"), MASK, 0, |bytes| {
+            delivered.extend_from_slice(bytes)
+        });
+        assert_eq!(delivered, b"aabb", "CONTROL: the chain completed");
+        assert_eq!(d.staging.fitted, 2, "both fragments staged as fitted");
+        assert_eq!(d.staging.appended, 0, "no fragment asked its room again");
+    }
 
     /// The arena refuses a first fragment it said would fit: the chain ends as
     /// a capacity overflow, its staging back in the arena and its machine at

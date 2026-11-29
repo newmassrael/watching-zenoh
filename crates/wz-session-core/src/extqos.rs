@@ -45,7 +45,7 @@
 //!
 //! This module is the WIRE SHAPE and the negotiation ALGEBRA — the
 //! `(0x1, ENC_UNIT, empty body)` envelope on Init, the presence projector the
-//! establishment demux (`crate::drive::dispatch_link_event`) feeds the inbound
+//! establishment demux (`crate::drive::dispatch_datagram`) feeds the inbound
 //! ext chain into, the z64 body's pack and unpack, and the two directional
 //! merges mirroring zenoh's `recv_init_syn` / `recv_init_ack`. All of it is
 //! pure: nothing here reads or writes session state. The per-session `is_qos`

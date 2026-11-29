@@ -2005,9 +2005,10 @@ struct GroupHolding {
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
-        feature = "face-departures"
+        feature = "face-departures",
+        target_has_atomic = "ptr"
     ))]
-    rows_held: Option<wz_session_core::multicast_dispatch::RowsHeld>,
+    member_watch: Option<wz_session_core::multicast_dispatch::MemberWatch>,
     #[cfg(feature = "transport-stats")]
     stats: Option<alloc::rc::Rc<TransportStats>>,
 }
@@ -2048,18 +2049,20 @@ where
         #[cfg(all(
             feature = "alloc",
             not(feature = "session-slot"),
-            feature = "face-departures"
+            feature = "face-departures",
+            target_has_atomic = "ptr"
         ))]
-        rows_held,
+        member_watch,
         #[cfg(feature = "transport-stats")]
         stats,
     } = holding;
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
-        feature = "face-departures"
+        feature = "face-departures",
+        target_has_atomic = "ptr"
     ))]
-    dispatcher.set_rows_held(rows_held);
+    dispatcher.set_member_watch(member_watch);
     let mut pump = MulticastPump::new(
         dispatcher,
         MulticastDriveConfig {
@@ -2087,6 +2090,11 @@ where
     if let Some(shared) = &shared {
         pump.attach_meter(shared.clone());
     }
+    // The holder reads the members off the table between the steps, under the lock it steps the
+    // session under; the lend is withdrawn whichever way the loop ends, a drop of the task among
+    // them.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    let lent = MembersLent(shared.as_ref());
     loop {
         // A JOIN the session's holder asked for is sent at this step.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2101,7 +2109,38 @@ where
         if let Some(shared) = &shared {
             shared.publish_due(pump.next_due_us());
         }
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        lent.lend(pump.dispatcher());
         yield_now().await;
+    }
+}
+
+/// The member table a group's task lends its holder between its steps ([`GroupShared::members`]),
+/// lent again after each step and withdrawn when the task's loop ends or the task is dropped.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+struct MembersLent<'s>(Option<&'s GroupShared>);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl MembersLent<'_> {
+    /// Lend `table`, the task's, until the next step changes it.
+    fn lend<const MAX_PEERS: usize>(&self, table: &MulticastDispatcher<MAX_PEERS>) {
+        if let Some(shared) = self.0 {
+            let table: &(dyn core::any::Any + 'static) = table;
+            // SAFETY: the table lies in the task's state, where it stays while the task lives; the
+            // next step changes it only after the holder's reads under the lock the session is
+            // stepped under, and the lend is withdrawn before the table goes (`Drop`).
+            unsafe { shared.lend_members(Some(core::ptr::NonNull::from(table))) };
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Drop for MembersLent<'_> {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0 {
+            // SAFETY: withdrawing a lend makes no table readable.
+            unsafe { shared.lend_members(None) };
+        }
     }
 }
 
@@ -2165,16 +2204,21 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
         self
     }
 
-    /// The session counts the rows `held` says the holder keeps for members that went against
-    /// its cap at each new member's admission (`MulticastDispatcher::set_rows_held`): the holder
-    /// keeps a clone of `held` and writes it as its rows change.
+    /// The session holds each member's arrival and departure for the watchers `watch` tells, a
+    /// gone member's row kept, and counted at each admission, until its changes are told
+    /// (`MulticastDispatcher::set_member_watch`); the holder takes them off the table the session
+    /// lends it between its steps ([`GroupShared::members`]).
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
-        feature = "face-departures"
+        feature = "face-departures",
+        target_has_atomic = "ptr"
     ))]
-    pub fn with_rows_held(mut self, held: wz_session_core::multicast_dispatch::RowsHeld) -> Self {
-        self.holding.rows_held = Some(held);
+    pub fn with_member_watch(
+        mut self,
+        watch: wz_session_core::multicast_dispatch::MemberWatch,
+    ) -> Self {
+        self.holding.member_watch = Some(watch);
         self
     }
 

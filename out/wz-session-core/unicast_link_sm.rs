@@ -1416,8 +1416,6 @@ compile_error!("feature `session-multicast` requires `rx-response`, which this b
 compile_error!("feature `session-reconnect` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "bounded-heapless")))]
 compile_error!("feature `session-slot` requires `bounded-heapless`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "session-slot", not(feature = "rx-lent-control")))]
-compile_error!("feature `session-slot` requires `rx-lent-control`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "session-fixed-storage")))]
 compile_error!("feature `session-slot` requires `session-fixed-storage`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "storage-profile")))]

@@ -827,6 +827,71 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
     });
 }
 
+/// The payload of each message of `a_stream_of_fragmented_messages_runs_no_bookkeeping`: longer
+/// than the router's batch, so the message crosses as a chain of fragments, and within the
+/// session's bound on a rejoined message.
+#[cfg(all(feature = "query", not(wz_round)))]
+static LONG: [u8; 2_500] = [0x5A; 2_500];
+
+/// A stream of messages each longer than the router's batch, so each crosses as a chain of
+/// fragments, runs the session's bookkeeping at none of them: a fragment staged where its datagram
+/// lies is no record, and nothing the bookkeeping follows changes. CONTROL: every message reaches
+/// the subscriber whole. Turned red by a fragment told to the face's tables (`DirectSink::fragment`
+/// left to its default), which counts as a write of them and owes the bookkeeping at the next look.
+#[cfg(all(feature = "query", not(wz_round)))]
+#[test]
+fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
+    const MESSAGES: usize = 20;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let whole = Arc::new(AtomicUsize::new(0));
+        let torn = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let whole = whole.clone();
+                let torn = torn.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    if sample.payload() == LONG.as_slice() {
+                        whole.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        torn.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        // One message first: whatever the declaration left owed is serviced by its reads.
+        router.send(Command::Push("demo/in", &LONG));
+        sim.reads_until(&engine, "the first long message", || {
+            whole.load(Ordering::SeqCst) >= 1
+        });
+        sim.rest(&engine);
+        let before = engine.services();
+        for sent in 2..=MESSAGES + 1 {
+            router.send(Command::Push("demo/in", &LONG));
+            sim.reads_until(&engine, "the next long message", || {
+                whole.load(Ordering::SeqCst) >= sent
+            });
+        }
+        assert_eq!(
+            torn.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a message reached the subscriber torn"
+        );
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran during a stream of fragmented messages"
+        );
+    });
+}
+
 /// A session whose lease is short, read while nothing but keep-alives crosses its link: it sends
 /// the keep-alive the router's lease of it needs at each turn of that lease, and runs its
 /// bookkeeping at none of them, since neither its keep-alive's verdict nor a lease it stamps
@@ -1162,8 +1227,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `CoopEngine::mark_faces_up`), or a groups' leg handed to a session that joined none
-/// (`CoopEngine::on_groups_leg`).
+/// `CoopEngine::mark_faces_up`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
@@ -1181,29 +1245,6 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
         // The face that is up is not at rest, and its place is tried for its leg.
         #[cfg(wz_face_places)]
         assert_eq!(engine.takes.place_tries.load(Ordering::Relaxed), tried + 1);
-    });
-}
-
-/// A session that joined no group is handed no groups' leg by a publish, which would take the
-/// session for nothing: its dial role's leg reaches its face and no group. The member that joined
-/// one is handed one leg for it
-/// (`one_thread::group::a_publish_of_a_member_of_one_thread_reaches_the_group_by_one_leg`).
-/// Turned red by a groups' leg handed whatever the session joined (`CoopEngine::on_groups_leg`),
-/// or a face's leg that reaches the groups (`FaceTx::reaches_groups`). Where the faces share the
-/// session's lock as their one send place, a publish's one leg reaches the faces and the groups
-/// alike, and there is no groups' leg to withhold.
-#[cfg(all(feature = "group", wz_face_places))]
-#[test]
-fn a_session_that_joined_no_group_hands_the_groups_no_leg() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        assert_eq!(
-            engine.group_legs_of_a_publish(),
-            0,
-            "no leg reaches a group, the session having joined none"
-        );
     });
 }
 
@@ -1246,9 +1287,10 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     });
 }
 
-/// A read turns every face of the session's table once, after one wait: the dial role's (unless
+/// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `DirectFace::rests`), and each past it whose row holds a face, and no
-/// row that holds none. A client that took no face turns its dial role's face alone, whatever rows
+/// row that holds none; each turned whole, or stepped with no look where its last look found it
+/// quiet (`CoopEngine::quiet_step`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
@@ -1269,13 +1311,17 @@ fn a_read_turns_every_face_once() {
             rows >= faces,
             "CONTROL: the table keeps a row for each face it turns"
         );
-        let before = engine.takes.face_turns.load(Ordering::SeqCst);
+        // A face is reached by a whole turn or by a step with no look.
+        let reached = || {
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            let quiet = engine.takes.quiet_steps.load(Ordering::SeqCst);
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            let quiet = 0;
+            engine.takes.face_turns.load(Ordering::SeqCst) + quiet
+        };
+        let before = reached();
         let _ = SessionDrive::read(&*engine, false);
-        assert_eq!(
-            engine.takes.face_turns.load(Ordering::SeqCst) - before,
-            faces,
-            "one turn of each face"
-        );
+        assert_eq!(reached() - before, faces, "one turn of each face");
     });
 }
 

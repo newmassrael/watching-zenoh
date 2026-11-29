@@ -1505,7 +1505,20 @@ live-capture = [
 # `wz_session_core::session_fsm_unicast` (lib.rs). No Lua / IScriptEngine
 # is involved — this completes the runtime-schism resolution (the scouting
 # half landed in R311ik), so `sce-rust-lua` leaves the whole graph.
-transport-unicast = ["wz-session-core/session-unicast"]
+# A unicast session's receive is in place (`wz-session-core/rx-in-place`): each unit is handed
+# to the session where the link read it, its records walked one at a time, whichever loop drives
+# it (the drive loop's task or a face's own thread). Every record is lent, the control records
+# too, of every kind a node reads (`rx-push`, `rx-response`, `rx-control`):
+# a host that reads owned messages makes them of the records it is handed
+# (`wz_session_core::driver_loop::OwnedFrames`). The namespace strip of `routing-namespace`
+# still reads owned records, and a build with it decodes them owned.
+transport-unicast = [
+    "wz-session-core/session-unicast",
+    "wz-session-core/rx-in-place",
+    "wz-session-core/rx-push",
+    "wz-session-core/rx-response",
+    "wz-session-core/rx-control",
+]
 # Round C — multicast transport gate. Forwards to wz-session-core's
 # `session-multicast` (which codegens the engine-free §3.1 session-level +
 # §3.2 per-peer FSMs into the core) and gates this crate's `multicast_glue`

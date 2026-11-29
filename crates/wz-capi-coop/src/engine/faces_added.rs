@@ -56,14 +56,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
     /// link closed unread as a build whose links are tasks closes it, when the session holds as
     /// many faces as `max_faces` admits, as many handshakes as `accept_pending`, or no set of
-    /// tables or place left.
+    /// tables or place left. `make_row` makes the read's row of the place the face is given, and
+    /// answers whether it did (`CoopEngine::make_row`).
     #[cfg(not(wz_round))]
-    pub(super) fn take_face(&mut self) -> Option<usize> {
+    pub(super) fn take_face(
+        &mut self,
+        make_row: impl FnOnce(&Self, usize) -> bool,
+    ) -> Option<usize> {
         if !self.takes_a_face() {
             return None;
         }
         let id = self.transport.links.next_face_id();
         let held = self.session.registry.add_face(id).ok()?;
+        // The read's row of the place is made before the place takes a face, whose record lies in
+        // it (`direct::DirectFace::record`): one the allocator has no room for refuses the link.
+        if !make_row(self, held.at()) {
+            self.session.registry.remove_face(held);
+            return None;
+        }
         self.transport.links.advance_face_id();
         let at = held.at();
         self.push_face(held, Link::Idle, 0).then_some(at)
@@ -159,15 +169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Ok(held) = core.session.registry.add_face(id) else {
             return Err(refused(Refusal::FacesFull));
         };
-        // Where the tables take their memory on use, the face's read slot is made at its place's
-        // first face, before anything is dialled: one the allocator has no room for is refused as
-        // a face past `max_faces` is.
-        #[cfg(all(wz_on_use, not(wz_round)))]
-        if self
-            .direct
-            .made_at(held.at(), || core.face_router())
-            .is_none()
-        {
+        // The read's row of the place is made before the place takes the face, whose record lies
+        // in it, and before anything is dialled: where the tables take their memory on use, one
+        // the allocator has no room for is refused as a face past `max_faces` is.
+        #[cfg(not(wz_round))]
+        if !self.make_row(core, held.at()) {
             core.session.registry.remove_face(held);
             return Err(refused(Refusal::FacesFull));
         }

@@ -3,7 +3,7 @@
 
 //! The ACL enforcer ADAPTER — the wz mirror of zenoh
 //! `net/routing/interceptor/access_control.rs` (`IngressAclEnforcer` /
-//! `EgressAclEnforcer`). It is the bridge between the codec [`MessageRef`]
+//! `EgressAclEnforcer`). It is the bridge between a message's [`JudgedFacts`]
 //! and the pure [`wz_access_control`] policy engine: it dispatches on the
 //! message KIND (a single `match`, mirroring zenoh's match over
 //! `NetworkBodyMut`), maps the kind to an [`AclMessage`] action, resolves the
@@ -25,10 +25,7 @@
 use std::any::Any;
 
 use wz_access_control::{AclFlow, AclMessage, AclPolicy, Permission};
-use wz_codecs::declare::DeclareOwnedVariant;
-use wz_codecs::push::PushOwnedVariant;
-use wz_codecs::request::RequestOwnedVariant;
-use wz_session_core::network_message::MessageRef;
+use wz_session_core::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKind, RequestArm};
 
 use super::{Interceptor, InterceptorCacheValue, InterceptorContext};
 
@@ -110,13 +107,10 @@ impl GovernedAction {
 /// flag — including the `Final` terminator, which zenoh also leaves unfiltered
 /// (`access_control.rs:593-599` on ingress) because routing rejects it if the
 /// Interest it closes was denied.
-fn acl_action(msg: MessageRef<'_>) -> Option<GovernedAction> {
-    match msg {
-        MessageRef::Push(p) => match &p.body {
-            PushOwnedVariant::CodecZenohMsgPut(_) => Some(GovernedAction::decl(AclMessage::Put)),
-            PushOwnedVariant::CodecZenohMsgDel(_) => Some(GovernedAction::decl(AclMessage::Delete)),
-            _ => None,
-        },
+fn acl_action(facts: &JudgedFacts<'_>) -> Option<GovernedAction> {
+    match facts.kind() {
+        JudgedKind::Push(DataArm::Put) => Some(GovernedAction::decl(AclMessage::Put)),
+        JudgedKind::Push(DataArm::Delete) => Some(GovernedAction::decl(AclMessage::Delete)),
         // A routed Request maps by its body, the same as a Push: a Query body is
         // the query plane (governed as `Query`); a Put / Del body is a write
         // routed via the request mechanism (governed as the data-plane action).
@@ -128,48 +122,33 @@ fn acl_action(msg: MessageRef<'_>) -> Option<GovernedAction> {
         // does carry Put / Del, so these arms are a deliberate SUPERSET on the
         // deny side: a body zenoh's protocol cannot express is governed rather
         // than silently admitted if one ever arrives.
-        MessageRef::Request(r) => match &r.body {
-            RequestOwnedVariant::CodecZenohQuery(_) => {
-                Some(GovernedAction::decl(AclMessage::Query))
-            }
-            RequestOwnedVariant::CodecZenohMsgPut(_) => Some(GovernedAction::decl(AclMessage::Put)),
-            RequestOwnedVariant::CodecZenohMsgDel(_) => {
-                Some(GovernedAction::decl(AclMessage::Delete))
-            }
-            _ => None,
-        },
+        JudgedKind::Request(RequestArm::Query) => Some(GovernedAction::decl(AclMessage::Query)),
+        JudgedKind::Request(RequestArm::Put) => Some(GovernedAction::decl(AclMessage::Put)),
+        JudgedKind::Request(RequestArm::Delete) => Some(GovernedAction::decl(AclMessage::Delete)),
         // A query reply (a `Response`, Reply or Err body) — both bodies are a
         // `Reply` action. This arm does NOT cover the end-marker:
-        // [`ResponseFinal`](MessageRef::ResponseFinal) is its own
+        // [`ResponseFinal`](JudgedKind::ResponseFinal) is its own
         // `NetworkMessage` variant (`wz_session_core::network_message`), not a
         // `Response` body, so it exits at the `_ => None` arm below and never
         // reaches the keyexpr branch at all — the same place zenoh puts it
         // (an explicitly unfiltered arm beside `Interest` and `OAM`,
         // net/routing/interceptor/access_control.rs:615-617 / :922-924).
-        MessageRef::Response(_) => Some(GovernedAction::decl(AclMessage::Reply)),
+        JudgedKind::Response(_) => Some(GovernedAction::decl(AclMessage::Reply)),
         // The six governed declaration bodies, each (un)declare pair sharing one
         // action exactly as zenoh pairs them (`access_control.rs:451-554`).
-        MessageRef::Declare(d) => match &d.body {
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => {
-                Some(GovernedAction::decl(AclMessage::DeclareSubscriber))
-            }
-            DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => {
-                Some(GovernedAction::undecl(AclMessage::DeclareSubscriber))
-            }
-            DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
-                Some(GovernedAction::decl(AclMessage::DeclareQueryable))
-            }
-            DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => {
-                Some(GovernedAction::undecl(AclMessage::DeclareQueryable))
-            }
-            DeclareOwnedVariant::CodecZenohDeclToken(_) => {
-                Some(GovernedAction::decl(AclMessage::LivelinessToken))
-            }
-            DeclareOwnedVariant::CodecZenohUndeclToken(_) => {
-                Some(GovernedAction::undecl(AclMessage::LivelinessToken))
-            }
-            _ => None,
-        },
+        JudgedKind::Declare { arm, undeclare } => {
+            let action = match arm {
+                DeclareArm::Subscriber => AclMessage::DeclareSubscriber,
+                DeclareArm::Queryable => AclMessage::DeclareQueryable,
+                DeclareArm::Token => AclMessage::LivelinessToken,
+                _ => return None,
+            };
+            Some(if undeclare {
+                GovernedAction::undecl(action)
+            } else {
+                GovernedAction::decl(action)
+            })
+        }
         // A TOKEN-carrying Interest, split on MODE and not on the flag: zenoh
         // gives CURRENT-only its own action (a one-shot liveliness GET) and
         // FUTURE / CURRENT+FUTURE another (registering for the token stream) —
@@ -178,13 +157,15 @@ fn acl_action(msg: MessageRef<'_>) -> Option<GovernedAction> {
         // 0b01, Future 0b10, CurrentFuture 0b11), the token flag in the body's
         // `to` bit. A Final Interest has NO body at all, so it takes the
         // no-token exit and is admitted here, which is zenoh's unfiltered arm.
-        MessageRef::Interest(i) => {
-            if !wz_session_core::interest_build::interest_body(&i.header_c_or_f)
-                .is_some_and(|b| b.to())
-            {
+        JudgedKind::Interest {
+            current,
+            future,
+            tokens,
+        } => {
+            if !tokens {
                 return None;
             }
-            match (i.c(), i.f()) {
+            match (current, future) {
                 (true, false) => Some(GovernedAction::decl(AclMessage::LivelinessQuery)),
                 (_, true) => Some(GovernedAction::decl(
                     AclMessage::DeclareLivelinessSubscriber,
@@ -201,9 +182,9 @@ impl Interceptor for AclInterceptor {
         super::InterceptorKind::AccessControl
     }
 
-    fn intercept(&self, ctx: &dyn InterceptorContext, msg: MessageRef<'_>) -> bool {
+    fn intercept(&self, ctx: &dyn InterceptorContext, facts: &JudgedFacts<'_>) -> bool {
         // A kind this atom does not govern is admitted (zenoh's unmatched arms).
-        let Some(governed) = acl_action(msg) else {
+        let Some(governed) = acl_action(facts) else {
             return true;
         };
         // No resolved subject -> the POLICY decides, not this function
@@ -246,7 +227,7 @@ impl Interceptor for AclInterceptor {
         // keyexpr is required and a miss denies (:762-776) — so the asymmetry is
         // keyed on the flow this enforcer was built for, which is why it lives
         // here and not in the resolver.
-        let Some(keyexpr) = ctx.full_keyexpr(msg) else {
+        let Some(keyexpr) = ctx.full_keyexpr(facts) else {
             return governed.undeclare && self.flow == AclFlow::Ingress;
         };
         let username = self.face_username(ctx);
@@ -328,20 +309,20 @@ impl Interceptor for AclInterceptor {
     fn intercept_cached(
         &self,
         ctx: &dyn InterceptorContext,
-        msg: MessageRef<'_>,
+        facts: &JudgedFacts<'_>,
         cache: Option<&(dyn Any + Send + Sync)>,
     ) -> bool {
         let Some(cached) = cache.and_then(|c| c.downcast_ref::<AclKeyexprCache>()) else {
-            return self.intercept(ctx, msg);
+            return self.intercept(ctx, facts);
         };
-        let Some(governed) = acl_action(msg) else {
+        let Some(governed) = acl_action(facts) else {
             return true;
         };
         // The cache is only ever built for a face WITH a subject
         // (`compute_keyexpr_cache` returns None otherwise), so reaching here
         // means the subject was resolved when it was built. Re-reading it would
         // be the message-derived read the cache contract forbids.
-        if ctx.full_keyexpr(msg).is_none() {
+        if ctx.full_keyexpr(facts).is_none() {
             return governed.undeclare && self.flow == AclFlow::Ingress;
         }
         cached.allows(governed.action)
@@ -472,8 +453,8 @@ mod tests {
         fn subject(&self) -> Option<Zid> {
             self.subject
         }
-        fn full_keyexpr(&self, msg: MessageRef<'_>) -> Option<String> {
-            crate::interceptor::keyexpr::resolve_governed_keyexpr(msg, &self.aliases)
+        fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
+            crate::interceptor::keyexpr::resolve_governed_keyexpr(facts, &self.aliases)
         }
         fn link_subject(&self) -> Option<&LinkSubject> {
             self.link.as_ref()
@@ -525,7 +506,7 @@ mod tests {
             .expect("build query"),
         ));
         assert_eq!(
-            acl_action(query.view()),
+            acl_action(&JudgedFacts::of_message(&query, true)),
             Some(GovernedAction::decl(AclMessage::Query))
         );
 
@@ -538,7 +519,7 @@ mod tests {
             .expect("build reply"),
         ));
         assert_eq!(
-            acl_action(reply.view()),
+            acl_action(&JudgedFacts::of_message(&reply, true)),
             Some(GovernedAction::decl(AclMessage::Reply))
         );
 
@@ -546,7 +527,7 @@ mod tests {
             build_declare_queryable(0, 0, Some("demo/q")).expect("build decl queryable"),
         ));
         assert_eq!(
-            acl_action(decl_qabl.view()),
+            acl_action(&JudgedFacts::of_message(&decl_qabl, true)),
             Some(GovernedAction::decl(AclMessage::DeclareQueryable))
         );
     }
@@ -559,7 +540,7 @@ mod tests {
             build_push_literal("admin/secret", b"x").expect("build"),
         ));
         assert!(
-            !acl.intercept(&ctx, put.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
             "admin/secret Put is denied"
         );
     }
@@ -571,7 +552,10 @@ mod tests {
         let put = NetworkMessage::Push(Box::new(
             build_push_literal("demo/data", b"x").expect("build"),
         ));
-        assert!(acl.intercept(&ctx, put.view()), "demo/data Put is admitted");
+        assert!(
+            acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
+            "demo/data Put is admitted"
+        );
     }
 
     #[test]
@@ -584,7 +568,7 @@ mod tests {
             build_push_del_literal("admin/secret").expect("build"),
         ));
         assert!(
-            !acl.intercept(&ctx, del.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&del, true)),
             "admin/secret Del is denied"
         );
     }
@@ -603,7 +587,7 @@ mod tests {
             build_push_literal("admin/secret", b"x").expect("build"),
         ));
         assert!(
-            !acl.intercept(&ctx, put.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
             "a rule that does not name a peer denies a message it cannot attribute"
         );
         // The control: the same unattributable face on a keyexpr the rule does
@@ -613,7 +597,7 @@ mod tests {
             build_push_literal("demo/data", b"x").expect("build"),
         ));
         assert!(
-            acl.intercept(&ctx, benign.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&benign, true)),
             "outside the rule, the allow default still carries an unattributable message"
         );
     }
@@ -662,12 +646,14 @@ mod tests {
             ))
         };
         assert!(
-            !admin_deny_over(InterceptorLink::Tcp).intercept(&ctx, put().view()),
+            !admin_deny_over(InterceptorLink::Tcp)
+                .intercept(&ctx, &JudgedFacts::of_message(&put(), true)),
             "a rule narrowed to the protocol this face speaks reaches it, even \
              though the face has no attributable zid"
         );
         assert!(
-            admin_deny_over(InterceptorLink::Udp).intercept(&ctx, put().view()),
+            admin_deny_over(InterceptorLink::Udp)
+                .intercept(&ctx, &JudgedFacts::of_message(&put(), true)),
             "and a rule narrowed to a protocol it does NOT speak leaves it to \
              the allow default -- so the deny above is the link axis deciding, \
              not the keyexpr and action matching on their own"
@@ -716,12 +702,14 @@ mod tests {
         for kind in [LinkKind::QuicDatagram, LinkKind::Quic] {
             let ctx = MockCtx::with_link_protocol(None, kind);
             assert!(
-                !deny_over(InterceptorLink::Quic).intercept(&ctx, put().view()),
+                !deny_over(InterceptorLink::Quic)
+                    .intercept(&ctx, &JudgedFacts::of_message(&put(), true)),
                 "a deny narrowed to `quic` must deny a {kind:?} face, as upstream's \
                  does for both of its QUIC links"
             );
             assert!(
-                deny_over(InterceptorLink::Udp).intercept(&ctx, put().view()),
+                deny_over(InterceptorLink::Udp)
+                    .intercept(&ctx, &JudgedFacts::of_message(&put(), true)),
                 "a deny narrowed to `udp` must leave a {kind:?} face to the allow \
                  default -- otherwise the arm above holds for a rule that matches \
                  everything"
@@ -751,17 +739,17 @@ mod tests {
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
         let put = aliased_put(7);
         assert_eq!(
-            acl_action(put.view()),
+            acl_action(&JudgedFacts::of_message(&put, true)),
             Some(GovernedAction::decl(AclMessage::Put)),
             "precondition: the message IS governed, so it reaches the keyexpr branch",
         );
         assert_eq!(
-            ctx.full_keyexpr(put.view()),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&put, true)),
             None,
             "precondition: expr-id 7 is absent from the alias table",
         );
         assert!(
-            !acl.intercept(&ctx, put.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
             "an undeclared expr-id is denied"
         );
     }
@@ -782,12 +770,13 @@ mod tests {
         };
         let put = aliased_put(7);
         assert_eq!(
-            ctx.full_keyexpr(put.view()).as_deref(),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&put, true))
+                .as_deref(),
             Some("demo/data"),
             "the declared prefix composes with the message suffix",
         );
         assert!(
-            acl.intercept(&ctx, put.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
             "a declared alias resolves and allows"
         );
     }
@@ -808,9 +797,13 @@ mod tests {
             username: None,
         };
         let put = aliased_put(7);
-        assert_eq!(ctx.full_keyexpr(put.view()).as_deref(), Some("admin/data"));
+        assert_eq!(
+            ctx.full_keyexpr(&JudgedFacts::of_message(&put, true))
+                .as_deref(),
+            Some("admin/data")
+        );
         assert!(
-            !acl.intercept(&ctx, put.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&put, true)),
             "a declared alias resolving into admin/** is denied by the rule"
         );
     }
@@ -831,17 +824,17 @@ mod tests {
             build_response_err_empty(42, b"Timeout").expect("build empty err"),
         ));
         assert_eq!(
-            acl_action(err.view()),
+            acl_action(&JudgedFacts::of_message(&err, true)),
             Some(GovernedAction::decl(AclMessage::Reply)),
             "precondition: an Err body is a governed Reply",
         );
         assert_eq!(
-            ctx.full_keyexpr(err.view()),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&err, true)),
             None,
             "precondition: the empty wireexpr resolves to nothing",
         );
         assert!(
-            !acl.intercept(&ctx, err.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&err, true)),
             "the empty-keyexpr timeout Err is denied, as in zenoh"
         );
     }
@@ -870,17 +863,17 @@ mod tests {
             ),
         );
         assert_eq!(
-            acl_action(fin.view()),
+            acl_action(&JudgedFacts::of_message(&fin, true)),
             None,
             "ResponseFinal is ungoverned at the ACTION arm",
         );
         assert_eq!(
-            ctx.full_keyexpr(fin.view()),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&fin, true)),
             None,
             "and it has no keyexpr, so admitting cannot be coming from there",
         );
         assert!(
-            acl.intercept(&ctx, fin.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&fin, true)),
             "the end-marker admits despite having no keyexpr"
         );
     }
@@ -925,24 +918,25 @@ mod tests {
         let denied = build_undeclare_subscriber_with_keyexpr("admin/secret").expect("build");
         let denied = NetworkMessage::Declare(Box::new(denied));
         assert_eq!(
-            acl_action(denied.view()),
+            acl_action(&JudgedFacts::of_message(&denied, true)),
             Some(GovernedAction::undecl(AclMessage::DeclareSubscriber)),
             "precondition: an undeclare is governed under its declaration's action",
         );
         assert_eq!(
-            ctx.full_keyexpr(denied.view()).as_deref(),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&denied, true))
+                .as_deref(),
             Some("admin/secret"),
             "precondition: the ext_wire_expr is what supplies the keyexpr",
         );
         assert!(
-            !acl.intercept(&ctx, denied.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&denied, true)),
             "admin/** undeclare is denied"
         );
 
         let allowed = build_undeclare_subscriber_with_keyexpr("demo/data").expect("build");
         let allowed = NetworkMessage::Declare(Box::new(allowed));
         assert!(
-            acl.intercept(&ctx, allowed.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&allowed, true)),
             "the same kind on an allowed keyexpr passes, so the deny is the RULE"
         );
     }
@@ -958,17 +952,17 @@ mod tests {
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
         let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7)));
         assert_eq!(
-            acl_action(undecl.view()),
+            acl_action(&JudgedFacts::of_message(&undecl, true)),
             Some(GovernedAction::undecl(AclMessage::DeclareSubscriber)),
             "precondition: it IS governed, so it reaches the keyexpr branch",
         );
         assert_eq!(
-            ctx.full_keyexpr(undecl.view()),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&undecl, true)),
             None,
             "precondition: an id-only undeclare has no ext_wire_expr to resolve",
         );
         assert!(
-            acl.intercept(&ctx, undecl.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&undecl, true)),
             "an ingress undeclare with no ext_wire_expr admits"
         );
     }
@@ -984,7 +978,7 @@ mod tests {
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
         let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7)));
         assert!(
-            !acl.intercept(&ctx, undecl.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&undecl, true)),
             "an egress undeclare with no ext_wire_expr is denied"
         );
     }
@@ -1000,11 +994,11 @@ mod tests {
             build_declare_token(1, 0, Some("admin/secret")).expect("build decl token"),
         ));
         assert_eq!(
-            acl_action(denied.view()),
+            acl_action(&JudgedFacts::of_message(&denied, true)),
             Some(GovernedAction::decl(AclMessage::LivelinessToken)),
         );
         assert!(
-            !acl.intercept(&ctx, denied.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&denied, true)),
             "admin/** token is denied"
         );
 
@@ -1012,19 +1006,19 @@ mod tests {
             build_declare_token(1, 0, Some("demo/alive")).expect("build decl token"),
         ));
         assert!(
-            acl.intercept(&ctx, allowed.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&allowed, true)),
             "demo/alive token is admitted"
         );
 
         let undecl = build_undeclare_token_with_keyexpr("admin/secret").expect("build");
         let undecl = NetworkMessage::Declare(Box::new(undecl));
         assert_eq!(
-            acl_action(undecl.view()),
+            acl_action(&JudgedFacts::of_message(&undecl, true)),
             Some(GovernedAction::undecl(AclMessage::LivelinessToken)),
             "the undeclare shares the declaration's action",
         );
         assert!(
-            !acl.intercept(&ctx, undecl.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&undecl, true)),
             "admin/** untoken is denied"
         );
     }
@@ -1040,7 +1034,7 @@ mod tests {
             build_interest_liveliness_get(1, 0, Some("demo/alive")).expect("build get"),
         );
         assert_eq!(
-            acl_action(get.view()),
+            acl_action(&JudgedFacts::of_message(&get, true)),
             Some(GovernedAction::decl(AclMessage::LivelinessQuery)),
             "CURRENT-only is the one-shot GET",
         );
@@ -1050,7 +1044,7 @@ mod tests {
                 .expect("build sub"),
         );
         assert_eq!(
-            acl_action(sub.view()),
+            acl_action(&JudgedFacts::of_message(&sub, true)),
             Some(GovernedAction::decl(
                 AclMessage::DeclareLivelinessSubscriber
             )),
@@ -1062,7 +1056,7 @@ mod tests {
                 .expect("build sub"),
         );
         assert_eq!(
-            acl_action(sub_hist.view()),
+            acl_action(&JudgedFacts::of_message(&sub_hist, true)),
             Some(GovernedAction::decl(
                 AclMessage::DeclareLivelinessSubscriber
             )),
@@ -1071,7 +1065,7 @@ mod tests {
 
         let fin = NetworkMessage::Interest(build_interest_final(1));
         assert_eq!(
-            acl_action(fin.view()),
+            acl_action(&JudgedFacts::of_message(&fin, true)),
             None,
             "the Final terminator is unfiltered, as in zenoh",
         );
@@ -1094,7 +1088,7 @@ mod tests {
         assert!(!body.to(), "precondition: the TOKENS bit is now clear");
         let untokened = NetworkMessage::Interest(untokened);
         assert_eq!(
-            acl_action(untokened.view()),
+            acl_action(&JudgedFacts::of_message(&untokened, true)),
             None,
             "a non-token Interest is ungoverned even though it carries a keyexpr",
         );
@@ -1111,12 +1105,13 @@ mod tests {
             build_interest_liveliness_get(1, 0, Some("admin/secret")).expect("build get"),
         );
         assert_eq!(
-            ctx.full_keyexpr(denied.view()).as_deref(),
+            ctx.full_keyexpr(&JudgedFacts::of_message(&denied, true))
+                .as_deref(),
             Some("admin/secret"),
             "precondition: the keyexpr is read out of the Interest body",
         );
         assert!(
-            !acl.intercept(&ctx, denied.view()),
+            !acl.intercept(&ctx, &JudgedFacts::of_message(&denied, true)),
             "admin/** liveliness GET denied"
         );
 
@@ -1124,7 +1119,7 @@ mod tests {
             build_interest_liveliness_get(1, 0, Some("demo/alive")).expect("build get"),
         );
         assert!(
-            acl.intercept(&ctx, allowed.view()),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&allowed, true)),
             "demo/alive liveliness GET is admitted"
         );
     }
@@ -1189,11 +1184,11 @@ mod tests {
             // table for ITS keyexpr — which is how the forwarder keys it. A message
             // whose keyexpr does not resolve has no table, exactly as in production.
             let cache = ctx
-                .full_keyexpr(msg.view())
+                .full_keyexpr(&JudgedFacts::of_message(msg, true))
                 .and_then(|ke| acl.compute_keyexpr_cache(&ctx, &ke));
             assert_eq!(
-                acl.intercept_cached(&ctx, msg.view(), cache.as_deref()),
-                acl.intercept(&ctx, msg.view()),
+                acl.intercept_cached(&ctx, &JudgedFacts::of_message(msg, true), cache.as_deref()),
+                acl.intercept(&ctx, &JudgedFacts::of_message(msg, true)),
                 "cached and direct verdicts diverged for: {name}"
             );
         }
@@ -1222,12 +1217,12 @@ mod tests {
             build_push_literal("admin/secret", b"x").expect("build push"),
         ));
         assert!(
-            !acl.intercept_cached(&ctx, msg.view(), None),
+            !acl.intercept_cached(&ctx, &JudgedFacts::of_message(&msg, true), None),
             "the cache-miss fallback is the direct path, which now denies this"
         );
         assert_eq!(
-            acl.intercept_cached(&ctx, msg.view(), None),
-            acl.intercept(&ctx, msg.view()),
+            acl.intercept_cached(&ctx, &JudgedFacts::of_message(&msg, true), None),
+            acl.intercept(&ctx, &JudgedFacts::of_message(&msg, true)),
             "cached and direct verdicts agree for a face that caches nothing"
         );
     }
@@ -1264,14 +1259,14 @@ mod tests {
         ] {
             let ctx = MockCtx::with_username(subject, name);
             assert_eq!(
-                acl.intercept(&ctx, msg.view()),
+                acl.intercept(&ctx, &JudgedFacts::of_message(&msg, true)),
                 admitted,
                 "direct verdict for {face}"
             );
             let cache = acl.compute_keyexpr_cache(&ctx, "admin/secret");
             assert!(cache.is_some(), "a resolved face caches a table ({face})");
             assert_eq!(
-                acl.intercept_cached(&ctx, msg.view(), cache.as_deref()),
+                acl.intercept_cached(&ctx, &JudgedFacts::of_message(&msg, true), cache.as_deref()),
                 admitted,
                 "cached verdict for {face}"
             );
@@ -1323,8 +1318,12 @@ mod tests {
                     build_push_literal("demo/data", b"x").expect("build ungoverned push"),
                 ));
                 (
-                    chain.admit(&ctx, governed.view()).is_admitted(),
-                    chain.admit(&ctx, ungoverned.view()).is_admitted(),
+                    chain
+                        .admit(&ctx, &JudgedFacts::of_message(&governed, true))
+                        .is_admitted(),
+                    chain
+                        .admit(&ctx, &JudgedFacts::of_message(&ungoverned, true))
+                        .is_admitted(),
                 )
             })
         };

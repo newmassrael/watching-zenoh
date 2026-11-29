@@ -56,7 +56,7 @@
 //!     it is a weaker one about wz, because in this direction the chain is a
 //!     PRECONDITION for the behaviour under test rather than the behaviour
 //!     itself.
-//!   * WZ's own driver loop reports `DriverLoopOutcome::Fragment` at least
+//!   * WZ's own driver loop reports `IterationEvent::InPlaceFragment` at least
 //!     twice, and the subscriber receives the whole 200-byte payload
 //!     byte-exact. The byte-exact delivery is the completion witness: it is the
 //!     only assertion here that cannot hold unless reassembly actually
@@ -126,7 +126,7 @@ use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
 use wz_runtime_tokio::session_glue::drive_session_until_terminal;
 use wz_runtime_tokio::session_open::{initiate_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
 use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
@@ -149,7 +149,7 @@ struct ArmOutcome {
     negotiated_mtu: usize,
     /// `T_MID_FRAGMENT`-tagged batches the relay saw going zenohd -> wz.
     fragments_on_wire: usize,
-    /// `DriverLoopOutcome::Fragment` events wz's own RX drive loop reported.
+    /// `IterationEvent::InPlaceFragment` events wz's own RX drive loop reported.
     rx_fragments: usize,
     /// Of those, the ones carrying `more == false`: a terminating fragment was
     /// decoded and SN-admitted, so zenohd sent a COMPLETE chain rather than
@@ -287,9 +287,9 @@ async fn subscribe_through_zenohd_with_batch(batch_size: Option<u16>) -> ArmOutc
             &timeouts,
             move |event| {
                 match &event {
-                    IterationEvent::Poll(DriverLoopOutcome::Fragment { more, .. }) => {
+                    IterationEvent::InPlaceFragment(fragment) => {
                         rx_fragments.fetch_add(1, Ordering::SeqCst);
-                        if !more {
+                        if !fragment.more() {
                             rx_chain_finals.fetch_add(1, Ordering::SeqCst);
                         }
                     }

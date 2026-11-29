@@ -141,6 +141,15 @@ pub fn read_queryable_info_in<E: crate::ext_view::ExtEntryView>(
         .map_or(QueryableInfo::DEFAULT, unpack)
 }
 
+/// [`read_queryable_info_in`] over the entries a chain yields, held or walked where its frame
+/// lies: what a declaration read as its view is read by.
+pub fn read_queryable_info_of<E: crate::ext_view::ExtEntryView>(
+    exts: impl IntoIterator<Item = E>,
+) -> QueryableInfo {
+    crate::ext_nodeid::read_z64_of(exts, QUERYABLE_INFO_EXT_HEADER)
+        .map_or(QueryableInfo::DEFAULT, unpack)
+}
+
 /// Set / omit the QueryableInfo on a body's ext chain, mirroring zenoh's
 /// omit-on-DEFAULT encoding: the DEFAULT `{ false, 0 }` (z64 value `0`) REMOVES
 /// any existing entry, anything else inserts / replaces it. Returns whether the

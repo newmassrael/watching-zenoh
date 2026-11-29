@@ -888,7 +888,6 @@ impl ApplicationLayerObserver {
     /// mapping drops), its key resolved by the rule both forms share
     /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed`]).
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "query-queryable",
         feature = "declare-queryable",
         any(feature = "liveliness-token", feature = "declare-subscriber"),
@@ -1037,7 +1036,6 @@ impl ApplicationLayerObserver {
         }
         // The same Interest lent where its frame lies, on a build that lends control records.
         #[cfg(all(
-            feature = "rx-lent-control",
             feature = "query-queryable",
             feature = "declare-queryable",
             any(feature = "liveliness-token", feature = "declare-subscriber"),
@@ -3458,7 +3456,7 @@ mod queryable_interest_reply_tests {
     /// The same interest lent where its frame lies, on a build that lends control records, is
     /// answered as the owned one is: the queryable stamped with the interest's id, then the
     /// `Final`. A FUTURE-only interest asks no dump and is answered with nothing.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+    #[cfg(feature = "rx-control")]
     #[test]
     fn a_lent_queryable_interest_is_answered_as_the_owned_one_is() {
         use crate::driver_loop::InPlaceRecord;
@@ -3481,8 +3479,8 @@ mod queryable_interest_reply_tests {
                 .encode_to_vec();
             let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
                 .expect("decodes");
-            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-                &view,
+            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Interest(&view),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,

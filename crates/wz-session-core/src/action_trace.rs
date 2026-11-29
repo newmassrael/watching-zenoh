@@ -65,7 +65,7 @@ pub struct ActionTrace {
     /// false it stays at SentInitAck.
     pub cookie_valid_check: u32,
     /// The pushes the session's namespace dropped on ingress, being under no
-    /// namespace of its own (`SessionLinkActions::apply_namespace_ingress`). A
+    /// namespace of its own (`session_actions::NamespaceAdmit`). A
     /// test reads it to know a put the namespace refuses has been read and
     /// refused, where no delivery and no answer can say so.
     pub namespace_dropped_pushes: u32,

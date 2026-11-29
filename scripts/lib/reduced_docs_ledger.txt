@@ -338,12 +338,10 @@ wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved li
 wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved link to `Self::dispatch_declare_with_local`: the struct `RemoteSubscriberTable` has no field or associated item named `dispatch_declare_with_local`
 wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved link to `Self::dispatch_declare`: the struct `RemoteSubscriberTable` has no field or associated item named `dispatch_declare`
 wz-session-core	wz-session-core/src/drive.rs	1	error: unresolved link to `check_requested_close`: no item named `check_requested_close` in scope
-wz-session-core	wz-session-core/src/drive.rs	3	error: unresolved link to `dispatch_datagram_reassembling`: no item named `dispatch_datagram_reassembling` in scope
+wz-session-core	wz-session-core/src/drive.rs	2	error: unresolved link to `dispatch_datagram_reassembling`: no item named `dispatch_datagram_reassembling` in scope
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `Self::push`: the struct `InPlaceRecord` has no field or associated item named `push`
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `Self::request`: the struct `InPlaceRecord` has no field or associated item named `request`
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `Self::response`: the struct `InPlaceRecord` has no field or associated item named `response`
-wz-session-core	wz-session-core/src/driver_loop.rs	2	error: unresolved link to `crate::drive::report_outcome_reassembling`: no item named `drive` in module `wz_session_core`
-wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `crate::drive::report_outcome_reassembling`: no item named `report_outcome_reassembling` in module `drive`
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `crate::multicast_dispatch::ingest_multicast_fragment`: no item named `multicast_dispatch` in module `wz_session_core`
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::expect_peer_zid`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_app_wake_deadline_ms`: no item named `session_actions` in module `wz_session_core`
@@ -398,7 +396,6 @@ wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `cra
 wz-session-core	wz-session-core/src/metadata.rs	1	error: unresolved link to `crate::request_build::RequestQueryBuilder::request_qos_typed`: no item named `request_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `Self::apply_namespace_ingress`: the struct `MulticastDispatcher` has no field or associated item named `apply_namespace_ingress`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	2	error: unresolved link to `Self::set_namespace`: the struct `MulticastDispatcher` has no field or associated item named `set_namespace`
-wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::drive::report_outcome_reassembling`: no item named `drive` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::multicast_join::decode_join_patch`: no item named `multicast_join` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	3	error: unresolved link to `crate::multicast_rx`: no item named `multicast_rx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/multicast_dispatch.rs	1	error: unresolved link to `crate::reassembly_dispatch::ReassemblyConfig`: no item named `reassembly_dispatch` in module `wz_session_core`
@@ -414,7 +411,6 @@ wz-session-core	wz-session-core/src/namespace.rs	1	error: unresolved link to `ap
 wz-session-core	wz-session-core/src/namespace.rs	1	error: unresolved link to `apply_egress_response`: no item named `apply_egress_response` in scope
 wz-session-core	wz-session-core/src/namespace.rs	1	error: unresolved link to `crate::multicast_tx::MulticastTxItem`: no item named `multicast_tx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/namespace.rs	4	error: unresolved link to `crate::session_actions`: no item named `session_actions` in module `wz_session_core`
-wz-session-core	wz-session-core/src/network_message.rs	1	error: public documentation for `RecordBuf` links to private item `try_for_each_record`: this item is private
 wz-session-core	wz-session-core/src/observer.rs	1	error: unresolved link to `Self::liveliness`: the struct `ApplicationLayerObserver` has no field or associated item named `liveliness`
 wz-session-core	wz-session-core/src/passive.rs	1	error: unresolved link to `Carried::FragmentWithoutResolution`: the enum `Carried` has no variant or associated item named `FragmentWithoutResolution`
 wz-session-core	wz-session-core/src/passive.rs	2	error: unresolved link to `Self::with_reassembly_window`: the struct `PassiveSession` has no field or associated item named `with_reassembly_window`

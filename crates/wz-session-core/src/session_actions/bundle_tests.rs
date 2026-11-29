@@ -651,77 +651,69 @@ mod action_trace {
         );
     }
 
-    /// The pushes the namespace ingress drops are counted, and nothing else it reads: a push
-    /// under the namespace is kept and a declaration outside it is dropped, neither counted, and
-    /// a session with no namespace drops and counts nothing. Turned red by `strip_outcome`
-    /// counting a record it keeps or a dropped one that is no push, or by the session not
-    /// adding its count to the trace.
+    /// The pushes the session's namespace drops from a frame read where it lies are counted, and
+    /// nothing else it reads: a push under the namespace is kept and a declaration outside it is
+    /// dropped, neither counted, and a session with no namespace drops and counts nothing. Turned
+    /// red by `admit_namespace` counting a record it keeps or a dropped one that is no push, or by
+    /// the session not adding its count to the trace.
     #[cfg(all(
         feature = "routing-namespace",
+        feature = "codec-frame",
         feature = "codec-push",
         feature = "codec-declare"
     ))]
     #[test]
     fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
-        use alloc::boxed::Box;
-        use alloc::vec;
-
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use crate::wireexpr_build::literal_wireexpr;
+        use crate::namespace::LentIngress;
+        use crate::session_actions::NamespaceAdmit;
+        use wz_codecs::decl_subscriber::DeclSubscriberView;
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+        use wz_codecs::wireexpr_local::WireexprLocalView;
 
-        let push = |key: &str| {
-            NetworkMessage::Push(Box::new(
-                crate::push_build::build_push_literal(key, b"v").expect("a push"),
-            ))
-        };
-        let declare = |key: &str| {
-            NetworkMessage::Declare(Box::new(DeclareOwned {
-                header: 0,
-                interest_id: None,
-                extensions: None,
-                body: DV::CodecZenohDeclSubscriber(
-                    wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                        header: 0,
-                        id: 3,
-                        keyexpr: literal_wireexpr(key).expect("a key"),
-                        extensions: None,
-                    },
-                ),
-            }))
-        };
-        let frame = |messages| DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages,
-            has_ext: false,
-            extensions: vec![],
-        };
-        let kept = |outcome: &DriverLoopOutcome| match outcome {
-            DriverLoopOutcome::FramePayload { messages, .. } => messages.len(),
-            _ => panic!("a frame stays a frame"),
-        };
+        /// A literal key expression read where `key` lies.
+        fn literal(key: &str) -> WireexprView<'_> {
+            WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 0,
+                    suffix_len: Some(key.len() as u64),
+                    suffix: Some(
+                        sce_forge_runtime::codec::Bounded::new(key)
+                            .expect("a key within the bound"),
+                    ),
+                }),
+            }
+        }
 
         let (actions, _link) = bundle();
-        let mut bare = frame(vec![push("other/x")]);
-        actions.apply_namespace_ingress(&mut bare);
-        assert_eq!(kept(&bare), 1, "no namespace drops nothing");
+        assert!(
+            NamespaceAdmit(&actions).push(&mut literal("other/x")),
+            "no namespace drops nothing"
+        );
         assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
 
         actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
-        let mut outcome = frame(vec![
-            push("myns/in"),
-            push("other/out"),
-            declare("other/sub"),
-        ]);
-        actions.apply_namespace_ingress(&mut outcome);
-        assert_eq!(
-            kept(&outcome),
-            1,
-            "CONTROL: only the push under myns is kept"
+        let mut admit = NamespaceAdmit(&actions);
+        assert!(
+            admit.push(&mut literal("myns/in")),
+            "CONTROL: the push under myns is kept"
+        );
+        assert!(
+            !admit.push(&mut literal("other/out")),
+            "the push outside is dropped"
+        );
+        let mut declare = DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id: 3,
+                keyexpr: literal("other/sub"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(
+            !admit.declare(&mut declare),
+            "the declaration outside is dropped"
         );
         assert_eq!(
             actions.trace_snapshot().namespace_dropped_pushes,
@@ -759,7 +751,7 @@ mod reply_egress_gate {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{bundle, established_bundle};
-    use crate::network_message::MessageRef;
+    use crate::judged::{JudgedFacts, JudgedKind};
     use crate::response_build::build_response_reply;
     use crate::session_actions::ReplyEgressGate;
     use crate::wire::ResponseOwned;
@@ -783,9 +775,9 @@ mod reply_egress_gate {
         fn installed(&self) -> ReplyEgressGate {
             let asked = Arc::clone(&self.asked);
             let admits = Arc::clone(&self.admits);
-            Box::new(move |reply: MessageRef<'_>| {
+            Box::new(move |reply: &JudgedFacts<'_>| {
                 asked.fetch_add(1, Ordering::SeqCst);
-                matches!(reply, MessageRef::Response(_)) && admits.load(Ordering::SeqCst)
+                matches!(reply.kind(), JudgedKind::Response(_)) && admits.load(Ordering::SeqCst)
             })
         }
 
@@ -3279,6 +3271,42 @@ mod facts_lock {
         assert!(actions.fragmentation_markers_negotiated());
     }
 
+    /// The rule a fragment is staged under is written into the receive state when the Open is
+    /// admitted, from the level the facts hold then, in the admission's one hold: none before,
+    /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
+    /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
+    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
+    #[test]
+    fn the_fragment_rule_is_written_when_the_open_is_admitted() {
+        use crate::session_actions::OpenAckAdmission;
+        let (actions, _link) = bundle();
+        actions.fact_negotiated_patch(|slot| *slot = Some(u8::MAX));
+        assert!(
+            !actions.rx_fragment_markers(),
+            "no Open admitted, no rule written"
+        );
+        actions.fact_awaiting_open_ack(|slot| *slot = true);
+        let mut admitted = None;
+        let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, Ok(None))));
+        assert_eq!(admitted, Some(OpenAckAdmission::Taken));
+        assert_eq!(holds, 1, "the rule is read in the admission's hold");
+        assert!(
+            actions.rx_fragment_markers(),
+            "the admitted Open wrote the settled level's rule"
+        );
+        actions.fact_negotiated_patch(|slot| *slot = Some(crate::extpatch::NO_PATCH));
+        assert!(
+            actions.rx_fragment_markers(),
+            "written once: a later write of the facts does not reach it"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert!(!actions.rx_fragment_markers(), "a reopen clears it");
+        }
+    }
+
     /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
     /// and is none before the peer's zid is known.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
@@ -3578,7 +3606,7 @@ mod link_stamps {
     /// Timers that read the deadlines keep them: a step before the first of them falls due reads
     /// no stamp and no lease. The stamps and the peer's lease are words, read under no lock, so
     /// what a step reads is told by what it judges: the lease is cut short after the first step
-    /// through its door, which counts no move, and a step that read it again would judge the
+    /// through its door, which re-arms nothing, and a step that read it again would judge the
     /// earlier expiry. Turned red by timers that read the deadlines at every step.
     #[test]
     fn a_step_before_the_deadlines_fall_due_reads_none_of_them() {
@@ -3599,12 +3627,13 @@ mod link_stamps {
             lease_checks(&mut timers, &mut engine, &actions, 100).is_empty(),
             "CONTROL: nothing is due at the establishment"
         );
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the step held the due it read");
         actions.fact_peer_open_lease_ms(|slot| *slot = Some(0));
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "CONTROL: the lease's door counts no move"
+            actions.link.held_due_ms(),
+            held,
+            "CONTROL: the lease's door re-arms nothing"
         );
         assert!(
             lease_checks(&mut timers, &mut engine, &actions, 101).is_empty(),
@@ -3635,12 +3664,12 @@ mod link_stamps {
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(100).is_empty());
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
         actions.link.note_received_at(250);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a receipt counts no move"
+            actions.link.held_due_ms(),
+            held,
+            "a receipt re-arms nothing"
         );
         assert!(
             step(100 + 1 + lease).is_empty(),
@@ -3656,7 +3685,7 @@ mod link_stamps {
 
     /// A stamp changed through its door may bring a deadline earlier, so the timers read the
     /// deadlines again at the next step; a door only read counts nothing. Turned red by a door that
-    /// counts no move when it changes its stamp (the earlier expiry missed), or one that counts a
+    /// re-arms nothing when it changes its stamp (the earlier expiry missed), or one that re-arms on a
     /// read.
     #[test]
     fn a_stamp_changed_through_its_door_has_the_timers_read_again() {
@@ -3672,18 +3701,19 @@ mod link_stamps {
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(900).is_empty());
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the step held the due it read");
         let _ = actions.link.fact_established_at(|slot| *slot);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a door only read counts nothing"
+            actions.link.held_due_ms(),
+            held,
+            "a door only read re-arms nothing"
         );
         actions.link.fact_established_at(|slot| *slot = Some(10));
-        assert_ne!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a door written counts"
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "a door written re-arms the due"
         );
         assert_eq!(
             step(10 + 1 + lease),
@@ -3693,8 +3723,7 @@ mod link_stamps {
     }
 
     /// A duty armed after the timers read the deadlines without it is read at the next step: its
-    /// arming counts a move, which is what the timers compare. Turned red by a
-    /// `LinkState::set_lease_armed` that counts no move (the expiry missed at its time).
+    /// door re-arms the due. Turned red by an arming that leaves the held due.
     #[test]
     fn a_duty_armed_after_a_read_has_the_timers_read_again() {
         use crate::lease::LeaseCheckOutcome;
@@ -3779,10 +3808,10 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after a check is in the next step's due, by the move its arming counts: the due
-    /// a step is told is never later than the duty's own. The CONTROL is the due before the duty is
-    /// armed: none. Turned red by a due that keeps what the last check read after a duty was armed,
-    /// as one does when `LinkState::set_lease_armed` counts no move.
+    /// A duty armed after a check is in the next step's due, its door re-arming the due: the due a
+    /// step is told is never later than the duty's own. The CONTROL is the due
+    /// before the duty is armed: none. Turned red by a due that keeps what the last check read
+    /// after a duty was armed.
     #[test]
     fn a_duty_armed_after_a_check_is_in_the_next_steps_due() {
         use crate::session_timeouts::SessionTimeouts;
@@ -3808,22 +3837,86 @@ mod link_stamps {
         );
     }
 
+    /// A peer is lost a whole lease after the millisecond it was last heard in, and not before,
+    /// whenever the receipt came: the held due comes, the deadlines are read again and the time left
+    /// is held. Turned red by a check that judges the due it held without reading the receipt, or
+    /// that expires the peer at the stamp plus the lease.
+    #[test]
+    fn the_lease_expires_a_whole_lease_after_the_last_receipt() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        actions.link.set_lease_armed(true);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let lease = actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
+        assert!(step(100).is_empty());
+        actions.link.note_received_at(500);
+        assert!(
+            step(500 + lease).is_empty(),
+            "a lease after the receipt's millisecond began, it has not wholly passed"
+        );
+        assert_eq!(step(500 + lease + 1), [LeaseCheckOutcome::Expired]);
+    }
+
+    /// Receipts that keep coming hold the peer for good, and the deadlines are read again once a
+    /// lease at most: a step between reads one word. Turned red by a due re-armed by a receipt (a
+    /// read at every step), or a lease judged on the due it held.
+    #[test]
+    fn receipts_that_keep_coming_hold_the_peer_with_one_read_a_lease() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        actions.link.set_lease_armed(true);
+        actions.link.fact_established_at(|slot| *slot = Some(0));
+        let lease = actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut reads = 0_u64;
+        let mut held = None;
+        for now_ms in (0..=10 * lease).step_by(7) {
+            actions.link.note_received_at(now_ms);
+            assert!(
+                lease_checks(&mut timers, &mut engine, &actions, now_ms).is_empty(),
+                "no check is judged while the peer is heard"
+            );
+            let due = actions.link.held_due_ms();
+            if due != held {
+                reads += 1;
+                held = due;
+            }
+        }
+        assert!(
+            (9..=11).contains(&reads),
+            "one read a lease, ten leases: {reads}"
+        );
+    }
+
     /// The first event of the peer's declarations begins their watch, which gives the lease a
-    /// deadline it did not have, and counts a move; a later one moves the watch only later and
-    /// counts nothing. Turned red by a first event that counts no move, or a later one that does.
+    /// deadline it did not have, and re-arms the due; a later one moves the watch only later and
+    /// re-arms nothing. Turned red by a first event that re-arms nothing, or a later one that does.
     #[cfg(feature = "declaration-sync-watch")]
     #[test]
-    fn the_first_event_of_the_peers_declarations_counts_a_move() {
+    fn the_first_event_of_the_peers_declarations_rearms_the_due() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        let before = actions.link.deadlines_moved();
+        let hold = |due_ms| {
+            actions.link.begin_due_read();
+            actions.link.hold_due(due_ms);
+        };
+        hold(7);
         actions.note_declaration_progress(IterationEvent::AppWake);
-        let begun = actions.link.deadlines_moved();
-        assert_ne!(begun, before, "the watch begun");
+        assert_eq!(actions.link.held_due_ms(), None, "the watch begun");
+        hold(7);
         actions.note_declaration_progress(IterationEvent::AppWake);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            begun,
+            actions.link.held_due_ms(),
+            Some(7),
             "a later event moves the watch only later"
         );
     }
@@ -3839,13 +3932,14 @@ mod link_stamps {
         let (actions, _link) = bundle();
         actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        let before = actions.link.deadlines_moved();
+        actions.link.begin_due_read();
+        actions.link.hold_due(7);
         actions.note_declare_finals_in(IterationEvent::AppWake);
         actions.note_declare_finals_in(IterationEvent::AppWake);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            before,
-            "no watch begun, so no deadline moved"
+            actions.link.held_due_ms(),
+            Some(7),
+            "no watch begun, so the due is not re-armed"
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
@@ -3920,48 +4014,56 @@ mod link_stamps {
         );
     }
 
-    /// Raising a duty and lowering it each count a move of the link's deadlines, which is all the
-    /// timers compare of a duty: a raised duty brings a deadline from none, a lowered one takes
-    /// it away. The CONTROL is a read of the duty, which counts nothing. Turned red by a setter
-    /// that counts no move, or a getter that counts one.
+    /// Raising a duty and lowering it each have the link's due read anew: a raised duty brings a
+    /// deadline from none, a lowered one takes it away. The CONTROL is a read of the duty, which
+    /// leaves the held due. Turned red by a setter that leaves the held due, or a getter that
+    /// re-arms it.
     #[test]
-    fn raising_and_lowering_a_duty_each_count_a_move() {
+    fn raising_and_lowering_a_duty_each_rearm_the_due() {
         let (actions, _link) = bundle();
         let link = &actions.link;
-        let before = link.deadlines_moved();
+        let hold = |due_ms| {
+            link.begin_due_read();
+            link.hold_due(due_ms);
+        };
+        hold(500);
         assert!(
             !link.lease_armed(),
             "CONTROL: a new link runs no lease monitor"
         );
         assert_eq!(
-            link.deadlines_moved(),
-            before,
-            "CONTROL: a read counts nothing"
+            link.held_due_ms(),
+            Some(500),
+            "CONTROL: a read leaves the held due"
         );
         link.set_lease_armed(true);
         assert!(link.lease_armed());
-        let raised = link.deadlines_moved();
-        assert_ne!(raised, before, "the lease raised counts a move");
+        assert_eq!(link.held_due_ms(), None, "the lease raised re-arms the due");
+        hold(500);
         link.set_lease_armed(false);
         assert!(!link.lease_armed());
-        assert_ne!(
-            link.deadlines_moved(),
-            raised,
-            "the lease lowered counts a move"
+        assert_eq!(
+            link.held_due_ms(),
+            None,
+            "the lease lowered re-arms the due"
         );
         #[cfg(feature = "transport-keepalive")]
         {
-            let lowered = link.deadlines_moved();
+            hold(500);
             link.set_keepalive_armed(true);
             assert!(link.keepalive_armed());
-            let worker = link.deadlines_moved();
-            assert_ne!(worker, lowered, "the keepalive raised counts a move");
+            assert_eq!(
+                link.held_due_ms(),
+                None,
+                "the keepalive raised re-arms the due"
+            );
+            hold(500);
             link.set_keepalive_armed(false);
             assert!(!link.keepalive_armed());
-            assert_ne!(
-                link.deadlines_moved(),
-                worker,
-                "the keepalive lowered counts a move"
+            assert_eq!(
+                link.held_due_ms(),
+                None,
+                "the keepalive lowered re-arms the due"
             );
         }
     }
@@ -4154,6 +4256,39 @@ mod link_stamps {
         assert_eq!(step(interval), [K::Emitted], "the first tick was silent");
         assert!(step(interval + 1).is_empty(), "the next tick runs");
         assert_eq!(step(2 * interval), [K::Emitted], "and the next");
+    }
+
+    /// Through the timers a keepalive is sent only after a whole interval of the line's silence: a
+    /// frame in a tick holds that tick's back, and the silent tick after it ends in one. Turned red
+    /// by timers that send at the end of a tick the line spoke in, or skip a silent one.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_timers_send_a_keepalive_only_after_a_silent_interval() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut step = |now_ms| keepalive_checks(&mut timers, &mut engine, &actions, now_ms);
+        assert!(step(0).is_empty(), "the first tick runs");
+        actions
+            .link
+            .tx
+            .spoke
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            step(interval),
+            [K::WithinInterval],
+            "the line spoke in the first tick"
+        );
+        assert!(step(2 * interval - 1).is_empty(), "the second tick runs");
+        assert_eq!(
+            step(2 * interval),
+            [K::Emitted],
+            "the second tick was silent"
+        );
     }
 
     /// Two judges that read the same deadlines (the tokio pacer beside the drive loop) end the
@@ -4629,28 +4764,36 @@ mod unicast_transport {
     /// link in its handshake: a build that admits its links (`link-admission`) reports it as the
     /// link refused, and one without takes it as any Close, as zenoh-pico's open takes one. Turned
     /// red by the refusal's arm compiled where the admission is not, or left out where it is.
-    #[cfg(all(feature = "alloc", feature = "codec-close"))]
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted() {
         use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
-        let close = alloc::vec![
+        let close = [
             wz_codecs::wire_const::T_MID_CLOSE,
             crate::close_reason::CloseReason::MaxLinks as u8,
         ];
-        let outcome = crate::drive::dispatch_link_event(
-            LinkEvent::Rx(RxFrame::new(close)),
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut refused = false;
+        let _ = crate::drive::dispatch_datagram(
+            &close,
             &*actions,
             &mut engine,
+            &mut reader,
+            0,
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    refused = true;
+                }
+            },
         );
         assert!(!actions.is_established(), "no handshake ran");
         assert_eq!(
-            matches!(outcome, DriverLoopOutcome::LinkRefused),
+            refused,
             cfg!(feature = "link-admission"),
-            "{outcome:?}"
+            "the Close reads as a refused link exactly where links are admitted"
         );
     }
 
@@ -4685,52 +4828,15 @@ mod unicast_transport {
         );
     }
 
-    /// The copying receive stamps each message it reads at the time it is handed: the first
-    /// message of a unit at the time the unit was handed with, and the rest of the unit, parked,
-    /// at the time of the turn that reads it. The session's clock stands at 0 here. Turned red by
-    /// a copying decode, or the read of a parked rest, that stamps a reading of its own.
-    #[cfg(all(feature = "alloc", feature = "codec-keep-alive"))]
-    #[test]
-    fn the_copying_receive_stamps_each_message_at_the_time_it_is_handed() {
-        use crate::link::{LinkEvent, RxFrame};
-        use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
-
-        let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
-        let unit = alloc::vec![T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE];
-        let _ = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(unit)),
-            &*actions,
-            &mut engine,
-            7_000,
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the unit's first message is stamped at the time it was handed with"
-        );
-        assert!(
-            crate::drive::dispatch_pending_at(&*actions, &mut engine, 9_000).is_some(),
-            "the second KeepAlive was parked"
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(9_000),
-            "the parked rest is stamped at the time of the turn that reads it"
-        );
-    }
-
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
-    /// its turn, on the copying receive and on the one in place, so the lease's expiry counts from
-    /// it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
+    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
     /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
     /// line is busy with data, and so sends no KeepAlive, is expired.
-    #[cfg(feature = "transport-lowlatency")]
+    #[cfg(all(feature = "transport-lowlatency", feature = "rx-in-place"))]
     #[test]
     fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
-        use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
+        use crate::drive::DatagramPath;
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
@@ -4749,54 +4855,34 @@ mod unicast_transport {
             ..Default::default()
         }
         .encode_to_vec();
-        let outcome = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(oam.clone())),
-            &*actions,
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let path = transport.on_datagram(
+            &oam,
             &mut engine,
-            7_000,
+            &*actions,
+            9_000,
+            &mut |_: IterationEvent<'_, '_>| {},
         );
-        assert!(
-            matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
-            "CONTROL: the unit is read as a lean batch: {outcome:?}"
+        assert_eq!(
+            path,
+            DatagramPath::LowLatencyInPlace,
+            "CONTROL: the lean unit is read in place"
         );
         assert_eq!(
             actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the copying receive stamps the lean unit at its turn's time"
+            Some(9_000),
+            "the receive in place stamps the lean unit at its turn's time"
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(7_000 + 1 + lease),
+            Some(9_000 + 1 + lease),
             "the lease counts from the lean unit's receipt"
         );
-        #[cfg(feature = "rx-in-place")]
-        {
-            use crate::drive::DatagramPath;
-
-            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
-            let transport =
-                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
-                    slot.write(())
-                })
-                .expect("built");
-            let path = transport.on_datagram(
-                &oam,
-                &mut engine,
-                &*actions,
-                9_000,
-                &mut |_: IterationEvent<'_, '_>| {},
-            );
-            assert_eq!(
-                path,
-                DatagramPath::LowLatencyInPlace,
-                "CONTROL: the lean unit is read in place"
-            );
-            assert_eq!(
-                actions.link.fact_last_inbound_at(|slot| *slot),
-                Some(9_000),
-                "the receive in place stamps the lean unit at its turn's time"
-            );
-        }
     }
 
     /// A datagram its link keeps is read on from where the last turn stopped, which the receive
@@ -5036,7 +5122,7 @@ mod group_tx_tests {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
-    use crate::transport_tx::{GroupTx, GroupTxLimits, GroupTxMessage};
+    use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
     use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
@@ -5142,12 +5228,19 @@ mod group_tx_tests {
     }
 
     /// A reliable message that waits for room, of two bytes.
-    const PUT: GroupTxMessage = GroupTxMessage {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        droppable: false,
-        express: false,
-        worst_case_payload: 2,
+    const PUT: Outbound = Outbound {
+        conduit: Conduit {
+            priority: Priority::DEFAULT,
+            reliable: true,
+            #[cfg(feature = "transport-batching")]
+            held: false,
+        },
+        qos: crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        ),
+        size: 2,
     };
 
     fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
@@ -5340,8 +5433,11 @@ mod group_tx_tests {
             0,
             "data is no barrier"
         );
-        let control = GroupTxMessage {
-            priority: Priority::Control,
+        let control = Outbound {
+            conduit: Conduit {
+                priority: Priority::Control,
+                ..PUT.conduit
+            },
             ..PUT
         };
         assert!(matches!(
@@ -5423,8 +5519,8 @@ mod group_tx_tests {
         group: &GroupTx<PlainRuntime>,
         link: &Fillable,
     ) -> (Option<PushOutcome>, Option<PushOutcome>) {
-        let droppable = GroupTxMessage {
-            droppable: true,
+        let droppable = Outbound {
+            qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
             ..PUT
         };
         let waited = core::cell::Cell::new(None);
@@ -5455,6 +5551,61 @@ mod group_tx_tests {
         );
     }
 
+    /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not
+    /// taken, its body is not written and the link is asked nothing, even under a queue profile that
+    /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
+    /// the link for room, or writes behind the holder.
+    #[cfg(feature = "tx-probe")]
+    #[test]
+    fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
+        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::tx_deadline::PushDeadline;
+
+        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
+        let probed = core::cell::Cell::new(None);
+        let holding = |sink: &mut TxSink<'_>| {
+            link.full.store(true, Ordering::SeqCst);
+            let written = core::cell::Cell::new(false);
+            let probe_body = |sink: &mut TxSink<'_>| {
+                written.set(true);
+                body(sink)
+            };
+            let pushed = group.route().push(
+                ConduitTake::Once,
+                PushOn {
+                    priority: Priority::DEFAULT,
+                    held: false,
+                    reserved: false,
+                },
+                FrameEmit {
+                    ext_qos: None,
+                    sn: 0,
+                    reliable: true,
+                    mtu: limits().frame_budget,
+                    sn_mask: limits().sn_mask,
+                    max_reassembly_bytes: usize::MAX,
+                    deadline: PushDeadline::new(true, &limits().tx_queue),
+                    worst_case_payload: 2,
+                },
+                &probe_body,
+            );
+            probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
+            body(sink)
+        };
+        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            probed.take(),
+            Some((true, false)),
+            "not taken, and its body not written"
+        );
+        let close_us = limits().tx_queue.wait_before_close_us;
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [close_us],
+            "only the holder asked for room"
+        );
+    }
+
     /// Under zenoh's profile a droppable message behind another sender asks the link for room
     /// within its own wait and is a congestion drop when there is none, while a message sent at
     /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once
@@ -5472,4 +5623,82 @@ mod group_tx_tests {
             [conf.wait_before_close_us, conf.wait_before_drop_us]
         );
     }
+}
+
+/// `reset_for_reopen` clears the session's namespace correlation (the ids it blocked) but keeps
+/// the namespace itself: on reopen the peer re-handshakes with empty declaration tables and a
+/// restarted id space, so a block from before must not swallow the re-handshaked peer's id-only
+/// withdrawal, and the node's namespace still strips after it. Read on the records of a frame
+/// read where it lies. CONTROL: the block holds before the reopen. Turned red by a reopen that
+/// keeps the blocked ids, or one that drops the namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "session-reconnect",
+    feature = "codec-frame",
+    feature = "codec-declare"
+))]
+#[test]
+fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
+    use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+    use crate::namespace::LentIngress;
+    use crate::session_actions::NamespaceAdmit;
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+    use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+
+    /// A subscriber declared under `id` on the literal `key`, read where `key` lies.
+    fn declared(id: u64, key: &str) -> DeclareView<'_> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id,
+                keyexpr: WireexprView {
+                    body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                        id: 0,
+                        suffix_len: Some(key.len() as u64),
+                        suffix: Some(
+                            sce_forge_runtime::codec::Bounded::new(key)
+                                .expect("a key within the bound"),
+                        ),
+                    }),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    /// The withdrawal of the subscriber declared under `id`, by its id alone.
+    fn withdrawn(id: u64) -> DeclareView<'static> {
+        DeclareView {
+            body: DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                id,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    let (actions, _link) = bundle();
+    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        !admit.declare(&mut declared(5, "other/x")),
+        "a declaration out of the namespace is dropped and its id blocked"
+    );
+    assert!(
+        !admit.declare(&mut withdrawn(5)),
+        "CONTROL: before the reopen the blocked id's withdrawal is dropped"
+    );
+
+    actions.reset_for_reopen();
+    let mut admit = NamespaceAdmit(&actions);
+    assert!(
+        admit.declare(&mut withdrawn(5)),
+        "the reopen cleared the block: the re-handshaked id's withdrawal passes"
+    );
+    assert!(
+        admit.declare(&mut declared(6, "myns/foo")),
+        "the namespace survived the reopen: a declaration under it is kept"
+    );
 }

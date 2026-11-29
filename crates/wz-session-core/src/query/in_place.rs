@@ -187,6 +187,15 @@ fn lent_projection<'q, 'f: 'q>(
     }
 }
 
+/// A Request the in-place receive lent, as its dispatch reads it: the record's view and, on a heap
+/// engine, the QoS the host's ingress gave it, delivered in place of the one its chain carries.
+#[derive(Clone, Copy)]
+pub(super) struct LentRequest<'r, 'f> {
+    pub(super) view: &'r RequestView<'f>,
+    #[cfg(feature = "alloc")]
+    pub(super) effective_qos: Option<crate::sample::QosLevel>,
+}
+
 impl QueryPeer {
     /// Dispatch a Request the in-place receive path lent: the queryable side of
     /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace),
@@ -203,13 +212,14 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        let request = lent.view;
         // As the owned path: a Query that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
         if matches!(request.body, RequestViewVariant::CodecZenohQuery(_))
@@ -219,8 +229,13 @@ impl QueryPeer {
             return;
         }
         // The target and the QoS come off the Request's chain in one walk, and the QoS the
-        // terminator carries is the one the replies inherit.
-        let (target, qos) = read_envelope_extensions(request);
+        // terminator carries is the one the replies inherit: the one the host's ingress gave the
+        // record, where it gave one.
+        let (target, carried) = read_envelope_extensions(request);
+        #[cfg(feature = "alloc")]
+        let qos = lent.effective_qos.unwrap_or(carried);
+        #[cfg(not(feature = "alloc"))]
+        let qos = carried;
         let envelope = QueryEnvelope {
             rid: request.rid,
             target,
@@ -239,7 +254,7 @@ impl QueryPeer {
                 .dispatch_owned_projection(
                     queryables,
                     cx,
-                    request,
+                    lent,
                     spaces,
                     pending_replies,
                     pending_final_rids,
@@ -289,7 +304,8 @@ impl QueryPeer {
             pending_final_rids.refuse_request();
             return Ok(None);
         }
-        let (target, qos) = read_envelope_extensions(request);
+        let (target, carried) = read_envelope_extensions(request);
+        let qos = record.effective_qos().unwrap_or(carried);
         let exts = QueryExts::of(query);
         if exts.has_sliced_value() {
             return lent_form_refused(request.rid, qos, pending_final_rids);
@@ -435,7 +451,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
@@ -444,7 +460,13 @@ impl QueryPeer {
     {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a decoded Request.
-        if let Some(owned) = project_request(request) {
+        if let Some(mut owned) = project_request(lent.view) {
+            // The projection is dispatched with the QoS the host's ingress gave the record.
+            if let Some(qos) = lent.effective_qos {
+                if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
+                    return;
+                }
+            }
             self.dispatch_messages_with(
                 queryables,
                 cx,
@@ -601,8 +623,8 @@ mod tests {
         QueryPeer::default().dispatch_iteration_event(
             &mut lent,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::request_of_frame(
-                &decoded,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -879,8 +901,12 @@ mod tests {
                 .encode_to_vec();
             let decoded =
                 RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-            let record =
-                InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
             let mut room = KeyexprBuf::new();
             let mut finals = FinalStage::new();
             let pinned =
@@ -1162,8 +1188,8 @@ mod tests {
         QueryPeer::default().dispatch_iteration_event(
             &mut reg,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::request_of_frame(
-                &decoded,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1223,8 +1249,12 @@ mod tests {
     fn an_own_space_alias_pins_the_lent_query_under_our_key() {
         let (wire, peer, own) = own_space_fixture();
         let decoded = RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-        let record =
-            InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Request(&decoded),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
         let mut room = KeyexprBuf::new();
         let mut finals = FinalStage::new();
         let query = QueryPeer::default()
@@ -1245,8 +1275,12 @@ mod tests {
     fn without_an_own_space_the_lent_query_pins_nothing() {
         let (wire, peer, _) = own_space_fixture();
         let decoded = RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-        let record =
-            InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Request(&decoded),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
         let mut room = KeyexprBuf::new();
         let mut finals = FinalStage::new();
         let pinned = QueryPeer::default().pin_request_in_place(

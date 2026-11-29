@@ -5,8 +5,8 @@
 //! R311im — reassembly RX seam integration: a `T_MID_FRAGMENT` (0x06)
 //! wire frame is decoded by `parse_inbound` into `InboundFrame::Fragment`,
 //! and a multi-fragment chain reassembles through the
-//! `ReassemblyDispatcher` exactly as the drive loop wires it
-//! (`wz_runtime_tokio::session_glue::report_outcome_reassembling`).
+//! `ReassemblyDispatcher` the drive loop stages fragments in
+//! (`wz_session_core::drive::dispatch_datagram_reassembling`).
 //!
 //! Proves the full RX path `wire bytes -> parse_inbound -> Fragment ->
 //! ReassemblyDispatcher::ingest -> reassembled message` against the real
@@ -66,8 +66,8 @@ fn best_effort_final_fragment_clears_r_and_m() {
 
 /// A two-fragment chain reassembles end-to-end through the real
 /// `parse_inbound` decode + the dispatcher, concatenating the bodies in
-/// SN order. This is the data path `report_outcome_reassembling` drives in
-/// the steady-state session loop.
+/// SN order. This is the Router the steady-state session loop stages
+/// fragments in.
 #[test]
 fn two_fragment_chain_reassembles_through_parse_inbound() {
     let mut d: ReassemblyDispatcher<4, 256> =

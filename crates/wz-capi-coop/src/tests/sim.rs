@@ -2511,12 +2511,9 @@ impl RunningStandIn {
     }
 
     /// Whether the session's next pass has nothing to take but what the network brings: its link
-    /// holds no input, it parked no remainder of its last unit, and nothing was asked of it from
-    /// outside its loop.
+    /// holds no input, and nothing was asked of it from outside its loop.
     fn idle(&self) -> bool {
-        !(self.link_holds_input)()
-            && !self.session.actions.holds_pending_batch()
-            && !self.session.actions.out_of_band_owed()
+        !(self.link_holds_input)() && !self.session.actions.out_of_band_owed()
     }
 }
 

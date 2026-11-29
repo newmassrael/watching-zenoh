@@ -8,10 +8,9 @@
 //! decision PRIMITIVE is the shared `wz_session_core` SSOT — this module is
 //! only the loop STRUCTURE that sequences them:
 //!
-//! - inbound: what [`SessionDatagramLink::try_recv`] read, or under `rx-in-place` what
-//!   [`SessionDatagramLink::recv_with`] lends, is handed with the time to the session's
-//!   transport ([`UnicastTransport`]), whose receive dispatches it, stages its fragments and
-//!   reports each outcome. The pump keeps no state of the receive between two datagrams.
+//! - inbound: what [`SessionDatagramLink::recv_with`] lends is handed with the time to the
+//!   session's transport ([`UnicastTransport`]), whose receive dispatches it where the link
+//!   holds it, stages its fragments and reports each outcome. The pump keeps no state of the receive between two datagrams.
 //! - deadlines: the session's own timers, the transport's
 //!   ([`wz_session_core::transport_timers::TransportTimers`]),
 //!   say how long the link may wait and judge the handshake, lease and
@@ -67,17 +66,64 @@ use wz_session_core::unicast_rx::RxReassembly;
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
 // The units a pump dispatched in place, by the path they took: the session receive's count.
-#[cfg(feature = "rx-in-place")]
 pub use wz_session_core::unicast_rx::RxPathCounts;
 
-#[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
 use crate::reassembly_rx::{in_place_reassembly, InPlaceReassembly, PoolStorage, ReassemblyArena};
-#[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+#[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
 use crate::reassembly_rx::{mcu_reassembly, CoopReassembly};
 
 use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+
+/// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
+/// write or waits for a receive buffer. A face keeps its link behind this table alone
+/// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
+/// the rest of [`SessionDatagramLink`] (the copying receive among it) is reached by no table. Every
+/// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
+pub trait LinkFacts {
+    /// [`SessionDatagramLink::holds_input`].
+    fn fact_holds_input(&self) -> bool;
+
+    /// [`SessionDatagramLink::owes_write`].
+    fn fact_owes_write(&self) -> bool;
+
+    /// [`SessionDatagramLink::owes_write_if_free`].
+    fn fact_owes_write_if_free(&self) -> Option<bool>;
+
+    /// [`SessionDatagramLink::waits_for_buffer`].
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_waits_for_buffer(&self) -> bool;
+
+    /// [`SessionDatagramLink::write_owed_now`].
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_write_owed_now(&self);
+}
+
+impl<T: SessionDatagramLink> LinkFacts for T {
+    fn fact_holds_input(&self) -> bool {
+        self.holds_input()
+    }
+
+    fn fact_owes_write(&self) -> bool {
+        self.owes_write()
+    }
+
+    fn fact_owes_write_if_free(&self) -> Option<bool> {
+        self.owes_write_if_free()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_waits_for_buffer(&self) -> bool {
+        self.waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn fact_write_owed_now(&self) {
+        self.write_owed_now();
+    }
+}
 
 /// What the drive loop needs from a network stack: advance its input path,
 /// and hand over the next inbound datagram.
@@ -86,7 +132,7 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 /// [`wz_session_core::link::BoxedLinkDriver`], which lives inside the
 /// session's action bundle and is reached by the FSM action methods, not by
 /// the loop. One object usually implements both.
-pub trait SessionDatagramLink {
+pub trait SessionDatagramLink: LinkFacts {
     /// Advance the stack's input path by one pass. A stack the loop must
     /// pump (lwIP `NO_SYS`, polled from this thread) does its work here; one
     /// whose input runs on its own thread or ISR does nothing.
@@ -122,10 +168,11 @@ pub trait SessionDatagramLink {
     /// when none is queued. A link has one peer, fixed once known
     /// (`wz_session_core::datagram_peer`): an initiator's from its dial, an
     /// acceptor's from the first `InitSyn` it takes. A datagram from anyone
-    /// else never reaches the session and moves none of its replies. The
-    /// copying receive is the heap profile's (the frame is an owned
-    /// [`RxFrame`]), so a build with no allocator has no such method and a
-    /// link answers [`Self::recv_with`] alone.
+    /// else never reaches the session and moves none of its replies. It is
+    /// the read of a heap profile's link with no buffer of its own to lend
+    /// (the frame is an owned [`RxFrame`]), which the provided
+    /// [`Self::recv_with`] lends; a build with no allocator has no such
+    /// method and a link answers [`Self::recv_with`] alone.
     #[cfg(feature = "alloc")]
     fn try_recv(&self) -> Option<RxFrame>;
 
@@ -135,7 +182,7 @@ pub trait SessionDatagramLink {
     /// binds an acceptor is bound before `f` runs, so what `f` sends goes to
     /// the peer.
     ///
-    /// The receive the `rx-in-place` loop makes. The bytes are valid for the
+    /// The receive the session's loop makes. The bytes are valid for the
     /// call only, which is what lets a link hand over its own buffer instead
     /// of a copy of it. `f` may send on the session (the link's outbound half
     /// must stay usable while it runs) but must not receive.
@@ -143,8 +190,8 @@ pub trait SessionDatagramLink {
     /// The provided form takes the datagram through [`Self::try_recv`], so it
     /// costs that frame's copy: right for a link with no buffer of its own to
     /// lend, and what every link answered before this existed. A link that
-    /// holds its datagrams overrides it. With no allocator there is no copying
-    /// receive to fall back to, so every link states this one.
+    /// holds its datagrams overrides it. With no allocator there is no owned
+    /// frame to read into, so every link states this one.
     #[cfg(feature = "alloc")]
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         match self.try_recv() {
@@ -228,19 +275,11 @@ pub trait SessionDatagramLink {
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {}
 
-    /// Whether the session may be handed input now. A link whose owner holds its input back (the
-    /// delivery lane of a session that cannot take another message) answers `false`, and the loop
-    /// then dispatches nothing this step: no datagram, and not the rest of one already read, so
-    /// what one step delivers is never more than one message. The provided form answers `true`.
-    fn takes_input(&self) -> bool {
-        true
-    }
-
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
     /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
     /// part-way and goes on from there on a later step, and nothing is copied to wait. The
-    /// provided form answers `false`, and the session reads on or parks a copy of the rest.
+    /// provided form answers `false`, and the session reads the datagram on to its end.
     fn keeps_input(&self) -> bool {
         false
     }
@@ -476,10 +515,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
-    fn takes_input(&self) -> bool {
-        (**self).takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
@@ -557,10 +592,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
-    }
-
-    fn takes_input(&self) -> bool {
-        (**self).takes_input()
     }
 
     fn keeps_input(&self) -> bool {
@@ -1104,6 +1135,11 @@ pub trait DynLink: SessionDatagramLink + 'static {
     fn into_dyn<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
+
+    /// `link` read behind the table of [`LinkFacts`] alone, as a face keeps it.
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N>;
 }
 
 /// A link of a type of its own is read behind its type's table.
@@ -1114,6 +1150,13 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
         link.into_link()
     }
+
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+    }
 }
 
 /// A link already read behind the table is read so as it is.
@@ -1123,6 +1166,14 @@ impl DynLink for dyn SessionDatagramLink {
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
         link
+    }
+
+    fn into_facts<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<Self, N>,
+    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+        // SAFETY: the closure is the upcasting coercion of the pointer it is handed to the
+        // link's supertrait.
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
     }
 }
 
@@ -1632,14 +1683,14 @@ where
 }
 
 /// The reassembly Router a pump builds for itself when its maker hands it none (`SessionPump::try_new`):
-/// the generated pool's Router of growable chains, or with `rx-in-place` the session's own Router
+/// the generated pool's Router of growable chains, or with `reassembly-slots` the session's own Router
 /// staging into the slots of a `reassembly_pool_mcu` table it owns (`ReassemblyArena`), where a
 /// fragment is read where the link holds it and copied once, into its slot.
-#[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+#[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
 pub type DefaultRouter = CoopReassembly;
 
-/// See the copying receive's form.
-#[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+/// See the form of growable chains.
+#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
 pub type DefaultRouter = InPlaceReassembly;
 
 /// Without `reassembly` a pump rejoins no fragment and holds no Router.
@@ -1700,8 +1751,8 @@ pub struct SessionPump<
     /// machine, which the pump's transport is handed at each step.
     session: LinkSession<C, L, D, K>,
     /// The session's transport over the link it was handed made: its receive (the reassembly
-    /// Router its fragments are staged in and, with `rx-in-place`, the record buffer each inbound
-    /// record is decoded into and the count of the paths its units took) and its timers, which
+    /// Router its fragments are staged in, the record buffer each inbound record is decoded into
+    /// and the count of the paths its units took) and its timers, which
     /// the pump asks how long its link may wait and hands the time, keeping no deadline of its
     /// own. Under `session-slot` it lives in the pump, and the pump in a cell of a `PumpSlots`
     /// table, so a datagram costs the heap nothing.
@@ -1760,7 +1811,7 @@ impl<
     /// overlay a dead temporary. Out of line, the temporary is this function's
     /// and is gone when it returns.
     ///
-    /// `rx-in-place` with `reassembly`: the session stages its fragments into a
+    /// `reassembly-slots` with `reassembly`: the session stages its fragments into a
     /// reassembly table of its OWN, allocated here once (`PoolStorage::try_owned` of
     /// `reassembly_rx`, with both features), and the pump is `None` when the heap has no
     /// room for it; every other build always makes one. [`Self::with_reassembly_arena`] takes one
@@ -1783,9 +1834,9 @@ impl<
         config: SessionDriveConfig,
     ) -> Option<Self> {
         // The reassembly is the session's, so it is built from the session's own snapshot.
-        #[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+        #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
         let reasm = mcu_reassembly(&actions.params.policy);
-        #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+        #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
         let reasm = in_place_reassembly(
             ReassemblyArena::new(PoolStorage::try_owned()?),
             &actions.params.policy,
@@ -1807,7 +1858,7 @@ impl<
     /// `Self::new` over a reassembly arena the caller built: the image hands
     /// the session the table it placed ([`PoolStorage::Static`]), one per
     /// session, so two sessions in one program each stage into their own.
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     #[inline(never)]
     pub fn with_reassembly_arena(
         runtime: CoopRuntime<C, D, K>,
@@ -1822,10 +1873,10 @@ impl<
         Self::build(runtime, link, actions, entropy, clock, config, reasm)
     }
 
-    /// `rx-in-place` with `reassembly` — the session's reassembly Router, and
+    /// `reassembly-slots` with `reassembly` — the session's reassembly Router, and
     /// through it the arena and its table (slot accounting, the address
     /// witness of a delivered payload).
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     pub fn reassembly(&self) -> &InPlaceReassembly {
         self.transport.rx().router()
     }
@@ -1973,9 +2024,7 @@ impl<
         self.session.link()
     }
 
-    /// `rx-in-place` — the units this session dispatched so far, by the path
-    /// they took ([`RxPathCounts`]).
-    #[cfg(feature = "rx-in-place")]
+    /// The units this session dispatched so far, by the path they took ([`RxPathCounts`]).
     pub fn rx_path_counts(&self) -> RxPathCounts {
         self.transport.rx().path_counts()
     }
@@ -2300,76 +2349,35 @@ impl<
         Some((turn, false))
     }
 
-    /// Hand the session one unit of input through `turn`, when the link has one: the parked
-    /// remainder of the last unit first, then the link's next datagram. Whether a unit was handed.
-    #[cfg(any(feature = "alloc", feature = "rx-in-place"))]
+    /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
+    /// link lends, read where the link holds it and its records dispatched one at a time, each
+    /// outcome reported as it happens. Whether a unit was handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
         on_event: &mut F,
     ) -> bool {
-        // R311y632 (§17) — the parked remainder of the LAST unit first. A unit
-        // is a batch, and `try_recv` below would otherwise hold the second
-        // message until the peer sends again.
-        // A build with no allocator parks nothing: it reads the rest of a datagram
-        // where the link holds it, so there is no remainder to come back to. Nor
-        // does a receive in place, but for the rest of a compressed batch, which
-        // was inflated into a buffer of its own.
-        #[cfg(feature = "alloc")]
-        if self.link.takes_input() && turn.parked(&mut self.engine, &self.actions, &mut *on_event) {
-            return true;
-        }
-
-        // `rx-in-place` — the datagram is read where the link holds it and
-        // its records are dispatched one at a time, each outcome reported as
-        // it happens. Inside the lend: what the observer does runs on the stack
-        // above the receive. A Push record arrives as `IterationEvent::InPlace`,
-        // lent where the datagram lies; a Fragment is staged into its slot from
-        // where the link holds it. Which path the unit took is counted. The turn's
-        // timers come after the lend, once the link has let the datagram go.
-        #[cfg(feature = "rx-in-place")]
-        {
-            let link = &self.link;
-            let actions = &self.actions;
-            let engine = &mut self.engine;
-            let received = link.recv_with(&mut |unit| {
-                // Whether another record is taken is the session's sink's to say; whether the
-                // datagram stays where it lies is the link's, read once for the datagram.
-                let mut sink =
-                    wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
-                turn.datagram(unit, engine, actions, &mut sink);
-                // The dispatch stopped where the session took no further record: the link keeps
-                // the datagram, and a later step reads on from there, where the receive noted.
-                #[cfg(feature = "alloc")]
-                if turn.resumes_datagram() {
-                    link.keep();
-                }
-            });
-            if received {
-                return true;
+        // Inside the lend: what the observer does runs on the stack above the receive. A Push
+        // record arrives as `IterationEvent::InPlace`, lent where the datagram lies; a Fragment is
+        // staged into its slot from where the link holds it. Which path the unit took is counted.
+        // The turn's timers come after the lend, once the link has let the datagram go. The
+        // datagram is the link's peer's: the link hands over nothing else.
+        let link = &self.link;
+        let actions = &self.actions;
+        let engine = &mut self.engine;
+        link.recv_with(&mut |unit| {
+            // Whether another record is taken is the session's sink's to say; whether the
+            // datagram stays where it lies is the link's, read once for the datagram.
+            let mut sink =
+                wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
+            turn.datagram(unit, engine, actions, &mut sink);
+            // The dispatch stopped where the session took no further record: the link keeps
+            // the datagram, and a later step reads on from there, where the receive noted.
+            #[cfg(feature = "alloc")]
+            if turn.resumes_datagram() {
+                link.keep();
             }
-        }
-
-        // Inbound datagram? Dispatch it. It is the link's peer's: the link hands
-        // over nothing else. Unicast MCU session shell — one peer per link, so no
-        // source attribution is needed.
-        #[cfg(all(not(feature = "rx-in-place"), feature = "alloc"))]
-        if let Some(frame) = self.link.try_recv() {
-            turn.frame(frame, &mut self.engine, &self.actions, &mut *on_event);
-            return true;
-        }
-
-        false
-    }
-
-    /// A build with neither receive takes no input.
-    #[cfg(not(any(feature = "alloc", feature = "rx-in-place")))]
-    fn take_input<R: RxReassembly, F: EventSink>(
-        &mut self,
-        _turn: &mut InputTurn<'_, R>,
-        _on_event: &mut F,
-    ) -> bool {
-        false
+        })
     }
 }
 
@@ -2960,10 +2968,6 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
         self.0.write_owed_now()
     }
 
-    fn takes_input(&self) -> bool {
-        self.0.takes_input()
-    }
-
     fn keeps_input(&self) -> bool {
         self.0.keeps_input()
     }
@@ -3332,8 +3336,6 @@ mod wake_budget_tests {
     struct Recording {
         budgets: RefCell<Vec<u64>>,
         gone: core::cell::Cell<Option<LostCause>>,
-        /// Whether the link's owner holds its input back.
-        holding: core::cell::Cell<bool>,
         /// How many times the link was asked for a datagram.
         reads: core::cell::Cell<u32>,
         /// The datagrams the link let go of that its loop has not taken yet.
@@ -3354,9 +3356,6 @@ mod wake_budget_tests {
         }
         fn lost(&self) -> Option<LostCause> {
             self.gone.get()
-        }
-        fn takes_input(&self) -> bool {
-            !self.holding.get()
         }
         fn take_rx_dropped(&self) -> usize {
             self.dropped.replace(0)
@@ -3444,7 +3443,7 @@ mod wake_budget_tests {
     /// to run answers `Refused` without reading its link; with room, the same session runs.
     /// Turned red by `try_new` making the table with `handle_alloc_error`, or by `run_session`
     /// not answering a pump it could not make.
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     #[test]
     fn a_session_whose_pump_the_heap_has_no_room_for_is_refused() {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -3536,51 +3535,6 @@ mod wake_budget_tests {
             }
         });
         (wakes, actions.app_wake_deadline_ms())
-    }
-
-    /// The rest of a datagram already read waits while the link's owner holds its input back, and
-    /// is dispatched by the first step after it lets go: a step hands the session nothing while
-    /// held, not even what it had read. The copying receive's: a receive in place parks nothing
-    /// of a datagram, which it reads where the link holds it.
-    #[cfg(not(feature = "rx-in-place"))]
-    #[test]
-    fn a_held_link_leaves_the_rest_of_a_datagram_parked() {
-        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let clock = CoopTime::new(&runtime);
-        let sink = crate::link_cells::heap_sink(Null).expect("the heap has room");
-        let actions =
-            new_session_actions(sink, params(), clock.clone()).expect("the heap has room");
-        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let link = Rc::new(Recording::default());
-        let config = SessionDriveConfig {
-            timeouts: SessionTimeouts::from_build(),
-            role: SessionRole::Acceptor,
-            max_iters: None,
-        };
-        let mut pump = SessionPump::try_new(
-            runtime,
-            link.clone(),
-            actions.clone(),
-            entropy,
-            clock,
-            config,
-        )
-        .expect("the heap has room");
-        link.holding.set(true);
-        assert!(!actions.holds_pending_batch(), "CONTROL: nothing parked");
-        actions.park_pending_batch(&[0xFF]);
-        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
-        assert!(actions.holds_pending_batch(), "a parked rest is held input");
-        let kept = actions.take_pending_batch();
-        assert!(kept.is_some(), "held: the rest stays parked");
-        assert!(!actions.holds_pending_batch(), "taken, nothing is parked");
-        actions.park_pending_batch(&[0xFF]);
-        link.holding.set(false);
-        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
-        assert!(
-            actions.take_pending_batch().is_none(),
-            "let go: the rest is dispatched"
-        );
     }
 
     #[test]

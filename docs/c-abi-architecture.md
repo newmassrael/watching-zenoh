@@ -686,6 +686,14 @@ passed over by what its own slot says, whatever the session's preset.
 
 ### 8.14 The quiet read: a face read to its deadline, its life looked at once a deadline
 
+As built (2026-11-29), in another form than the run below: there is no quiet run beside the read
+(`read_quiet` is gone). The read is one turn over one face table, a quiet face stepped with no look
+in it (`docs/c-abi-migration/one-drive.md` sections 16 and 19); the read task keeps the session's one
+wait set across its steady passes as the leader of the session's reads, a read on another thread
+waiting behind it (sections 17 and 23); and each face's due and the session's own are words read
+with nothing held (sections 18 and 21). The design that follows is kept as the reasoning it came
+from.
+
 Status: design, 2026-11-26. Nothing here is built. Every expected number is to be read by the main
 session on the subprofile of 8.13 and on the window harness of
 [ir-receive](win-budget/ir-receive.md). For the read of a face this section replaces the first

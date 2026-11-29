@@ -4,7 +4,7 @@
 //! R3b — wz<->wz usrpwd handshake e2e (the live-wiring proof).
 //!
 //! Drives a REAL initiator<->responder unicast handshake over the actual
-//! `encode_init`/`encode_open` + `parse_inbound` + `dispatch_link_event` path,
+//! `encode_init`/`encode_open` + `parse_inbound` + `dispatch_datagram` path,
 //! pumping each side's emitted wire bytes into the other through
 //! `poll_and_dispatch_one`. Unlike the `wz_auth::usrpwd` / `auth_dispatch` kernel
 //! unit tests (which exercise the four-stage exchange through the dispatch in
@@ -13,7 +13,7 @@
 //!   - SEND: the four handshake send actions stage their usrpwd sub-ext into the
 //!     role ext chain, so `encode_init`/`encode_open` actually carry the auth
 //!     ext on the wire (asserted directly by re-parsing the InitSyn).
-//!   - RECV: `dispatch_link_event` feeds each admitted handshake frame's ext
+//!   - RECV: `dispatch_datagram` feeds each admitted handshake frame's ext
 //!     chain into the matching demux stage, and a usrpwd reject drives
 //!     `establishment.ext_rejected` (Accepting -> Closing,
 //!     `CloseReason::Generic` — R311y823) surfaced as
@@ -221,7 +221,7 @@ async fn usrpwd_matching_credentials_reach_established_on_both_sides() {
     // RETURNED, and a session-level test proves the slot holds and clears it;
     // neither proves the two are connected. This is the only assertion that
     // follows the value along its whole route -- real wire bytes ->
-    // `parse_inbound` -> `dispatch_link_event` -> the auth dispatch -> the
+    // `parse_inbound` -> `dispatch_datagram` -> the auth dispatch -> the
     // session slot -- which is exactly where a "correct value on a wrong route"
     // defect hides, because both halves pass in isolation.
     assert_eq!(

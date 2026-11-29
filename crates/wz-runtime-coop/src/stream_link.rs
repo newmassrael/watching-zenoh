@@ -614,10 +614,6 @@ impl SessionDatagramLink for NoStream {
         match *self {}
     }
 
-    fn takes_input(&self) -> bool {
-        match *self {}
-    }
-
     fn keeps_input(&self) -> bool {
         match *self {}
     }
@@ -1346,9 +1342,18 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         self.lost.end(cause);
     }
 
-    /// Whether a whole batch lies in the buffer for the next receive, which then needs no read.
-    fn batch_held(&self) -> bool {
-        self.rx.behind.get() == Behind::Whole
+    /// Whether the next receive takes input without a wait for the stream: a whole batch in the
+    /// buffer, which needs no read, or a buffer the last read filled to its end, behind which the
+    /// stream may hold the rest of what its peer sent (the next fragment of a message longer than
+    /// a batch), which the next receive reads at once. A read that finds nothing there leaves the
+    /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
+    /// back empty, and its link waits.
+    fn input_held(&self) -> bool {
+        match self.rx.behind.get() {
+            Behind::Whole => true,
+            Behind::Part => self.rx.held.get() == self.rx.len,
+            Behind::Unread => false,
+        }
     }
 
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
@@ -1976,10 +1981,11 @@ where
                 self.write_owed(&tx);
             }
         }
-        // A whole batch already held (the last read brought two) is read without waiting, and a
-        // link its owner waits on does not wait here. A link that still owes the stream waits its
+        // A whole batch already held (the last read brought two), or the rest behind a buffer the
+        // last read filled, is read without waiting, and a link its owner waits on does not wait
+        // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
-        if self.lost.get().is_none() && !self.batch_held() && !self.owner_waits_input() {
+        if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
             if !self.owes() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
@@ -1991,7 +1997,7 @@ where
     }
 
     fn holds_input(&self) -> bool {
-        self.batch_held()
+        self.input_held()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2921,6 +2927,56 @@ mod tests {
         assert_eq!(link.socket.waits.get(), 1, "part of a batch is not one");
         queue(&link, &batch(b"three")[3..]);
         assert_eq!(received(&link).as_deref(), Some(&b"three"[..]));
+    }
+
+    /// A read that fills the buffer to its end leaves input held: the stream may hold the rest of
+    /// what its peer sent (the next fragment of a message longer than a batch), so the next receive
+    /// reads it without a wait, and a loop that runs while its link holds input takes it in the
+    /// same turn. A read that finds nothing there leaves no input held, so the loop waits.
+    /// CONTROL: a batch short of the buffer's end leaves none. Turned red by `input_held`
+    /// answering the part of a batch without asking whether the buffer was filled to its end.
+    #[test]
+    fn a_read_that_filled_the_buffer_leaves_the_rest_to_be_read_without_a_wait() {
+        let link = link();
+        let mut wire = batch(&[7; 32]);
+        wire.extend(batch(b"two"));
+        queue(&link, &wire);
+        assert_eq!(received(&link), Some(std::vec![7; 32]));
+        assert_eq!(
+            link.rx.held.get(),
+            link.rx.len,
+            "the read filled the buffer"
+        );
+        assert!(link.holds_input(), "the stream may hold what followed");
+        link.service();
+        assert_eq!(link.socket.waits.get(), 0, "read without a wait");
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert!(
+            !link.holds_input(),
+            "CONTROL: a batch short of the buffer's end"
+        );
+        let reads = link.socket.reads.get();
+        assert_eq!(received(&link), None, "nothing more was sent");
+        assert_eq!(
+            link.socket.reads.get(),
+            reads + 1,
+            "the stream is read once"
+        );
+
+        let full = self::link();
+        queue(&full, &batch(&[9; 32]));
+        assert_eq!(received(&full), Some(std::vec![9; 32]));
+        assert!(
+            full.holds_input(),
+            "a filled buffer may have more behind it"
+        );
+        assert_eq!(received(&full), None, "the stream held nothing more");
+        assert!(
+            !full.holds_input(),
+            "the read that found nothing leaves none held"
+        );
+        full.service();
+        assert_eq!(full.socket.waits.get(), 1, "so the loop waits");
     }
 
     /// The copying receive hands over the batch the lending one would, past an empty batch, and

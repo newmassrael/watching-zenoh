@@ -295,7 +295,7 @@ use cache_ring::CacheRing;
 mod group;
 #[cfg(feature = "group")]
 use {
-    group::{GroupEntity, GroupFace, GroupJoining, GroupPut},
+    group::{GroupFace, GroupJoining, GroupPut},
     wz_capi_port::group::GroupJoin,
 };
 
@@ -406,8 +406,6 @@ use replay::{Replay, Retract, SendTo, TurnEnd};
 mod faces_added;
 
 mod transport;
-#[cfg(feature = "group")]
-use transport::TellGroups;
 use transport::TransportState;
 
 #[cfg(feature = "ticker")]
@@ -1597,7 +1595,7 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     #[cfg(not(wz_round))]
     direct: direct::DirectFaces<L, C>,
     /// Whether the session's config names a group, each joined at the open or the open refused
-    /// (`Core::join_groups`): a session that joined none hands a publish no groups' leg and
+    /// (`Core::join_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(all(not(wz_round), feature = "group"))]
     joins_groups: bool,
@@ -1636,9 +1634,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// the lock; a stale `true` costs one step that finds nothing, after which the read waits.
     #[cfg(wz_round)]
     input_held: AtomicBool,
-    /// Where a read waits for another read to hand back the session's buffer of waits. Only a
-    /// build with a read task beside the program's calls has two reads at once.
-    #[cfg(all(feature = "threads", wz_round))]
+    /// Where a read waits behind the read that holds the session's buffer of waits. Only a build
+    /// with a read task beside the program's calls has two reads at once.
+    #[cfg(feature = "threads")]
     hand_back: HandBack,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
@@ -1858,7 +1856,8 @@ pub(crate) struct Takes {
     /// The bound, in milliseconds, of the last wait for an outbound slot.
     #[cfg(feature = "listen")]
     pub(crate) slot_wait_bound_ms: core::sync::atomic::AtomicUsize,
-    /// The waits the read task's quiet read began, each counted once its bound is noted in
+    /// The waits of the read task's quiet passes it began (every face it turns that does not rest
+    /// found quiet by its last look), each counted once its bound is noted in
     /// [`Self::quiet_wait_bound_ms`] (`direct`): the read task waits in one now while these
     /// are more than [`Self::quiet_waits_ended`].
     #[cfg(all(
@@ -1867,41 +1866,65 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_waits_begun: core::sync::atomic::AtomicUsize,
-    /// The waits of a quiet read that came back, whatever ended them.
+    /// The waits of a quiet pass that came back, whatever ended them.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_waits_ended: core::sync::atomic::AtomicUsize,
-    /// The bound, in milliseconds, of the last wait a quiet read began.
+    /// The bound, in milliseconds, of the last wait a quiet pass began.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
-    /// The quiet reads that ended at a wait that found a port ready.
+    /// The waits a quiet pass began bounded at nothing: a look the whole read makes again, which
+    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_ms`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
+    /// The reads made behind the read that led the session's reads, served by its passes
+    /// (`direct`'s `read_pass`, `HandBack`).
+    #[cfg(feature = "threads")]
+    pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
+    /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
+    /// bound.
+    #[cfg(feature = "threads")]
+    pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
+    /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_ready: core::sync::atomic::AtomicUsize,
-    /// The quiet reads that ended at their deadline.
+    /// The waits of a quiet pass that ended at their bound, finding nothing ready.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// Why the last quiet read's run ended ([`QuietEnd`] as its number; none ran while 0).
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::quiet_step`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    pub(crate) quiet_end: core::sync::atomic::AtomicU8,
+    pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    /// The waits the read task made on its kept set, with nothing gathered under the session's
+    /// lock (`direct`, `CoopEngine::pass_on_kept`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -1911,52 +1934,6 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
-}
-
-/// Why a quiet read's run ended (`CoopEngine::read_quiet`), as the last run left it in
-/// [`Takes::quiet_ended`]: what a test of the run reads to tell an end at its deadline from one at
-/// an event of the session or of a face.
-#[cfg(all(
-    test,
-    not(wz_round),
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum QuietEnd {
-    /// The run began and has not ended.
-    Running = 1,
-    /// The read task's run moved on.
-    RunMoved,
-    /// A face owes its stack a write, or its link is over.
-    FaceOwes,
-    /// A face waits for a buffer for its input, or its session is not established.
-    FaceInput,
-    /// A wait found a port ready, or answered more entries than it was asked.
-    Port,
-    /// The session closed.
-    Closed,
-    /// The run's deadline passed.
-    Deadline,
-    /// The session's bookkeeping is owed.
-    Owed,
-    /// A periodic job is due.
-    Jobs,
-    /// A port is to be asked.
-    Ports,
-    /// The tokens of a face whose link was lost are owed their retraction.
-    #[cfg(feature = "liveliness")]
-    Retracting,
-    /// A group owes a whole read.
-    #[cfg(feature = "group")]
-    Group,
-    /// Another read holds a face's slot.
-    SlotHeld,
-    /// A face's pump is due.
-    PumpDue,
-    /// A step ended a face's link or staged a chain in its Router.
-    Stepped,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2010,61 +1987,63 @@ impl Takes {
         self.slot_waits_made.fetch_add(1, Ordering::Release);
     }
 
-    /// Note the wait a quiet read is about to make, for at most `ms` milliseconds.
+    /// Note the wait a quiet pass is about to make as `wait`: its bound noted and the wait counted
+    /// as begun. Always `true`, so a read notes its end (`Self::quiet_waited`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    fn quiet_wait(&self, ms: u32) {
+    fn quiet_wait_of(&self, wait: &IdleWait) -> bool {
+        let ms = match wait {
+            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) | IdleWait::Behind(ms) => *ms,
+            IdleWait::None => 0,
+        };
+        self.quiet_wait_bound(ms);
+        true
+    }
+
+    /// Note the wait a quiet pass is about to make, for at most `ms` milliseconds.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_wait_bound(&self, ms: u32) {
+        if ms == 0 {
+            self.quiet_zero_waits.fetch_add(1, Ordering::Relaxed);
+        }
         self.quiet_wait_bound_ms
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
     }
 
-    /// Note why the quiet read's run under way ended, or that one began.
+    /// Note how a quiet pass's wait, begun by [`Self::quiet_wait_of`], came back: at an entry it
+    /// found ready, or at its bound.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    fn end_quiet(&self, end: QuietEnd) {
-        self.quiet_end.store(end as u8, Ordering::Relaxed);
+    fn quiet_waited(&self, wait: &IdleWait) {
+        self.quiet_wait_ended(!wait.found().is_empty());
     }
 
-    /// Why the last quiet read's run ended; `None` while none ran.
+    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound.
     #[cfg(all(
         not(wz_round),
-        feature = "std",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        any(feature = "listen", feature = "group")
     ))]
-    pub(crate) fn quiet_ended(&self) -> Option<QuietEnd> {
-        let noted = self.quiet_end.load(Ordering::Relaxed);
-        [
-            QuietEnd::Running,
-            QuietEnd::RunMoved,
-            QuietEnd::FaceOwes,
-            QuietEnd::FaceInput,
-            QuietEnd::Port,
-            QuietEnd::Closed,
-            QuietEnd::Deadline,
-            QuietEnd::Owed,
-            QuietEnd::Jobs,
-            QuietEnd::Ports,
-            #[cfg(feature = "liveliness")]
-            QuietEnd::Retracting,
-            #[cfg(feature = "group")]
-            QuietEnd::Group,
-            QuietEnd::SlotHeld,
-            QuietEnd::PumpDue,
-            QuietEnd::Stepped,
-        ]
-        .into_iter()
-        .find(|end| *end as u8 == noted)
+    fn quiet_wait_ended(&self, found: bool) {
+        let ended = if found {
+            &self.quiet_ends_ready
+        } else {
+            &self.quiet_ends_at_deadline
+        };
+        ended.fetch_add(1, Ordering::Relaxed);
+        self.quiet_waits_ended.fetch_add(1, Ordering::Release);
     }
 
     /// Count the wait a read is about to make.
@@ -2077,11 +2056,14 @@ impl Takes {
     }
 }
 
-/// Where a read that found another read waiting with the session's buffer of waits
-/// ([`IdleWait::Behind`]) waits for the buffer to be handed back: woken then, it steps and its
-/// next wait is on the links, so a read task behind a program's read does not sleep out its bound
-/// while what arrives after that read waits for it.
-#[cfg(all(feature = "threads", wz_round))]
+/// Where a read that found another read leading the session's reads, holding the session's buffer
+/// of waits ([`IdleWait::Behind`]), waits behind it, as a follower: for the buffer to be handed
+/// back, and, where the read steps its faces itself, for each pass the leader ends holding the
+/// buffer still, which served what the follower asked (`direct`). Woken, a read of the round steps
+/// and its next wait is on the links; a read of the faces returns, its read made by the leader's
+/// pass. So no read gathers a second copy of the waits, and a read task behind a program's read
+/// does not sleep out its bound while what arrives after that read waits for it.
+#[cfg(feature = "threads")]
 struct HandBack {
     /// The reads waiting here now: a hand-back with none takes no lock.
     behind: core::sync::atomic::AtomicUsize,
@@ -2091,7 +2073,7 @@ struct HandBack {
     back: os::Condvar,
 }
 
-#[cfg(all(feature = "threads", wz_round))]
+#[cfg(feature = "threads")]
 impl HandBack {
     /// A hand-back no read waits at, made in `at` with its lock and condition variable made where
     /// they stay: a kernel's objects are not moved once made, so neither is built by value.
@@ -2122,22 +2104,38 @@ impl HandBack {
 
     /// Wait, with nothing of the session held, for a hand-back after `seen`, for at most `ms`
     /// milliseconds. A wake that comes early ends it as well: the read steps, and looks again.
-    fn wait(&self, seen: u64, ms: u32) {
+    /// Whether a hand-back ended it, rather than its bound. Out of line: a read waits behind
+    /// another only where two read at once.
+    #[inline(never)]
+    fn wait(&self, seen: u64, ms: u32) -> bool {
         let handed = lock(&self.handed);
         let handed = if *handed == seen {
             self.back.wait_timeout_ms(handed, u64::from(ms)).0
         } else {
             handed
         };
+        let woken = *handed != seen;
         drop(handed);
         self.behind.fetch_sub(1, Ordering::SeqCst);
+        woken
     }
 
-    /// The buffer was handed back, under the session's lock: wake every read waiting for it.
+    /// The buffer was handed back, or the read holding it ended a pass: wake every read waiting
+    /// behind it. A hand-back is made under the session's lock, which a read counts itself in under
+    /// (`Self::enter`), so none misses it; a pass's end is not, and a read counted in as a pass
+    /// ends is woken by the end of the next.
+    #[inline(always)]
     fn handed_back(&self) {
-        if self.behind.load(Ordering::SeqCst) == 0 {
-            return;
+        if self.behind.load(Ordering::SeqCst) != 0 {
+            self.wake_behind();
         }
+    }
+
+    /// Wake every read counted in behind (`Self::handed_back`): out of line, as a read waits
+    /// behind another only where two read at once.
+    #[cold]
+    #[inline(never)]
+    fn wake_behind(&self) {
         let mut handed = lock(&self.handed);
         *handed = handed.wrapping_add(1);
         drop(handed);
@@ -2154,7 +2152,18 @@ struct Confined<T>(T);
 /// the counts of the session's keys are touched only under this lock, so a key let go of after the
 /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
 /// racing a reader that holds the lock.
-struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(StateLock<Confined<Core<L, C>>>);
+/// Beside the lock, where a read task reads the faces on the kept set of its waits, the session's
+/// own due (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it
+/// lets go and the read task reads with nothing of the session held.
+struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    StateLock<Confined<Core<L, C>>>,
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    direct::SessionDue<L, C>,
+);
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// The lock made in `at`, nobody holding it, and the place of the state it guards handed back,
@@ -2164,10 +2173,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     ///
     /// # Safety
     /// As for [`LockForm::init_lock_at`], of a `Self`.
-    unsafe fn init_lock_at(at: NonNull<Self>) -> NonNull<Core<L, C>> {
-        // SAFETY: the caller's contract, for the one field; the state lies inside the lock's cell,
+    unsafe fn init_lock_at(
+        at: NonNull<Self>,
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        due: direct::SessionDue<L, C>,
+    ) -> NonNull<Core<L, C>> {
+        // SAFETY: the caller's contract, for each field; the state lies inside the lock's cell,
         // so its place is not null.
         unsafe {
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            core::ptr::addr_of_mut!((*at.as_ptr()).1).write(due);
             let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at.as_ptr()).0),
             ));
@@ -2187,13 +2210,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         // Marked before the take, so a take on the thread that holds the lock already fails a
         // debug build instead of waiting on itself.
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        CoreGuard::taken(<CoopForm as LockForm>::lock(&self.0), held)
+        CoreGuard::taken(
+            <CoopForm as LockForm>::lock(&self.0),
+            held,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            &self.1,
+        )
     }
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
         let guard = <CoopForm as LockForm>::try_lock(&self.0)?;
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        Some(CoreGuard::taken(guard, held))
+        Some(CoreGuard::taken(
+            guard,
+            held,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            &self.1,
+        ))
     }
 
     /// The state with no lock, the engine being let go of: the key arena is its owner's alone for
@@ -2223,6 +2264,13 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // A read waits for this lock inside its face's lend, so a face is only tried under it, never
     // waited on: the mark fails a debug build on such a wait (`FacePlace::lend`).
     _no_face_wait: wz_runtime_coop::sync::NoFaceWait,
+    /// The session's due the hold writes as it lets go.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    due: &'a direct::SessionDue<L, C>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
@@ -2239,12 +2287,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     fn taken(
         guard: StateGuard<'a, Confined<Core<L, C>>>,
         held: wz_capi_port::sync::SessionHeld,
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        due: &'a direct::SessionDue<L, C>,
     ) -> Self {
         guard.0.session.keys.owner_lock_taken();
         Self {
             guard,
             _held: held,
             _no_face_wait: wz_runtime_coop::sync::NoFaceWait::enter(),
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            due,
         }
     }
 }
@@ -2264,10 +2324,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L, C> {
-    // Out of line where the body marks the arena, in a debug build: every hold of the session is
-    // let go through it. A release build's body is empty, and a call to it would be all it costs.
-    #[cfg_attr(debug_assertions, inline(never))]
+    // Out of line where the body marks the arena, in a debug build, or writes the session's due:
+    // every hold of the session is let go through it. Elsewhere a release build's body is empty,
+    // and a call to it would be all it costs.
+    #[cfg_attr(
+        any(
+            debug_assertions,
+            all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            )
+        ),
+        inline(never)
+    )]
     fn drop(&mut self) {
+        // Written by every hold, whatever it changed: a word only some holds wrote would be stale
+        // after the others, and a stale word skips a due. Written before the lock is let go of, so
+        // a read of the word after a hold reads at least what that hold left.
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        self.due.leave(&self.guard.0);
         // Before the lock is let go of, which the guard's own drop does after this body.
         self.guard.0.session.keys.owner_lock_released();
     }
@@ -2696,6 +2776,22 @@ const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
     false
 }
 
+/// The place the take that decides a put is made at where each face's leg is sent apart
+/// (`CoopEngine::put_on_faces`), which a droppable put that finds the session held is answered by
+/// (`LinkRooms::for_held`): the groups' place (`direct::GROUPS_LEG`) on a session that joined a
+/// group, whose sends on its groups hold the session as a face's send holds its place, so a
+/// droppable put behind one is refused and told, whatever the state of the session's faces; the
+/// deciding place (`direct::DECIDING`) elsewhere, which is refused behind no send, each face's
+/// leg being dropped, if at all, on that face's own place after the take.
+#[cfg(all(wz_face_places, feature = "group"))]
+const fn put_take_place(joins_groups: bool) -> usize {
+    if joins_groups {
+        direct::GROUPS_LEG
+    } else {
+        direct::DECIDING
+    }
+}
+
 #[cfg(all(test, feature = "listen"))]
 mod probe_tests {
     use super::probes;
@@ -2802,9 +2898,9 @@ impl Asked {
     }
 
     /// Whether an earlier leg answered that nothing is sent: this leg sends nothing, and takes
-    /// nothing to learn it. Where each face's leg is sent apart the faces' one take is a put's
-    /// first, so only the groups' leg after it asks.
-    #[cfg(any(not(wz_face_places), feature = "group"))]
+    /// nothing to learn it. Where each face's leg is sent apart the faces' one take answers a put
+    /// whole, so no leg asks.
+    #[cfg(not(wz_face_places))]
     fn stops(&self) -> bool {
         matches!(self.answer.get(), Some(Answer::HeldBack | Answer::NotPlain))
     }
@@ -3702,7 +3798,7 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     #[cfg(all(feature = "group", wz_round))]
     group_reads: usize,
     /// How many places for a group's session the rows of the read slots' table made
-    /// (`CoopEngine::step_groups`), which a test of a group of one thread joined again counts.
+    /// (`CoopEngine::group_turn`), which a test of a group of one thread joined again counts.
     #[cfg(all(
         test,
         feature = "std",
@@ -3996,6 +4092,27 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self) -> bool {
         self.untold.owes_departure()
+    }
+}
+
+#[cfg(feature = "group")]
+impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
+    /// The row at the place of the group whose face is numbered `id`: no link of the faces' and a
+    /// life of a taken face over no endpoint, `Idle` for as long as the row stands, since no step
+    /// gives it an input (`TransportState::face_step`); `times` are the session's. The group is
+    /// held apart from the row, at its place (`TransportState::hold_group`).
+    fn of_group(id: FaceId, times: LinkTimes) -> Self {
+        Self {
+            id,
+            link: Link::Idle,
+            life: UnicastLink::new(times, LinkRole::Taken, 0),
+            replay: Replay::idle(),
+            facts: None,
+            #[cfg(feature = "connectivity")]
+            departed: false,
+            #[cfg(feature = "connectivity")]
+            untold: Untold::new(),
+        }
     }
 }
 
@@ -5160,7 +5277,7 @@ const UNLENT: &str = "a task of the session dispatched outside a pass that lends
 /// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
 /// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
-#[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+#[cfg(all(wz_round, wz_interest_answer, not(feature = "interest-answer")))]
 fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -5170,6 +5287,7 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
 
 /// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
 /// a link's dispatch hands it there and to no other plane (`Registry::dispatch_push`).
+#[cfg(wz_round)]
 fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -5503,6 +5621,11 @@ pub(crate) struct OpenHolds<'h> {
     /// place's first face.
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     pub(crate) direct_face: usize,
+    /// The place of one face where the links are tasks of the session and the face table keeps its
+    /// places in rows of its own, a row of the table the arena holds: a session whose tables take
+    /// their memory on use takes the table of the allocator.
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    pub(crate) face_place: usize,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -5601,6 +5724,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     plan.lay_direct_faces(holds.direct_face);
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    plan.lay_face_places(holds.face_place);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -6379,7 +6504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(wz_round)]
     fn links_settle(&self) -> Option<LinksSettled> {
         #[cfg(feature = "group")]
-        if !self.transport.groups.is_empty() {
+        if self.transport.joins_groups() {
             return None;
         }
         let links = &self.transport.links;
@@ -6726,17 +6851,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.settle_links(tx);
         #[cfg(not(feature = "interest-answer"))]
         let _ = tx;
-        // What a group's records owe its members is sent through its stage at once.
+        // What a group's records owe its members is sent through its stage at once, by the drain
+        // a read settles every face's records by: where the read steps each face itself, a group's
+        // sink is handed as the one type the read answers a face's records through, so the drain
+        // is one body for links and groups.
         #[cfg(feature = "group")]
-        for group in self
-            .transport
-            .groups
-            .iter()
-            .filter(|group| !group.has_ended())
-        {
+        for group in self.transport.groups().filter(|group| !group.has_ended()) {
+            #[cfg(not(wz_round))]
+            let replies =
+                &wz_session_core::response_sink::FaceSink::<&LinkActions<C, SinkOf<L>>, _>::Group(
+                    group.replies(),
+                );
+            #[cfg(wz_round)]
+            let replies = group.replies();
             self.session
                 .registry
-                .settle(HeldFace::new(group.at(), group.id()), group.replies());
+                .settle(HeldFace::new(group.at(), group.id()), replies);
         }
     }
 
@@ -6847,7 +6977,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session's local set, stepped once here so that its first JOIN leaves now.
     /// [`OpenError::Group`] for the first the network joins no group for, or whose session ended
     /// at its first step (its link did not open); a build without `group` answers every group so.
-    fn join_groups(&mut self) -> Result<(), OpenError> {
+    fn join_groups(
+        &mut self,
+        mut make_row: impl FnMut(&Self, usize) -> Result<(), OpenError>,
+    ) -> Result<(), OpenError> {
+        #[cfg(not(feature = "group"))]
+        let _ = &mut make_row;
         #[cfg(feature = "group")]
         for (at, join) in self.config.groups.clone().into_iter().enumerate() {
             // The open counts a set of tables and a receive buffer for each group up to the
@@ -6865,6 +7000,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let Ok(held) = self.session.registry.add_face(id) else {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
+            // The group's row of the reads is made before its place takes the group's record.
+            if let Err(refused) = make_row(self, held.at()) {
+                self.session.registry.remove_face(held);
+                return Err(refused);
+            }
             self.session
                 .registry
                 .set_unanswerable_final(id, self.policy.query_unanswerable_final());
@@ -6878,13 +7018,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     .registry
                     .install_shared_key_ids(id, ids.clone());
             }
-            match self.join_group(held, at, join) {
-                Ok(face) => self.transport.add_group(face),
+            let group = match self.join_group(held, at, join) {
+                Ok(group) => group,
                 Err(refused) => {
                     self.session.registry.remove_face(held);
                     return Err(refused);
                 }
+            };
+            // The group's row is the face table's at its tables' place, which the table holds free
+            // for it (the registry's places size the table), and the group is held apart from the
+            // row, at that place.
+            let row = Face::of_group(group.id(), link_times(&self.config));
+            if self.transport.links.place_face(held.at(), row).is_err() {
+                self.session.registry.remove_face(held);
+                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
+            self.transport.hold_group(held.at(), group);
+            self.transport.links.advance_face_id();
         }
         #[cfg(not(feature = "group"))]
         if !self.config.groups.is_empty() {
@@ -6947,6 +7097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(GroupJoining {
             face,
             join,
+            row,
             transport: halves.transport,
             receive: halves.receive,
             #[cfg(wz_round)]
@@ -7019,7 +7170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// tables the registry holds at its place, where the read steps the group's session itself:
     /// the stack joins the group, and the face owes the row of its place in the read slots' table
     /// what the row's slot takes of the join, its session, with a fresh dispatcher, built in the
-    /// row by the slot's holder (`CoopEngine::step_groups`). Its first step is the read's, which
+    /// row by the slot's holder (`CoopEngine::group_turn`). Its first step is the read's, which
     /// tells a link that did not open (`CoopEngine::first_group_steps`). [`OpenError::Group`]
     /// when the stack joins no such group.
     #[cfg(all(feature = "group", not(wz_round)))]
@@ -7123,10 +7274,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         };
         self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), tx);
-        #[cfg(feature = "group")]
-        for group in &self.transport.groups {
-            group.retract_keyexpr(mapping_id);
-        }
     }
 
     /// Ask each link, through `tx`, and each group the session joined for the tokens of the
@@ -7153,139 +7300,132 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let tables = tables(&self.session.registry);
             if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
-                for group in &self.transport.groups {
+                for group in self.transport.groups() {
                     group.ask_liveliness(row.id(), row.key().as_str(), &wire, row.history());
                 }
             }
         }
     }
 
-    /// Tell each group the session joined of the entity `row` names, as its row states it: what it
-    /// is declared as, its key as the links are told it, and the origin of the traffic it takes. A
-    /// session that joined no group reads nothing; a row told otherwise (a liveliness subscriber,
-    /// told as its Interest) is told nothing here.
-    // Out of line: a declaration's body, inlined into the operation the faces' holds run, holds
-    // none of a group's announcement, nor its frame the announcement's key. One body for every
-    // kind: the kind is read off the row.
-    #[cfg(feature = "group")]
-    #[inline(never)]
-    fn announce_row_to_groups(&self, row: DeclaredRow) {
-        if self.transport.groups.is_empty() {
-            return;
-        }
-        let tables = tables(&self.session.registry);
-        let Some(declaration) = tables.declaration_of(row) else {
-            return;
-        };
-        let wire = group::wire_key_of(tables.wire_of(declaration.key));
-        let retraction = tables.retraction_of(declaration.key);
-        self.transport.announce_to_groups(GroupEntity {
-            what: declaration.what,
-            entity: declaration.id,
-            keyexpr: declaration.key.as_str(),
-            wire: &wire,
-            retraction: retraction.as_ref(),
-            allowed_origin: declaration.origin,
-        });
-    }
-
-    /// Move each group on. A group whose session ended on its own (its link was lost) takes with
-    /// it what its members declared and the gets asked of them, as a lost link does, and is
-    /// joined again `redial_ms` later, and again after each attempt that fails, as zenoh-pico's
-    /// reopen task rejoins a lost multicast transport on the period it redials a lost link. Which
-    /// ends are worth a new join is the session core's rule
-    /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
-    #[cfg(feature = "group")]
+    /// Move each group on (`Self::upkeep_group`), where each group's session is a task of the
+    /// session's local set: the round's bookkeeping walks the face table for them.
+    #[cfg(all(feature = "group", wz_round))]
     fn poll_groups(&mut self, redial_ms: Option<u64>) {
         let now_us = self.clock.now_us();
-        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
-        for at in 0..self.transport.groups.len() {
-            let Some(group) = self.transport.groups.get_mut(at) else {
-                continue;
-            };
-            let id = group.id();
-            let face = HeldFace::new(group.at(), id);
-            #[cfg(wz_round)]
-            let outcome = group.take_outcome(&self.local);
-            #[cfg(not(wz_round))]
-            let outcome = group.take_outcome();
-            if let Some(outcome) = outcome {
-                self.lose_link(id);
-                if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
-                    self.rejoin_group_at(at, again_at(ms));
-                }
-                continue;
-            }
-            let due = self
-                .transport
-                .groups
-                .get(at)
-                .filter(|group| group.rejoin_due(now_us))
-                .map(|group| group.group_join().clone());
-            if let Some(join) = due {
-                match self.join_group(face, at, join) {
-                    Ok(joined) => {
-                        // Where the read steps the group's session itself, the new join's
-                        // session is built in the row of the group's place by the row's next
-                        // read, in the place of the one that ended (`CoopEngine::step_groups`).
-                        // The liveliness subscribers ask the group again, as they would have
-                        // had it been there when they were declared, as the tokio engine's
-                        // group asks again when it comes up. What the session announced is
-                        // not told again: neither upstream tells a group that comes up of
-                        // the entities a session already holds.
-                        #[cfg(feature = "liveliness")]
-                        {
-                            let tables = tables(&self.session.registry);
-                            for (_, row) in tables.liveliness_subscribers().iter() {
-                                joined.ask_liveliness(
-                                    row.id(),
-                                    row.key().as_str(),
-                                    &group::wire_key_of(tables.wire_of(row.key())),
-                                    row.history(),
-                                );
-                            }
-                        }
-                        if let Some(ended) = self.transport.groups.get_mut(at) {
-                            // A change of a member untold outlives the join that ended.
-                            #[cfg(feature = "connectivity")]
-                            joined.keep_untold_of(ended);
-                            #[cfg(feature = "resource-snapshot")]
-                            self.retired_groups.retire(&ended.message_reading());
-                            *ended = joined;
-                        }
-                    }
-                    Err(_) => {
-                        if let Some(ms) = redial_ms {
-                            self.rejoin_group_at(at, again_at(ms));
-                        }
-                    }
-                }
-            }
+        for at in 0..self.transport.links.places() {
+            self.upkeep_group(at, now_us, redial_ms);
         }
     }
 
-    /// Each group told the session's keyexprs that came up, at the open or joined again, asks for
-    /// its members' with the session's next entity id, as the tokio engine's group asks when it
-    /// comes up: once the join's first JOIN has left (`GroupFace::owes_keyexpr_ask`), as
-    /// zenoh-pico pulls its peers' resources once its multicast transport is open. Best effort: a member's own declarations reach the group later all the same, so
-    /// a session with no entity id left does not ask. Both forms run it with the groups' poll: the
-    /// round's bookkeeping, and the read that steps each group's session itself.
+    /// Move the group whose row lies at place `at` on, at `now_us`, a reading of the session's
+    /// clock; a place no group stands at is passed over. A group whose session ended on its own
+    /// (its link was lost) takes with it what its members declared and the gets asked of them, as
+    /// a lost link does, and is joined again `redial_ms` later, and again after each attempt that
+    /// fails, as zenoh-pico's reopen task rejoins a lost multicast transport on the period it
+    /// redials a lost link. Which ends are worth a new join is the session core's rule
+    /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
+    /// Where the read steps each group's session itself, the row's own turn moves it
+    /// (`CoopEngine::group_turn`), so no read walks the face table again for the groups.
     #[cfg(feature = "group")]
-    fn ask_groups_for_keyexprs(&mut self) {
-        for group in &self.transport.groups {
-            if group.owes_keyexpr_ask() {
-                if let Some(interest_id) = self.session.take_entity_id() {
-                    group.ask_keyexprs(u64::from(interest_id));
+    fn upkeep_group(&mut self, at: usize, now_us: u64, redial_ms: Option<u64>) {
+        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
+        let Some(group) = self.transport.group_at_mut(at) else {
+            return;
+        };
+        let id = group.id();
+        let row = group.row();
+        let face = HeldFace::new(group.at(), id);
+        #[cfg(wz_round)]
+        let outcome = group.take_outcome(&self.local);
+        #[cfg(not(wz_round))]
+        let outcome = group.take_outcome();
+        if let Some(outcome) = outcome {
+            self.lose_link(id);
+            if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
+                self.rejoin_group_at(at, again_at(ms));
+            }
+            return;
+        }
+        let due = self
+            .transport
+            .group_at(at)
+            .filter(|group| group.rejoin_due(now_us))
+            .map(|group| group.group_join().clone());
+        if let Some(join) = due {
+            match self.join_group(face, row, join) {
+                Ok(joined) => {
+                    // Where the read steps the group's session itself, the new join's
+                    // session is built in the row of the group's place by the turn of the row
+                    // that made the join, in the place of the one that ended
+                    // (`CoopEngine::group_turn`).
+                    // The liveliness subscribers ask the group again, as they would have
+                    // had it been there when they were declared, as the tokio engine's
+                    // group asks again when it comes up. What the session announced is
+                    // not told again: neither upstream tells a group that comes up of
+                    // the entities a session already holds.
+                    #[cfg(feature = "liveliness")]
+                    {
+                        let tables = tables(&self.session.registry);
+                        for (_, row) in tables.liveliness_subscribers().iter() {
+                            joined.ask_liveliness(
+                                row.id(),
+                                row.key().as_str(),
+                                &group::wire_key_of(tables.wire_of(row.key())),
+                                row.history(),
+                            );
+                        }
+                    }
+                    if let Some(ended) = self.transport.group_at_mut(at) {
+                        // A change of a member untold outlives the join that ended in the
+                        // group's member table where the read slot keeps it, which the next
+                        // join's session renews; a task's table goes with its task.
+                        #[cfg(feature = "resource-snapshot")]
+                        self.retired_groups.retire(&ended.message_reading());
+                        *ended = joined;
+                    }
+                }
+                Err(_) => {
+                    if let Some(ms) = redial_ms {
+                        self.rejoin_group_at(at, again_at(ms));
+                    }
                 }
             }
         }
     }
 
-    /// Join the group at place `at` again at `at_us`, on the session's clock; a place no group
-    /// stands at waits for nothing.
+    /// Each group's ask for its members' keyexprs (`Self::ask_group_for_keyexprs`), where each
+    /// group's session is a task: the round's bookkeeping makes it.
+    #[cfg(all(feature = "group", wz_round))]
+    fn ask_groups_for_keyexprs(&mut self) {
+        for at in 0..self.transport.links.places() {
+            self.ask_group_for_keyexprs(at);
+        }
+    }
+
+    /// The group at place `at`, told the session's keyexprs that came up, at the open or joined
+    /// again, asks for its members' with the session's next entity id, as the tokio engine's group
+    /// asks when it comes up: once the join's first JOIN has left
+    /// (`GroupFace::owes_keyexpr_ask`), as zenoh-pico pulls its peers' resources once its
+    /// multicast transport is open. Best effort: a member's own declarations reach the group later
+    /// all the same, so a session with no entity id left does not ask. Where the read steps each
+    /// group's session itself, the row's own turn asks, after the step that sent the JOIN.
+    #[cfg(feature = "group")]
+    fn ask_group_for_keyexprs(&mut self, at: usize) {
+        let Some(group) = self.transport.group_at(at) else {
+            return;
+        };
+        if group.owes_keyexpr_ask() {
+            if let Some(interest_id) = self.session.take_entity_id() {
+                group.ask_keyexprs(u64::from(interest_id));
+            }
+        }
+    }
+
+    /// Join the group whose row lies at place `at` again at `at_us`, on the session's clock; a
+    /// place no group stands at waits for nothing.
     #[cfg(feature = "group")]
     fn rejoin_group_at(&mut self, at: usize, at_us: u64) {
-        if let Some(group) = self.transport.groups.get_mut(at) {
+        if let Some(group) = self.transport.group_at_mut(at) {
             group.wait_to_rejoin(at_us);
         }
     }
@@ -7459,6 +7599,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         None
     }
 
+    /// The session's own due, in the links' milliseconds as a face row's due word holds its link's
+    /// (`wz_session_core::due_word`), for the word every hold writes as it lets go
+    /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
+    /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
+    /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
+    /// the bookkeeping's due and a periodic job's, `NO_DUE` for neither. The same dues the pass's
+    /// take of the lock reads (`CoopEngine::quiet_dues`), read once for every reading of the clock.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_due_ms(&self) -> u64 {
+        use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
+        #[cfg(feature = "time-base")]
+        if self.wake.is_none() && self.config.clock_moves.is_some() {
+            return DUE_READ_ANEW;
+        }
+        let owed = self.ledger.owed()
+            || self.ledger.counts_moved(self.seen())
+            || self.transport.links.ports_to_ask();
+        #[cfg(feature = "liveliness")]
+        let owed = owed || self.session.registry.retracting();
+        if owed {
+            return DUE_READ_ANEW;
+        }
+        let due_us = self.ledger.next_due_us();
+        #[cfg(feature = "ticker")]
+        let due_us = self
+            .tickers
+            .next_due_ms()
+            .map_or(due_us, |due_ms| due_us.min(due_ms.saturating_mul(1000)));
+        if due_us == u64::MAX {
+            return NO_DUE;
+        }
+        // Rounded down, so a read of the word is never past the due: a whole turn it asks for short
+        // of the due finds the bookkeeping not owed yet, and the gathered wait after it waits the
+        // rest (`Core::idle_wait`); one rounded up would step a quiet face past the due and wait
+        // on beyond it.
+        self.session_time.ms_at(due_us)
+    }
+
     /// What a read waits for before it steps the session: the link's next input, for at most
     /// [`CoopConfig::idle_wait_ms`] and at most `most_ms`, unless the link already holds some or
     /// waits in its own loop;
@@ -7512,6 +7694,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 *clock_now.get_or_insert_with(|| self.now_us()),
             ),
             None => bound,
+        };
+        // A count a step with no look moved (`direct`'s quiet step: a peer's declaration it read)
+        // is the next look's to settle, which the read after it makes with no wait.
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let most = if self.ledger.counts_moved(self.seen()) {
+            0
+        } else {
+            most
         };
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).
@@ -7614,10 +7808,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(wz_round)]
             self.run_tasks();
             #[cfg(feature = "resource-snapshot")]
-            for group in &self.transport.groups {
+            for group in self.transport.groups() {
                 self.retired_groups.retire(&group.message_reading());
             }
-            self.transport.groups.clear();
+            self.transport.drop_groups();
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
@@ -7828,6 +8022,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: Self::DIRECT_FACE_BYTES,
+            #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+            face_place: Self::FACE_PLACE_BYTES,
         }
     }
 
@@ -8144,7 +8340,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The faces' links keep the places the registry lends their tables at: one table of them.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         let places = lent.registry.face_places();
+        // Where the links are tasks of the session, each face's record is the only row it has: the
+        // face table keeps its places in rows of its own, a row for each place the registry lends
+        // the faces' tables at, lent from the session's arena (`ArenaPlan::lay_face_places`) or,
+        // where the tables take their memory on use, of the allocator at the table's making.
+        #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
+        let places = {
+            let places = lent.registry.face_places();
+            let bytes =
+                places.saturating_mul(core::mem::size_of::<transport::FacePlaceRow<L, C>>());
+            #[cfg(not(wz_on_use))]
+            let rows = lent
+                .arena
+                .arena_mut()
+                .lend::<transport::FacePlaceRow<L, C>, { usize::MAX }>(places)
+                .map_err(ArenaRefused::Lend)?;
+            #[cfg(wz_on_use)]
+            let rows = wz_session_core::bounded::BoundedVec::<
+                transport::FacePlaceRow<L, C>,
+                { usize::MAX },
+                crate::StatePolicy,
+            >::counted(places);
+            #[cfg(not(wz_on_use))]
+            let refused = lend_exhausted(bytes);
+            #[cfg(wz_on_use)]
+            let refused = heap_refused(bytes);
+            wz_runtime_coop::faces::OwnRows::free_in(rows, places).ok_or(refused)?
+        };
+        // Each face's record lies in the read's row of the face, one table of the faces.
+        // SAFETY: the rows were lent from the session's arena, or are made each in an allocation of
+        // its own where the tables take their memory on use, for the session's life, and stay where
+        // they lie, the table moved into the engine whole; the face table alone reaches their
+        // records' places.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+        let places = unsafe { direct::RowPlaces::over(&taken, lent.registry.face_places()) };
         // The waits a read makes at once, reserved here while the links hold nothing of what was
         // lent: none grows after.
         let room =
@@ -8253,9 +8484,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
         // of its lock is too; nothing takes the lock before the engine is handed out.
         let core_at = unsafe {
-            CoreLock::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
-                (*claim.value().as_ptr()).core
-            )))
+            CoreLock::init_lock_at(
+                NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)),
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                direct::SessionDue::new(clock.clone(), Core::<L, C>::quiet_due_ms),
+            )
         };
         let at = core_at.as_ptr();
         // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
@@ -8602,6 +8839,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(wz_round)]
         let samples = unsafe { core.session.lane.share() };
         let wire = core.transport.wire_zid;
+        // The links' milliseconds count from this reading: what the faces' rows read their links'
+        // due words on.
+        #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+        let due_epoch_us = core.session_time.us_at_ms(0);
         // SAFETY: the engine holds the handles beside the `Core` that owns the planes and reads
         // them last in its own drop, before its fields, `core` among them, are dropped.
         #[cfg(feature = "queryable")]
@@ -8653,6 +8894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 router,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 taken,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                due_epoch_us,
             );
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
@@ -8669,7 +8912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
-            #[cfg(all(feature = "threads", wz_round))]
+            #[cfg(feature = "threads")]
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
@@ -8740,7 +8983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     owed: _,
                 #[cfg(wz_round)]
                     input_held: _,
-                #[cfg(all(feature = "threads", wz_round))]
+                #[cfg(feature = "threads")]
                     hand_back: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
@@ -8803,7 +9046,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut held = self.core.lock();
         let core = &mut held.0;
         core.transport.listen_on_config()?;
-        core.join_groups()?;
+        // Each group's link is a task of its own, its place apart from any read's row.
+        core.join_groups(|_, _| Ok(()))?;
         // Asked as the arena asked it, so the dial role's face dials exactly when its plan lent
         // it a link.
         if crate::arena::dials_of(
@@ -9011,10 +9255,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.live().map_or(0, |core| {
             core.0
                 .transport
-                .groups
-                .iter()
+                .groups()
                 .map(|group| group.congestion_drops(priority))
                 .sum()
+        })
+    }
+
+    /// Each row of the session's face table that holds a group: its place, the place its group's
+    /// tables name, and whether the row holds no link of the faces' with its life `Idle`.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .transport
+                .links
+                .placed()
+                .filter_map(|(at, face)| {
+                    let group = core.0.transport.group_at(at)?;
+                    let rests = matches!(face.link, Link::Idle)
+                        && face.life.phase() == wz_session_core::link_life::LinkPhase::Idle;
+                    Some((at, group.at(), rests))
+                })
+                .collect()
         })
     }
 
@@ -9036,7 +9298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
         if let Some(core) = self.live() {
-            for group in &core.0.transport.groups {
+            for group in core.0.transport.groups() {
                 for _ in 0..count {
                     group.reply_stage().enqueue(reply());
                 }
@@ -9290,7 +9552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many places for a group's session the session made since the open, its first join
-    /// of each group and each join again (`CoopEngine::step_groups`). Compiled where its reader
+    /// of each group and each join again (`CoopEngine::group_turn`). Compiled where its reader
     /// is: the groups of one thread over the program's transport (`tests::one_thread::group`).
     #[cfg(all(
         test,
@@ -9595,7 +9857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // where the tokio engine's group charges it, the transport's dropped messages; it
             // leaves with the group's join, as what the group received does.
             #[cfg(feature = "group")]
-            for group in &core.0.transport.groups {
+            for group in core.0.transport.groups() {
                 report.absorb(&group.stats_report());
                 report.tx.n_dropped = report
                     .tx
@@ -9621,7 +9883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let held = self.core.lock();
         #[cfg(feature = "group")]
         {
-            let groups = held.0.transport.groups.iter();
+            let groups = held.0.transport.groups();
             let mut total = held
                 .0
                 .retired_groups
@@ -10009,9 +10271,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// through a write filter (`SessionEngine::publish_filtered` with none,
     /// `SessionEngine::put_plain_filtered`), sent to the peers the session's faces reach, then to
     /// its own subscribers, as zenoh-pico's `_z_write` sends one put over its transmit path.
-    /// Where each face's leg is sent apart, one take of the session answers the put and reads the
-    /// faces it goes to (`Self::put_on_faces`), and the groups' leg takes it once more for the
-    /// groups; elsewhere each face's leg (`Self::put_leg`) takes the session in its turn and the
+    /// Where each face's leg is sent apart, one take of the session answers the put, reads the
+    /// faces it goes to and writes each group's row (`Self::put_on_faces`); elsewhere each face's leg (`Self::put_leg`) takes the session in its turn and the
     /// first that holds it answers the put (`Asked`). A put no leg held the session for is
     /// answered here, by a take of its own. A link that is down skips it, as a send over it would.
     ///
@@ -10050,18 +10311,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let asked = Asked::new();
         let sent = if remote {
-            // Where each face's leg is sent apart, the groups' leg is a body of its own, which
-            // reads none of what a face's leg reads to send on a face's link. Where the faces share
-            // one send place, the one leg reaches the groups too (`FaceTx::reaches_groups`).
-            #[cfg(all(wz_face_places, feature = "group"))]
-            {
-                let faces = self.put_on_faces(put, droppable, &asked);
-                self.on_groups_leg(faces, |tx| match put.by {
-                    PutBy::Options(opts) => self.publish_to_groups_on(put, opts, &asked, tx),
-                    PutBy::Plain(_) => self.put_plain_groups_leg(put, &asked),
-                })
-            }
-            #[cfg(all(wz_face_places, not(feature = "group")))]
+            // Where each face's leg is sent apart, the take that decides the put writes it on each
+            // group's row (`Self::put_on_faces`). Where the faces share one send place, the one
+            // leg reaches the groups too (`FaceTx::reaches_groups`).
+            #[cfg(wz_face_places)]
             {
                 self.put_on_faces(put, droppable, &asked)
             }
@@ -10154,7 +10407,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let plan_at = match (put.by, row) {
             (PutBy::Plain(None), Some(row)) => {
                 #[cfg(feature = "group")]
-                let groups_left = core.transport.groups.is_empty();
+                let groups_left = !core.transport.joins_groups();
                 #[cfg(not(feature = "group"))]
                 let groups_left = true;
                 if groups_left {
@@ -10205,7 +10458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A group is sent a put by the general publish, which pushes it onto the group's stage,
         // where no leg of the put is the groups' own.
         #[cfg(all(wz_round, feature = "group"))]
-        if first && !core.transport.groups.is_empty() {
+        if first && core.transport.joins_groups() {
             return PutGoes::Unsent(Answer::NotPlain);
         }
         PutGoes::Plain(params, PlainBy::Named { head, plan_at })
@@ -10228,118 +10481,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(test)]
         core.filter_rows.set(core.filter_rows.get() + 1);
         tables(&core.session.registry).write_filters().get(handle)
-    }
-
-    /// The groups' leg of a publish where each face's leg is sent apart
-    /// (`Self::put_on_links`): the session taken as a face's leg takes it, and the put sent to
-    /// each group as the groups' part of a face's leg sends it (`Self::publish_to_groups`),
-    /// with none of that leg's work for the faces: no key looked up in the session's tables, no
-    /// plan of its publisher read, and no walk of the faces' links. A key a face's leg refuses
-    /// (`Self::leg_of`, an empty key, which names nothing whatever declaration it is named by) is
-    /// refused here too, as zenoh refuses a key that is not one on every transport alike.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
-    fn publish_to_groups_on(
-        &self,
-        put: &PutOn<'_>,
-        opts: &PublishOptions,
-        asked: &Asked,
-        tx: LinkTx<'_, C, SinkOf<L>>,
-    ) -> Result<usize, FanoutError> {
-        if asked.stops() {
-            return Ok(0);
-        }
-        let meta = opts.push_metadata();
-        let congestion = meta.qos.unwrap_or(QosLevel::DEFAULT).congestion();
-        let droppable = face_send::droppable(opts.reliable_bool(), congestion);
-        let mut core = match self.live_to_publish(droppable, tx.leg_place()) {
-            ToPublish::Live(core) => core,
-            ToPublish::Closed => return Ok(0),
-            ToPublish::DroppedOn { told } => {
-                return if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                };
-            }
-        };
-        let first = asked.first();
-        if let PutGoes::Unsent(answer) = Self::decide_put(&core.0, put, first) {
-            asked.answer_first(answer);
-            return Ok(0);
-        }
-        asked.answer_first(Answer::Through);
-        if NamedKey::literal(put.keyexpr).is_none() {
-            return Err(FanoutError::ExceedsCapacity);
-        }
-        let send = wz_session_core::session_actions::SendAs {
-            reliable: opts.reliable_bool(),
-            express: meta.is_express(),
-            priority: opts.priority_band(),
-        };
-        let publication = Publication {
-            keyexpr: put.keyexpr,
-            wire: put.wire,
-            payload: put.payload,
-            kind: opts.kind,
-            meta: &meta,
-            send,
-            head: None,
-        };
-        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        self.publish_to_groups(&mut core.0, &publication, send, None, tx)
-    }
-
-    /// The groups' own leg of a plain put (`PutBy::Plain`) where each face's leg is sent apart:
-    /// the session taken as a face's leg of a plain put takes it, the put answered as the first
-    /// leg answers it when no face's leg did, and written from its plain way onto each group the
-    /// session joined, as the general publish's groups' leg writes it (`Self::publish_to_groups`),
-    /// its key named as `put.wire` names it. Nothing is named in the session's tables, which a
-    /// group's key does not read, and no plan is kept. An empty key is left to the general publish
-    /// (`NotPlain`), which refuses it on every leg alike.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
-    fn put_plain_groups_leg(&self, put: &PutOn<'_>, asked: &Asked) -> Result<usize, FanoutError> {
-        if asked.stops() {
-            return Ok(0);
-        }
-        let Some(core) = self.live() else {
-            return Ok(0);
-        };
-        let params = match Self::decide_put(&core.0, put, asked.first()) {
-            PutGoes::Plain(params, PlainBy::Named { .. }) => params,
-            PutGoes::Unsent(answer) => {
-                asked.answer_first(answer);
-                return Ok(0);
-            }
-            // A plan stands at an epoch no group was joined at, and a put by options goes by the
-            // groups' leg of its own: neither is this leg's to send.
-            PutGoes::Plain(_, PlainBy::Planned(_)) | PutGoes::Options(_) => {
-                asked.answer_first(Answer::Through);
-                return Ok(0);
-            }
-        };
-        if put.keyexpr.is_empty() {
-            asked.answer_first(Answer::NotPlain);
-            return Ok(0);
-        }
-        asked.answer_first(Answer::Through);
-        // A plain put carries its QoS and nothing else of a publication's.
-        let meta = PushMetadata {
-            qos: params.qos,
-            ..PushMetadata::default()
-        };
-        let group_put = GroupPut {
-            keyexpr: put.keyexpr,
-            wire: put.wire,
-            payload: put.payload,
-            kind: SampleKind::Put,
-            meta: &meta,
-            reliable: params.reliable,
-            priority: params.priority,
-        };
-        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        self.put_on_groups(&core.0, group_put)
     }
 
     /// `put`'s leg through `tx`, what the caller holds of the one link (`Self::put_on_links`):
@@ -10634,7 +10775,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         droppable: bool,
         asked: &Asked,
     ) -> Result<usize, FanoutError> {
-        if !self.direct.any_awake() {
+        // A session's groups are rows the take reaches whatever its faces' state.
+        let faces_awake = self.direct.any_awake();
+        #[cfg(feature = "group")]
+        let reaches_rows = faces_awake || self.joins_groups;
+        #[cfg(not(feature = "group"))]
+        let reaches_rows = faces_awake;
+        if !reaches_rows {
             return Ok(0);
         }
         // A put by options read them before the take; a plain put's facts are read under it.
@@ -10645,7 +10792,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTx<'_, C, SinkOf<L>> = direct::FaceTx::deciding();
-        let core = match self.live_to_publish(droppable, deciding.leg_place()) {
+        // The place the take is made at follows the put's destinations, never its faces' state
+        // (`put_take_place`).
+        #[cfg(feature = "group")]
+        let leg_place = Some(put_take_place(self.joins_groups));
+        #[cfg(not(feature = "group"))]
+        let leg_place = deciding.leg_place();
+        let core = match self.live_to_publish(droppable, leg_place) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => return Ok(0),
             ToPublish::DroppedOn { told } => {
@@ -10690,8 +10843,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         )
                     }
                     PlainBy::Named { head, plan_at } => {
+                        // Named in the session's tables only for a face's leg (`Self::leg_of`).
                         #[cfg(test)]
-                        self.takes.namings.fetch_add(1, Ordering::Relaxed);
+                        if faces_awake {
+                            self.takes.namings.fetch_add(1, Ordering::Relaxed);
+                        }
                         (SampleKind::Put, &plain_meta, send, head, plan_at, None)
                     }
                 }
@@ -10708,6 +10864,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 (opts.kind, meta, send, head, None, None)
             }
         };
+        // A session whose faces all rest sends the put to its groups' rows alone, under the take
+        // that decided it, its key named nowhere in the session's tables. An empty key is no
+        // group's: a plain put is left to the general publish, which refuses it on every leg alike,
+        // and a put by options is refused here.
+        #[cfg(feature = "group")]
+        let group_put = GroupPut {
+            keyexpr: put.keyexpr,
+            wire: put.wire,
+            payload: put.payload,
+            kind,
+            meta,
+            reliable: send.reliable,
+            priority: send.priority,
+        };
+        #[cfg(feature = "group")]
+        if !faces_awake {
+            if put.keyexpr.is_empty() && matches!(put.by, PutBy::Plain(_)) {
+                asked.answer_first(Answer::NotPlain);
+                return Ok(0);
+            }
+            asked.answer_first(Answer::Through);
+            if put.keyexpr.is_empty() {
+                return Err(FanoutError::ExceedsCapacity);
+            }
+            if planned.is_some() {
+                return Ok(0);
+            }
+            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            return self.put_on_groups(&core.0, group_put);
+        }
         asked.answer_first(Answer::Through);
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
         // an empty key names nothing a link carries.
@@ -10757,8 +10943,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.0.config.tx_queue.wait_before_close_us,
             FIRST_FACE,
         );
+        // Each group's row is written under the take that decided the put: a group is written on
+        // through its own stage, under the session's lock, so it waits for no face's place and
+        // the put is decided once for faces and groups alike. A planned put's plan stands at an
+        // epoch no group was joined at, so a planned put is no group's.
+        #[cfg(feature = "group")]
+        let groups = if planned.is_none() && self.joins_groups {
+            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            self.put_on_groups(&core.0, group_put)
+        } else {
+            Ok(0)
+        };
+        #[cfg(not(feature = "group"))]
+        let groups: Result<usize, FanoutError> = Ok(0);
         drop(core);
-        self.on_face_legs(
+        // A group that failed answers the put, as the faces' failure would.
+        groups.and(self.on_face_legs(
             droppable,
             take,
             &mut |tx: LinkTx<'_, C, SinkOf<L>>| -> Result<usize, FanoutError> {
@@ -10767,7 +10967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     None => Ok(0),
                 }
             },
-        )
+        ))
     }
 
     /// Plan the plain way of `put`'s write filter at the sender's `epoch`, its first put at that
@@ -11002,9 +11202,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Send `put` as `send` says to each group the session joined, which its task frames and
     /// sends, but a group a dropped publish passes over (`skip`): what the last group that failed
-    /// came to, else `Ok(0)`. Where each face's leg is sent apart, the groups are sent by the one
-    /// leg that reaches them (`FaceTx::reaches_groups`), and `tx` of any other sends none.
-    #[cfg(feature = "group")]
+    /// came to, else `Ok(0)`. Where the faces share one send place, its one leg reaches them
+    /// (`FaceTx::reaches_groups`); where each face's leg is sent apart, the take that decides a
+    /// put writes the groups (`Self::put_on_faces`).
+    #[cfg(all(feature = "group", not(wz_face_places)))]
     fn publish_to_groups(
         &self,
         core: &mut Core<L, C>,
@@ -11043,7 +11244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let _ = tx;
             let mut outcome = Ok(0);
-            for group in &core.transport.groups {
+            for group in core.transport.groups() {
                 if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
                     continue;
                 }
@@ -11063,15 +11264,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// `put` on each group the session joined, by the groups' one leg: what the last group that
+    /// `put` on each group the session joined, under the session's lock: what the last group that
     /// failed came to, else `Ok(0)`. Where the read steps a group's session itself, a wait for
-    /// room runs no task, so nothing of the session is lent around a group's publish. Every group
-    /// is the groups' leg's, and a send on one is marked at that leg's place.
+    /// room runs no task, so nothing of the session is lent around a group's publish. A send on a
+    /// group is marked at the groups' place (`direct::GROUPS_LEG`).
     #[cfg(all(not(wz_round), feature = "group"))]
     #[inline(always)]
     fn put_on_groups(&self, core: &Core<L, C>, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
-        for group in &core.transport.groups {
+        for group in core.transport.groups() {
             let _sending = SendingOn::enter(
                 &self.sending_on,
                 Holder::Sending(mark_of_place(direct::GROUPS_LEG)),
@@ -11600,7 +11801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A listener's own filter asked no group.
                 #[cfg(feature = "group")]
                 if let WatchedRow::Filter(handle) = what {
-                    for group in &core.transport.groups {
+                    for group in core.transport.groups() {
                         group.end_filter(row_id(handle));
                     }
                 }
@@ -11775,8 +11976,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // that asks right after it hears the announcement finds it held.
             if !interest {
                 core.announce(row, tx);
-                #[cfg(feature = "group")]
-                core.announce_row_to_groups(row);
             }
             // Each group a write filter asks (`asks_for_filters`) is asked for its members'
             // declarations by the id the filter spent, as the tokio engine's group is.
@@ -11785,13 +11984,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .zip(row.handle::<kind::WriteFilter>())
                 .filter(|_| {
                     core.transport
-                        .groups
-                        .iter()
+                        .groups()
                         .any(|group| group.declarations().asks_for_filters())
                 });
             #[cfg(feature = "group")]
             if let Some(((plane, wire), handle)) = asked {
-                for group in &core.transport.groups {
+                for group in core.transport.groups() {
                     group.ask_filter(row_id(handle), u64::from(declared.id), plane, keyexpr, wire);
                 }
             }
@@ -11853,21 +12051,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let keyexpr_place = core.prefix_retraction(prefix);
                 let named_place = core.prefix_retraction(named);
                 // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them.
-                #[cfg(feature = "group")]
-                {
-                    #[cfg(feature = "liveliness")]
-                    let asked = row.table == DeclaredTable::LivelinessSubscribers;
-                    #[cfg(not(feature = "liveliness"))]
-                    let asked = false;
-                    if !asked {
-                        core.transport.retract_from_groups(id);
-                    }
-                    #[cfg(feature = "liveliness")]
-                    if asked {
-                        for group in &core.transport.groups {
-                            group.end_liveliness_ask(id);
-                        }
+                // retracted from them by the walk that retracts it from the faces
+                // (`Core::retract_at`).
+                #[cfg(all(feature = "group", feature = "liveliness"))]
+                if row.table == DeclaredTable::LivelinessSubscribers {
+                    for group in core.transport.groups() {
+                        group.end_liveliness_ask(id);
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.registry).undeclare_row(row)?;
@@ -12274,12 +12463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             };
             asked = Some(face);
-            let Some(group) = core
-                .transport
-                .groups
-                .iter()
-                .find(|group| group.id() == face)
-            else {
+            let Some(group) = core.transport.groups().find(|group| group.id() == face) else {
                 continue;
             };
             let finals = opts.remote_finals(group.member_count());
@@ -13297,8 +13481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if core
             .transport
-            .groups
-            .iter()
+            .groups()
             .any(|group| !group.declarations().asks_for_filters())
         {
             return true;
@@ -13373,6 +13556,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         if let Some(task) = task {
+            // The step it is in ends now, not at its wait's bound, and hands the session's buffer
+            // of waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
+            // wake, which every read waits on beside its links.
+            #[cfg(any(feature = "time-base", feature = "query"))]
+            if let Some(waker) = self
+                .live()
+                .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
+            {
+                waker.wake();
+            }
             task.thread.join();
         }
         Ok(())
@@ -13534,24 +13727,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
         let (first_group, first_member) = member_places(from);
-        core.0
+        // A local of its own, dropped before the guard whose rows it walks.
+        let mut groups = core
+            .0
             .transport
-            .groups
-            .iter()
+            .groups()
             .enumerate()
-            .skip(usize::try_from(first_group).ok()?)
-            .find_map(|(at, group)| {
-                // A group, or a member, whose place does not fit its half of a key has no key,
-                // and so is not listed.
-                let place = u32::try_from(at).ok()?;
-                let from_member = if place == first_group {
-                    first_member
-                } else {
-                    0
-                };
-                let (member, zid) = group.member_zid_from(usize::try_from(from_member).ok()?)?;
-                Some((member_key(place, u32::try_from(member).ok()?), zid))
-            })
+            .skip(usize::try_from(first_group).ok()?);
+        groups.find_map(|(at, group)| {
+            // A group, or a member, whose place does not fit its half of a key has no key,
+            // and so is not listed.
+            let place = u32::try_from(at).ok()?;
+            let from_member = if place == first_group {
+                first_member
+            } else {
+                0
+            };
+            let (member, zid) = group.member_zid_from(usize::try_from(from_member).ok()?)?;
+            Some((member_key(place, u32::try_from(member).ok()?), zid))
+        })
     }
 
     /// Each group's session sends its JOIN at its next step, which this call takes, as the tokio
@@ -13562,8 +13756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let core = &mut guard.0;
         let asked = core
             .transport
-            .groups
-            .iter()
+            .groups()
             .filter(|group| group.ask_join())
             .count();
         if asked == 0 {
@@ -13572,11 +13765,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         #[cfg(wz_round)]
         core.run_tasks();
         drop(guard);
-        // Where the read steps each group's session itself, the step is this call's, made with
-        // the session let go of as a read makes it; one asked from a callback's call leaves the
-        // JOIN to the next read.
+        // Where the read turns each group's row itself, the turn is a read's, made at once with no
+        // wait and the session let go of; one asked from a callback's call finds the rows held and
+        // leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
-        self.read_groups();
+        let _ = self.read_faces(false, 0);
         // What the step took from a group is handed out outside the lock, as a read's is.
         self.deliver();
         Ok(asked)
@@ -13868,11 +14061,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     tables_mut(&mut core.session.registry).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);
                 }
-                // And each group told the session's keyexprs, as a link is.
-                #[cfg(feature = "group")]
-                for group in &core.transport.groups {
-                    group.announce_keyexpr(id, keyexpr);
-                }
             }
             #[cfg(test)]
             self.takes.holds.fetch_add(1, Ordering::Relaxed);
@@ -14096,8 +14284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             #[cfg(feature = "group")]
             let groups = core
                 .transport
-                .groups
-                .iter()
+                .groups()
                 .filter(|group| match step {
                     BatchStep::Start => group.batch_start(),
                     BatchStep::Flush => group.batch_flush(),
@@ -14651,7 +14838,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.takes.wait(&wait);
         #[cfg(feature = "threads")]
         match (&wait, seen) {
-            (IdleWait::Behind(ms), Some(seen)) => self.hand_back.wait(seen, *ms),
+            (IdleWait::Behind(ms), Some(seen)) => {
+                self.hand_back.wait(seen, *ms);
+            }
             _ => wait.wait(self.rooms.waits(), sleep_ms),
         }
         #[cfg(not(feature = "threads"))]
@@ -14923,10 +15112,7 @@ mod clock_moves_tests {
         let wake = PosixWaits.wake().expect("the host makes a wake");
         moves.watch(wake.waker.clone());
         let (most, beside) = wake_beside(5_000, true, Some(&wake));
-        let mut wait = IdleWait::Input {
-            on: beside.into_iter().collect(),
-            ms: most,
-        };
+        let mut wait = IdleWait::on(beside.into_iter().collect(), most);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             word.tell();
@@ -15074,7 +15260,7 @@ mod member_key_tests {
     }
 }
 
-#[cfg(all(test, feature = "std", feature = "threads", wz_round))]
+#[cfg(all(test, feature = "std", feature = "threads"))]
 mod hand_back_tests {
     use super::{lock, HandBack};
     use core::ptr::NonNull;
@@ -15180,6 +15366,35 @@ mod leg_outcome_tests {
 mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
     use super::{Holder, SendingOn};
+
+    /// A droppable put on a session that joined a group takes the session at the groups' place,
+    /// whatever the state of its faces, since the place is read off whether a group is joined
+    /// alone: behind a send on a group it is refused and told, and behind a send on a face it
+    /// tries the session again (CONTROL). A session that joined no group takes it at the deciding
+    /// place, refused behind no send. Turned red by a take whose place follows anything but the
+    /// put's destinations (`put_take_place`), or by the deciding place on a session that joined a
+    /// group, which tries again behind a group's send.
+    #[cfg(all(feature = "group", wz_face_places))]
+    #[test]
+    fn a_droppable_put_behind_a_send_on_a_group_is_refused_whatever_its_faces() {
+        use wz_session_core::face_send::Room;
+        let group_send = Holder::Sending(super::mark_of_place(super::direct::GROUPS_LEG));
+        let face_send = Holder::Sending(super::mark_of_place(1));
+        let joined = Some(super::put_take_place(true));
+        assert!(
+            matches!(face_send.room::<()>(joined), Room::Free),
+            "CONTROL: behind a send on a face the session is tried again"
+        );
+        assert!(
+            matches!(group_send.room::<()>(joined), Room::Held(_)),
+            "behind a send on a group the put is refused"
+        );
+        let alone = Some(super::put_take_place(false));
+        assert!(
+            matches!(group_send.room::<()>(alone), Room::Free),
+            "a session of no group takes the session at the deciding place"
+        );
+    }
     use core::sync::atomic::Ordering;
     use portable_atomic::AtomicU64;
 
@@ -15393,10 +15608,10 @@ mod asked_tests {
 
     /// A put its first leg held back or found not plain stops every leg after it, whatever a later
     /// leg finds; one no leg answered yet, or one sent, stops none. Built where a leg after the
-    /// first asks it (`Asked::stops`): not where each face's leg is sent apart and no group is
-    /// joined, whose one take is every put's first. Turned red by a leg that sends after the put
-    /// was answered so, or that sends nothing after it was sent.
-    #[cfg(any(not(wz_face_places), feature = "group"))]
+    /// first asks it (`Asked::stops`): not where each face's leg is sent apart, whose one take is
+    /// every put's first. Turned red by a leg that sends after the put was answered so, or that
+    /// sends nothing after it was sent.
+    #[cfg(not(wz_face_places))]
     #[test]
     fn a_put_answered_unsent_stops_the_legs_after_it() {
         let asked = Asked::new();

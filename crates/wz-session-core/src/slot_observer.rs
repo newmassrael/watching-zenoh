@@ -419,6 +419,22 @@ pub trait RequesterTables {
     ))]
     fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>);
 
+    /// [`Self::dispatch_iteration_event`] for one record lent where its frame lies, which a
+    /// dispatch that tells the record's kind hands here for a Declare, a Response or a
+    /// ResponseFinal alone. A requester side that holds no pending get takes nothing of it.
+    #[cfg(any(
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-get"
+    ))]
+    fn dispatch_record<T: Storage, O: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
+    ) {
+        let _ = (record, peer_table);
+    }
+
     /// Whether a snapshot terminated since the last drain, its prune still to run.
     #[cfg(feature = "liveliness-get")]
     fn has_finalized(&self) -> bool;
@@ -461,6 +477,27 @@ impl<R: ReplySink, G: ReplySink, P: Storage> RequesterTables for Requesters<R, G
         self.liveliness_gets.dispatch_finals_of(event);
         #[cfg(any(feature = "codec-response", feature = "codec-response-final"))]
         self.replies.dispatch_finals_of(event);
+    }
+
+    #[cfg(any(
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-get"
+    ))]
+    fn dispatch_record<T: Storage, O: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
+    ) {
+        #[cfg(all(feature = "liveliness-get", feature = "codec-declare"))]
+        self.liveliness_gets.dispatch_record(record, peer_table);
+        #[cfg(any(
+            feature = "codec-response",
+            all(feature = "codec-frame", feature = "codec-response-final")
+        ))]
+        self.replies.dispatch_record(record, peer_table);
+        // Read by the tables the build reads a lent reply or snapshot into.
+        let _ = (record, peer_table);
     }
 
     #[cfg(feature = "liveliness-get")]
@@ -925,7 +962,7 @@ pub trait ObserverSinks {
     /// through it is the rows' own: [`Self::Queryable`], [`Self::LivelinessSubscriber`]; a
     /// subscriber's sample is handed to it ([`SampleDelivery`]) only by a dispatch that hands the
     /// samples out through it, so a caller that hands each sample out itself
-    /// ([`SlotObserverOf::dispatch_event_but_samples`]) names a context that takes none.
+    /// (`SlotObserverOf::dispatch_record_but_samples`) names a context that takes none.
     type Delivery;
     /// The application's tables, of storage `P`, as one bundle: the registries of the storage
     /// policies ([`RegistryTables`]), or the session's one table set, whose rows are the session's
@@ -2060,6 +2097,11 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
+        // A record is taken by its kind, by the planes it names alone.
+        #[cfg(wz_lent_records)]
+        if let IterationEvent::InPlace(record) = event {
+            return self.dispatch_record_among(cx, peers, requesters, &record, others, taken);
+        }
         let untaken = peers
             .subscribers
             .dispatch_iteration_event(&mut self.tables, cx, event);
@@ -2071,30 +2113,59 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         untaken
     }
 
-    /// [`Self::dispatch_event_among`] for a caller that hands every sample of the event out itself,
-    /// one subscriber at a time (`SubscriberPeer::lend_in_place`, `SubscriberPeer::take_record`):
-    /// the subscribers' side takes the rest of the event (`SubscriberPeer::take_control_of_event`),
-    /// binding the aliases the planes below resolve through, and no sample reaches `cx`, so a
-    /// delivery that holds no sample is enough for it. What else the caller took itself it says
-    /// with `taken`, as there.
+    /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
+    /// side of it (`SubscriberPeer::dispatch_record`), then the one plane its kind names
+    /// ([`Self::planes_of_record`]). Returns one when the record is a Push no subscription took,
+    /// else none.
     #[inline(never)]
-    pub fn dispatch_event_but_samples<Q: RequesterTables, O: OtherPeers, T: Storage>(
+    #[cfg(wz_lent_records)]
+    pub fn dispatch_record_among<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
-        event: IterationEvent<'_, '_>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        others: &O,
+        taken: TakenAhead,
+    ) -> usize
+    where
+        K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
+    {
+        let untaken = peers
+            .subscribers
+            .dispatch_record(&mut self.tables, cx, record);
+        let taken = Taken {
+            replies: false,
+            ahead: taken,
+        };
+        self.planes_of_record(cx, peers, requesters, record, others, taken);
+        untaken
+    }
+
+    /// [`Self::dispatch_record_among`] for a caller that hands a Push's sample out itself, one
+    /// subscriber at a time (`SubscriberPeer::lend_in_place`): the subscribers' side takes a
+    /// control record alone (`SubscriberPeer::take_control_of_record`), binding the aliases the
+    /// planes after it resolve through, and no sample reaches `cx`, so a delivery that holds no
+    /// sample is enough for it. What else the caller took itself it says with `taken`, as there.
+    #[inline(never)]
+    #[cfg(wz_lent_records)]
+    pub fn dispatch_record_but_samples<Q: RequesterTables, O: OtherPeers, T: Storage>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         others: &O,
         taken: TakenAhead,
     ) {
         peers
             .subscribers
-            .take_control_of_event(&mut self.tables, event);
+            .take_control_of_record(&mut self.tables, record);
         let taken = Taken {
             replies: false,
             ahead: taken,
         };
-        self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
+        self.planes_of_record(cx, peers, requesters, record, others, taken);
     }
 
     /// [`Self::dispatch_event_among`] to every plane but the subscribers' and the answers to the
@@ -2118,6 +2189,11 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             replies: true,
             ahead: taken,
         };
+        #[cfg(wz_lent_records)]
+        if let IterationEvent::InPlace(record) = event {
+            self.planes_of_record(cx, peers, requesters, &record, others, taken);
+            return;
+        }
         self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
     }
 
@@ -2130,11 +2206,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// name one entry ([`ReplyRegistry::dispatch_lent_reply`]).
     #[cfg(any(
         feature = "codec-response",
-        all(
-            feature = "rx-lent-control",
-            feature = "codec-frame",
-            feature = "codec-response-final"
-        )
+        all(feature = "codec-frame", feature = "codec-response-final")
     ))]
     pub fn dispatch_reply<R: ReplySink, Q: Storage, T: Storage>(
         &self,
@@ -2240,8 +2312,243 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             }
     }
 
+    /// The planes of one record lent where its frame lies after the subscribers' side, each reached
+    /// by the record's kind alone, as zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Request to the
+    /// queryables, a Declare to the peer's tokens, the declaration planes and the pending
+    /// snapshots, an Interest to the answers of the session's tokens, a reply to the pending gets,
+    /// and what the caller took itself (`taken`) to none. A Push is the subscribers' alone.
+    /// Inlined into each of its calls, so each keeps the one frame the planes' calls are made from.
+    #[inline(always)]
+    #[cfg(wz_lent_records)]
+    fn planes_of_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        others: &O,
+        taken: Taken,
+    ) {
+        use crate::driver_loop::RecordKind;
+        match record.kind() {
+            RecordKind::Push => {}
+            RecordKind::Request => {
+                #[cfg(feature = "query-queryable")]
+                self.queries_of_record(cx, peers, record, taken);
+            }
+            RecordKind::Declare => {
+                #[cfg(feature = "codec-declare")]
+                self.declarations_of_record(cx, peers, requesters, record, others, taken);
+            }
+            RecordKind::Interest => {
+                // A build that answers no peer's Interest (`interest-answer` off) stages none, as
+                // the subscriber plane does.
+                #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
+                peers.token_answers.answer_record(
+                    self.tables.held_tokens(),
+                    record,
+                    peers
+                        .subscribers
+                        .mapping_spaces_over(self.tables.own_space()),
+                );
+            }
+            RecordKind::Response | RecordKind::ResponseFinal => {
+                #[cfg(any(
+                    feature = "codec-response",
+                    feature = "codec-response-final",
+                    feature = "liveliness-get"
+                ))]
+                self.replies_of_record(peers, requesters, record, taken);
+            }
+            // A mesh's topology is the routing host's, which reads it beside the session.
+            RecordKind::Oam => {}
+        }
+        // Read by the planes the build has, which a build with none of them lacks.
+        let _ = (&cx, &peers, &requesters, others, taken.replies);
+    }
+
+    /// The queryables' plane of a Request lent where its frame lies, unless the caller took it
+    /// (`TakenAhead::queries`): resolved through both id spaces while the queryables are asked,
+    /// so the tables lend the two apart.
+    #[inline(always)]
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    fn queries_of_record<T: Storage>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        taken: Taken,
+    ) {
+        if taken.ahead.queries {
+            return;
+        }
+        let (own, queryables) = self.tables.queries_mut();
+        let spaces = peers.subscribers.mapping_spaces_over(own);
+        match queryables {
+            Some(queryables) => peers.queries.dispatch_record(
+                queryables,
+                cx,
+                record,
+                spaces,
+                &mut peers.replies,
+                &mut peers.finals,
+            ),
+            // Tables that keep no queryable still end a peer's query, as one no queryable answers.
+            None => peers.queries.dispatch_record(
+                &mut crate::session_tables::AbsentTable::<
+                    <K::Tables<P> as QueryTables<K::Queryable, K::QueryableId>>::Queryables,
+                >::new(),
+                cx,
+                record,
+                spaces,
+                &mut peers.replies,
+                &mut peers.finals,
+            ),
+        }
+    }
+
+    /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
+    /// it: the peer's tokens told to the liveliness subscribers (or their histories marked alone,
+    /// where the caller took each token: `TakenAhead::tokens`), the listeners on what the peer
+    /// declares with the session's own half of each kind's matching verdict, and the pending
+    /// snapshots unless the caller handed them their answers (`Taken::replies`). A
+    /// `Declare(DeclToken)` whose outer `interest_id` names a pending liveliness GET belongs to
+    /// that GET and to no subscriber.
+    #[inline(always)]
+    #[cfg(all(wz_lent_records, feature = "codec-declare"))]
+    fn declarations_of_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        others: &O,
+        taken: Taken,
+    ) {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            #[cfg(feature = "liveliness-get")]
+            let claimed = |id: u64| requesters.claims(id);
+            #[cfg(not(feature = "liveliness-get"))]
+            let claimed = |_: u64| false;
+            let (own, subscribers) = self.tables.liveliness_mut();
+            if taken.ahead.tokens {
+                if let Some(subscribers) = subscribers {
+                    crate::declare::liveliness_subscriber::mark_history_of_record(
+                        subscribers,
+                        record,
+                        &claimed,
+                    );
+                }
+            } else {
+                let spaces = peers.subscribers.mapping_spaces_over(own);
+                match subscribers {
+                    Some(subscribers) => {
+                        #[cfg(feature = "shared-application-half")]
+                        let subscribers = &mut CountedSubscribers {
+                            subs: subscribers,
+                            holders: &mut self.token_holders,
+                        };
+                        peers.tokens.dispatch_record_unclaimed(
+                            subscribers,
+                            cx,
+                            record,
+                            spaces,
+                            &claimed,
+                        )
+                    }
+                    // Tables that keep no liveliness subscriber still keep the peer's tokens.
+                    None => peers.tokens.dispatch_record_unclaimed(
+                        &mut crate::session_tables::AbsentTable::<
+                            <K::Tables<P> as LivelinessTables<
+                                K::LivelinessSubscriber,
+                                K::LivelinessSubscriberId,
+                            >>::LivelinessSubscribers,
+                        >::new(),
+                        cx,
+                        record,
+                        spaces,
+                        &claimed,
+                    ),
+                }
+            }
+        }
+        // The two id spaces this session resolves through, as the subscriber side just refreshed
+        // them: an `M=0` alias names an id WE declared and is answered out of the right table.
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "liveliness-token",
+            feature = "liveliness-get",
+        ))]
+        let peer_table = peers
+            .subscribers
+            .mapping_spaces_over(self.tables.own_space());
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        self.remote_subscribers.dispatch_record_of_kind(
+            &mut peers.remote_subscribers,
+            record,
+            peer_table,
+            &own,
+        );
+        #[cfg(feature = "declare-queryable")]
+        self.remote_queryables.dispatch_record_of_kind(
+            &mut peers.remote_queryables,
+            record,
+            peer_table,
+            &own,
+        );
+        #[cfg(all(feature = "liveliness-token", feature = "liveliness-get"))]
+        self.liveliness
+            .dispatch_record_unclaimed(record, peer_table, &|id| requesters.claims(id));
+        #[cfg(all(feature = "liveliness-token", not(feature = "liveliness-get")))]
+        self.liveliness
+            .dispatch_record_unclaimed(record, peer_table, &|_| false);
+        #[cfg(feature = "liveliness-get")]
+        if !taken.replies {
+            requesters.dispatch_record(record, peer_table);
+        }
+        // Read by the planes the build has, which a build with none of them lacks.
+        let _ = (&cx, &peers, &requesters, record, others, taken.ahead);
+    }
+
+    /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
+    /// the caller handed it to its get itself (`Taken::replies`).
+    #[inline(always)]
+    #[cfg(all(
+        wz_lent_records,
+        any(
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-get"
+        )
+    ))]
+    fn replies_of_record<Q: RequesterTables, T: Storage>(
+        &self,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        taken: Taken,
+    ) {
+        if !taken.replies {
+            requesters.dispatch_record(
+                record,
+                peers
+                    .subscribers
+                    .mapping_spaces_over(self.tables.own_space()),
+            );
+        }
+    }
+
     /// The planes after the subscribers' side of an event, the pending gets and snapshots told
-    /// its answers and the queryables its queries unless the caller took them (`taken`). Inlined into each of the three calls above, so each keeps the one
+    /// its answers and the queryables its queries unless the caller took them (`taken`). Inlined into each of its calls, so each keeps the one
     /// frame the planes' temporaries lie in.
     #[inline(always)]
     fn planes_beside_subscribers<Q: RequesterTables, O: OtherPeers, T: Storage>(
@@ -3195,11 +3502,50 @@ mod tests {
         );
     }
 
-    /// The fan that leaves a frame's samples to its caller takes the rest of it and delivers no
-    /// sample: the Push beside the `DeclKexpr` reaches no row through the context, and the alias
-    /// the `DeclKexpr` bound resolves a later Push the whole fan delivers.
+    /// A lent Declare reaches the listeners on what the peer declares through the record fan, which
+    /// hands it by its kind: the subscriber the peer declared is told once. Turned red by a fan
+    /// whose Declare arm (`SlotObserverOf::planes_of_record`) reaches no declaration plane.
+    #[cfg(feature = "rx-control")]
     #[test]
-    fn the_fan_but_samples_binds_the_aliases_and_delivers_no_sample() {
+    fn the_record_fan_hands_a_declare_to_the_declaration_planes_by_its_kind() {
+        use sce_forge_runtime::codec::SceCursor;
+        let mut f = fixture(false);
+        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let record = crate::driver_loop::InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
+        f.observer.dispatch_record_among(
+            &mut (),
+            &mut f.peers,
+            &mut f.requesters,
+            &record,
+            &NoOtherPeers,
+            TakenAhead::default(),
+        );
+        assert_eq!(
+            *f.declared.lock().unwrap(),
+            vec!["home/sub".to_string()],
+            "the peer's subscriber is told once"
+        );
+    }
+
+    /// The record fan that leaves a Push's sample to its caller still takes a control record's
+    /// subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push the whole
+    /// fan delivers, and the context is handed no sample of the record. Turned red by a fan that
+    /// leaves the subscribers' control side out (`SubscriberPeer::take_control_of_record`), which
+    /// leaves the later Push unresolved.
+    #[cfg(feature = "rx-control")]
+    #[test]
+    fn the_record_fan_but_samples_binds_the_aliases_and_delivers_no_sample() {
         use crate::session_tables::KeyForm;
         use wz_codecs::lent::{Push, WireexprLocal};
         let mut observer = SlotObserverOf::<LoggedTableSinks>::new();
@@ -3214,26 +3560,47 @@ mod tests {
                 BoxedSink::new(|_s: &dyn SampleView| {}),
             )
             .expect("a table of the build's bound has room");
-        let outcome = frame(vec![
-            NetworkMessage::Declare(Box::new(fx::declare_envelope_decl_kexpr(fx::decl_kexpr(
-                7, "topic/a",
-            )))),
-            NetworkMessage::Push(Box::new(push_literal("topic/a"))),
-        ]);
+        let declare = wz_codecs::lent::Declare {
+            body: wz_codecs::lent::DeclareVariant::CodecZenohDeclKexpr(
+                wz_codecs::lent::DeclKexpr {
+                    id: 7,
+                    keyexpr: Wireexpr {
+                        body: WireexprVariant::WireexprLocal(WireexprLocal {
+                            id: 0,
+                            suffix_len: Some(7),
+                            suffix: Some(
+                                sce_forge_runtime::codec::Bounded::new("topic/a").unwrap(),
+                            ),
+                        }),
+                    },
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&declare),
+        )
+        .expect("it decodes");
+        let record = crate::driver_loop::InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
         let mut log = HandleLog::default();
-        crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event_but_samples(
-                &mut log,
-                &mut peers,
-                &mut requesters,
-                event,
-                &NoOtherPeers,
-                TakenAhead::default(),
-            )
-        });
+        observer.dispatch_record_but_samples(
+            &mut log,
+            &mut peers,
+            &mut requesters,
+            &record,
+            &NoOtherPeers,
+            TakenAhead::default(),
+        );
         assert!(
             log.0.is_empty(),
-            "no sample of the event reaches the context"
+            "no sample of the record reaches the context"
         );
         let aliased = Push {
             keyexpr: Wireexpr {

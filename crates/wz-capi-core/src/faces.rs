@@ -1761,8 +1761,12 @@ struct SubEntry {
     /// reference library names one — see
     /// [`SubscribeOptions::with_retraction_naming`]. Kept for the same reason
     /// as `wire`: a face that joins later replays the subscription and must
-    /// retract it the way the first face does.
+    /// retract it the way the first face does. Read where a group is told of it, as its sink is:
+    /// a face is told of the subscription's row, which holds the rest.
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own subscriber delivers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: SubscriberSink,
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
@@ -1792,7 +1796,10 @@ struct QblEntry {
     held: [Option<KeyexprHandle>; 2],
     /// The key the retraction names beside the id — see
     /// [`SubEntry::retraction`].
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own queryable answers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: QueryableSink,
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
@@ -1900,6 +1907,8 @@ fn tell_liveliness(
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
+    /// Whether it asked for the tokens already held: what a group it joins later replays to it.
+    #[cfg(feature = "multicast-transport")]
     history: bool,
     /// The links the subscription is declared to; see [`SubEntry::links`].
     links: LinkRestriction,
@@ -3252,38 +3261,42 @@ impl SharedSession {
         !self.policy.is_inert()
     }
 
-    /// The node's INGRESS admission for the frame face `id` just decoded: a message the policy
-    /// denies is dropped from `outcome` before any subscriber, queryable or reply sink sees it.
-    /// The drive loop calls this for a whole frame and again for a fragment chain that
-    /// completes. A node with no policy returns at the first test, which is every node that
-    /// states none.
-    pub fn ingress(&self, id: u64, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
+    /// The node's INGRESS answer for one record face `id`'s receive read, by its facts: handed,
+    /// handed with the QoS a rule gives it, or handed nowhere, before any subscriber, queryable or
+    /// reply sink sees it. The receive's one walk asks it of every record of a frame and of a
+    /// fragment chain that completes alike, and only of a node that states a policy
+    /// ([`Self::has_policy`]). A face the registry no longer holds has its record handed.
+    pub fn admit_record(
+        &self,
+        id: u64,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        // Cloned out of the lock first: the verdict resolves the message's key through the face's
+        // own alias table, under the observer lock, and the registry's must not be held across it.
+        let session = self.lock().faces.get(&id).map(|face| face.session.clone());
+        match session {
+            Some(session) => self.admit_on(&session, facts),
+            None => wz_session_core::driver_loop::Admission::Deliver,
         }
-        #[cfg(feature = "interceptors")]
-        {
-            // Cloned out of the lock first: the verdict resolves the message's key through the
-            // face's own alias table, under the observer lock, and the registry's must not be
-            // held across that.
-            let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-            if let Some(session) = session {
-                session.apply_acl_ingress(outcome);
-            }
-        }
-        #[cfg(not(feature = "interceptors"))]
-        let _ = (id, outcome);
     }
 
-    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
-    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
-        }
+    /// The node's INGRESS answer for one record the receive of the face whose session the caller
+    /// holds read, by its facts: handed, handed with the QoS a rule gives it, or handed nowhere.
+    /// Asked only of a node that states a policy (`FaceHandle::judges`).
+    fn admit_on(
+        &self,
+        session: &TokioSession,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
         #[cfg(feature = "interceptors")]
-        session.apply_acl_ingress(outcome);
+        {
+            session.admit_ingress_facts(facts)
+        }
         #[cfg(not(feature = "interceptors"))]
-        let _ = (session, outcome);
+        {
+            let _ = (session, facts);
+            wz_session_core::driver_loop::Admission::Deliver
+        }
     }
 
     /// The next timestamp off this node's clock, or `None` when the node holds none (its role does
@@ -3751,19 +3764,10 @@ impl SharedSession {
         // what is sent over it names its keys in that form.
         #[cfg(feature = "shared-key-ids")]
         session.install_link_keys(self.key_ids.link_keys(id, &self.session_limits));
-        // This face's events are dispatched through the face session's own subscriber
-        // registry (`Self::dispatch`) and nothing here filters or forwards the owned
-        // messages of a frame, so the drive loop may report a frame of plain Puts as the
-        // places of its records and skip building a message for each.
-        //
-        // Unless the node states a traffic policy: a verdict is read from a message, and a
-        // frame reported as places in the datagram has none to read, so a policy that sat
-        // beside this lane would be stepped around by exactly the traffic the lane exists for
-        // (the receive bypass `tests/interceptors.rs` measures). The policy is installed on the
-        // face's session first, both flows, and the lane stays off for this node's faces only.
+        // The node's traffic policy is installed on the face's session, both flows, before the
+        // face carries anything: every record its receive reads is judged by it.
         #[cfg(feature = "interceptors")]
         self.policy.install_on(&session);
-        actions.set_plain_put_lane(!self.has_policy());
         // R3065 -- the face reads what its peer sends through the node's own clients.
         install_shm_reader(&session, &self.shm_clients);
         // Before the replay below declares anything on the face: the entities it replays are
@@ -4406,25 +4410,38 @@ impl SharedSession {
         // answers (a node to be told of, a list to pass on) is sent on the faces it names.
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
+        // A topology list lent where its frame lies is made its owned message for the plane,
+        // which reads owned lists; an owned batch is read as it came.
         #[cfg(feature = "gossip")]
-        if let (
-            Some(gossip),
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-        ) = (&self.gossip, &event)
-        {
-            let outbound = gossip.inbound(id, messages);
-            if !outbound.is_empty() {
-                let faces = self.lock();
-                Self::send_gossip(&faces.faces, None, outbound);
+        if let Some(gossip) = &self.gossip {
+            let lent;
+            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    &**messages
+                }
+                IterationEvent::InPlace(record) if record.oam().is_some() => {
+                    lent = record.to_message();
+                    lent.as_slice()
+                }
+                _ => &[],
+            };
+            if !messages.is_empty() {
+                let outbound = gossip.inbound(id, messages);
+                if !outbound.is_empty() {
+                    let faces = self.lock();
+                    Self::send_gossip(&faces.faces, None, outbound);
+                }
             }
         }
         // A query by an id of the shared dictionary is kept, so its replies mirror its key
         // form (`shared-key-ids`).
         #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
         session.actions().note_requests(&event);
-        // Read before the event is handed on: of the events a face's drive reports, only
-        // the lease check of a wake is due the sweeps below.
-        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        // Read before the event is handed on: of the events a face's drive reports, only a
+        // wake is due the sweeps below: the lease check of the drive loop's wake, or the
+        // application wake a pumped face's step raises at its earliest get's deadline. A frame
+        // cannot have expired a get.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_) | IterationEvent::AppWake);
         let receiving = ReceivingFrom::enter(session);
         session.dispatch_iteration_event(event);
         drop(receiving);
@@ -5804,6 +5821,7 @@ impl SharedSession {
             held,
             id,
             keyexpr,
+            #[cfg(feature = "multicast-transport")]
             history: options.history,
             links,
             wire,
@@ -6761,7 +6779,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };
@@ -7674,7 +7694,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };
@@ -7800,9 +7822,20 @@ impl FaceHandle {
         self.shared.next_reply_deadline_on(&self.session)
     }
 
-    /// [`SharedSession::ingress`] of this face.
-    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress_on(&self.session, outcome);
+    /// Whether the node judges the records this face's receive reads: it states a policy
+    /// ([`wz_session_core::driver_loop::EventSink::judges`]).
+    pub fn judges(&self) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// The node's ingress answer for one record this face's receive read, lent or owned, by its
+    /// facts: the admission of the one receive walk
+    /// ([`wz_session_core::driver_loop::EventSink::admit`]).
+    pub fn admit(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_on(&self.session, facts)
     }
 }
 
@@ -7812,8 +7845,15 @@ impl HeldFace for FaceHandle {
         self.dispatch(event);
     }
 
-    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        FaceHandle::ingress(self, outcome);
+    fn judges_records(&self) -> bool {
+        self.judges()
+    }
+
+    fn admit_record(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.admit(facts)
     }
 
     fn next_extra_deadline_ms(&self) -> Option<u64> {
@@ -7938,10 +7978,19 @@ impl FaceForwarder for CApiForwarder {
         self.shared.dispatch(id.0 + self.base, event);
     }
 
-    /// This face's ingress admission: the node's policy applied to the frame before the
-    /// subscribers see it. See [`SharedSession::ingress`].
-    fn ingress(&self, id: FaceId, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress(id.0 + self.base, outcome);
+    /// Whether the node judges this face's records: it states a policy.
+    fn judges_records(&self, _id: FaceId) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// This face's ingress answer: the node's policy asked of each record before the subscribers
+    /// see it. See [`SharedSession::admit_record`].
+    fn admit_record(
+        &self,
+        id: FaceId,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_record(id.0 + self.base, facts)
     }
 
     /// Arm this face's drive loop on its earliest pending `z_get` deadline, so
@@ -13005,9 +13054,10 @@ mod face_match_tests {
         ] {
             let (pair, mut engine) = establish_pair_with_responder_engine(init, resp).await;
             assert!(shared.face_up(face, &pair.resp_actions, false));
-            for outcome in peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down").await {
-                shared.dispatch(face, IterationEvent::Poll(&outcome));
-            }
+            peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down", &mut |event| {
+                shared.dispatch(face, event)
+            })
+            .await;
             links.push((face, pair, engine));
         }
         assert_eq!(
@@ -13033,11 +13083,14 @@ mod dispatch_wake_tests {
     use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
-    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
-    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
-    /// The get's deadline is a millisecond away and the test waits well past it before either
-    /// event, so no clock reading decides what the assertions read.
-    #[tokio::test]
+    /// A pending get past its deadline is swept at the face's application wake, which a pumped
+    /// face's step raises at its earliest get's deadline, and not by a frame that arrives before
+    /// it: a frame cannot have expired a get. On paused time: the get's deadline is a millisecond
+    /// away and the test moves the clock past it before either event, so the assertions read an
+    /// order of events and no measured time. The lease check's wake sweeps too, which the face
+    /// handle's test holds. Red on a dispatch that sweeps at the lease check alone
+    /// (`deadline_wake` in `SharedSession::dispatch_on`).
+    #[tokio::test(start_paused = true)]
     async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = SharedSession::new(
@@ -13066,7 +13119,7 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
 
         shared.dispatch(
             face,
@@ -13074,19 +13127,21 @@ mod dispatch_wake_tests {
         );
         assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
 
-        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        shared.dispatch(face, IterationEvent::AppWake);
         assert_eq!(
             finals.load(Ordering::SeqCst),
             1,
-            "the wake sweeps the get whose deadline passed"
+            "the application wake sweeps the get whose deadline passed"
         );
     }
 
     /// The face as its drive holds it reaches the face's own session with no lock of the
     /// registry: with the registry held by this thread, the handle reads the face's deadline and
-    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
-    /// up by the id, as `SharedSession::dispatch` does.
-    #[tokio::test]
+    /// sweeps the due get at the wake on a thread of its own. On paused time, which the drive's
+    /// thread reads through the test's runtime, so the get is past its deadline by the clock's
+    /// move and not by a wait. Red on a handle that looks its face up by the id, as
+    /// `SharedSession::dispatch` does.
+    #[tokio::test(start_paused = true)]
     async fn a_face_handle_reaches_its_session_with_the_registry_held() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = Arc::new(
@@ -13117,12 +13172,15 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
         let handle = shared.face_handle(face).expect("the face is registered");
 
         let (done_tx, done) = std::sync::mpsc::channel();
         let registry = shared.lock();
+        let runtime = tokio::runtime::Handle::current();
         let drive = std::thread::spawn(move || {
+            // The session's clock is the runtime's paused one only inside the runtime's context.
+            let _entered = runtime.enter();
             let deadline = handle.next_reply_deadline_ms();
             handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
             let _ = done_tx.send(deadline);
@@ -13223,8 +13281,22 @@ mod dispatch_wake_tests {
         use wz_runtime_core::TimeSource as _;
         use wz_runtime_tokio::session_glue::{
             drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+            RecordIntake,
         };
         use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        /// The node's ingress for the face, which every face of a session is driven with.
+        struct NodeIngress<'a>(&'a SharedSession, u64);
+        impl RecordIntake for NodeIngress<'_> {
+            fn judges(&self) -> bool {
+                self.0.has_policy()
+            }
+            fn admit(
+                &mut self,
+                facts: &wz_session_core::judged::JudgedFacts<'_>,
+            ) -> wz_session_core::driver_loop::Admission {
+                self.0.admit_record(self.1, facts)
+            }
+        }
         let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -13271,7 +13343,7 @@ mod dispatch_wake_tests {
                 revised: revised.as_deref(),
             },
             LoopStages {
-                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                intake: NodeIngress(&shared, face),
                 after_dispatch: || core::future::ready(()),
             },
         );

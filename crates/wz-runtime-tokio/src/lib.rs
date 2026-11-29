@@ -2901,6 +2901,54 @@ impl Lead {
     }
 }
 
+/// The bytes a stream's read took that no frame was handed for yet, from the start of the next
+/// frame, its prefix included: what a reader that takes the stream over reads first.
+#[cfg(all(feature = "transport-link-tcp", unix))]
+impl<B: AsRef<[u8]>> ReadState<B> {
+    pub(crate) fn held(&self) -> &[u8] {
+        match self {
+            Self::Idle => &[],
+            Self::IdleWith { lead } => &lead.bytes[lead.start..lead.end],
+            Self::Length { prefix, offset, .. } => &prefix[..*offset],
+            Self::Payload { frame, offset, .. } => &frame.as_ref()[..*offset],
+        }
+    }
+}
+
+#[cfg(all(test, feature = "transport-link-tcp", unix))]
+mod read_state_held_tests {
+    use super::{Lead, ReadState};
+
+    /// Each state hands over what it read and no frame took: nothing at rest, the lead's
+    /// unread bytes, the prefix read so far, and a frame's bytes up to where its read stopped,
+    /// prefix included. Red on a state that hands bytes a frame already took (the lead's
+    /// `start`) or past where its read stopped (the payload's `offset`).
+    #[test]
+    fn a_read_state_holds_what_no_frame_was_handed_for() {
+        assert!(ReadState::<Vec<u8>>::Idle.held().is_empty());
+        let mut lead = Lead::empty();
+        lead.bytes[..5].copy_from_slice(&[9, 9, 2, 0, 7]);
+        lead.start = 2;
+        lead.end = 5;
+        let with = ReadState::<Vec<u8>>::IdleWith {
+            lead: Box::new(lead),
+        };
+        assert_eq!(with.held(), &[2, 0, 7]);
+        let length = ReadState::<Vec<u8>>::Length {
+            prefix: [3, 0, 0, 0],
+            offset: 1,
+            width: 2,
+        };
+        assert_eq!(length.held(), &[3]);
+        let payload = ReadState::Payload {
+            frame: vec![3, 0, 1, 2, 0],
+            offset: 4,
+            prefix_width: 2,
+        };
+        assert_eq!(payload.held(), &[3, 0, 1, 2]);
+    }
+}
+
 /// Written out rather than derived: `#[derive(Default)]` on a generic enum
 /// bounds the parameter `B: Default`, and a recycled buffer has no default —
 /// it can only come from the arena that owns it. The default state is `Idle`

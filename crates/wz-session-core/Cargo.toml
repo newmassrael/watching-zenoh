@@ -62,7 +62,6 @@ feature-sets = [
         "bounded-heapless",
         "tx-lend-only",
         "rx-lent-only",
-        "rx-lent-control",
         "session-fixed-storage",
         "session-keeps-keyexprs",
         "limits-lent-at-open",
@@ -209,9 +208,9 @@ publish-statements = []
 
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
-# the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
-# rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
-# members those rows turn away. Without it no departure is held, as in a build with no watcher of
+# the departure is told (`link_life::LinkIo::departure`), and a group's member table keeps a gone
+# member's row until its changes are told (`multicast_dispatch::MemberWatch`), counts it at each
+# admission and counts apart the members those rows turn away. Without it no departure is held, as in a build with no watcher of
 # its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
 # `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
 # admits by the members that stand alone. Off by default, so a build that watches no face pays
@@ -554,14 +553,6 @@ rx-response = []
 # holds no token for an interest to find and takes no session a peer opens is therefore sent none of
 # these, so the Zephyr client that only answers does not decode them (docs/text-ownership.md).
 rx-control = []
-# Every record of a frame read in place is lent, the control records too: a Declare, an Interest and a
-# ResponseFinal are handed to the tables that read them where their frame lies, as a Push, a Request
-# and a Response are, and an Oam is judged and skipped (`network_message::RecordForm::LentControl`).
-# No record of such a frame is decoded into an owned message, so a build with it does not link the
-# owned walk, except to keep the counters of `transport-stats` and the namespace strip of
-# `routing-namespace`, which read owned messages. The slot profile has it (`session-slot`); a heap
-# engine whose receive is in place selects it. It changes nothing on the copying receive.
-rx-lent-control = []
 # The unicast receive reads each datagram where its link holds it (`unicast_rx::UnicastRx`): the
 # receive keeps a one-record buffer and the count of the paths its units took, and dispatches a
 # lent datagram record by record. A driver whose receive is in place selects it (`wz-runtime-coop`'s
@@ -1549,7 +1540,6 @@ session-slot = [
     "bounded-heapless",
     "tx-lend-only",
     "storage-profile",
-    "rx-lent-control",
     "session-fixed-storage",
 ]
 

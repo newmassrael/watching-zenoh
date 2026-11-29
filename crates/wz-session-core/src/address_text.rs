@@ -13,6 +13,10 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddr
 
 /// A socket address's text read by its family's reader: IPv6's when it opens with a bracket and
 /// IPv4's otherwise, as `SocketAddr`'s own reader tells them apart. `None` for anything else.
+// Out of line, as each rule below is: the session reads an address's text at its open, its dials
+// and its groups' joins (the group, its `#iface=`, its `#join=`, its `#bind=`), and a copy of
+// the reader inlined at each of those callers was the grammar again in each of them.
+#[inline(never)]
 pub fn read_socket_addr(text: &[u8]) -> Option<SocketAddr> {
     if text.first() == Some(&b'[') {
         read_socket_addr_v6(text).map(SocketAddr::V6)
@@ -34,6 +38,8 @@ pub fn read_port(text: &[u8]) -> Option<u16> {
 
 /// The whole of `text` as an address of either family, as `IpAddr`'s `FromStr` reads it: an IPv4
 /// address's text, or else an IPv6 one's.
+// Out of line for the reason `read_socket_addr` is.
+#[inline(never)]
 pub fn read_ip_addr(text: &[u8]) -> Option<IpAddr> {
     read_ipv4_addr(text)
         .map(IpAddr::V4)
@@ -41,6 +47,8 @@ pub fn read_ip_addr(text: &[u8]) -> Option<IpAddr> {
 }
 
 /// The whole of `text` as an IPv4 address, as `Ipv4Addr`'s `FromStr` reads it (`ipv4_address`).
+// Out of line for the reason `read_socket_addr` is.
+#[inline(never)]
 pub fn read_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
     let mut text = Text(text);
     let octets = ipv4_address(&mut text)?;
@@ -49,6 +57,8 @@ pub fn read_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
 
 /// The whole of `text` as an IPv6 address, as `Ipv6Addr`'s `FromStr` reads it: no brackets and
 /// no scope (`ipv6_address`).
+// Out of line for the reason `read_socket_addr` is.
+#[inline(never)]
 pub fn read_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
     let mut text = Text(text);
     let groups = ipv6_address(&mut text)?;

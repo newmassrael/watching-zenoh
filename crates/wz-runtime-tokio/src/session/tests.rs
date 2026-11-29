@@ -1609,40 +1609,38 @@ fn inbound_push_aliased_in_our_space(
     }
 }
 
-/// A frame of plain Puts as the drive loop reports it on the lane: `puts` encoded back to
-/// back as the wire carries them, then read by the same reader the loop uses.
+/// A frame of Puts as an owned batch: `(id, suffix, payload)` each, a literal key for id 0 and
+/// an alias of the sending peer's for any other.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 fn plain_puts_frame(
     puts: &[(wz_session_core::wire_id::ExprId, Option<&str>, &[u8])],
 ) -> wz_session_core::driver_loop::DriverLoopOutcome {
-    let mut batch = Vec::new();
-    for (id, suffix, payload) in puts {
-        let push = wz_session_core::lent_push::put_with_qos(
-            *id,
-            *suffix,
-            payload,
-            wz_session_core::sample::QosLevel::DEFAULT,
-        )
-        .expect("within the bounds");
-        let mut one = Vec::new();
-        push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-            .expect("a Vec grows");
-        batch.extend_from_slice(&one);
-    }
-    let frame = wz_session_core::link::RxBytes::from(batch);
-    let puts = wz_session_core::plain_push::read_plain_puts(&frame).expect("every record is plain");
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePlainPuts {
+    let messages = puts
+        .iter()
+        .map(|(id, suffix, payload)| {
+            let push = match (*id, *suffix) {
+                (0, Some(key)) => wz_session_core::push_build::build_push_literal(key, payload),
+                (id, suffix) => {
+                    wz_session_core::push_build::build_push_aliased(id, suffix, payload)
+                }
+            }
+            .expect("a Put within the bounds");
+            wz_session_core::network_message::NetworkMessage::Push(Box::new(push))
+        })
+        .collect();
+    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        priority: wz_session_core::qos::Priority::DEFAULT,
         reliable: true,
         sn: 0,
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        payload: frame,
-        puts,
+        messages,
+        has_ext: false,
+        extensions: Vec::new(),
     }
 }
 
-/// The lane through a whole session: a frame of plain Puts calls the subscriber's callback
-/// once per Put that routes, in the order they lie in the frame, with the key, the payload
-/// and the reliability the owned path would give it; a key nobody declared is dropped.
+/// A frame of Puts through a whole session calls the subscriber's callback once per Put that
+/// routes, in the order they lie in the frame, with its key, payload and reliability; a key
+/// nobody declared is dropped.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 #[test]
 fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
@@ -1675,51 +1673,6 @@ fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
             ("home/a".to_string(), b"333".to_vec(), true),
         ]
     );
-}
-
-/// The callback of a frame of plain Puts is told that a Put's key is the one it was handed in
-/// the call before only when it is: never for the first Put of a frame, and not across a Put
-/// to another key, however many calls the frame makes.
-#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
-#[test]
-fn a_frame_of_plain_puts_tells_the_callback_when_a_key_repeats_the_one_before() {
-    let (session, _driver) = build_session();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
-    let seen_cb = seen.clone();
-    let _sub = session
-        .declare_subscriber("home/**", SubscribeOptions::default(), move |sample| {
-            seen_cb
-                .lock()
-                .unwrap()
-                .push((sample.keyexpr().to_string(), sample.keyexpr_unchanged()));
-        })
-        .expect("declared");
-
-    let first = plain_puts_frame(&[
-        (0, Some("home/a"), b"1"),
-        (0, Some("home/a"), b"2"),
-        (0, Some("home/b"), b"3"),
-        (0, Some("home/a"), b"4"),
-        (0, Some("home/a"), b"5"),
-    ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&first));
-    // The next frame starts on the key the last one ended on, which is not said to repeat.
-    let second = plain_puts_frame(&[(0, Some("home/a"), b"6"), (0, Some("home/a"), b"7")]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
-
-    let want: Vec<(String, bool)> = [
-        ("home/a", false),
-        ("home/a", true),
-        ("home/b", false),
-        ("home/a", false),
-        ("home/a", true),
-        ("home/a", false),
-        ("home/a", true),
-    ]
-    .iter()
-    .map(|(key, same)| (key.to_string(), *same))
-    .collect();
-    assert_eq!(*seen.lock().unwrap(), want);
 }
 
 /// A callback that undeclares its own subscriber in the middle of a frame is not called for
@@ -1757,23 +1710,21 @@ fn a_callback_that_undeclares_itself_is_not_called_again_in_the_same_frame() {
     );
 }
 
-/// A shared callback hears a frame of plain Puts from the dispatch that matched it, before the
+/// A shared callback hears a frame of Puts from the dispatch that matched it, before the
 /// dispatch returns: once a Put that routes, in the order they lie in the frame, with its key and
-/// payload, told that a key repeats only when it repeats the one it was handed just before. Red
-/// on a dispatch whose span does not hand over what its rows owed it.
+/// payload. Red on a dispatch whose span does not hand over what its rows owed it.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 #[test]
 fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_it() {
     let (session, _driver) = build_session();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let seen_cb = seen.clone();
     let _sub = session
         .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |sample| {
-            seen_cb.lock().unwrap().push((
-                sample.keyexpr().to_string(),
-                sample.payload().to_vec(),
-                sample.keyexpr_unchanged(),
-            ));
+            seen_cb
+                .lock()
+                .unwrap()
+                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
         })
         .expect("declared");
 
@@ -1787,14 +1738,14 @@ fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_
     let second = plain_puts_frame(&[(0, Some("home/b"), b"4")]);
     session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
 
-    let want: Vec<(String, Vec<u8>, bool)> = [
-        ("home/a", "1", false),
-        ("home/a", "2", true),
-        ("home/b", "3", false),
-        ("home/b", "4", false),
+    let want: Vec<(String, Vec<u8>)> = [
+        ("home/a", "1"),
+        ("home/a", "2"),
+        ("home/b", "3"),
+        ("home/b", "4"),
     ]
     .iter()
-    .map(|(key, payload, same)| (key.to_string(), payload.as_bytes().to_vec(), *same))
+    .map(|(key, payload)| (key.to_string(), payload.as_bytes().to_vec()))
     .collect();
     assert_eq!(*seen.lock().unwrap(), want);
 }
@@ -1857,51 +1808,6 @@ fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
         .publish("home/loop", b"x", PublishOptions::put())
         .unwrap();
     assert_eq!(heard.load(Ordering::SeqCst), 1);
-}
-
-/// The lane reads an `M=0` alias, an id this session declared, as the owned path does.
-#[cfg(all(
-    feature = "codec-push",
-    feature = "declare-keyexpr",
-    feature = "pubsub-put"
-))]
-#[test]
-fn a_plain_put_on_an_alias_in_our_own_space_fires_a_subscriber() {
-    let (session, _driver) = build_session();
-    session
-        .actions()
-        .send_declare_keyexpr(7, "home/temp")
-        .expect("hardcoded canonical literal keyexpr");
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let seen_cb = seen.clone();
-    let _sub = session
-        .declare_subscriber("home/temp", SubscribeOptions::default(), move |sample| {
-            seen_cb
-                .lock()
-                .unwrap()
-                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
-        })
-        .expect("declared");
-
-    // Header 0x1d (Push, no N, M=0), id 7, Put header, length, payload: the bytes of
-    // `inbound_push_aliased_in_our_space`'s Push.
-    let bytes = vec![0x1du8, 7, 0x01, 4, b'2', b'2', b'.', b'5'];
-    let frame = wz_session_core::link::RxBytes::from(bytes);
-    let puts = wz_session_core::plain_push::read_plain_puts(&frame).expect("a plain put");
-    assert!(!puts[0].sender_mapping, "M=0: the id is in OUR space");
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePlainPuts {
-        reliable: true,
-        sn: 0,
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        payload: frame,
-        puts,
-    };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
-
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec![("home/temp".to_string(), b"22.5".to_vec())]
-    );
 }
 
 /// R311y739 — THE WIRING PROOF, and it is deliberately end-to-end rather than a
@@ -10354,6 +10260,54 @@ fn a_registration_staging_dropped_unfinished_runs_its_own_fires() {
     assert_eq!(ran.load(Ordering::SeqCst), 11);
 }
 
+/// A loopback publish through one face of a node over a shared half delivers to its own
+/// subscriber before it returns and runs no fire another face staged on the half's queue, which
+/// that face's drain runs. Red on a loopback drain that takes the whole queue
+/// (`Session::drain_local_fires_if_inline` over a shared half), or on a publish that opens no
+/// staging of its own (`Session::local_delivery_staging`): the face's fire would run inside it.
+#[cfg(all(feature = "codec-push", feature = "pubsub-allow-loop"))]
+#[test]
+fn a_loopback_publish_over_a_shared_half_runs_its_own_fires_and_no_faces() {
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let (actions, _driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::sharing(half.lock(), &limits),
+    ));
+    let face = TokioSession::new(actions, observer, Arc::new(TokioTime::new()))
+        .with_local_delivery_drain(LocalDeliveryDrain::Caller)
+        .over_shared_half(&half);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = Arc::clone(&told);
+    let _subscriber = face
+        .register_subscriber_row_shared("demo/own/loop", SubscribeOptions::default(), move |_| {
+            heard.lock().unwrap().push("its own sample");
+        })
+        .expect("the table has room for one subscriber");
+    face.drain_deferred_fires();
+    let staged_by_face = Arc::clone(&told);
+    half.fires().stage(Box::new(move || {
+        staged_by_face.lock().unwrap().push("another face's sample");
+    }));
+    face.publish("demo/own/loop", b"x", PublishOptions::put())
+        .expect("the loopback publish is sent");
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["its own sample"],
+        "the publish delivered its own sample and ran no face's fire"
+    );
+    assert!(
+        face.has_pending_fires(),
+        "the other face's fire waits for a face's drain"
+    );
+    assert_eq!(face.drain_deferred_fires(), 1);
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["its own sample", "another face's sample"]
+    );
+}
+
 /// A matching row one face of a node registers hears a subscriber another face registers in the
 /// half they share, and its going: the registering face's row path re-judges the half's watches.
 /// A row that counts as zenoh's session does also hears a subscriber that hears peers alone, which
@@ -18692,15 +18646,12 @@ fn session_egress_acl_is_inert_with_no_policy_installed() {
     );
 }
 
-/// R2702 — the INGRESS half: a deny rule drops the governed message OUT of the
-/// inbound batch, before the observer fans it out.
+/// R2702 — the INGRESS half: a deny rule refuses the governed message, each
+/// message judged as the receive's one walk judges a record, before the observer
+/// fans it out.
 ///
-/// The batch is the outcome's own `Vec`, so the drop is a `retain` and nothing
-/// is cloned — which is the whole reason this is expressible at the loop and
-/// nowhere after it.
-///
-/// ANTI-VACUITY, again as a pair: the ungoverned message SURVIVES the same call
-/// under the same policy, so a decorator that emptied every batch fails here.
+/// ANTI-VACUITY, again as a pair: the ungoverned message SURVIVES the same
+/// answer under the same policy, so an ingress that refused everything fails here.
 #[cfg(feature = "access-acl")]
 #[test]
 fn session_ingress_acl_drops_a_governed_message_from_the_batch() {
@@ -18712,8 +18663,7 @@ fn session_ingress_acl_drops_a_governed_message_from_the_batch() {
         .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
     session.set_interceptors(acl_ingress_deny_admin());
 
-    let mut outcome = two_message_inbound_batch();
-    session.apply_acl_ingress(&mut outcome);
+    let outcome = admitted_by_ingress(&session, two_message_inbound_batch());
 
     let surviving = batch_keyexprs(&outcome);
     assert_eq!(
@@ -18761,14 +18711,93 @@ fn session_ingress_acl_does_not_apply_an_egress_rule() {
         })),
     );
 
-    let mut outcome = two_message_inbound_batch();
-    session.apply_acl_ingress(&mut outcome);
+    let outcome = admitted_by_ingress(&session, two_message_inbound_batch());
 
     assert_eq!(
         batch_keyexprs(&outcome),
         vec!["admin/secret".to_owned(), "demo/data".to_owned()],
         "an egress-flow rule governs no inbound message"
     );
+}
+
+/// The ingress answer for one record the receive lends: a Put the ingress rule denies is handed
+/// nowhere, and one no rule governs is handed as it is. Red on an answer that skips the chain
+/// (`Session::admit_ingress_facts`'s ACL), which hands the denied Put too.
+#[cfg(feature = "access-acl")]
+#[test]
+fn session_ingress_answers_drop_for_a_record_its_policy_denies() {
+    use crate::interceptor::{InterceptorSink, JudgedFacts};
+    use wz_session_core::driver_loop::Admission;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+
+    let (session, _driver) = build_session();
+    session
+        .actions()
+        .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
+    session.set_interceptors(acl_ingress_deny_admin());
+
+    let put = |key| NetworkMessage::Push(Box::new(build_push_literal(key, b"x").expect("build")));
+    let denied = put("admin/secret");
+    let allowed = put("demo/data");
+    assert_eq!(
+        session.admit_ingress_facts(&JudgedFacts::of_message(&denied, true)),
+        Admission::Drop
+    );
+    assert_eq!(
+        session.admit_ingress_facts(&JudgedFacts::of_message(&allowed, true)),
+        Admission::Deliver
+    );
+}
+
+/// A rule of the ingress QoS overwrite is answered as the QoS the record is handed with, and not
+/// written into any message. Red on an answer that leaves the overwrite out
+/// (`Session::admit_ingress_facts`'s `DeliverWith`), which hands the record as it came.
+#[cfg(all(feature = "access-acl", feature = "access-qos-overwrite"))]
+#[test]
+fn session_ingress_answers_the_qos_its_overwrite_gives_a_record() {
+    use crate::interceptor::qos_overwrite::{
+        PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
+    };
+    use crate::interceptor::{InterceptorConfig, InterceptorFlow, InterceptorSink, JudgedFacts};
+    use wz_session_core::driver_loop::Admission;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::qos::{CongestionControl, Priority};
+
+    let (session, _driver) = build_session();
+    session
+        .actions()
+        .fact_remote_peer_zid(|slot| *slot = Some([0x5a; 16].into()));
+    session.set_interceptors(InterceptorConfig::default().with_qos_overwrite(vec![
+        QosOverwriteRule {
+            zids: Vec::new(),
+            interfaces: Vec::new(),
+            link_protocols: Vec::new(),
+            messages: vec![QosOverwriteMessage::Put],
+            key_exprs: vec!["demo/**".to_owned()],
+            overwrite: QosOverwrites {
+                priority: Some(PriorityUpdate::Set(Priority::RealTime)),
+                congestion_control: Some(CongestionControl::Block),
+                express: Some(true),
+            },
+            flows: vec![InterceptorFlow::Ingress],
+            filter: QosFilter::default(),
+            payload_size: None,
+        },
+    ]));
+
+    let put = NetworkMessage::Push(Box::new(
+        build_push_literal("demo/data", b"x").expect("build"),
+    ));
+    let Admission::DeliverWith(qos) =
+        session.admit_ingress_facts(&JudgedFacts::of_message(&put, true))
+    else {
+        panic!("a Put the rule governs is handed with the rule's QoS");
+    };
+    assert_eq!(qos.priority(), Priority::RealTime);
+    assert_eq!(qos.congestion(), CongestionControl::Block);
+    assert!(qos.is_express());
 }
 
 /// An INGRESS-flow deny on `admin/**` Put — the fixture the two ingress tests
@@ -18814,6 +18843,30 @@ fn two_message_inbound_batch() -> wz_session_core::driver_loop::DriverLoopOutcom
     }
 }
 
+/// `outcome` with only the messages the session's ingress answers to hand
+/// (`Session::admit_ingress_facts`), each judged as the receive's walk judges a record.
+#[cfg(feature = "access-acl")]
+fn admitted_by_ingress(
+    session: &TokioSession,
+    outcome: wz_session_core::driver_loop::DriverLoopOutcome,
+) -> wz_session_core::driver_loop::DriverLoopOutcome {
+    let mut outcome = outcome;
+    if let wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        messages,
+        reliable,
+        ..
+    } = &mut outcome
+    {
+        let reliable = *reliable;
+        messages.retain(|message| {
+            session.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_message(
+                message, reliable,
+            )) != wz_session_core::driver_loop::Admission::Drop
+        });
+    }
+    outcome
+}
+
 /// The keyexprs still in a batch, in order — read through the SAME resolver the
 /// enforcer uses, so the assertion cannot disagree with the verdict about which
 /// message it is looking at.
@@ -18824,8 +18877,11 @@ fn batch_keyexprs(outcome: &wz_session_core::driver_loop::DriverLoopOutcome) -> 
         wz_session_core::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } => messages
             .iter()
             .map(|m| {
-                crate::interceptor::keyexpr::resolve_governed_keyexpr(m.view(), &empty)
-                    .expect("fixture keyexprs are literal")
+                crate::interceptor::keyexpr::resolve_governed_keyexpr(
+                    &crate::interceptor::JudgedFacts::of_message(m, true),
+                    &empty,
+                )
+                .expect("fixture keyexprs are literal")
             })
             .collect(),
         _ => panic!("fixture builds a FramePayload"),

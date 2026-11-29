@@ -80,12 +80,8 @@
 // map it always was on the growable backing and a bounded table on the fixed one.
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use wz_codecs::lent::DeclareVariant;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{
     Arena, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Static, Storage,
@@ -113,12 +109,8 @@ use crate::row_pool::PeerSlot;
 use crate::sink::RowAccess;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::KeyexprBuf;
 #[cfg(feature = "storage-profile")]
@@ -357,10 +349,7 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
     event: IterationEvent<'_, '_>,
     claimed: &dyn Fn(u64) -> bool,
 ) {
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "rx-lent-control")
-    ))]
+    #[cfg(feature = "codec-declare")]
     {
         let mut mark = |interest_id: Option<u64>, ends_history: bool| {
             if let Some(interest_id) = interest_id.filter(|id| ends_history && !claimed(*id)) {
@@ -382,23 +371,30 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
                     }
                 }
             }
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(decl) = record.declare() {
-                    mark(
-                        decl.interest_id,
-                        matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)),
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => mark_history_of_record(subs, &record, claimed),
             _ => {}
         }
     }
-    #[cfg(not(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "rx-lent-control")
-    )))]
+    #[cfg(not(feature = "codec-declare"))]
     let _ = (subs, event, claimed);
+}
+
+/// [`mark_histories_unclaimed`] for one record lent where its frame lies: a responder's
+/// `Declare(DeclFinal)` carrying an `interest_id` no pending get claims ends that history
+/// subscriber's replay; a record of any other kind marks nothing.
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+pub fn mark_history_of_record<L: LocalLivelinessSubscribers>(
+    subs: &mut L,
+    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    claimed: &dyn Fn(u64) -> bool,
+) {
+    if let Some(decl) = record.declare() {
+        if let Some(interest_id) = decl.interest_id.filter(|id| {
+            matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) && !claimed(*id)
+        }) {
+            subs.mark_history_complete(interest_id);
+        }
+    }
 }
 
 /// Tell every row of `subs` a token on `keyexpr` from `from` reaches, through `cx`: how many.
@@ -1620,11 +1616,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     }
 
     /// [`PeerTokens::dispatch_declare_view_historical`] with the slots' own sinks.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_historical<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut PeerTokens<Q>,
@@ -1938,15 +1930,11 @@ impl<P: Storage> PeerTokens<P> {
     /// [`LivelinessSubscriberTable::dispatch_declare_historical`] for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms over the
     /// declaration as it is decoded where its frame lies. Only the reading differs
-    /// (the keyexpr by [`resolve_wireexpr_view`], the retraction's extension chain by
+    /// (the keyexpr by [`resolve_wireexpr_viewed`], the retraction's extension chain by
     /// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr_in`], each the rule the
     /// owned form's resolver shares); what is done with the result is
     /// `apply_token_declared` / `apply_token_undeclared` for both.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_historical<
         'a,
         'f,
@@ -1968,7 +1956,7 @@ impl<P: Storage> PeerTokens<P> {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
+                let resolved = match resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,
@@ -1983,11 +1971,13 @@ impl<P: Storage> PeerTokens<P> {
                 self.apply_token_declared(subs, cx, decl.id, resolved, historical);
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
+                let named =
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
                 self.apply_token_undeclared(
                     subs,
                     cx,
                     undecl.id,
-                    crate::held_list::HeldList::entries(&undecl.extensions),
+                    named.as_ref().map(core::slice::from_ref),
                     peer_keyexpr_table,
                     historical,
                 );
@@ -2237,11 +2227,7 @@ impl<P: Storage> PeerTokens<P> {
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
     /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
     /// retraction that names no key.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
         body: &DeclareVariant<'_>,
@@ -2254,7 +2240,8 @@ impl<P: Storage> PeerTokens<P> {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 // Composed in the frame on every profile: a token read where it lies takes no heap.
                 let mut composed = KeyexprRow::new_static();
-                match resolve_wireexpr_view(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
+                match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed)
+                {
                     Ok(Some(resolved)) => self.news_declared(decl.id, resolved, historical, news),
                     Ok(None) => false,
                     Err(_) => {
@@ -2263,13 +2250,17 @@ impl<P: Storage> PeerTokens<P> {
                     }
                 }
             }
-            DeclareVariant::CodecZenohUndeclToken(undecl) => self.news_undeclared(
-                undecl.id,
-                crate::held_list::HeldList::entries(&undecl.extensions),
-                peer_keyexpr_table,
-                historical,
-                news,
-            ),
+            DeclareVariant::CodecZenohUndeclToken(undecl) => {
+                let named =
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
+                self.news_undeclared(
+                    undecl.id,
+                    named.as_ref().map(core::slice::from_ref),
+                    peer_keyexpr_table,
+                    historical,
+                    news,
+                )
+            }
             _ => false,
         }
     }
@@ -2706,10 +2697,7 @@ impl<P: Storage> PeerTokens<P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         // The two arms below consume the table, the peer and the claim filter; a
         // build with neither (no owned frame, no lent Declare) reads none of them.
-        #[cfg(not(any(
-            feature = "alloc",
-            all(feature = "rx-lent-control", feature = "codec-declare")
-        )))]
+        #[cfg(not(any(feature = "alloc", feature = "codec-declare")))]
         let _ = (&subs, &cx, &peer_keyexpr_table, claimed);
         match event {
             #[cfg(feature = "alloc")]
@@ -2724,31 +2712,54 @@ impl<P: Storage> PeerTokens<P> {
                     );
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies,
-            // judged by the same three rules as the owned one: a GET's claim, the
-            // historical flag the envelope's `interest_id` gives, and the
-            // history-complete marker a CURRENT replay's `DeclFinal` is.
-            #[cfg(all(feature = "rx-lent-control", feature = "codec-declare"))]
+            #[cfg(feature = "codec-declare")]
             IterationEvent::InPlace(record) => {
-                if let Some(decl) = record.declare() {
-                    if decl.interest_id.is_some_and(claimed) {
-                        return;
-                    }
-                    self.dispatch_declare_view_historical(
-                        subs,
-                        cx,
-                        &decl.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        decl.interest_id.is_some(),
-                    );
-                    if let Some(interest_id) = decl.interest_id {
-                        if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
-                            subs.mark_history_complete(interest_id);
-                        }
-                    }
-                }
+                self.dispatch_record_unclaimed(subs, cx, &record, peer_keyexpr_table, claimed)
             }
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Declare judged by the same three rules as the
+    /// owned one (a GET's claim, the historical flag the envelope's `interest_id` gives, and the
+    /// history-complete marker a CURRENT replay's `DeclFinal` is); a record of any other kind is
+    /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
+    #[inline(never)]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    pub fn dispatch_record_unclaimed<
+        'a,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        claimed: &dyn Fn(u64) -> bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let Some(decl) = record.declare() else {
+            return;
+        };
+        if decl.interest_id.is_some_and(claimed) {
+            return;
+        }
+        self.dispatch_declare_view_historical(
+            subs,
+            cx,
+            &decl.body,
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            decl.interest_id.is_some(),
+        );
+        if let Some(interest_id) = decl.interest_id {
+            if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
+                subs.mark_history_complete(interest_id);
+            }
         }
     }
 }

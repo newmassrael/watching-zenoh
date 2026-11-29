@@ -719,7 +719,7 @@ pub(super) struct Registry {
     set_reads: core::cell::Cell<usize>,
     /// The lent Pushes handed to the subscribers' plane alone (`Self::dispatch_push`, or
     /// `Self::lend_push`), the face lookups their dispatches made with the drains after them, and
-    /// the lent Pushes that reached the fan over every plane instead ([`Self::dispatch_event_to`]):
+    /// the lent Pushes that reached the fan over every plane instead ([`Self::dispatch_record`]):
     /// what a test of the cost of one received sample counts.
     #[cfg(all(test, feature = "std"))]
     pushes: (usize, usize, usize),
@@ -1440,12 +1440,28 @@ impl Registry {
         event: IterationEvent<'_, '_>,
         planes: Planes,
     ) {
-        #[cfg(all(test, feature = "std"))]
-        if super::lent_push(&event) {
-            self.pushes.2 += 1;
+        // A record is handed by its kind.
+        if let IterationEvent::InPlace(record) = event {
+            self.dispatch_record(face, &record);
+            return;
         }
         #[cfg(feature = "declarations-synced-event")]
         let was_final = self.declarations_final(face);
+        // A build that lends every record raises no other event a plane reads: its frames carry
+        // no message (`OWNED_RECORDS`), and its records are handed as records (above).
+        if wz_session_core::driver_loop::OWNED_RECORDS {
+            self.fan_event(face, event, planes);
+        }
+        self.tell_watches_after(
+            face,
+            #[cfg(feature = "declarations-synced-event")]
+            was_final,
+        );
+    }
+
+    /// The fan of [`Self::dispatch_event_to`] over the planes `planes` names, then what the
+    /// face's legs take of the event, for a build whose tables read owned records.
+    fn fan_event(&mut self, face: HeldFace, event: IterationEvent<'_, '_>, planes: Planes) {
         if let Some(Split {
             app,
             delivery,
@@ -1467,11 +1483,11 @@ impl Registry {
                         READ_TAKES,
                     );
                 }
-                // The read that hands each record out as it is read hands every sample out
-                // itself, one subscriber at a time (`pinned`), so the planes hand none to the
-                // round.
+                // An event that reaches every plane here is no record (`Self::dispatch_record`)
+                // and no copied frame (`Planes::BesideSubscribers`): the subscribers' side reads
+                // nothing of it, and the read hands every sample out itself (`pinned`).
                 #[cfg(not(wz_round))]
-                Planes::All => app.dispatch_event_but_samples(
+                Planes::All => app.dispatch_event_beside_subscribers(
                     delivery,
                     &mut set.peer,
                     &mut set.gets,
@@ -1494,6 +1510,69 @@ impl Registry {
         // event follows it, in its order.
         #[cfg(feature = "query")]
         self.take_answers_of(face, event);
+    }
+
+    /// One record of face `face` lent where its frame lies, handed to the planes its kind names
+    /// against that face's tables (`SlotObserverOf::dispatch_record_among`, or, where the read
+    /// hands each sample out itself, `SlotObserverOf::dispatch_record_but_samples`), then to the
+    /// face's legs and the gets' rows, in its order. A face the session no longer holds hears
+    /// nothing.
+    pub(super) fn dispatch_record(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        #[cfg(all(test, feature = "std"))]
+        if record.kind() == wz_session_core::driver_loop::RecordKind::Push {
+            self.pushes.2 += 1;
+        }
+        #[cfg(feature = "declarations-synced-event")]
+        let was_final = self.declarations_final(face);
+        if let Some(Split {
+            app,
+            delivery,
+            face: set,
+            others,
+        }) = self.split(self.place(face))
+        {
+            #[cfg(wz_round)]
+            app.dispatch_record_among(
+                delivery,
+                &mut set.peer,
+                &mut set.gets,
+                record,
+                &others,
+                READ_TAKES,
+            );
+            #[cfg(not(wz_round))]
+            app.dispatch_record_but_samples(
+                delivery,
+                &mut set.peer,
+                &mut set.gets,
+                record,
+                &others,
+                READ_TAKES,
+            );
+        }
+        #[cfg(feature = "query")]
+        self.take_lent_answer(face, record);
+        self.tell_watches_after(
+            face,
+            #[cfg(feature = "declarations-synced-event")]
+            was_final,
+        );
+    }
+
+    /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
+    /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
+    /// and that what they are told next is a group's until a link's frame says otherwise, so a
+    /// group's members are never told as a link's peer.
+    #[inline(always)]
+    fn tell_watches_after(
+        &mut self,
+        face: HeldFace,
+        #[cfg(feature = "declarations-synced-event")] was_final: bool,
+    ) {
         #[cfg(feature = "declarations-synced-event")]
         if !was_final && self.declarations_final(face) {
             #[cfg(wz_round)]
@@ -1504,13 +1583,13 @@ impl Registry {
             #[cfg(not(wz_round))]
             self.decl_watches.heard_synced();
         }
-        // What the observers are told after this frame is a group's until a link's frame says
-        // otherwise, so a group's members are never told as a link's peer.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
         self.decl_watches.heard_all();
+        // Read by the synced event alone.
+        let _ = face;
     }
 
     /// Hand `sample`, which the session itself published, to each of its subscribers that hears
@@ -1698,7 +1777,7 @@ impl Registry {
         }
     }
 
-    /// What a face's legs and the gets' rows take of `event`, a record or a frame of face `face`,
+    /// What a face's legs and the gets' rows take of `event`, a copied frame of face `face`,
     /// after the observer's fan, in the frame's order (`RequesterTables for Gets`): each
     /// ResponseFinal ends its leg at the last its face owes, and then that leg of its get's row,
     /// each DeclFinal a snapshot's alike; in a build that keeps a round, each Response and each
@@ -1708,22 +1787,19 @@ impl Registry {
     /// this takes the Finals alone. A face the session no longer holds hears nothing.
     #[cfg(feature = "query")]
     fn take_answers_of(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
-        match event {
-            IterationEvent::InPlace(ref record) => self.take_lent_answer(face, record),
-            IterationEvent::Poll(
-                wz_session_core::driver_loop::DriverLoopOutcome::FramePayload { messages, .. },
-            ) => {
-                for message in
-                    wz_session_core::driver_loop::owned_records(messages).unwrap_or_default()
-                {
-                    self.take_owned_answer(face, message);
-                }
+        if let IterationEvent::Poll(
+            wz_session_core::driver_loop::DriverLoopOutcome::FramePayload { messages, .. },
+        ) = event
+        {
+            for message in wz_session_core::driver_loop::owned_records(messages).unwrap_or_default()
+            {
+                self.take_owned_answer(face, message);
             }
-            _ => {}
         }
     }
 
-    /// [`Self::take_answers_of`] for one record lent where its frame lies.
+    /// [`Self::take_answers_of`] for one record lent where its frame lies, which
+    /// [`Self::dispatch_record`] hands it after the planes.
     #[cfg(feature = "query")]
     fn take_lent_answer(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         #[cfg(wz_round)]
@@ -1911,21 +1987,6 @@ impl Registry {
         face.peer
             .subscribers
             .take_record(&mut app.tables, message, reliability)
-    }
-
-    /// Read the key of `put`, the next plain `Put` of the frame `keys` reads, against the aliases
-    /// of face `face`'s peer (`SubscriberPeer::plain_put_key`): whether it names the key read
-    /// before it, the key then `keys`' own; `None` for a record that is dropped. A face the
-    /// session no longer holds reads none.
-    #[cfg(not(wz_round))]
-    pub(super) fn plain_put_key(
-        &mut self,
-        face: HeldFace,
-        keys: &mut wz_session_core::pubsub::PlainPutKeys<'_>,
-        put: &wz_session_core::plain_push::PlainPut,
-    ) -> Option<bool> {
-        let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        face.peer.subscribers.plain_put_key(&app.tables, keys, put)
     }
 
     /// The owned projection of the Push of face `face` that `record` lends, which the lent form
@@ -2231,6 +2292,31 @@ impl Registry {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
         self.dispatch_event_to(face, event, planes);
+        self.drain_after(face, actions);
+    }
+
+    /// [`Self::dispatch_to`] for one record of face `face` lent where its frame lies
+    /// ([`Self::dispatch_record`]).
+    #[cfg(not(feature = "queryable"))]
+    pub(super) fn dispatch_record_to<S>(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        actions: &S,
+    ) where
+        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+    {
+        self.dispatch_record(face, record);
+        self.drain_after(face, actions);
+    }
+
+    /// What the dispatch of face `face`'s last record or event staged, the `Final`s with the rest,
+    /// drained through `actions`.
+    #[cfg(not(feature = "queryable"))]
+    fn drain_after<S>(&mut self, face: HeldFace, actions: &S)
+    where
+        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+    {
         #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         if let Some(Split { app, face, .. }) = self.split(self.place(face)) {
