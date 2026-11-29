@@ -500,39 +500,6 @@ impl NetworkMessage {
     }
 }
 
-/// [`NetworkMessage::ext_admission`] for a Declare read where its frame lies.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-declare",
-    feature = "rx-control",
-    feature = "rx-lent-control",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
-))]
-fn declare_view_admission(
-    declare: &wz_codecs::lent::Declare<'_>,
-) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::DeclarationKind as K;
-    use wz_codecs::lent::DeclareVariant as B;
-    let (kind, chain) = match &declare.body {
-        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.entries()),
-        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.entries()),
-        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.entries()),
-        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.entries()),
-        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.entries()),
-        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.entries()),
-        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.entries()),
-        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.entries()),
-        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => {
-            (K::Final, d.extensions.entries())
-        }
-    };
-    crate::ext_admit::judge_declare_chains(declare.extensions.entries(), kind, chain)
-}
-
 /// The verdict on a Push: its own chain, then the chain of the body it carries
 /// (`body`). The owned message's ([`NetworkMessage::ext_admission`]); the Push read
 /// where its frame lies keeps the same rule over the chains it reads (`push_read`), so the
@@ -2629,13 +2596,34 @@ fn read_response_final<'f>(
 #[inline(never)]
 fn read_declare<'f>(
     cursor: &mut SceCursor<'f>,
-    declare: &mut wz_codecs::lent::Declare<'f>,
+    declare: &mut wz_codecs::declare::DeclareView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Into the caller's binding: `Declare::decode` builds a default, decodes into it, and returns
-    // it by value, which is a copy of the largest message a record can be.
-    wz_codecs::lent::Declare::decode_into(cursor, declare)
+    // Read as its view, its own chain judged in the read's one walk and its declaration's screened
+    // there, as an Interest is: the lent record held both chains at the node's capacity, filled for
+    // every Declare, and walked both a second time to be judged.
+    use crate::ext_admit::{ChainAdmission, DeclarationKind as K};
+    use wz_codecs::declare::DeclareViewVariant as B;
+    let header = cursor
+        .peek_u8()
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(declare_view_admission(declare))
+    let mut hook = ChainAdmission::declare(header);
+    wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
+        .map_err(crate::parse_error::InboundParseError::Codec)?;
+    let (kind, chain) = match &declare.body {
+        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_ref()),
+        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_ref()),
+        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_ref()),
+        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_ref()),
+        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_ref()),
+        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_ref()),
+        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_ref()),
+        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_ref()),
+        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => (K::Final, d.extensions.as_ref()),
+    };
+    admit_lent(hook.declaration_verdict(
+        kind,
+        chain.map(|chain| crate::ext_view::walked(Some(chain))),
+    ))
 }
 
 #[cfg(all(
@@ -4347,13 +4335,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Declare,
-                    declare
-                        .extensions
-                        .as_ref()
-                        .map_or(&[][..], |chain| {
-                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                        })
-                        .iter(),
+                    crate::ext_view::walked(declare.extensions.as_ref()),
                 ))
             }
             #[cfg(all(
@@ -5407,9 +5389,9 @@ mod record_walk_tests {
         use crate::declare_build::{build_declare_final, build_declare_subscriber};
         use crate::interest_build::build_interest_subscribers;
         use crate::parse_error::InboundParseError;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
         use wz_codecs::ext_unit::ExtUnit;
-        use wz_codecs::lent::DeclareVariant;
 
         fn declare_bytes(declare: &crate::transport_profile::owned::DeclareOwned) -> Vec<u8> {
             declare.try_as_borrowed().expect("a view").encode_to_vec()

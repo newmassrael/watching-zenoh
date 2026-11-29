@@ -98,7 +98,8 @@ fn both_declare(
         .try_as_borrowed()
         .expect("a borrowed view")
         .encode_to_vec();
-    let view = wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let view =
+        wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
     let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
         crate::driver_loop::RecordView::Declare(&view),
         true,

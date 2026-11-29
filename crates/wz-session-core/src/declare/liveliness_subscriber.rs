@@ -85,7 +85,7 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use wz_codecs::lent::DeclareVariant;
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{
     Arena, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Static, Storage,
@@ -118,7 +118,7 @@ use crate::wireexpr_resolve::resolve_wireexpr_into;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
+use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::KeyexprBuf;
 #[cfg(feature = "storage-profile")]
@@ -1966,7 +1966,7 @@ impl<P: Storage> PeerTokens<P> {
     /// [`LivelinessSubscriberTable::dispatch_declare_historical`] for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms over the
     /// declaration as it is decoded where its frame lies. Only the reading differs
-    /// (the keyexpr by [`resolve_wireexpr_view`], the retraction's extension chain by
+    /// (the keyexpr by [`resolve_wireexpr_viewed`], the retraction's extension chain by
     /// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr_in`], each the rule the
     /// owned form's resolver shares); what is done with the result is
     /// `apply_token_declared` / `apply_token_undeclared` for both.
@@ -1996,7 +1996,7 @@ impl<P: Storage> PeerTokens<P> {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
+                let resolved = match resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,
@@ -2011,11 +2011,13 @@ impl<P: Storage> PeerTokens<P> {
                 self.apply_token_declared(subs, cx, decl.id, resolved, historical);
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
+                let named =
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
                 self.apply_token_undeclared(
                     subs,
                     cx,
                     undecl.id,
-                    crate::held_list::HeldList::entries(&undecl.extensions),
+                    named.as_ref().map(core::slice::from_ref),
                     peer_keyexpr_table,
                     historical,
                 );
@@ -2280,7 +2282,8 @@ impl<P: Storage> PeerTokens<P> {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 // Composed in the frame on every profile: a token read where it lies takes no heap.
                 let mut composed = KeyexprRow::new_static();
-                match resolve_wireexpr_view(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
+                match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed)
+                {
                     Ok(Some(resolved)) => self.news_declared(decl.id, resolved, historical, news),
                     Ok(None) => false,
                     Err(_) => {
@@ -2289,13 +2292,17 @@ impl<P: Storage> PeerTokens<P> {
                     }
                 }
             }
-            DeclareVariant::CodecZenohUndeclToken(undecl) => self.news_undeclared(
-                undecl.id,
-                crate::held_list::HeldList::entries(&undecl.extensions),
-                peer_keyexpr_table,
-                historical,
-                news,
-            ),
+            DeclareVariant::CodecZenohUndeclToken(undecl) => {
+                let named =
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
+                self.news_undeclared(
+                    undecl.id,
+                    named.as_ref().map(core::slice::from_ref),
+                    peer_keyexpr_table,
+                    historical,
+                    news,
+                )
+            }
             _ => false,
         }
     }

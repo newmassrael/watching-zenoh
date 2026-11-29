@@ -29,7 +29,7 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use wz_codecs::lent::DeclareVariant;
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::decl_sink::BorrowedDecl;
@@ -53,7 +53,7 @@ use crate::wireexpr_resolve::resolve_wireexpr_into;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
+use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
 
@@ -941,8 +941,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info_in(crate::held_list::HeldList::entries(
-                    &decl.extensions,
+                crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
+                    decl.extensions.as_ref(),
                 ))
                 .complete,
             ),
@@ -958,7 +958,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
-        let resolved = match resolve_wireexpr_view(wire, peer_keyexpr_table, &mut composed) {
+        let resolved = match resolve_wireexpr_viewed(wire, peer_keyexpr_table, &mut composed) {
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(_) => {

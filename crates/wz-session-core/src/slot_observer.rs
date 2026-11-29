@@ -3545,8 +3545,8 @@ mod tests {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let declare =
-            wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Declare(&declare),
             true,
@@ -3607,7 +3607,12 @@ mod tests {
                 },
             ),
             ..Default::default()
-        };
+        }
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&declare),
+        )
+        .expect("it decodes");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Declare(&declare),
             true,

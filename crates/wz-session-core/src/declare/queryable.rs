@@ -23,7 +23,7 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use wz_codecs::lent::DeclareVariant;
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};

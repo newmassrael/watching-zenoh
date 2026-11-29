@@ -122,9 +122,9 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
     feature = "codec-declare",
     feature = "rx-lent-control"
 ))]
-pub fn snapshot_final_view(declare: &wz_codecs::lent::Declare<'_>) -> Option<u64> {
+pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
     match (declare.interest_id, &declare.body) {
-        (Some(interest_id), wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_)) => {
+        (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
             Some(interest_id)
         }
         _ => None,
@@ -161,19 +161,19 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
     feature = "rx-lent-control"
 ))]
 pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
-    declare: &wz_codecs::lent::Declare<'f>,
+    declare: &wz_codecs::declare::DeclareView<'f>,
     pending: impl FnOnce(u64) -> bool,
     peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     oversize: &mut u32,
 ) -> Option<u64> {
-    use wz_codecs::lent::DeclareVariant;
+    use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
     let interest_id = declare.interest_id.filter(|&id| pending(id))?;
     let DeclareVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
     let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
-    let resolved = match crate::wireexpr_resolve::resolve_wireexpr_view(
+    let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
         &decl.keyexpr.body,
         peer_keyexpr_table.into(),
         &mut composed,
@@ -798,7 +798,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     ))]
     pub fn claim_token_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
+        declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
@@ -837,7 +837,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies. The keyexpr is resolved by
-    /// [`resolve_wireexpr_view`](crate::wireexpr_resolve::resolve_wireexpr_view)
+    /// [`resolve_wireexpr_viewed`](crate::wireexpr_resolve::resolve_wireexpr_viewed)
     /// into a bounded buffer; a reply past it is counted
     /// ([`Self::oversize`]) and not delivered.
     #[cfg(all(
@@ -847,10 +847,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     ))]
     pub fn dispatch_declare_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
+        declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        use wz_codecs::lent::DeclareVariant;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         let peer_keyexpr_table = peer_keyexpr_table.into();
         let Some(interest_id) = declare.interest_id else {
             // Unsolicited (proactive) declaration — not a get reply.
@@ -859,7 +859,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         match &declare.body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-                let resolved = match crate::wireexpr_resolve::resolve_wireexpr_view(
+                let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,

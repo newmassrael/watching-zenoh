@@ -21,7 +21,7 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use wz_codecs::lent::DeclareVariant;
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{Profile, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -45,7 +45,7 @@ use crate::wireexpr_resolve::MappingSpaces;
     feature = "storage-profile",
     feature = "rx-lent-control"
 ))]
-use crate::wireexpr_resolve::{resolve_wireexpr_view, KeyexprBuf};
+use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 
 /// Application-layer registry tracking the peer's outbound
 /// `DeclToken` / `UndeclToken` records — the liveliness layer in
@@ -255,7 +255,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies, funnelled through the same no-heap fire
-    /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_view`] into a bounded
+    /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_viewed`] into a bounded
     /// buffer; one past it is counted ([`Self::oversize`]) and not announced.
     #[cfg(all(
         feature = "codec-declare",
@@ -271,7 +271,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
+                let resolved = match resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,

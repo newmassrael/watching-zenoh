@@ -150,7 +150,7 @@ pub fn finals_in_event(
             if let Some(declare) = record.declare() {
                 if let (
                     Some(interest_id),
-                    wz_codecs::lent::DeclareVariant::CodecZenohDeclFinal(_),
+                    wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
                 ) = (declare.interest_id, &declare.body)
                 {
                     each(interest_id);
@@ -296,7 +296,8 @@ mod tests {
                 .encode_to_vec()
         };
         let wire = lent(&build_declare_final_reply(7));
-        let view = wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("decodes");
+        let view =
+            wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("decodes");
         let record = || {
             IterationEvent::InPlace(InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(&view),
@@ -315,8 +316,8 @@ mod tests {
         let initial = lent(&build_declare_final_reply(
             crate::extbound::INITIAL_INTEREST_ID,
         ));
-        let view =
-            wz_codecs::lent::Declare::decode(&mut SceCursor::new(&initial)).expect("decodes");
+        let view = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&initial))
+            .expect("decodes");
         let progress = declaration_progress_in(IterationEvent::InPlace(InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Declare(&view),
             true,

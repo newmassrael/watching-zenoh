@@ -298,10 +298,10 @@ impl MemberDeclarations {
     ))]
     pub(crate) fn scope_lent<'f>(
         &mut self,
-        declare: &wz_codecs::lent::Declare<'f>,
-    ) -> Result<Option<wz_codecs::lent::Declare<'f>>, PastBound> {
+        declare: &wz_codecs::declare::DeclareView<'f>,
+    ) -> Result<Option<wz_codecs::declare::DeclareView<'f>>, PastBound> {
         use crate::wire_id::declared_expr_id;
-        use wz_codecs::lent::DeclareVariant as V;
+        use wz_codecs::declare::DeclareViewVariant as V;
         let (kind, raw, declared) = match &declare.body {
             V::CodecZenohDeclSubscriber(d) => (DeclKind::Subscriber, d.id, true),
             V::CodecZenohUndeclSubscriber(u) => (DeclKind::Subscriber, u.id, false),
@@ -498,34 +498,38 @@ impl Retraction {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn lent(self) -> wz_codecs::lent::Declare<'static> {
-        use wz_codecs::lent::DeclareVariant as V;
+    pub(crate) fn lent(self) -> wz_codecs::declare::DeclareView<'static> {
+        use wz_codecs::declare::DeclareViewVariant as V;
         use wz_codecs::wire_const;
         let body = match self.kind {
             DeclKind::Subscriber => {
-                V::CodecZenohUndeclSubscriber(wz_codecs::lent::UndeclSubscriber {
+                V::CodecZenohUndeclSubscriber(wz_codecs::undecl_subscriber::UndeclSubscriberView {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id: self.id,
                     extensions: None,
                 })
             }
-            DeclKind::Queryable => V::CodecZenohUndeclQueryable(wz_codecs::lent::UndeclQueryable {
-                header: wire_const::D_MID_UNDECL_QUERYABLE,
-                id: self.id,
-                extensions: None,
-            }),
-            DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::lent::UndeclToken {
+            DeclKind::Queryable => {
+                V::CodecZenohUndeclQueryable(wz_codecs::undecl_queryable::UndeclQueryableView {
+                    header: wire_const::D_MID_UNDECL_QUERYABLE,
+                    id: self.id,
+                    extensions: None,
+                })
+            }
+            DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
                 header: wire_const::D_MID_UNDECL_TOKEN,
                 id: self.id,
                 extensions: None,
             }),
-            DeclKind::Keyexpr => V::CodecZenohUndeclKexpr(wz_codecs::lent::UndeclKexpr {
-                header: wire_const::D_MID_UNDECL_KEXPR,
-                id: self.id,
-                extensions: None,
-            }),
+            DeclKind::Keyexpr => {
+                V::CodecZenohUndeclKexpr(wz_codecs::undecl_kexpr::UndeclKexprView {
+                    header: wire_const::D_MID_UNDECL_KEXPR,
+                    id: self.id,
+                    extensions: None,
+                })
+            }
         };
-        wz_codecs::lent::Declare {
+        wz_codecs::declare::DeclareView {
             body,
             ..Default::default()
         }
@@ -696,9 +700,10 @@ mod tests {
             crate::declare_build::build_undeclare_kexpr(id)
         };
         let wire = lent_wire(&owned);
-        let view =
-            wz_codecs::lent::Declare::decode(&mut sce_forge_runtime::codec::SceCursor::new(&wire))
-                .expect("it decodes");
+        let view = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
         // Bound first: as the tail of the block the result would be dropped after `wire`, which
         // the view it may hold borrows.
         let scoped = member.scope_lent(&view);
@@ -783,7 +788,7 @@ mod tests {
             .map(|retraction| {
                 let declare = retraction.lent();
                 match declare.body {
-                    wz_codecs::lent::DeclareVariant::CodecZenohUndeclKexpr(u) => {
+                    wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(u) => {
                         (u.id, retraction.sender())
                     }
                     _ => panic!("a keyexpr's retraction is an UndeclKexpr"),
@@ -829,7 +834,9 @@ mod tests {
             let mut sink = |event: IterationEvent<'_, '_>| {
                 if let IterationEvent::InPlace(record) = event {
                     let id = record.declare().and_then(|declare| match &declare.body {
-                        wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(d) => Some(d.id),
+                        wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => {
+                            Some(d.id)
+                        }
                         _ => None,
                     });
                     seen.push((record.sender(), id));

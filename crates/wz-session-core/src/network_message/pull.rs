@@ -205,7 +205,7 @@ enum DeclareBody {}
 
 #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
 impl<'f> RecordBody<'f> for DeclareBody {
-    type View = wz_codecs::lent::Declare<'f>;
+    type View = wz_codecs::declare::DeclareView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,

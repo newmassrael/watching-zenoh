@@ -752,6 +752,35 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     refused: Option<crate::parse_error::InboundParseError>,
+    /// Whether the entries the read shows now are the message's own chain's. A Declare carries a
+    /// second chain, its declaration's, read after its own closes at the entry whose `Z` bit is
+    /// clear; that one is judged against the declaration's space once the read tells its kind.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    own_chain: bool,
+    /// Whether the declaration's chain showed an entry the rule's screen cannot pass, so that it
+    /// is walked again to be judged against the declaration's space.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    body_screened: bool,
     /// The frame the read's chain lies in, which a handshake's answers borrow.
     _frame: core::marker::PhantomData<&'a ()>,
 }
@@ -830,8 +859,86 @@ impl<'a> ChainAdmission<'a> {
                 )
             ))]
             refused: None,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-declare",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ))]
+            own_chain: true,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-declare",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ))]
+            body_screened: false,
             _frame: core::marker::PhantomData,
         }
+    }
+
+    /// The chains of a Declare, before the read shows an entry: its own, judged as it is shown
+    /// against the Declare's space when the header `header` says it carries one, then its
+    /// declaration's ([`Self::declaration_verdict`]).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn declare(header: u8) -> Self {
+        Self {
+            own_chain: header & 0x80 != 0,
+            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Declare))
+        }
+    }
+
+    /// The verdict on a Declare whose declaration is of `kind` and carries `chain`: its own
+    /// chain's ([`Self::verdict`]), then the declaration's against the declaration's space, in
+    /// the order the owned message is judged (`judge_declare_chains`). The declaration's chain is
+    /// walked again only when it showed an entry the screen cannot pass.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn declaration_verdict<I>(
+        &self,
+        kind: DeclarationKind,
+        chain: Option<I>,
+    ) -> ExtAdmission
+    where
+        I: IntoIterator,
+        I::Item: crate::ext_view::ExtEntryView,
+    {
+        then_judge(self.verdict(), || match chain {
+            Some(chain) if self.body_screened => {
+                judge_entries(ExtCarrier::Declaration(kind), Some(chain))
+            }
+            Some(_) => judge_end(ExtCarrier::Declaration(kind)),
+            None => ExtAdmission::Admissible,
+        })
     }
 
     /// The rule's verdict on the chain the read showed: the first verdict the rule answered, else
@@ -851,8 +958,40 @@ impl<'a> ChainAdmission<'a> {
         let Some(&header) = entry.first() else {
             return Ok(());
         };
+        // An entry of a declaration's chain is screened here and judged after the read
+        // (`Self::declaration_verdict`), when the declaration's kind is known.
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-declare",
+            feature = "rx-control",
+            feature = "rx-lent-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ))]
+        if !self.own_chain {
+            self.body_screened |= may_refuse(header);
+            return Ok(());
+        }
         if self.answer.is_none() && may_refuse(header) {
             self.answer = self.judge(header, entry)?;
+        }
+        // The message's own chain closes at the entry whose `Z` bit is clear.
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-declare",
+            feature = "rx-control",
+            feature = "rx-lent-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ))]
+        if header & 0x80 == 0 {
+            self.own_chain = false;
         }
         #[cfg(all(
             feature = "alloc",
@@ -1597,6 +1736,92 @@ mod tests {
                 "{wire:02x?}: as the rule judges the chain's own walk"
             );
         }
+    }
+
+    /// A Declare's two chains through the hook: its own judged as the read shows it against the
+    /// Declare's space, then its declaration's against the declaration's space once the read tells
+    /// its kind (`ChainAdmission::declaration_verdict`), as the rule judges each chain's own walk.
+    /// An unknown mandatory extension in both is reported for the Declare's own chain first; the
+    /// keyexpr extension (`0x5F`) is admitted on an UndeclSubscriber, whose space names it, and
+    /// refused on a DeclSubscriber, whose space does not. Turned red by a hook that judges the
+    /// declaration's entries against the Declare's space (`own_chain` never cleared), or one that
+    /// leaves them unjudged (`body_screened` never set).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            feature = "alloc",
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    #[test]
+    fn the_chain_hook_judges_a_declares_two_chains_each_against_its_own_space() {
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant as B};
+        let mid = wire_const::N_MID_DECLARE;
+        let z = wire_const::FLAG_N_Z;
+        // DeclSubscriber 0x02 and UndeclSubscriber 0x03, each with Z (0x80) when a chain follows;
+        // the keyexpr extension's body is a literal `a` (inner header, id 0, suffix).
+        let keyexpr_ext: [u8; 5] = [0x5F, 0x03, 0x01, 0x00, 0x61];
+        let envelope_and_body = [mid | z, 0x1E, 0x82, 0x07, 0x00, 0x1D];
+        let undeclared = [&[mid, 0x83, 0x07][..], &keyexpr_ext[..]].concat();
+        let declared = [&[mid, 0x82, 0x07, 0x00][..], &keyexpr_ext[..]].concat();
+        let cases: [(&[u8], bool); 3] = [
+            (&envelope_and_body, false),
+            (&undeclared, true),
+            (&declared, false),
+        ];
+        for (wire, admitted) in cases {
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+            let mut view = DeclareView::default();
+            let mut hook = ChainAdmission::declare(wire[0]);
+            DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
+            assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
+            let (kind, chain) = match &view.body {
+                B::CodecZenohDeclSubscriber(d) => {
+                    (DeclarationKind::Subscriber, d.extensions.as_ref())
+                }
+                B::CodecZenohUndeclSubscriber(u) => {
+                    (DeclarationKind::UndeclSubscriber, u.extensions.as_ref())
+                }
+                other => panic!("{wire:02x?}: an unexpected declaration {other:?}"),
+            };
+            let verdict = hook.declaration_verdict(
+                kind,
+                chain.map(|chain| crate::ext_view::walked(Some(chain))),
+            );
+            assert_eq!(
+                verdict == ExtAdmission::Admissible,
+                admitted,
+                "{wire:02x?}: {verdict:?}"
+            );
+            let by_rule = then_judge(
+                judge_entries(
+                    ExtCarrier::Network(NetworkEnvelope::Declare),
+                    view.extensions
+                        .as_ref()
+                        .map(|own| crate::ext_view::walked(Some(own))),
+                ),
+                || {
+                    judge_entries(
+                        ExtCarrier::Declaration(kind),
+                        chain.map(|chain| crate::ext_view::walked(Some(chain))),
+                    )
+                },
+            );
+            assert_eq!(
+                verdict, by_rule,
+                "{wire:02x?}: as the rule judges each chain's walk"
+            );
+        }
+        // The Declare's own chain is reported before its declaration's.
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&envelope_and_body);
+        let mut view = DeclareView::default();
+        let mut hook = ChainAdmission::declare(envelope_and_body[0]);
+        DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
+        assert_eq!(hook.verdict(), ExtAdmission::UnknownMandatory { eid: 0x1E });
     }
 
     /// The rule's whole job, on the message space that has NO mandatory

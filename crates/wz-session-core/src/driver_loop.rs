@@ -1245,7 +1245,7 @@ pub(crate) enum RecordView<'a, 'f> {
         feature = "rx-control"
     ))]
     /// A Declare, where control records are lent.
-    Declare(&'a wz_codecs::lent::Declare<'f>),
+    Declare(&'a wz_codecs::declare::DeclareView<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-frame",
@@ -1646,7 +1646,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// `Poll(FramePayload)`, or reads none off the wire (`rx-control`). Present in every
     /// build with the codec, so a consumer reads both forms whatever the build lends.
     #[cfg(feature = "codec-declare")]
-    pub fn declare(&self) -> Option<&'a wz_codecs::lent::Declare<'f>> {
+    pub fn declare(&self) -> Option<&'a wz_codecs::declare::DeclareView<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
         if let RecordView::Declare(declare) = self.record {
             return Some(declare);
@@ -2532,13 +2532,13 @@ impl<'a> LentWalk<'a> {
 fn scope_lent_record<'a, 'f>(
     record: InPlaceRecord<'a, 'f>,
     member: &mut crate::multicast_member_scope::MemberDeclarations,
-    scoped: &'a mut Option<wz_codecs::lent::Declare<'f>>,
+    scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
 ) -> InPlaceRecord<'a, 'f> {
     use crate::multicast_member_scope::PastBound;
     let tag = member.tag();
     match record.declare().map(|declare| member.scope_lent(declare)) {
         Some(Ok(Some(declare))) => {
-            let declare: &'a wz_codecs::lent::Declare<'f> = scoped.insert(declare);
+            let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
             InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(declare),
                 record.reliable(),

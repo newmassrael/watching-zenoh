@@ -1559,6 +1559,23 @@ pub fn resolve_declared_keyexpr_view_over<
     resolve_declared_parts(id, suffix_opt, spaces, own, out)
 }
 
+/// [`resolve_declared_keyexpr_view_over`] over a wireexpr read as its view (`WireexprView`):
+/// the arm copied into the codec's variant, as [`resolve_wireexpr_viewed_over`] copies it, and
+/// the one rule. What a Declare read as its view binds its keyexpr under.
+pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+    spaces: MappingSpaces<'k, P, O>,
+    own: Option<OwnSpace<'_, T>>,
+    out: &'k mut dyn KeyexprOut,
+) -> Result<Option<&'k str>, KeyexprPastBound> {
+    use wz_codecs::wireexpr::WireexprViewVariant as V;
+    let body = match body {
+        V::WireexprLocal(arm) => WireexprVariantIn::WireexprLocal(arm.clone()),
+        V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
+    };
+    resolve_declared_keyexpr_view_over(&body, spaces, own, out)
+}
+
 /// The rule of [`resolve_declared_keyexpr`] over the parts of a wireexpr,
 /// whichever form carried them.
 fn resolve_declared_parts<'k, P: Storage, O: Storage, T: Storage>(

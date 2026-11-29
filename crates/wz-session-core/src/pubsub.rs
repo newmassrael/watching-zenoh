@@ -4033,15 +4033,15 @@ impl<P: Storage> SubscriberPeer<P> {
     ))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
-        body: &wz_codecs::lent::DeclareVariant<'_>,
+        body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
     ) {
-        use wz_codecs::lent::DeclareVariant;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
                 let mut frame = Default::default();
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_view_over(
+                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces().from_sender(sender),
                     own,
@@ -7182,7 +7182,12 @@ mod tests {
                 },
             ),
             ..Default::default()
-        };
+        }
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&declare),
+        )
+        .expect("it decodes");
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Declare(&declare),
             true,
