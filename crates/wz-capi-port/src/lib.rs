@@ -157,8 +157,8 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    HeldQueryId, QblId, QueryHolder, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback,
-    SharedQueryFn,
+    CQueryCallback, CQueryMarshal, HeldQueryId, QblId, QueryHolder, QueryableSink,
+    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;

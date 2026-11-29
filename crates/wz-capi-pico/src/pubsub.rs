@@ -1869,7 +1869,8 @@ impl z_owned_publisher_t {
 
 // --- subscriber ------------------------------------------------------------
 
-/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's: the C
+/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's, and behind a
+/// `z_owned_queryable_t` a queryable's: the C
 /// subscription's id in the session's SSOT. Letting go of it retracts the subscription — removing
 /// it from the SSOT (so no future face replays it) and dropping every live face's wz subscriber,
 /// which emits each wire undeclare and lets the row's callback go (→ the C `drop(context)`). The
@@ -1961,6 +1962,18 @@ impl SubscriberState {
     /// The subscription's row, once declared.
     pub(crate) fn row(&self) -> Option<EntityRow> {
         self.declared.as_ref().map(|declared| declared.row)
+    }
+
+    /// The declaration the key was lent with ([`crate::keyexpr::RecordKey::own`]), once declared:
+    /// what a queryable's test reads where its state keeps it.
+    #[cfg(all(
+        test,
+        feature = "queryable",
+        feature = "peer",
+        not(feature = "engine-tokio")
+    ))]
+    pub(crate) fn lent_own(&self) -> Option<Option<wz_capi_port::OwnKey>> {
+        self.declared.as_ref().map(|declared| declared.record.own())
     }
 }
 
@@ -2064,7 +2077,7 @@ unsafe fn free_publisher(h: *mut c_void) {
 ///
 /// # Safety
 /// `h` must be a live `SubscriberState` handle, let go of once.
-unsafe fn free_subscriber(h: *mut c_void) {
+pub(crate) unsafe fn free_subscriber(h: *mut c_void) {
     let state = h as *mut SubscriberState;
     if let Some(row) = (*state).row() {
         crate::object_slot::entity_engine(state).undeclare_entity(row);
@@ -4614,7 +4627,7 @@ mod tests {
     /// their own: each declaration adds its place's one count, and each undeclaration gives it
     /// back. Turned red by a state or a write filter that holds the engine again
     /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`,
-    /// `QueryableState`), or an undeclaration that leaves its place standing.
+    /// `SubscriberState`), or an undeclaration that leaves its place standing.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
