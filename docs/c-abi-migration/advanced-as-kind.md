@@ -1,0 +1,250 @@
+# Advanced as kinds of the session's rows (advanced-as-kind)
+
+The structural lane of step B7 (`twin-budget.md` section 4) under the owner's ruling of its section
+3.0: advanced is an extension on the one session's rows, with no host of its own. It follows
+`twin-advanced.md` (AS1 to AS8, the steps that thinned the host in place) and replaces the host
+where that lane trimmed it: the advanced publisher and subscriber become kinds of the session's
+entity rows, and their doors the plain pub/sub doors with an option block.
+
+Nothing in this document was built or measured by it. Bytes are whole bodies summed over the areas
+main's explain report of the API twin splits them into (`explain-pico-api-coop-nostd.json`, schema
+6, 2026-11-28, zenoh-pico `6a881c21dad1`, GNU ld 2.42, cc 13.3.0), or the per-feature reading of
+2026-11-29, or an estimate marked "est." with its basis.
+
+## 1. The reading
+
+| step | wz | zenoh-pico | excess | the three largest areas of the excess |
+|---|---:|---:|---:|---|
+| `advanced` (per-feature, `pico-api-coop-nostd`, 2026-11-29) | +91,270 | +33,748 | +57,522 | doors +32,458, sessions +17,564, driver +4,531 |
+
+Bodies named for advanced in the twin's explain run, by part (wz: a body whose symbol or line
+owner names `advanced`, `ext_pubsub`, a miss listener or the listener rows; zenoh-pico: its
+`advanced_*`, `lru_cache` and `ze_serialize*` bodies):
+
+| part | wz | zenoh-pico | wz over |
+|---|---:|---:|---:|
+| subscriber (declare, forms, state machine, sources, plans, host, recovery gets) | 38,889 | 16,582 | 22,307 |
+| publisher (declare, put, plane, beacon, retraction) | 14,185 | 6,373 | 7,812 |
+| cache (ring, answer, selector, time range over the wall clock) | 9,523 | 5,380 | 4,143 |
+| miss listeners | 2,588 | 742 | 1,846 |
+| `@adv` keys | 1,533 | (in the declares) | 1,533 |
+| the heartbeat's serializer | (in the codec) | 3,424 | -3,424 |
+| total | 66,718 | 32,501 | 34,217 |
+
+The other 23,305 of the step's excess are bodies not named for advanced that the step links or
+widens: the `engine-host` feature of `wz-ext-pubsub` turns on the session core's get, selector
+parameters, timeout, target, consolidation and reply source info (`crates/wz-ext-pubsub/Cargo.toml`
+@ `engine-host = [`), which zenoh-pico's base holds under `query`; the `_time` grammar over
+the wall clock (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877,
+`parse_duration_with` 361: 4,874 in sessions) where zenoh-pico calls the C library's `strtod`
+outside its count (`twin-budget.md` section 2.4); the engine's periodic job table, listener rows
+and recovery rows. Which of the 23,305 each is, is main's step-library explain to read (section 8).
+
+## 2. How zenoh-pico does the same job, line by line
+
+### 2.1 The publisher: a plain publisher, a cache pointer in the plain put, one job
+
+- **The declaration** (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+  `z_result_t ze_declare_advanced_publisher(`, 2,635 B): a plain publisher
+  (`z_declare_publisher`), then, only with miss detection, one heap state of a counter, a mode,
+  the last sequence number sent, the heartbeat's publisher and its job's handle
+  (`_ze_advanced_publisher_state_init`), the `@adv` suffix built once into an owned key
+  (`_ze_advanced_publisher_ke_suffix`), the cache (`_ze_advanced_cache_new`), the token and the
+  heartbeat's publisher on the joined key, and one job spawned on the session's runtime whose
+  context is a weak count of the state (`f._fut_arg = ctx;`). The suffix and the joined key are
+  dropped before the call returns: nothing keeps a copy of a key.
+- **The put** (`ze_advanced_publisher_put` 470 B, `_ze_advanced_publisher_sequencing_options`
+  inlined): the source info from the publisher's id and `_z_atomic_size_fetch_add` of the
+  state's counter, the session's `z_timestamp_new`, then the PLAIN put with the cache handed in:
+  `vendor/zenoh-pico/src/api/advanced_publisher.c` @
+  `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`.
+  The plain put copies the sample into the cache before it writes
+  (`vendor/zenoh-pico/src/api/api.c` @ `res = _ze_advanced_cache_add(cache, &sample);`). So the
+  advanced put is the plain put with two options and a cache pointer; there is no second put body.
+- **The heartbeat** (`_ze_advanced_publisher_heartbeat_handler` 519 B): one static function over
+  the weak count; it upgrades, reads the counter, decides by the mode, serializes one `u32` and
+  puts it on the heartbeat's publisher, and asks to be woken a period later. Its dropper (45 B)
+  lets the weak count go.
+- **The retraction** (`_ze_undeclare_advanced_publisher_clear` 460 B): the publisher, the token,
+  the state's count (whose last holder cancels the job and retracts the heartbeat's publisher,
+  `_ze_advanced_publisher_state_clear` 254 B), the cache.
+
+### 2.2 The cache: a sample ring beside a queryable
+
+`vendor/zenoh-pico/src/collections/advanced_cache.c`: `_ze_advanced_cache_new` 878 B makes a ring
+of `max_samples` heap samples and an outbox, two mutexes, an optional token and a queryable whose
+handler (`_ze_advanced_cache_query_handler` 1,617 B) parses `_sn`, `_max` and `_time`, copies
+the matching samples into the outbox under the ring's lock and replies them after it;
+`_ze_advanced_cache_add` 166 B pushes a heap copy, letting the oldest go. The ring is
+`lru_cache.c`'s (1,527 B).
+
+### 2.3 The subscriber: three plain subscribers, one counted state, gets as plain gets
+
+- **The declaration** (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+  `z_result_t ze_declare_advanced_subscriber(`, 3,241 B): one counted state
+  (`_ze_advanced_subscriber_state_new`), then plain entities in order, each handed a count of the
+  state as its closure's context: the subscriber, the history get (`_ze_advanced_subscriber_initial_query`,
+  a plain `z_get` through `_ze_advanced_subscriber_run_query` 737 B), the late publishers'
+  liveliness subscriber, the heartbeats' subscriber, the token. A refusal after the subscriber
+  stands runs the one undeclare (`_ze_advanced_subscriber_undeclare` 447 B).
+- **The sample** (`__unsafe_ze_advanced_subscriber_handle_sample` 2,732 B): per source, a
+  hashmap entry of the last sequence number delivered, the pending gets and a sorted map of the
+  samples held back (`_ze_advanced_subscriber_sequenced_state_t`, keyed by the entity global id);
+  the timestamped sources likewise by zid. The miss handlers are an intmap of closures in the state
+  (`_ze_closure_miss_intmap_t _miss_handlers;`).
+- **The periodic query**: one job per SOURCE (`_periodic_query_handle` in each sequenced state,
+  `__unsafe_ze_advanced_subscriber_spawn_periodic_query` 433 B,
+  `_ze_advanced_subscriber_periodic_query_handler` 783 B), each with a count of the state.
+- **The heartbeat** (`_ze_advanced_subscriber_heartbeat_callback` 811 B): an ordinary subscriber
+  callback that reads the `u32` and asks a get when the source is behind.
+
+zenoh-pico's whole advanced feature is therefore its plain entities, three small counted states
+and two kinds of job; what its code adds over the plain API is the state machine of a sample and
+the selector of a get, about 9,000 B of the 32,501 (est.: `handle_sample` 2,732, the cache's
+handler 1,617, `populate_query_params` 1,201, the liveliness callback 1,099, the heartbeat
+callback 811, the periodic handler 783, and the flushes).
+
+## 3. How wz does it now
+
+The composition is written once over a plane (`AdvancedPublisherOn<P: AdvancedPublisherPlane>`,
+`EngineSubscriber<E>` over `SessionEngine`), and every ABI lends it a plane:
+
+| wz body | bytes | what zenoh-pico does in its place |
+|---|---:|---|
+| `ze_declare_advanced_publisher` (the composite's `declare_in` inlined) | 5,479 | the declaration, 2,635 |
+| `AdvancedPublisherOn<PicoPlane>::put_sample` | 2,183 | the plain put with the cache pointer, 470 plus the cache add 166 |
+| `PicoPlane::declare_cache_queryable::{closure#0}` (the answer, shared) | 2,076 | the handler, 1,617 |
+| `PicoPlane::declare_publisher`, `retained_key`, `time_number` | 1,177 | none: the plain declare, the key in the sample |
+| `declare_in::{closure#2}` (the beacon's `Arc<dyn Fn>` tick), `Arc<BeaconPublisher>::drop_slow`, `AdvancedPublisherError`'s drop | 581 | the heartbeat handler 519, dropper 45 |
+| `declare_subscriber_state` (the host's `declare_in` and `declare_over` inlined) | 8,156 | the declaration, 3,241 |
+| `PicoSubscriberForms::form`, its drop, `retain` | 3,093 | none: the C closure is the callback |
+| `on_late_publisher`, `on_heartbeat`, `issue_recovery_query`, `issue_get`, `Finish::run`, `periodic_tick`, `on_reply`, `on_live` | 8,270 | the liveliness and heartbeat callbacks, the run query, the drop handlers: about 5,400 |
+| `State::admit`, `drain_timestamped`, `Outlet::hold`, `hold_sequenced`, `flush_sequenced`, `hold_timestamped`, `Outlet::find`, the two `vacant_slot`s | 9,227 | `handle_sample` 2,732 and the flushes it inlines |
+
+The cause is the one `twin-doors.md` 7.2 read: each part keeps its own form of something the
+session has, reached through counts because the plane is a party outside the session. On the
+publisher's side specifically: the key is kept twice as `String`s (the key and the `@adv` key),
+the counter is an `Arc<AtomicU32>` shared with an `Arc<dyn Fn>` tick that holds a weak count of an
+`Arc` of the beacon's publisher and a third `String`, a refusal is boxed as a `PlaneError`, and
+the put is a body of its own beside the plain put rather than the plain put with an option block.
+
+## 4. The target structure
+
+As section 3.0 of `twin-budget.md` writes it, for advanced:
+
+- **An advanced entity is a kind of the session's entity row.** The publisher is the plain
+  publisher's row plus an option block (a sequence column, a cache, a beacon, a token); the
+  subscriber is the plain subscriber's row plus an option block (a per-source sequence column, the
+  held-back samples, its gets, its jobs, its miss listener rows). The door is the plain door's
+  family with the block as data: the advanced put is the plain put, stamped from the block and
+  retained into it, as zenoh-pico's advanced put is its plain put with a cache pointer.
+- **The cache is the row's retained samples**: records in the session's ring of cached samples
+  (`CacheStore::in_ring`, already the cooperative engine's form), the queryable an ordinary
+  queryable row whose handler reads them.
+- **A beacon, a heartbeat re-ask and the retention sweep are one static periodic job over rows**:
+  the engine's job table holds a row and a kind, not a closure; a job's context is a count of the
+  entity's block, which its last holder lets go of (the one counted part zenoh-pico also keeps,
+  because a job may run while its entity is retracted).
+- **A late publisher's or a history get is an ordinary get row** (AS8 made the record a kind of the
+  session's get place, `GetRecord`'s `Recovery`).
+- **Miss detection is a per-source sequence column** (today `Sources<EntityGlobalId, SourceState>`
+  in `wz_ext_pubsub::advanced_subscriber::state::sources`, fixed tables per subscriber).
+- **Shared state holds data only**: the block is data; what a call needs (the engine, the key) is
+  passed down from the row, never copied into the block.
+
+When the L3 entity tables land (`docs/c-abi-migration/kinds-cost.md` on the client-transport
+lane: K1 `SessionTables::release_drained_row`, a declaration as `DeclaredRow` of a
+`DeclaredTable`), the advanced kinds become variants of that table's row kind and their blocks
+its columns; this lane writes its rows on the doors' and the port's existing entity rows
+(`PlainPublisher`, `PlainQueryable`, `EntityRow`) and edits none of that lane's files.
+
+## 5. What the structure deletes, by step
+
+| step | deletes (bytes from section 3) | adds (est.) | twin, est. | client | receive Ir |
+|---|---|---:|---:|---:|---|
+| **P1** the pico door's advanced publisher as the plain publisher's row with an option block | `PicoPlane` and its five plane bodies (1,177 and the shared answer's wrapper), the composite's instance for it (`declare_in` inlined 5,479, `put_sample` 2,183, the `Arc<dyn Fn>` tick and the beacon's `Arc` drop 581, `AdvancedPublisherError`'s drop 126), the `String` keys and `Arc<AtomicU32>` | the door's declare about 2,600 (zenoh-pico's 2,635 for the same sequence), the put's block about 700, the beacon's one static job about 350, one counted block | -3,000 to -5,000 | 0 | 0 (no receive body changes) |
+| **P2** the zenoh-c ABI's and the Rust API's publisher on the same block, the composite and its plane trait deleted | `AdvancedPublisherOn`, `AdvancedPublisherPlane` and its three other planes (tokio runtime, the two zenoh-c planes) | the block's rules (stamp, retain, beacon decision) once in `wz-ext-pubsub`, non-generic | 0 to -300 in the twin (the composite is no longer linked by P1) | 0 | 0 |
+| **S1** the beacon, the heartbeat re-ask and the sweep as rows of one job kind in the engine's table | `Tick::Shared`'s arm where no Rust program asks it, `start_job`'s per-kind contexts | a kind column in the job table | -400 to -900 | 0 to -200 if the table's closure arm goes from the client's build | 0 |
+| **S2** the subscriber's forms as the plain subscriber's callback row | `PicoSubscriberForms::form`, its drop and `retain` (3,093), `SampleKept` | the block's callback column | -2,000 to -2,800 | 0 | must not rise (the sample's hand-off) |
+| **S3** the subscriber's declaration as zenoh-pico's sequence over the rows, the block written in the subscriber's place | the host's `declare_in`/`declare_over` inlined in `declare_subscriber_state` (3,950), `Strong<Shared>`'s drop glue (435), `AdvSubKept::engine` | the door's sequence over the plain declares | -2,500 to -4,000 | 0 | 0 |
+| **S4** the late-publisher, heartbeat and periodic gets as one get row path with the selector as data | `on_late_publisher`'s and `on_heartbeat`'s inlined issue paths, `issue_get`/`issue_get_on` | none | -1,500 to -3,000 | 0 | 0 |
+| **S5** the per-source column under the session's lock, the subscriber's own lock gone | the host's lock and `Shared`'s count around `State` | the column in the block | -800 to -1,500 | 0 | must not rise |
+
+Target by case, at the end of the replacement:
+
+| case | now | target | basis |
+|---|---:|---:|---|
+| `pico-api-coop-nostd`, the `advanced` step | +91,270 (excess +57,522) | +80,000 to +82,000 (excess +46,000 to +48,000), doors at or under +22,000 | the steps' sum, -10,200 to -17,500 est.; what is left is the get machinery the step turns on (zenoh-pico's `query` base) and the `_time` grammar, rows of their own (section 6) |
+| `pico-client-coop-nostd` | unchanged by advanced | 0 to -200 | the client links no advanced body; only S1 can move it, through the job table it shares |
+
+The judgement of the task (both cases shrink) can hold for the client only through S1's shared
+table; every other step is a twin-only change, and main is asked to read the client at each SHA to
+confirm it does not grow.
+
+## 6. What structure cannot close
+
+- The session core's get family the step turns on (`engine-host`): zenoh-pico counts the same
+  code in its `query` step's base. An attribution for the owner (`twin-budget.md` section 7), not
+  a step here.
+- The `_time` grammar over the wall clock (4,874 B in sessions): zenoh-pico's `strtod` is outside
+  its count (`twin-budget.md` section 2.4).
+- The miss listeners' calls counted so a listener may retract itself in its own call
+  (`twin-advanced.md` section 1): a behaviour zenoh-pico's intmap lacks; kept.
+
+## 7. P1 in detail: the pico door's advanced publisher
+
+**The state** (`AdvPubState`, in its `Kind::AdvancedPublisher` place, written in place):
+the plain publisher (`PlainPublisher`, its key declared and its write filter, as a plain
+publisher's place holds it), the session's engine once (`EngineHold`), the key's loan view, and
+the block: whether a sample carries a time only or a sequence number (`Sequencing`), the cache
+(an ordinary queryable row and the store in the session's ring), the token's row, and, with miss
+detection, one counted `Sequenced` of the counter and, when a heartbeat is asked, the beacon (its
+own plain publisher, the mode, the last number sent and the job's id). No key is kept as a
+`String`: the `@adv` key is built once at the declaration and lent to the three declarations that
+take it, as zenoh-pico drops its suffix before it returns.
+
+**The put** (`ze_advanced_publisher_put`, `ze_advanced_publisher_delete`): the plain
+publisher's `publish` with the block's stamps (a time from the session's clock ordered by the
+session's times, as now; the source info from the counter when sequenced) and its retention into
+the store, in the composite's order (room checked first, then the time, then the number). One body
+for a put and a delete, as now.
+
+**The beacon**: one static job body over a weak count of `Sequenced`, started on the engine's job
+table (`Ticker`/`Tickers::start_ticker` with `Tick::raw`); a run upgrades the count, decides as
+`should_emit_heartbeat` decides (periodic: always; sporadic: when the counter moved), puts the last
+number on the beacon's publisher, and keeps the number it sent. The counted part is the one
+zenoh-pico also counts (its state's `_ze_advanced_publisher_state_weak_t`), for the same reason: a
+run may be under way while the publisher is retracted, and the last holder retracts the beacon's
+publisher.
+
+**The retraction** (the state's `Drop`, one body for an undeclare and a refusal part way): the
+publisher, the key no cached sample took, the token, the job stopped and the `Sequenced` count let
+go, the cache's queryable, the store, the key a cached sample took. The order the composite has now
+(`crates/wz-ext-pubsub/src/advanced_publisher.rs` @
+`impl<P: AdvancedPublisherPlane> Drop for AdvancedPublisherOn<P> {`), which is zenoh-pico's.
+
+**What stays the same**: every refusal code (`Z_ERR_INVALID` for a zero heartbeat period and for an
+`@adv` key no peer could take, `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a full place or no ring room,
+`Z_ERR_GENERIC` for a refused declaration, the put's codes of `advanced_publish_code`), the
+handle's layout, the loan of the publisher's own key, the cache's answer, the token's key.
+
+**Tests** (`wz-capi-pico` `advanced` tests):
+
+| test | holds | red if |
+|---|---|---|
+| `the_sequenced_block_numbers_puts_and_deletes_from_one_counter` | two puts and a delete take 0, 1, 2 and the beacon decision reads 3 | the delete leaves the counter, or a put takes a number before its time |
+| `a_sporadic_beacon_sends_only_when_the_counter_moved` | the static job body over a `Sequenced`: periodic sends every run, sporadic only after a put | the mode's test in the job body |
+| `a_beacon_job_whose_publisher_is_gone_ends` | a run after the last strong count went answers `false` and sends nothing | the job's upgrade |
+| the existing `an_advanced_publisher_lies_in_a_place_of_its_session` and `an_advanced_publisher_holds_its_engine_through_its_place_and_its_plane` (renamed, one count) | the place and the engine count | the state keeping a second engine count |
+
+## 8. What main is asked to read
+
+1. At each step's SHA, `size_ledger_gate.py --per-feature pico-api-coop-nostd` (the `advanced`
+   row) and the totals of `pico-client-coop-nostd` and `pico-api-coop-nostd`.
+2. Once, the step-library explain before and after `advanced`: which bodies the 23,305 B of the
+   step's excess not named for advanced are (section 1).
+3. `pico-compare.sh subprofile` receive at P1's SHA (expected unchanged: no receive body changes).
+
+## 9. Landed steps
+
+None yet; each row is filled with its commit as it lands.
