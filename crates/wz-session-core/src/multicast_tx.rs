@@ -221,23 +221,6 @@ fn effective_mcast_priority(priority: Priority, is_qos: bool) -> Priority {
     }
 }
 
-/// R311y227 — the Frame `ext_qos` for a clamped conduit priority: `Some` only for
-/// a non-DEFAULT priority (zenoh OMITS the QoS ext on a DEFAULT / Data frame; the
-/// receiver decodes its ABSENCE as DEFAULT). `None` ⇒ byte-identical to the
-/// pre-qos wire — the anchor the layer3 byte-equiv tests pin.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn frame_ext_qos(priority: Priority) -> Option<Priority> {
-    (priority != Priority::DEFAULT).then_some(priority)
-}
-
 /// A message a group's producer pushes for the call without owning it: the network message's
 /// own QoS, the channel it rides, the most its body encodes to, and the encoder that writes the
 /// body where the frame is built. A message a writer writes from borrowed parts (a query's
@@ -268,7 +251,7 @@ pub struct MulticastTxEncoded<'a> {
 
 /// The message `item` is before its body, bounded by `size`: framed as a link frames a message
 /// of its kind (`Outbound::publication`, `Outbound::own_band`, `Outbound::control`), its band
-/// mapped by the conduits of the group it is sent on (`frame_meta`). The one reading of an owned
+/// mapped by the conduits of the group it is sent on (`group_conduit`). The one reading of an owned
 /// item's QoS on the transmit side, as a message written from its parts is read by the constructor
 /// its writer names.
 #[cfg(all(
@@ -337,11 +320,11 @@ pub fn multicast_tx_outbound(
     }
 }
 
-/// How `message` is framed onto a group of `params`: its band mapped by the group's conduits,
-/// as zenoh's one pipeline maps every message by the stages its transport was built with
+/// The conduit `message` mints on in a group of `params`: its band mapped by the group's
+/// conduits, as zenoh's one pipeline maps every message by the stages its transport was built with
 /// (`io/zenoh-transport/src/common/pipeline.rs` @
-/// `// If the queue is not QoS, it means that we only have one priority with index 0.`), the
-/// frame's `ext_qos` naming the band where it is not DEFAULT, and its channel.
+/// `// If the queue is not QoS, it means that we only have one priority with index 0.`). The
+/// frame's `ext_qos` and channel are the group's transmit state's to write.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -351,22 +334,15 @@ pub fn multicast_tx_outbound(
         any(feature = "liveliness-token", feature = "declare-subscriber")
     )
 ))]
-fn frame_meta(
+fn group_conduit(
     message: crate::transport_tx::Outbound,
     params: &crate::multicast_params::MulticastParams,
-) -> FrameMeta {
-    let eff = effective_mcast_priority(message.conduit.priority, params.is_qos);
-    FrameMeta {
-        priority: eff,
-        ext_qos: frame_ext_qos(eff),
-        reliable: message.conduit.reliable,
-    }
+) -> Priority {
+    effective_mcast_priority(message.conduit.priority, params.is_qos)
 }
 
-/// How a message is framed onto a group, read off it once: the conduit it mints on, the frame's
-/// `ext_qos` and its channel. A group that keeps a message's encoded body until a sequence number
-/// can be minted for it keeps this beside the bytes, so the frame it is put in later is the one it
-/// would have been put in at once.
+/// The conduit a message mints on in a group, read off it once: what a group counts a message's
+/// drop against.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -377,7 +353,7 @@ fn frame_meta(
     )
 ))]
 #[derive(Clone, Copy)]
-pub struct MulticastTxMeta(FrameMeta);
+pub struct MulticastTxMeta(Priority);
 
 #[cfg(all(
     feature = "alloc",
@@ -395,12 +371,12 @@ impl MulticastTxMeta {
         message: &MulticastTxEncoded<'_>,
         params: &crate::multicast_params::MulticastParams,
     ) -> Self {
-        Self(frame_meta(message.outbound, params))
+        Self(group_conduit(message.outbound, params))
     }
 
     /// The conduit the message mints on: the lane its datagrams take.
     pub fn conduit(self) -> Priority {
-        self.0.priority
+        self.0
     }
 }
 
@@ -1252,26 +1228,6 @@ pub fn multicast_tx_frames(
     }
 }
 
-/// How a message is framed onto a group, besides its bytes.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-#[derive(Clone, Copy)]
-struct FrameMeta {
-    /// The effective (clamped) band: the conduit the SN mints on and the lane
-    /// the datagrams take.
-    priority: Priority,
-    /// The frame's `ext_qos` — `Some` iff `priority` is not DEFAULT.
-    ext_qos: Option<Priority>,
-    reliable: bool,
-}
-
 /// Convenience builder: a literal-keyexpr Put as a queued [`MulticastTxItem`]
 /// on the RELIABLE channel — zenoh's put default (zenoh-pico
 /// `Z_RELIABILITY_DEFAULT = Z_RELIABILITY_RELIABLE`, api/constants.h:203,
@@ -1635,23 +1591,18 @@ mod qos_framing_tests {
     }
 
     /// A declaration rides the Control band as a link sends it, mapped by the group's conduits: a
-    /// group that runs QoS frames it on its Control conduit with the frame's `ext_qos` naming it,
-    /// one without frames it on its one DEFAULT conduit with none, as zenoh's pipeline maps every
-    /// message. Turned red by a framing that puts a declaration on DEFAULT whatever the group runs,
-    /// or one that names Control on a group without QoS.
+    /// group that runs QoS mints it on its Control conduit, one without on its one DEFAULT conduit,
+    /// as zenoh's pipeline maps every message. Turned red by a mapping that puts a declaration on
+    /// DEFAULT whatever the group runs, or one that names Control on a group without QoS.
     #[test]
     fn a_declaration_rides_the_control_band_the_groups_conduits_map() {
         let item = MulticastTxItem::Declare {
             declare: Box::new(crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap()),
         };
         let message = multicast_tx_outbound(&item, crate::transport_tx::size_hint(|| 0));
-        let with_qos = frame_meta(message, &params(true));
-        assert_eq!(with_qos.priority, Priority::Control);
-        assert_eq!(with_qos.ext_qos, Some(Priority::Control));
-        assert!(with_qos.reliable);
-        let without = frame_meta(message, &params(false));
-        assert_eq!(without.priority, Priority::DEFAULT);
-        assert_eq!(without.ext_qos, None);
+        assert!(message.conduit.reliable);
+        assert_eq!(group_conduit(message, &params(true)), Priority::Control);
+        assert_eq!(group_conduit(message, &params(false)), Priority::DEFAULT);
     }
 }
 
@@ -1725,7 +1676,7 @@ mod push_tests {
             "dropped as its congestion control says"
         );
         assert!(message.express(), "an express reply leaves at once");
-        assert_eq!(frame_meta(message, &params).priority, Priority::DataHigh);
+        assert_eq!(group_conduit(message, &params), Priority::DataHigh);
     }
 
     /// Each kind of item is framed by what its kind reads its band off: a publication by its
@@ -1926,7 +1877,7 @@ mod push_tests {
         let mut bytes: Vec<u8> = Vec::new();
         body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
             .expect("the message encodes");
-        ((message, frame_meta(message, params).priority), bytes)
+        ((message, group_conduit(message, params)), bytes)
     }
 
     /// A message lent for the call is handed to a group's transmit state as the owned one is:

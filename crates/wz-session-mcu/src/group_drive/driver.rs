@@ -48,8 +48,10 @@ use wz_runtime_coop::link_storage::{copied_send, TxLender, TxStore};
 use wz_runtime_coop::session_drive::SessionDatagramLink;
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
+#[cfg(feature = "alloc")]
+use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
+    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
@@ -625,8 +627,15 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriv
 impl<L: GroupPort, P: GroupTxPace, S: TxStore> SessionDatagramLink for GroupLinkDriver<L, P, S> {
     fn service(&self) {}
 
+    // The copying receive is the heap profile's; a build with no allocator answers the lending
+    // receive alone.
+    #[cfg(feature = "alloc")]
     fn try_recv(&self) -> Option<RxFrame> {
         None
+    }
+
+    fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        false
     }
 }
 

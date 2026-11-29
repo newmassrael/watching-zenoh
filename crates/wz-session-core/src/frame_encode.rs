@@ -475,14 +475,14 @@ pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliab
 /// ceiling.
 /// R311jq lifts the prefix write into [`begin_frame`] so the batching
 /// open-frame writer shares the same bytes-producing code.
-// Its readers: the unicast send's heap frame, the group's heap frame, and the QoS wire tests.
+// Its readers: the heap frame of the walk a link and a group send with, and the QoS wire tests.
 #[cfg(all(
     feature = "alloc",
     any(
         all(test, feature = "transport-qos"),
         all(
             feature = "storage-profile",
-            feature = "session-unicast",
+            any(feature = "session-unicast", feature = "session-multicast"),
             not(feature = "tx-lend-only"),
             any(
                 feature = "codec-push",
@@ -495,18 +495,6 @@ pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliab
                 feature = "declare-token",
                 feature = "declare-interest",
                 feature = "liveliness-token"
-            )
-        ),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile",
-            any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "liveliness-token",
-                feature = "declare-subscriber"
             )
         )
     )
@@ -584,45 +572,15 @@ fn owned_frame(
         )
     ),
     any(
-        all(
-            feature = "alloc",
-            any(
-                all(test, feature = "transport-qos"),
-                all(
-                    feature = "storage-profile",
-                    feature = "session-unicast",
-                    not(feature = "tx-lend-only"),
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "declare-interest",
-                        feature = "liveliness-token"
-                    )
-                ),
-                all(
-                    feature = "session-multicast",
-                    feature = "codec-frame",
-                    feature = "storage-profile",
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "liveliness-token",
-                        feature = "declare-subscriber"
-                    )
-                )
-            )
-        ),
+        all(test, feature = "codec-push"),
+        all(feature = "alloc", test, feature = "transport-qos"),
         all(
             feature = "storage-profile",
-            feature = "session-unicast",
-            feature = "transport-tx-lend",
+            any(feature = "session-unicast", feature = "session-multicast"),
+            any(
+                all(feature = "alloc", not(feature = "tx-lend-only")),
+                feature = "transport-tx-lend"
+            ),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -635,15 +593,7 @@ fn owned_frame(
                 feature = "declare-interest",
                 feature = "liveliness-token"
             )
-        ),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile",
-            feature = "codec-push",
-            feature = "transport-tx-lend"
-        ),
-        all(test, feature = "codec-push")
+        )
     )
 ))]
 pub(crate) fn encode_frame_envelope_into<P>(
