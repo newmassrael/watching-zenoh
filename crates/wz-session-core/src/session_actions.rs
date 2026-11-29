@@ -8070,6 +8070,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_namespace_egress(|s| *s = Some(namespace));
     }
 
+    /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'
+    /// lock: `true` where no namespace is installed. A push it drops is counted in the trace, as
+    /// [`Self::apply_namespace_ingress`] counts them.
+    #[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
+    fn admit_namespace(
+        &self,
+        push: bool,
+        ingress: impl FnOnce(&mut NamespaceIngress) -> bool,
+    ) -> bool {
+        self.with_facts(|facts| {
+            let Some(ing) = facts.namespace_ingress.as_mut() else {
+                return true;
+            };
+            let kept = ingress(ing);
+            #[cfg(feature = "action-trace")]
+            if !kept && push {
+                facts.trace.namespace_dropped_pushes =
+                    facts.trace.namespace_dropped_pushes.saturating_add(1);
+            }
+            #[cfg(not(feature = "action-trace"))]
+            let _ = push;
+            kept
+        })
+    }
+
     /// §5.21 routing-namespace — apply the stateful INGRESS decorator to one
     /// owned driver-loop outcome IN PLACE (strip + drop a `FramePayload`
     /// batch's messages before the observer fan-out). No-op when no namespace
@@ -17518,3 +17543,34 @@ mod duty_realization_tests {
     )
 ))]
 mod bundle_tests;
+
+/// The session's namespace as the walk of a frame read where it lies asks it of each record
+/// (`routing-namespace`): the INGRESS decorator under the facts' lock, which strips the record's
+/// key in place to a range of the frame or drops the record.
+#[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
+pub(crate) struct NamespaceAdmit<'a, R: SessionRuntime, T: TimeSource>(
+    pub(crate) &'a SessionLinkActions<R, T>,
+);
+
+#[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
+impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for NamespaceAdmit<'_, R, T> {
+    fn push(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
+        use crate::namespace::LentIngress as _;
+        self.0.admit_namespace(true, |ing| ing.push(key))
+    }
+
+    fn keyed(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
+        use crate::namespace::LentIngress as _;
+        self.0.admit_namespace(false, |ing| ing.keyed(key))
+    }
+
+    fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+        use crate::namespace::LentIngress as _;
+        self.0.admit_namespace(false, |ing| ing.declare(declare))
+    }
+
+    fn interest(&mut self, interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
+        use crate::namespace::LentIngress as _;
+        self.0.admit_namespace(false, |ing| ing.interest(interest))
+    }
+}

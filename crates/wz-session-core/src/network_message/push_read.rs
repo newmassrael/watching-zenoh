@@ -116,10 +116,7 @@ impl<'f> PushExts<'f> {
     /// [`PushExts`] itself is (the same condition).
     #[cfg_attr(
         not(all(
-            any(
-                all(feature = "alloc", any(test, feature = "routing-namespace")),
-                feature = "rx-push"
-            ),
+            feature = "rx-push",
             any(
                 test,
                 feature = "session-unicast",

@@ -1274,10 +1274,6 @@ fn qos_priority_of_entry<E: crate::ext_view::ExtEntryView>(
 ))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InPlaceExtChain {
-    /// Whether the message carried a chain at all: read only to own the chain, which a build
-    /// whose every record is lent never does.
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    chained: bool,
     /// The admission verdict, which only the unicast receive path asks for.
     #[cfg(feature = "session-unicast")]
     admission: crate::ext_admit::ExtAdmission,
@@ -1295,21 +1291,6 @@ pub(crate) struct InPlaceExtChain {
     )
 ))]
 impl InPlaceExtChain {
-    /// The chain of the Frame at the front of `unit`, OWNED: its header read
-    /// again by its document and the entries kept as the owned decode keeps
-    /// them. Empty when there is no chain.
-    ///
-    /// What a receive path hands a consumer that is given the owned chain (the
-    /// `extensions` of a `FramePayload`), made only when one is: a frame whose
-    /// every record is lent never pays for it.
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    pub(crate) fn owned(&self, unit: &[u8]) -> Result<Vec<ExtEntryOwned>, InboundParseError> {
-        if !self.chained {
-            return Ok(Vec::new());
-        }
-        decode_frame_head::<Vec<ExtEntryOwned>>(unit).map(|(head, _)| head.chain)
-    }
-
     /// The priority the chain's QoS extension carries,
     /// [`Priority::DEFAULT`](crate::qos::Priority) when it has none.
     pub(crate) fn priority(&self) -> crate::qos::Priority {
@@ -1596,8 +1577,6 @@ impl InPlaceExtChain {
             }
         }
         Ok(Self {
-            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-            chained: present,
             #[cfg(feature = "session-unicast")]
             admission: crate::ext_admit::judge_ext_chain(carrier, refused),
             #[cfg(feature = "reassembly")]

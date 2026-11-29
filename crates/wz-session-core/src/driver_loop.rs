@@ -659,21 +659,15 @@ impl<'a> InPlaceFragment<'a> {
 pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 
 /// Whether a record decoded into its owned message can reach the session's tables in this build.
-/// `false` in a build that lends only (`rx-lent-only`) and lends every record, the control records
-/// too, whose tables read no owned message for an instrument of their own (the
-/// counters of `transport-stats`, the namespace strip of `routing-namespace`, a group's
-/// `multicast-declarations` and `multicast-ingress-gate`), that inflates no batch for the copying
-/// receive to read (`transport-compression`), and whose group, if it joins one, lends its records
-/// as a link's are lent. That build is the cooperative C library's, whose receive is in place: a
+/// `false` in a build that lends only (`rx-lent-only`), whose tables read no owned message for an
+/// instrument of their own (a group's `multicast-declarations` and `multicast-ingress-gate`), and
+/// whose group, if it joins one, lends its records as a link's are lent. That build is the cooperative C library's, whose receive is in place: a
 /// `Poll(FramePayload)` it raises carries no message, and each table reads a batch through
 /// `owned_records`, so the tables' readers of owned messages are left out of its text.
 pub const OWNED_RECORDS: bool = !cfg!(all(
     feature = "rx-lent-only",
-    not(feature = "transport-stats"),
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     not(feature = "multicast-ingress-gate"),
-    not(feature = "transport-compression"),
     any(
         feature = "session-unicast",
         not(feature = "session-multicast")
@@ -746,11 +740,8 @@ pub(crate) fn deliver_frame(
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "rx-lent-only",
-        not(feature = "transport-stats"),
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
-        not(feature = "transport-compression")
+        not(feature = "multicast-ingress-gate")
     ))]
     if lent_delivery::deliver(outcome, &mut on_event) {
         return;
@@ -766,18 +757,15 @@ pub(crate) fn deliver_frame(
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "rx-lent-only",
-    not(feature = "transport-stats"),
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate"),
-    not(feature = "transport-compression")
+    not(feature = "multicast-ingress-gate")
 ))]
 mod lent_delivery {
     use super::{
         report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent,
         OWNED_RECORDS,
     };
-    use crate::network_message::{new_record_buf, try_for_each_record, NetworkMessage, RecordForm};
+    use crate::network_message::{try_for_each_record, NetworkMessage};
     use alloc::vec::Vec;
 
     // The gate of this module is the condition of `OWNED_RECORDS`, written again: a condition
@@ -811,9 +799,8 @@ mod lent_delivery {
             ),
             _ => return false,
         };
-        let mut record = new_record_buf();
         let mut walked = 0usize;
-        try_for_each_record(&batch, &mut record, RecordForm::LentControl, |one| {
+        try_for_each_record(&batch, |one| {
             report_lent_record(
                 one,
                 reliable,
@@ -905,11 +892,8 @@ mod lent_delivery {
     any(
         test,
         not(feature = "rx-lent-only"),
-        feature = "transport-stats",
-        feature = "routing-namespace",
         feature = "multicast-declarations",
         feature = "multicast-ingress-gate",
-        feature = "transport-compression",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     )
 ))]
@@ -920,11 +904,8 @@ pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
     not(any(
         test,
         not(feature = "rx-lent-only"),
-        feature = "transport-stats",
-        feature = "routing-namespace",
         feature = "multicast-declarations",
         feature = "multicast-ingress-gate",
-        feature = "transport-compression",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     ))
 ))]
@@ -937,11 +918,8 @@ pub use no_records::{frame_records, FrameRecords};
     any(
         test,
         not(feature = "rx-lent-only"),
-        feature = "transport-stats",
-        feature = "routing-namespace",
         feature = "multicast-declarations",
         feature = "multicast-ingress-gate",
-        feature = "transport-compression",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     )
 ))]
@@ -955,11 +933,8 @@ pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> F
     not(any(
         test,
         not(feature = "rx-lent-only"),
-        feature = "transport-stats",
-        feature = "routing-namespace",
         feature = "multicast-declarations",
         feature = "multicast-ingress-gate",
-        feature = "transport-compression",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     ))
 ))]
@@ -1175,26 +1150,14 @@ pub(crate) enum RecordView<'a, 'f> {
         core::convert::Infallible,
         core::marker::PhantomData<(&'a (), &'f ())>,
     ),
-    #[cfg(all(
-        feature = "codec-push",
-        any(
-            all(feature = "alloc", any(test, feature = "routing-namespace")),
-            feature = "rx-push"
-        )
-    ))]
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     /// A Push: its view, which holds its extension chains as the bytes they occupy, and the
     /// extensions its delivery reads, picked out as they were decoded.
     Push(&'a crate::network_message::PushRead<'f>),
     #[cfg(feature = "codec-request")]
     /// A Request: its view, its extension chains as the bytes they occupy.
     Request(&'a wz_codecs::request::RequestView<'f>),
-    #[cfg(all(
-        feature = "codec-response",
-        any(
-            all(feature = "alloc", any(test, feature = "routing-namespace")),
-            feature = "rx-response"
-        )
-    ))]
+    #[cfg(all(feature = "codec-response", feature = "rx-response"))]
     /// A Response: its view.
     Response(&'a wz_codecs::response::ResponseView<'f>),
     #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
@@ -1243,21 +1206,9 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "session-multicast", not(feature = "alloc"))
                 ),
                 any(
-                    all(
-                        feature = "codec-push",
-                        any(
-                            all(feature = "alloc", any(test, feature = "routing-namespace")),
-                            feature = "rx-push"
-                        )
-                    ),
+                    all(feature = "codec-push", feature = "rx-push"),
                     feature = "codec-request",
-                    all(
-                        feature = "codec-response",
-                        any(
-                            all(feature = "alloc", any(test, feature = "routing-namespace")),
-                            feature = "rx-response"
-                        )
-                    ),
+                    all(feature = "codec-response", feature = "rx-response"),
                     feature = "rx-control",
                     all(feature = "codec-response-final", feature = "rx-response")
                 )
@@ -1498,10 +1449,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-push")]
     pub fn push(&self) -> Option<&'a wz_codecs::push::PushView<'f>> {
         match self.record {
-            #[cfg(any(
-                all(feature = "alloc", any(test, feature = "routing-namespace")),
-                feature = "rx-push"
-            ))]
+            #[cfg(feature = "rx-push")]
             RecordView::Push(push) => Some(&push.view),
             #[allow(unreachable_patterns)]
             _ => None,
@@ -1518,10 +1466,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     ))]
     pub(crate) fn push_read(&self) -> Option<&'a crate::network_message::PushRead<'f>> {
         match self.record {
-            #[cfg(any(
-                all(feature = "alloc", any(test, feature = "routing-namespace")),
-                feature = "rx-push"
-            ))]
+            #[cfg(feature = "rx-push")]
             RecordView::Push(push) => Some(push),
             #[allow(unreachable_patterns)]
             _ => None,
@@ -1547,10 +1492,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-response")]
     pub fn response(&self) -> Option<&'a wz_codecs::response::ResponseView<'f>> {
         match self.record {
-            #[cfg(any(
-                all(feature = "alloc", any(test, feature = "routing-namespace")),
-                feature = "rx-response"
-            ))]
+            #[cfg(feature = "rx-response")]
             RecordView::Response(response) => Some(response),
             #[allow(unreachable_patterns)]
             _ => None,
@@ -1641,23 +1583,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn kind(&self) -> RecordKind {
         match self.record {
             RecordView::Never(never, _) => match never {},
-            #[cfg(all(
-                feature = "codec-push",
-                any(
-                    all(feature = "alloc", any(test, feature = "routing-namespace")),
-                    feature = "rx-push"
-                )
-            ))]
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
             RecordView::Push(_) => RecordKind::Push,
             #[cfg(feature = "codec-request")]
             RecordView::Request(_) => RecordKind::Request,
-            #[cfg(all(
-                feature = "codec-response",
-                any(
-                    all(feature = "alloc", any(test, feature = "routing-namespace")),
-                    feature = "rx-response"
-                )
-            ))]
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             RecordView::Response(_) => RecordKind::Response,
             #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
             RecordView::Declare(_) => RecordKind::Declare,
@@ -1938,8 +1868,7 @@ pub trait EventSink {
         all(
             feature = "codec-frame",
             feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+            feature = "storage-profile"
         )
     ))]
     #[inline(never)]
@@ -1990,8 +1919,7 @@ impl EventSink for Unread {
         all(
             feature = "codec-frame",
             feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+            feature = "storage-profile"
         )
     ))]
     fn walk_lent(
@@ -2086,8 +2014,7 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         all(
             feature = "codec-frame",
             feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+            feature = "storage-profile"
         )
     ))]
     #[inline]
@@ -2187,14 +2114,11 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
 
 /// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
 /// that judges ([`EventSink::judges`]): the one question every record a walk reads is asked
-/// before it is handed, a lent one by [`report_lent_record`] and an owned one by the walk of a
-/// frame (`drive::walk_records_in_place`), the two places a walk hands a record.
-// Compiled where one of its two callers is: `report_lent_record` (a unicast walk that lends a
-// kind) or `drive::admit_message` (a walk that still decodes an owned record).
+/// before it is handed ([`report_lent_record`], the one place a walk hands a record).
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
-    any(feature = "session-unicast", test, feature = "routing-namespace")
+    feature = "session-unicast"
 ))]
 #[inline(always)]
 pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
@@ -2246,26 +2170,11 @@ pub(crate) fn lent_in_place<'r, 'f>(
 ) -> Option<InPlaceRecord<'r, 'f>> {
     use crate::network_message::WalkedRecord;
     match one {
-        // Owned: the caller's, see above.
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        WalkedRecord::Owned(_) => None,
         // The view the walk read is the record the sink is lent, whatever its kind.
         #[cfg(any(
-            all(
-                feature = "codec-push",
-                any(
-                    all(feature = "alloc", any(test, feature = "routing-namespace")),
-                    feature = "rx-push"
-                )
-            ),
+            all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
-            all(
-                feature = "codec-response",
-                any(
-                    all(feature = "alloc", any(test, feature = "routing-namespace")),
-                    feature = "rx-response"
-                )
-            ),
+            all(feature = "codec-response", feature = "rx-response"),
             feature = "rx-control",
             all(feature = "codec-response-final", feature = "rx-response")
         ))]
@@ -2279,7 +2188,7 @@ pub(crate) fn lent_in_place<'r, 'f>(
 /// Walk a data payload's records where they lie, handing each to `on_event` as
 /// [`report_lent_record`] does, before the next is decoded: what a `Frame`'s payload
 /// and a reassembled chain are read through on a profile that lends every record
-/// ([`RecordForm::LentControl`](crate::network_message::RecordForm::LentControl)). A
+/// (every one). A
 /// payload with no record is reported as one empty frame
 /// ([`DriverLoopOutcome::EmptyFrame`]), as the unicast walk reports it.
 ///
@@ -2328,17 +2237,16 @@ pub(crate) fn lent_in_place<'r, 'f>(
     all(
         feature = "codec-frame",
         feature = "session-unicast",
-        feature = "storage-profile",
-        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        feature = "storage-profile"
     )
 ))]
 pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::network_message::{try_for_each_record_while, RecordForm};
+    use crate::network_message::try_for_each_record_while;
     // The record closure reads some of the walk's fields, the walk below is handed others.
-    let (payload, buffer) = (walk.payload, walk.record);
+    let payload = walk.payload;
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
     #[cfg(feature = "alloc")]
     let has_ext = walk.has_ext;
@@ -2359,11 +2267,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     let mut member = walk.member;
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let counted = walk.counted;
+    #[cfg(feature = "routing-namespace")]
+    let mut admit = walk.admit;
     let mut dispatched = false;
     let walked = try_for_each_record_while(
         payload,
-        buffer,
-        RecordForm::LentControl,
         |one| {
             // One place makes the record and hands it on, whichever column it goes on with.
             report_lent_record(
@@ -2394,6 +2302,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
+        #[cfg(feature = "routing-namespace")]
+        match admit.as_deref_mut() {
+            Some(admit) => admit,
+            None => &mut (),
+        },
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
@@ -2445,13 +2358,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     all(
         feature = "codec-frame",
         feature = "session-unicast",
-        feature = "storage-profile",
-        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        feature = "storage-profile"
     )
 ))]
 pub struct LentWalk<'a> {
     pub(crate) payload: &'a [u8],
-    pub(crate) record: &'a mut crate::network_message::RecordBuf,
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
     pub(crate) priority: crate::qos::Priority,
@@ -2475,6 +2386,10 @@ pub struct LentWalk<'a> {
     pub(crate) member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
+    /// The session's namespace, asked of each record before it is lent (`routing-namespace`):
+    /// none for a walk of a session with no namespace, which keeps every record.
+    #[cfg(feature = "routing-namespace")]
+    pub(crate) admit: Option<&'a mut dyn crate::namespace::LentIngress>,
 }
 
 #[cfg(any(
@@ -2499,17 +2414,15 @@ pub struct LentWalk<'a> {
     all(
         feature = "codec-frame",
         feature = "session-unicast",
-        feature = "storage-profile",
-        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        feature = "storage-profile"
     )
 ))]
 impl<'a> LentWalk<'a> {
-    /// The walk of `payload`'s records, of a frame of `reliable`, `sn` and `priority`, through
-    /// `record`, stopping before a record the sink takes no further where `may_stop`; handed no
-    /// member's column.
+    /// The walk of `payload`'s records, of a frame of `reliable`, `sn` and `priority`,
+    /// stopping before a record the sink takes no further where `may_stop`; handed no member's
+    /// column and no namespace.
     pub(crate) fn new(
         payload: &'a [u8],
-        record: &'a mut crate::network_message::RecordBuf,
         reliable: bool,
         sn: u64,
         priority: crate::qos::Priority,
@@ -2520,7 +2433,6 @@ impl<'a> LentWalk<'a> {
     ) -> Self {
         Self {
             payload,
-            record,
             reliable,
             sn,
             priority,
@@ -2544,7 +2456,19 @@ impl<'a> LentWalk<'a> {
             member: None,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
+            #[cfg(feature = "routing-namespace")]
+            admit: None,
         }
+    }
+
+    /// This walk with each record offered to the session's namespace before it is lent.
+    #[cfg(feature = "routing-namespace")]
+    pub(crate) fn with_admission(
+        mut self,
+        admit: &'a mut dyn crate::namespace::LentIngress,
+    ) -> Self {
+        self.admit = Some(admit);
+        self
     }
 
     /// The same walk of a frame that carried an extension chain or not, `has_ext`, which a frame
@@ -2739,37 +2663,9 @@ pub(crate) struct ChainFace<'a> {
     member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     count: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
-    #[cfg(all(
-        feature = "alloc",
-        any(test, feature = "routing-namespace"),
-        not(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    all(
-                        feature = "session-unicast",
-                        feature = "alloc",
-                        any(not(feature = "transport-stats"), feature = "reassembly"),
-                        not(feature = "routing-namespace"),
-                        not(feature = "multicast-declarations"),
-                        not(feature = "multicast-ingress-gate")
-                    )
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile",
-                not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-            )
-        ))
-    ))]
-    owned: &'a mut dyn FnMut(&mut DriverLoopOutcome),
+    /// The session's namespace, asked of each record of a rejoined message before it is lent.
+    #[cfg(feature = "routing-namespace")]
+    admit: Option<&'a mut dyn crate::namespace::LentIngress>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -2788,45 +2684,14 @@ pub(crate) struct ChainFace<'a> {
 ))]
 impl<'a> ChainFace<'a> {
     /// The face of a chain from `source` (a group's member, or none for a link's), reporting a
-    /// chain that does not decode or not, counting each record lent with `count` and doing
-    /// `owned` to each owned outcome; handed no member's column.
+    /// chain that does not decode or not, counting each record lent with `count`; handed no
+    /// member's column and no namespace.
     pub(crate) fn new(
         source: Option<MulticastPeerId>,
         reports_decode_error: bool,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
             &crate::network_message::RecordClass<'_>,
         ),
-        #[cfg(all(
-            feature = "alloc",
-            any(test, feature = "routing-namespace"),
-            not(any(
-                all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile",
-                    any(
-                        all(feature = "session-slot", not(feature = "alloc")),
-                        all(
-                            feature = "session-unicast",
-                            feature = "alloc",
-                            any(not(feature = "transport-stats"), feature = "reassembly"),
-                            not(feature = "routing-namespace"),
-                            not(feature = "multicast-declarations"),
-                            not(feature = "multicast-ingress-gate")
-                        )
-                    )
-                ),
-                all(
-                    feature = "codec-frame",
-                    feature = "session-unicast",
-                    feature = "storage-profile",
-                    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-                )
-            ))
-        ))]
-        owned: &'a mut dyn FnMut(&mut DriverLoopOutcome),
     ) -> Self {
         Self {
             source,
@@ -2848,38 +2713,19 @@ impl<'a> ChainFace<'a> {
             member: None,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
-            #[cfg(all(
-                feature = "alloc",
-                any(test, feature = "routing-namespace"),
-                not(any(
-                    all(
-                        feature = "codec-frame",
-                        feature = "session-multicast",
-                        feature = "codec-join",
-                        feature = "codec-close",
-                        feature = "storage-profile",
-                        any(
-                            all(feature = "session-slot", not(feature = "alloc")),
-                            all(
-                                feature = "session-unicast",
-                                feature = "alloc",
-                                any(not(feature = "transport-stats"), feature = "reassembly"),
-                                not(feature = "routing-namespace"),
-                                not(feature = "multicast-declarations"),
-                                not(feature = "multicast-ingress-gate")
-                            )
-                        )
-                    ),
-                    all(
-                        feature = "codec-frame",
-                        feature = "session-unicast",
-                        feature = "storage-profile",
-                        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-                    )
-                ))
-            ))]
-            owned,
+            #[cfg(feature = "routing-namespace")]
+            admit: None,
             _columns: core::marker::PhantomData,
+        }
+    }
+
+    /// The same face, each record of a rejoined message offered to the session's namespace before
+    /// it is lent.
+    #[cfg(feature = "routing-namespace")]
+    pub(crate) fn with_admission(self, admit: &'a mut dyn crate::namespace::LentIngress) -> Self {
+        Self {
+            admit: Some(admit),
+            ..self
         }
     }
 
@@ -2969,7 +2815,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
     sn_mask: crate::sn::Sn,
     now_ms: u64,
     face: ChainFace<'_>,
-    record: Option<&mut crate::network_message::RecordBuf>,
     sink: &mut F,
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
@@ -2998,37 +2843,8 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         member,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
-        #[cfg(all(
-            feature = "alloc",
-            any(test, feature = "routing-namespace"),
-            not(any(
-                all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile",
-                    any(
-                        all(feature = "session-slot", not(feature = "alloc")),
-                        all(
-                            feature = "session-unicast",
-                            feature = "alloc",
-                            any(not(feature = "transport-stats"), feature = "reassembly"),
-                            not(feature = "routing-namespace"),
-                            not(feature = "multicast-declarations"),
-                            not(feature = "multicast-ingress-gate")
-                        )
-                    )
-                ),
-                all(
-                    feature = "codec-frame",
-                    feature = "session-unicast",
-                    feature = "storage-profile",
-                    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-                )
-            ))
-        ))]
-        owned,
+        #[cfg(feature = "routing-namespace")]
+        mut admit,
         ..
     } = face;
     let mut dropped_by_decode = None;
@@ -3039,11 +2855,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         if let ChainBytes::Kept(kept) = &chain {
             sink.lend_rejoined(kept);
         }
-        let mut made = None;
-        let record = match record {
-            Some(record) => record,
-            None => made.insert(crate::network_message::new_record_buf()),
-        };
         // Every face's records go through the walk of the session's sink where the build has it.
         #[cfg(any(
             all(
@@ -3067,14 +2878,12 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             all(
                 feature = "codec-frame",
                 feature = "session-unicast",
-                feature = "storage-profile",
-                not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+                feature = "storage-profile"
             )
         ))]
         let walked = {
             let walk = LentWalk::new(
                 chain.as_slice(),
-                record,
                 reliable,
                 sn,
                 priority,
@@ -3097,6 +2906,11 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "storage-profile"
             ))]
             let walk = walk.with_member(member);
+            #[cfg(feature = "routing-namespace")]
+            let walk = match admit.as_deref_mut() {
+                Some(admit) => walk.with_admission(admit),
+                None => walk,
+            };
             sink.walk_lent(walk)
         };
         // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
@@ -3122,20 +2936,19 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             all(
                 feature = "codec-frame",
                 feature = "session-unicast",
-                feature = "storage-profile",
-                not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+                feature = "storage-profile"
             )
         )))]
         let walked = crate::drive::walk_records_in_place(
             chain.as_slice(),
             crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
-            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-            &mut || Ok(alloc::vec::Vec::new()),
-            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-            owned,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
-            record,
+            #[cfg(feature = "routing-namespace")]
+            match admit.as_deref_mut() {
+                Some(admit) => admit,
+                None => &mut (),
+            },
             &mut *sink,
         );
         dropped_by_decode = walked.err();

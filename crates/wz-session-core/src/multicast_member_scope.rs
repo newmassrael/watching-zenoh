@@ -821,12 +821,10 @@ mod tests {
                 }
             };
             for column in [Some(&mut member), None] {
-                let mut record = crate::network_message::new_record_buf();
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
                 let walk = LentWalk::new(
                     &payload,
-                    &mut record,
                     true,
                     1,
                     crate::qos::Priority::DEFAULT,
@@ -889,12 +887,10 @@ mod tests {
         ));
         let walked = |takes: bool, may_stop: bool| {
             let mut session = Session { records: 0, takes };
-            let mut record = crate::network_message::new_record_buf();
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             let mut count = |_: &crate::network_message::RecordClass<'_>| {};
             let walk = LentWalk::new(
                 &payload,
-                &mut record,
                 true,
                 1,
                 crate::qos::Priority::DEFAULT,
@@ -955,11 +951,9 @@ mod tests {
         let counted = |sink: &mut dyn EventSink| {
             let mut records = 0_usize;
             let walked = {
-                let mut record = crate::network_message::new_record_buf();
                 let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
                 let walk = LentWalk::new(
                     &payload,
-                    &mut record,
                     true,
                     1,
                     crate::qos::Priority::DEFAULT,

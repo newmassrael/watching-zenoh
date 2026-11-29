@@ -951,7 +951,6 @@ where
         on_event.event(IterationEvent::MulticastSource(member));
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
-    let mut record = crate::network_message::new_record_buf();
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut counted = |record: &crate::network_message::RecordClass<'_>| {
         if let Some(member) = &member {
@@ -960,7 +959,6 @@ where
     };
     let walk = crate::driver_loop::LentWalk::new(
         bytes.get(records_at..).unwrap_or_default(),
-        &mut record,
         reliable,
         sn,
         priority,

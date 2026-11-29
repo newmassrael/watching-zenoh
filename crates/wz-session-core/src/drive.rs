@@ -40,68 +40,6 @@ use crate::inbound::InboundFrame;
 #[cfg(feature = "transport-lowlatency")]
 use wz_codecs::wire_const;
 
-/// R2371 (`transport-stats`) — charge one frame's worth of NETWORK messages,
-/// then hand the batch on untouched.
-///
-/// Placed on the parse RESULT rather than in the per-MID dispatch below because
-/// that is where the whole batch exists at once: a Frame carrying N network
-/// messages counts N here and 1 at the wire seam, which is the `n_msgs` /
-/// `t_msgs` distinction upstream draws. Both `parse_frame_payload` call sites —
-/// the lean lowlatency path and the framed path — route through here, so a frame
-/// cannot be counted on one and missed on the other.
-///
-/// # The alias resolver is EMPTY on this side, on purpose
-///
-/// Classification needs the literal key expression, and an inbound alias names
-/// the PEER's id space — which lives on the face (the forwarder's per-face
-/// table), not on this session. So an inbound aliased expression falls to
-/// [`crate::stats::StatSpace::User`], the decided default
-/// [`crate::network_message::stats_class`] documents. Passing a resolver that
-/// answers `None` states that rather than reaching for the wrong table: the
-/// session's OWN outbound space would resolve the peer's ids against our
-/// declarations, which is not a partial answer but a wrong one.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    any(test, feature = "routing-namespace")
-))]
-fn count_rx_network_messages<R: SessionRuntime, T: TimeSource>(
-    _actions: &SessionLinkActions<R, T>,
-    messages: alloc::vec::Vec<crate::network_message::NetworkMessage>,
-) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
-    #[cfg(feature = "transport-stats")]
-    for msg in &messages {
-        count_rx_network_message(_actions, msg);
-    }
-    messages
-}
-
-/// [`count_rx_network_messages`] for one message.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "transport-stats",
-    any(test, feature = "routing-namespace")
-))]
-fn count_rx_network_message<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    msg: &crate::network_message::NetworkMessage,
-) {
-    let class = crate::network_message::stats_class(msg, |_id| None);
-    // Matched against the session's `stats/filters` with the same empty resolver, so an
-    // aliased key counts under no filter as it counts in the user space.
-    let class = actions.stats_keys_of(class, || {
-        crate::network_message::stats_keyexpr(msg, |_id| None)
-    });
-    actions.tx.stats.inc_rx_network(&class);
-    // R2825 — the registry: the payload observed, and the message counted
-    // on the link that received it, under the message's own band.
-    let priority = crate::network_message::network_message_priority(msg);
-    let rx = crate::stats_registry::StatsDirection::Rx;
-    actions.observe_payload(rx, priority, &class);
-    actions.count_network_message(rx, &actions.link.tx, priority, &class);
-}
-
 /// [`count_rx_network_message`] for a record the in-place walk lent, by its class read off the
 /// record as it was decoded (`network_message::RecordClass`): the same counters, by the same rules,
 /// so a record counts the same whichever form it was received in.
@@ -1534,25 +1472,21 @@ pub enum CopyReason {
 }
 
 /// What the reader of a link's datagrams keeps from one datagram to the next
-/// ([`dispatch_datagram`]): the one record an inbound record is decoded into, made once, so a
-/// datagram costs it nothing however many records it carries; and where the dispatch of a
-/// datagram its link keeps ([`crate::driver_loop::EventSink::holds_datagram`]) stopped, for the
+/// ([`dispatch_datagram`]): where the dispatch of a datagram its link keeps ([`crate::driver_loop::EventSink::holds_datagram`]) stopped, for the
 /// step that is lent the same bytes again to read on from there instead of from the start.
 ///
 /// The receive of one link reads its datagrams one at a time and owns its reader, so noting where
 /// a dispatch stopped and taking it back are writes of its own and no hold of a lock.
 #[cfg(feature = "codec-frame")]
 pub struct DatagramReader {
-    record: crate::network_message::RecordBuf,
     resume: DatagramResume,
 }
 
 #[cfg(feature = "codec-frame")]
 impl DatagramReader {
-    /// A reader with its record made and no step to read on from.
+    /// A reader with no step to read on from.
     pub fn new() -> Self {
         Self {
-            record: crate::network_message::new_record_buf(),
             resume: DatagramResume::default(),
         }
     }
@@ -1591,98 +1525,6 @@ struct DatagramResume {
     #[cfg(feature = "alloc")]
     at: Option<(usize, Option<usize>)>,
 }
-
-/// How [`dispatch_datagram`] hands over a Push, a Request or a Response record:
-/// lent where the frame lies when this build can deliver it so, owned otherwise.
-///
-/// The transport counters (`transport-stats`) do not change it: the walk counts a record it lends
-/// by the owned message its bytes decode to
-/// (`network_message::try_for_each_record_while`), the counters' one classification, so a build
-/// that counts receives as one that does not.
-///
-/// A build lends EVERY record, the control kinds (a Declare, an Interest, a
-/// ResponseFinal) too
-/// ([`RecordForm::LentControl`](crate::network_message::RecordForm::LentControl)):
-/// the owned message a control record would otherwise become is a boxed
-/// `DeclareOwned` with heap lists, which a slot has no room for and a heap engine
-/// whose every record is read in place has no use for.
-#[cfg(all(feature = "codec-frame", not(feature = "routing-namespace")))]
-const RECORD_FORM: crate::network_message::RecordForm =
-    crate::network_message::RecordForm::LentControl;
-/// Without a lendable codec there is no record to lend. Under `routing-namespace` every record is
-/// decoded owned too: the namespace is stripped off an owned record's key before it is handed
-/// (the walk's `owned` column), and a lent record has no key to strip.
-#[cfg(all(feature = "codec-frame", feature = "routing-namespace"))]
-const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::RecordForm::Owned;
-
-/// How [`dispatch_datagram_reassembling`] hands over a lendable record of a
-/// message it reassembled: as a `Frame`'s, except under `routing-namespace`,
-/// whose copying path strips the namespace off the reassembled message's owned
-/// outcome before the fan-out. A lent record has no owned outcome to strip, so
-/// that build keeps the owned form here and the strip is not skipped.
-#[cfg(all(
-    feature = "reassembly",
-    feature = "routing-namespace",
-    not(any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                all(
-                    feature = "session-unicast",
-                    feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
-                )
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-        )
-    ))
-))]
-const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm =
-    crate::network_message::RecordForm::Owned;
-#[cfg(all(
-    feature = "reassembly",
-    not(feature = "routing-namespace"),
-    not(any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                all(
-                    feature = "session-unicast",
-                    feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
-                )
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-        )
-    ))
-))]
-const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
 /// every event to `on_event` as it happens.
@@ -1774,14 +1616,14 @@ pub fn dispatch_datagram<
         Some(batch) => (batch.as_slice(), false),
         None => (unit, kept),
     };
-    let DatagramReader { record, resume } = reader;
+    let DatagramReader { resume } = reader;
     let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
         let step = UnitStep {
             resume: from,
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_unit(unit, step, actions, engine, record, on_event)
+        dispatch_datagram_unit(unit, step, actions, engine, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1922,7 +1764,6 @@ fn dispatch_datagram_unit<
     step: UnitStep,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    record: &mut crate::network_message::RecordBuf,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool) {
     match in_place_unit(unit, actions, false) {
@@ -1933,7 +1774,6 @@ fn dispatch_datagram_unit<
                 step.frame_at(payload_at),
                 actions,
                 engine,
-                record,
                 on_event,
             );
             (DatagramPath::InPlace, used, stopped)
@@ -1946,7 +1786,7 @@ fn dispatch_datagram_unit<
         Err(CopyReason::Fragment) => fragment_handed_up(unit, actions, engine, on_event),
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
-            lean_in_place(unit, actions, engine, record, step.received_ms, on_event),
+            lean_in_place(unit, actions, engine, step.received_ms, on_event),
             unit.len(),
             false,
         ),
@@ -2087,14 +1927,14 @@ where
         actions,
         now_ms,
     };
-    let DatagramReader { record, resume } = reader;
+    let DatagramReader { resume } = reader;
     let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
         let step = UnitStep {
             resume: from,
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_reassembling_unit(unit, step, engine, record, &mut rejoin, on_event)
+        dispatch_datagram_reassembling_unit(unit, step, engine, &mut rejoin, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -2119,7 +1959,6 @@ fn dispatch_datagram_reassembling_unit<
     unit: &[u8],
     step: UnitStep,
     engine: &mut SessionEngine<R, T>,
-    record: &mut crate::network_message::RecordBuf,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool)
@@ -2132,7 +1971,7 @@ where
     let actions = rejoin.actions;
     match in_place_unit(unit, actions, true) {
         Ok(InPlaceUnit::Fragment(head, payload_at)) => (
-            fragment_in_place(unit, head, payload_at, engine, record, rejoin, on_event),
+            fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
             unit.len(),
             false,
         ),
@@ -2144,7 +1983,6 @@ where
                 step.frame_at(payload_at),
                 actions,
                 engine,
-                record,
                 on_event,
             );
             if admitted == HeadAdmission::Dropped {
@@ -2154,7 +1992,7 @@ where
         }
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
-            lean_in_place(unit, actions, engine, record, step.received_ms, on_event),
+            lean_in_place(unit, actions, engine, step.received_ms, on_event),
             unit.len(),
             false,
         ),
@@ -2389,7 +2227,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    record: &mut crate::network_message::RecordBuf,
     received_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
@@ -2400,19 +2237,15 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         priority: crate::qos::Priority::DEFAULT,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        form: RECORD_FORM,
         may_stop: false,
     };
     let walked = walk_records_in_place(
         unit,
         carrier,
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        &mut || Ok(alloc::vec::Vec::new()),
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        &mut |outcome: &mut DriverLoopOutcome| receive_owned(actions, outcome),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
-        record,
+        #[cfg(feature = "routing-namespace")]
+        &mut crate::session_actions::NamespaceAdmit(actions),
         on_event,
     );
     match walked {
@@ -2440,9 +2273,8 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 /// the records end, and answers all of it, as a frame whose records do not decode is read no
 /// further.
 #[cfg(feature = "codec-frame")]
-fn frame_records_extent(payload: &[u8], record: &mut crate::network_message::RecordBuf) -> usize {
-    crate::network_message::try_for_each_record(payload, record, RECORD_FORM, |_| Ok(()))
-        .unwrap_or(payload.len())
+fn frame_records_extent(payload: &[u8]) -> usize {
+    crate::network_message::try_for_each_record(payload, |_| Ok(())).unwrap_or(payload.len())
 }
 
 /// The admissible `Frame` at the front of a unit, read where it lies: what the gates made of its
@@ -2458,7 +2290,6 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     read: FrameRead,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    record: &mut crate::network_message::RecordBuf,
     on_event: &mut F,
 ) -> (HeadAdmission, usize, bool) {
     use crate::driver_loop::IterationEvent;
@@ -2475,13 +2306,8 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         sn,
         #[cfg(feature = "alloc")]
         has_ext,
-        chain,
         ..
     } = head;
-    // The frame's own chain is owned only for an owned record, which a build that lends every
-    // record has none of.
-    #[cfg(not(all(feature = "alloc", any(test, feature = "routing-namespace"))))]
-    let _ = chain;
     // A resumed frame's head was admitted by the step that stopped in it.
     let admitted = if resumed {
         HeadAdmission::Admitted
@@ -2501,10 +2327,8 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // the refused frame's reader and reads on (`commons/zenoh-codec/src/transport/frame.rs` @
         // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
         HeadAdmission::Dropped => {
-            let end = records_at.saturating_add(
-                unit.get(records_at..)
-                    .map_or(0, |records| frame_records_extent(records, record)),
-            );
+            let end =
+                records_at.saturating_add(unit.get(records_at..).map_or(0, frame_records_extent));
             return (admitted, end, false);
         }
         // A refusal that ends the link reads nothing more.
@@ -2516,23 +2340,17 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         priority,
         #[cfg(feature = "alloc")]
         has_ext,
-        form: RECORD_FORM,
         may_stop,
     };
-    // The frame's own chain is handed over owned only with an owned record:
-    // a frame whose every record is lent never owns it.
     let walked = walk_records_in_place(
         // The records begin after the frame's head, or where a stopped walk left them, both
         // within the unit.
         unit.get(records_at..).unwrap_or_default(),
         carrier,
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        &mut || chain.owned(unit),
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        &mut |outcome: &mut DriverLoopOutcome| receive_owned(actions, outcome),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
-        record,
+        #[cfg(feature = "routing-namespace")]
+        &mut crate::session_actions::NamespaceAdmit(actions),
         on_event,
     );
     match walked {
@@ -2588,52 +2406,6 @@ impl UnitStep {
     }
 }
 
-/// Write `qos` into the QoS extension of an owned Push or Request, the kinds whose QoS a host's
-/// ingress may set; any other message is left as it was. An `Err` is a chain a fixed profile
-/// could not hold with the entry, and the message is not handed.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "alloc",
-    any(test, feature = "routing-namespace")
-))]
-fn set_message_qos(
-    message: &mut crate::network_message::NetworkMessage,
-    qos: crate::sample::QosLevel,
-) -> Result<(), sce_forge_runtime::codec::CodecError> {
-    use crate::network_message::NetworkMessage;
-    match message {
-        #[cfg(feature = "codec-push")]
-        NetworkMessage::Push(push) => crate::declare_ext_qos::set_push_qos(push, qos),
-        #[cfg(feature = "codec-request")]
-        NetworkMessage::Request(request) => crate::declare_ext_qos::set_request_qos(request, qos),
-        _ => Ok(()),
-    }
-}
-
-/// The host's ingress answer for one owned `message` of a frame on the `reliable` channel
-/// ([`crate::driver_loop::admission_of`]): whether it is handed, the QoS the ingress gives it
-/// written into it first. A QoS the message's chain has no room for refuses it.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "alloc",
-    any(test, feature = "routing-namespace")
-))]
-fn admit_message<F: crate::driver_loop::EventSink + ?Sized>(
-    message: &mut crate::network_message::NetworkMessage,
-    reliable: bool,
-    on_event: &mut F,
-) -> bool {
-    use crate::driver_loop::Admission;
-    let admission = crate::driver_loop::admission_of(on_event, || {
-        crate::judged::JudgedFacts::of_message(message, reliable)
-    });
-    match admission {
-        Admission::Deliver => true,
-        Admission::DeliverWith(qos) => set_message_qos(message, qos).is_ok(),
-        Admission::Drop => false,
-    }
-}
-
 /// What every event of a record walk reports of the message the records came
 /// in: a `Frame`'s own SN, reliability and priority, and whether it carried an
 /// extension chain, or those of the fragment that completed a reassembled one;
@@ -2647,8 +2419,6 @@ pub(crate) struct RecordCarrier {
     /// Read only into an owned outcome, which the heap profile alone delivers.
     #[cfg(feature = "alloc")]
     has_ext: bool,
-    /// The form each record is read in.
-    form: crate::network_message::RecordForm,
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
     /// datagram).
     may_stop: bool,
@@ -2681,8 +2451,7 @@ pub(crate) struct RecordCarrier {
         all(
             feature = "codec-frame",
             feature = "session-unicast",
-            feature = "storage-profile",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+            feature = "storage-profile"
         )
     ))
 ))]
@@ -2694,307 +2463,28 @@ impl RecordCarrier {
             priority,
             #[cfg(feature = "alloc")]
             has_ext: false,
-            form: REASSEMBLED_RECORD_FORM,
             may_stop: false,
         }
     }
 }
 
-/// What a `Frame`'s walk does to the outcome its owned record is reported in before the host's
-/// ingress and the sink see it: the record counted ([`count_rx_network_messages`]), then the
-/// session's namespace stripped off its key (`routing-namespace`), so a policy judges the key
-/// the strip made, which is also the key this session's own alias table holds.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "alloc",
-    any(test, feature = "routing-namespace")
-))]
-fn receive_owned<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    outcome: &mut DriverLoopOutcome,
-) {
-    if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-        *messages = count_rx_network_messages(actions, core::mem::take(messages));
-    }
-    #[cfg(feature = "routing-namespace")]
-    actions.apply_namespace_ingress(outcome);
-}
-
-/// Put the one owned record of a walk into the outcome that reports it. A
-/// growable record buffer and the outcome's list trade places, so the buffer's one
-/// slot is reused for every record and nothing is allocated here; a fixed buffer
-/// has no slot to hand over, so the message is moved into the list (which keeps
-/// its room for the rest of the walk's records).
-#[cfg(all(
-    feature = "alloc",
-    any(test, feature = "routing-namespace"),
-    feature = "codec-frame",
-    not(feature = "bounded-heapless")
-))]
-fn hand_record_to(
-    messages: &mut alloc::vec::Vec<crate::network_message::NetworkMessage>,
-    one: &mut crate::network_message::RecordBuf,
-) {
-    core::mem::swap(messages, one);
-}
-
-/// See the growable form. The record buffer holds one message, so the move is one
-/// `pop`.
-#[cfg(all(
-    feature = "alloc",
-    any(test, feature = "routing-namespace"),
-    feature = "codec-frame",
-    feature = "bounded-heapless"
-))]
-fn hand_record_to(
-    messages: &mut alloc::vec::Vec<crate::network_message::NetworkMessage>,
-    one: &mut crate::network_message::RecordBuf,
-) {
-    while let Some(message) = one.pop() {
-        messages.push(message);
-    }
-}
-
-/// Undo [`hand_record_to`] once the outcome has been reported, so the walk's next
-/// decode finds its record buffer as it left it: empty, and with its slot.
-#[cfg(all(
-    feature = "alloc",
-    any(test, feature = "routing-namespace"),
-    feature = "codec-frame",
-    not(feature = "bounded-heapless")
-))]
-fn take_record_back(
-    messages: &mut alloc::vec::Vec<crate::network_message::NetworkMessage>,
-    one: &mut crate::network_message::RecordBuf,
-) {
-    core::mem::swap(messages, one);
-}
-
-/// See the growable form: the fixed buffer was emptied by the hand-over, so what
-/// is left to do is to drop the reported message and keep the list's room.
-#[cfg(all(
-    feature = "alloc",
-    any(test, feature = "routing-namespace"),
-    feature = "codec-frame",
-    feature = "bounded-heapless"
-))]
-fn take_record_back(
-    messages: &mut alloc::vec::Vec<crate::network_message::NetworkMessage>,
-    _one: &mut crate::network_message::RecordBuf,
-) {
-    messages.clear();
-}
-
-/// Decode `payload`'s records one at a time where they lie and hand each to
-/// `on_event` before the next is decoded: a Push lent (`form` permitting) as
-/// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace), any
-/// other record as a `Poll(FramePayload)` of the one owned message, decoded
-/// into `record`. A payload with no record is reported as one `FramePayload`
-/// with none, as the copying paths report it.
-///
-/// `extensions` yields the carrier's own chain, owned; it is asked once, and
-/// only when an owned outcome is built. An error, from a record or from the
-/// chain, ends the walk after the records before it were handed over.
-///
-/// What the face the records came by does besides is handed in as columns, so the walk reads no
-/// session: `owned` is done to each owned outcome before the sink sees it (a `Frame`'s are
-/// counted, a rejoined message's stripped of the routing namespace) and `count` is told the class
-/// of each record lent (`transport-stats`).
-#[cfg(all(
-    feature = "codec-frame",
-    not(not(all(feature = "alloc", any(test, feature = "routing-namespace"))))
-))]
+/// Walk `payload`'s records where they lie and lend each to `on_event` before the next is read:
+/// the walk of the session's sink (`EventSink::walk_lent`), the one a group's member's records go
+/// through as well, handed no member's column. `count` is told the class of each record
+/// (`transport-stats`): a `Frame`'s count, a rejoined message's count nothing. `ingress` is the
+/// session's namespace (`routing-namespace`), which strips each record's key in place or drops it.
+#[cfg(feature = "codec-frame")]
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    extensions: &mut dyn FnMut() -> Result<
-        alloc::vec::Vec<wz_codecs::ext_entry::ExtEntryOwned>,
-        crate::parse_error::InboundParseError,
-    >,
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    owned: &mut dyn FnMut(&mut DriverLoopOutcome),
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
         &crate::network_message::RecordClass<'_>,
     ),
-    record: &mut crate::network_message::RecordBuf,
+    #[cfg(feature = "routing-namespace")] ingress: &mut dyn crate::namespace::LentIngress,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::driver_loop::IterationEvent;
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    use crate::network_message::WalkedRecord;
-    #[cfg(feature = "alloc")]
-    let RecordCarrier {
-        reliable,
-        sn,
-        priority,
-        has_ext,
-        form,
-        may_stop,
-    } = carrier;
-    // A build with no allocator delivers no owned outcome, so it has no use for the
-    // frame's own extension flag.
-    #[cfg(not(feature = "alloc"))]
-    let RecordCarrier {
-        reliable,
-        sn,
-        priority,
-        form,
-        may_stop,
-    } = carrier;
-    #[cfg(feature = "alloc")]
-    let empty = |extensions| DriverLoopOutcome::FramePayload {
-        reliable,
-        sn,
-        messages: crate::driver_loop::FrameRecords::new(),
-        has_ext,
-        extensions,
-        priority,
-    };
-    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-    let mut outcome: Option<DriverLoopOutcome> = None;
-    let mut dispatched = false;
-    let walked = crate::network_message::try_for_each_record_while(
-        payload,
-        record,
-        form,
-        |one| {
-            // A build with no owned record walks none: every one is lent.
-            #[cfg(not(all(feature = "alloc", any(test, feature = "routing-namespace"))))]
-            crate::driver_loop::report_lent_record(
-                one,
-                reliable,
-                sn,
-                priority,
-                #[cfg(all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "session-unicast",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate"),
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                None,
-                on_event,
-            );
-            // ... and one with no owned record and no lent kind walks no record at all.
-            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-            match one {
-                WalkedRecord::Owned(one) => {
-                    let outcome = match &mut outcome {
-                        Some(outcome) => outcome,
-                        None => outcome.insert(empty(extensions()?)),
-                    };
-                    if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-                        hand_record_to(messages, one);
-                    }
-                    // What the face does to an owned record (its count, the namespace strip)
-                    // comes first, then the host's ingress, asked of an owned record here as of a
-                    // lent one in `report_lent_record`: a record the strip or the ingress refuses
-                    // is handed nowhere.
-                    owned(outcome);
-                    let handed = match outcome {
-                        DriverLoopOutcome::FramePayload { messages, .. } => {
-                            messages.first_mut().is_some_and(|message| {
-                                admit_message(message, reliable, &mut *on_event)
-                            })
-                        }
-                        _ => true,
-                    };
-                    if handed {
-                        on_event.event(IterationEvent::Poll(outcome));
-                    }
-                    if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-                        take_record_back(messages, one);
-                    }
-                }
-                // Every lent kind becomes its in-place event in the one place that makes
-                // them, shared with the multicast receive path.
-                lent => crate::driver_loop::report_lent_record(
-                    lent,
-                    reliable,
-                    sn,
-                    priority,
-                    #[cfg(all(
-                        feature = "codec-frame",
-                        feature = "session-multicast",
-                        feature = "alloc",
-                        feature = "codec-declare",
-                        feature = "session-unicast",
-                        any(not(feature = "transport-stats"), feature = "reassembly"),
-                        not(feature = "routing-namespace"),
-                        not(feature = "multicast-declarations"),
-                        not(feature = "multicast-ingress-gate"),
-                        feature = "codec-join",
-                        feature = "codec-close",
-                        feature = "storage-profile"
-                    ))]
-                    None,
-                    on_event,
-                ),
-            }
-            dispatched = true;
-            // A host with no room for another record ends the walk before the next.
-            Ok(!may_stop || on_event.takes_another())
-        },
-        // A record lent is counted by its class, read off it as it was decoded, as an owned one is
-        // counted by `owned`.
-        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        count,
-    );
-    // What the host put off for the records it was handed is owed whatever the walk answers.
-    on_event.end_records();
-    let (read, stopped) = walked?;
-    if !dispatched {
-        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
-        on_event.event(IterationEvent::Poll(&empty(extensions()?)));
-        // The frame's own chain is not owned where no record is: the empty batch
-        // carries none.
-        #[cfg(all(
-            feature = "alloc",
-            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-        ))]
-        on_event.event(IterationEvent::Poll(&empty(alloc::vec::Vec::new())));
-        // A frame with no record to deliver is a frame the session read and has
-        // nothing to hand on; the heap profile's empty batch, without the batch.
-        #[cfg(not(feature = "alloc"))]
-        on_event.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
-            reliable,
-            sn,
-            priority,
-        }));
-    }
-    Ok((read, stopped))
-}
-
-/// [`walk_records_in_place`] where the build lends every record: the walk of the session's sink
-/// (`EventSink::walk_lent`), the one a group's member's records go through as well, handed no
-/// member's column. `count` is told the class of each record (`transport-stats`): a `Frame`'s
-/// count, a rejoined message's count nothing.
-#[cfg(all(
-    feature = "codec-frame",
-    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-))]
-fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
-    payload: &[u8],
-    carrier: RecordCarrier,
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
-        &crate::network_message::RecordClass<'_>,
-    ),
-    record: &mut crate::network_message::RecordBuf,
-    on_event: &mut F,
-) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    // The one form of this build lends every record, which is the form the walk reads in.
-    debug_assert!(carrier.form == crate::network_message::RecordForm::LentControl);
     let walk = crate::driver_loop::LentWalk::new(
         payload,
-        record,
         carrier.reliable,
         carrier.sn,
         carrier.priority,
@@ -3004,6 +2494,8 @@ fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     );
     #[cfg(feature = "alloc")]
     let walk = walk.with_ext(carrier.has_ext);
+    #[cfg(feature = "routing-namespace")]
+    let walk = walk.with_admission(ingress);
     on_event.walk_lent(walk)
 }
 
@@ -3027,7 +2519,6 @@ fn fragment_in_place<
     head: crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
     payload_at: usize,
     engine: &mut SessionEngine<R, T>,
-    record: &mut crate::network_message::RecordBuf,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
     on_event: &mut F,
 ) -> DatagramPath
@@ -3090,42 +2581,9 @@ where
     // here, as the chain's face lends it past this statement.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut count_none = |_: &crate::network_message::RecordClass<'_>| {};
-    // The reassembled message's copying path strips the namespace off its outcome before the
-    // fan-out; so does this one.
-    #[cfg(all(
-        feature = "alloc",
-        any(test, feature = "routing-namespace"),
-        not(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    all(
-                        feature = "session-unicast",
-                        feature = "alloc",
-                        any(not(feature = "transport-stats"), feature = "reassembly"),
-                        not(feature = "routing-namespace"),
-                        not(feature = "multicast-declarations"),
-                        not(feature = "multicast-ingress-gate")
-                    )
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile",
-                not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-            )
-        ))
-    ))]
-    let mut strip_namespace = |_outcome: &mut DriverLoopOutcome| {
-        #[cfg(feature = "routing-namespace")]
-        actions.apply_namespace_ingress(_outcome);
-    };
+    // The session's namespace strips each rejoined record's key, as a `Frame`'s.
+    #[cfg(feature = "routing-namespace")]
+    let mut admit = crate::session_actions::NamespaceAdmit(actions);
     let face = crate::driver_loop::ChainFace::new(
         None,
         // A reassembled message that does not decode is reported and dropped; the session goes
@@ -3133,38 +2591,9 @@ where
         true,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut count_none,
-        #[cfg(all(
-            feature = "alloc",
-            any(test, feature = "routing-namespace"),
-            not(any(
-                all(
-                    feature = "codec-frame",
-                    feature = "session-multicast",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile",
-                    any(
-                        all(feature = "session-slot", not(feature = "alloc")),
-                        all(
-                            feature = "session-unicast",
-                            feature = "alloc",
-                            any(not(feature = "transport-stats"), feature = "reassembly"),
-                            not(feature = "routing-namespace"),
-                            not(feature = "multicast-declarations"),
-                            not(feature = "multicast-ingress-gate")
-                        )
-                    )
-                ),
-                all(
-                    feature = "codec-frame",
-                    feature = "session-unicast",
-                    feature = "storage-profile",
-                    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
-                )
-            ))
-        ))]
-        &mut strip_namespace,
     );
+    #[cfg(feature = "routing-namespace")]
+    let face = face.with_admission(&mut admit);
     let fragment = ReassemblyFragment {
         peer_key: peer.get(..peer_len).unwrap_or_default(),
         reliable,
@@ -3196,7 +2625,6 @@ where
         sn_mask,
         now_ms,
         face,
-        Some(record),
         &mut crate::driver_loop::ReadSink::new(false, on_event)
             as &mut dyn crate::driver_loop::EventSink,
     );
@@ -3214,15 +2642,7 @@ where
             )
         )
     )))]
-    crate::driver_loop::rejoin_fragment(
-        reasm,
-        fragment,
-        sn_mask,
-        now_ms,
-        face,
-        Some(record),
-        on_event,
-    );
+    crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
     DatagramPath::FragmentInPlace
 }
 
@@ -4651,26 +4071,23 @@ mod walk_admission_tests {
     /// The records of [`every_kind`].
     const KINDS: usize = 6;
 
-    /// The frame of [`every_kind`] walked into `host` in the form this build reads a frame in.
+    /// The frame of [`every_kind`] walked into `host`, every record lent.
     fn walk(host: &mut Judge) {
         let payload = every_kind();
-        let mut record = crate::network_message::new_record_buf();
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
             priority: crate::qos::Priority::DEFAULT,
             has_ext: false,
-            form: super::RECORD_FORM,
             may_stop: false,
         };
         super::walk_records_in_place(
             &payload,
             carrier,
-            &mut || Ok(alloc::vec::Vec::new()),
-            &mut |_outcome: &mut DriverLoopOutcome| {},
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
-            &mut record,
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
             host,
         )
         .expect("the frame walks");
@@ -4678,8 +4095,8 @@ mod walk_admission_tests {
 
     /// A host that refuses every record is asked of each kind and handed none; one that admits
     /// them is handed each; one that does not judge is asked nothing and handed each. Red on any
-    /// kind that reaches the host without the admission, lent (`report_lent_record`) or owned
-    /// (`walk_records_in_place`'s owned arm): it is handed although refused.
+    /// kind that reaches the host without the admission (`report_lent_record`): it is handed
+    /// although refused.
     #[test]
     fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
         for (judges, admits, asked, handed) in [
