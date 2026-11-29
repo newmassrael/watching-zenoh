@@ -38,8 +38,9 @@
 //!   per-peer SN gate + the observer fan; KeepAlive ->
 //!   [`MulticastDispatcher::refresh_by_src`]; Close ->
 //!   [`MulticastDispatcher::close_by_src`].
-//! - **PeerSweep** — evicts peers past their advertised lease via
-//!   [`MulticastDispatcher::sweep`] on the `tick_ms` cadence.
+//! - **PeerSweep** — evicts peers past their advertised lease at the group's
+//!   lease due, the first instant a member was last heard plus its lease, as a
+//!   link's lease is judged ([`MulticastDispatcher::sweep_one`]).
 //!
 //! ## Data plane (Frame -> observer)
 //!
@@ -853,8 +854,8 @@ where
 ///
 /// The AP twin races its backoff against a `watch::Receiver` in `select!`. This
 /// profile has no suspension point and takes its stop as a PREDICATE, so the
-/// wait is a DEADLINE polled beside `should_stop` — the same idiom this module
-/// already uses twice for `next_join_ms` and `next_sweep_ms`. A stop during an
+/// wait is a DEADLINE polled beside `should_stop` — the same idiom the pump uses
+/// for its beacon and its members' lease (`MulticastPump::next_due_us`). A stop during an
 /// outage is therefore observed on the next poll rather than one backoff later,
 /// which is the property the AP's `select!` buys and this loop gets from its
 /// shape. `run_until_idle` is pumped inside the wait for the same reason the
@@ -1195,8 +1196,18 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
         feature = "codec-push"
     ))]
     staged: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
-    next_join_ms: u64,
-    next_sweep_ms: u64,
+    // When the last JOIN left, on the clock's epoch: the beacon is due a `join_interval_ms` after
+    // it, as a link's keep-alive is due after what it last sent. `None` while a JOIN is owed at
+    // once.
+    beaconed_ms: Option<u64>,
+    // The group's one due, on the clock's epoch, as the last reading of its deadlines held it: the
+    // first of its beacon, its members' first lapse and its chains' first deadline. A receipt only
+    // moves a lapse later and writes nothing here; what may bring a deadline earlier (a member
+    // admitted or restating its lease, a JOIN asked) sets it to 0, read anew at the next step.
+    due_ms: u64,
+    // The instant of the last step, which a datagram the socket held back is offered again a
+    // `tick_ms` after.
+    stepped_ms: u64,
     iter: usize,
     // The transport could not be opened as the session's link: the session went
     // LinkOpening -> Stopped at bring-up, and the first step reports the loss.
@@ -1268,7 +1279,8 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// the AP group loop does when a JOIN is asked of it (`MulticastTxProducer::request_join`,
     /// zenoh-pico's `zp_send_join`).
     pub fn join_now(&mut self) {
-        self.next_join_ms = 0;
+        self.beaconed_ms = None;
+        self.due_ms = 0;
     }
 
     /// Send through `stage`, which the group's producers send through framed and numbered
@@ -1335,11 +1347,8 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         let lost_at_open = !perform_link_duties(table, transport, created);
 
         let tx_sn = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
-        // Emit the first JOIN beacon immediately, then every join_interval_ms;
-        // the sweep runs on its own tick_ms cadence (the busy-poll equivalents
-        // of the AP loop's JOIN-due check + select! sweep tick).
-        let next_join_ms = clock.now_monotonic_ms();
-        let next_sweep_ms = clock.now_monotonic_ms();
+        // The first JOIN beacon is owed at once, and the deadlines are read at the first step.
+        let stepped_ms = clock.now_monotonic_ms();
         Self {
             dispatcher,
             params,
@@ -1358,8 +1367,9 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 feature = "codec-push"
             ))]
             staged: None,
-            next_join_ms,
-            next_sweep_ms,
+            beaconed_ms: None,
+            due_ms: 0,
+            stepped_ms,
             iter: 0,
             lost_at_open,
             #[cfg(feature = "reassembly")]
@@ -1386,11 +1396,11 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     }
 
     /// When the pump next has work that no datagram brings, as a reading of its runtime's clock
-    /// in microseconds: its JOIN beacon, and its sweep tick while the group holds a member or the
-    /// socket holds back a datagram of the data emit. A sweep evicts members, and each step offers
-    /// the socket what it refused; a group with neither has nothing to do on the tick. A host that
-    /// waits for the group's input waits no longer than this. A time already passed is a reading
-    /// at or before the clock's present one: the pump is due at once.
+    /// in microseconds: its held due (its JOIN beacon, its members' first lapse, its chains' first
+    /// deadline), and a tick past its last step while the socket holds back a datagram of the data
+    /// emit, which each step offers again. A host that waits for the group's input waits no longer
+    /// than this. A time already passed is a reading at or before the clock's present one: the
+    /// pump is due at once.
     pub fn next_due_us(&self) -> u64 {
         // The datagram the transport keeps is read on at the next step, and no wait on the
         // group's socket would see it.
@@ -1398,11 +1408,11 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         if self.resume.is_some() {
             return self.runtime.clock().now_us();
         }
-        let ticks = self.dispatcher.get().active_peers() > 0 || self.tx_held();
-        let due_ms = if ticks {
-            self.next_join_ms.min(self.next_sweep_ms)
+        let due_ms = if self.tx_held() {
+            self.due_ms
+                .min(self.stepped_ms.saturating_add(self.tick_ms))
         } else {
-            self.next_join_ms
+            self.due_ms
         };
         // The deadlines are kept on the clock's epoch, so the reading they fall at is known with
         // no reading taken: a holder asks this after every step, a datagram's among them.
@@ -1509,7 +1519,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         let pass = self.pass;
         let runtime = self.runtime;
         let params = self.params;
-        let tick_ms = self.tick_ms;
         let max_iters = self.max_iters;
         let dispatcher = &mut self.dispatcher;
         let transport = &mut *self.transport;
@@ -1523,8 +1532,9 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             feature = "codec-push"
         ))]
         let staged = &self.staged;
-        let next_join_ms = &mut self.next_join_ms;
-        let next_sweep_ms = &mut self.next_sweep_ms;
+        let beaconed_ms = &mut self.beaconed_ms;
+        let due_ms = &mut self.due_ms;
+        let stepped_ms = &mut self.stepped_ms;
         let iter = &mut self.iter;
         #[cfg(feature = "reassembly")]
         let reasm = &mut self.reasm;
@@ -1693,8 +1703,15 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         if let Some(stage) = staged.as_ref() {
             full = stage.offer_held() || full;
         }
+        *stepped_ms = now;
+        // The held due came: the deadlines are read anew at this step. Before it nothing is read.
+        let due_came = now >= *due_ms;
+        let join_interval_ms = params.join_interval_ms;
+        let beacon_due = move |beaconed: Option<u64>| {
+            beaconed.map_or(0, |at| at.saturating_add(join_interval_ms))
+        };
         // JoinEmit: multicast the self-advertising JOIN beacon when due.
-        if now >= *next_join_ms && !full {
+        if due_came && now >= beacon_due(*beaconed_ms) && !full {
             // With a stage, a batch window's open frames are handed to its driver at the beacon, as
             // zenoh-pico sends its batch before a transport message and the tokio engine's group
             // flushes its window before it queues a JOIN: a window the program leaves open holds
@@ -1741,7 +1758,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                     stats.datagram_sent(join.len(), 1);
                 }
             }
-            *next_join_ms = now.saturating_add(params.join_interval_ms);
+            *beaconed_ms = Some(now);
         }
 
         // TxData: drain the application's pending outbound items, framing each
@@ -1814,7 +1831,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // and lends the same datagram again at the next step.
         #[cfg(feature = "reassembly")]
         let may_stop = transport.keeps_input();
-        let mut received = false;
         let mut read: usize = 0;
         while read < most.get() {
             // Asked before each datagram: a transport that lends its datagram until its next
@@ -1897,49 +1913,57 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             if let Some(stopped) = stopped {
                 transport.keep();
                 *resume = Some(stopped);
-                received |= took;
                 break;
             }
             if !took {
                 break;
             }
-            received = true;
             read = read.saturating_add(1);
         }
         *read_to_bound = read == most.get();
-        if received {
+        // A member admitted, or one that restated its lease, may lapse before the held due, and so
+        // may a chain a member began.
+        // SAFETY: the datagrams' records are all handed out by now.
+        let rearmed = unsafe { dispatcher.exclusive() }.take_lapse_rearm();
+        if !due_came {
+            if rearmed {
+                *due_ms = 0;
+            }
+            #[cfg(feature = "reassembly")]
+            {
+                *due_ms = (*due_ms).min(reasm.due_ms());
+            }
             return None;
         }
 
-        // PeerSweep: evict peers past their advertised lease on the tick_ms
-        // cadence (idempotent; sweeping more often only sharpens eviction).
-        // R311mh — under `reassembly` the deadline-reclaim + evict-with-chain-
-        // abort tail is the shared multicast_rx sweep SSOT (the AP loop calls
-        // its whole-datagram twin), retracting what an expired member held in
-        // the form the kept walk above hands records; a non-reassembly loop
-        // calls the bare sweep.
-        if now >= *next_sweep_ms {
-            #[cfg(feature = "reassembly")]
+        // PeerSweep at the due, whatever this step read, as a link's lease is judged: the members
+        // whose lease lapsed as they were last heard go, and the one walk reads the next lapse of
+        // those left. R311mh — under `reassembly` the deadline-reclaim + evict-with-chain-abort
+        // tail is the shared multicast_rx sweep SSOT, retracting what an expired member held in the
+        // form the kept walk above hands records.
+        #[cfg(feature = "reassembly")]
+        let lapse_ms =
             sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
                 '_,
                 '_,
             >| {
                 on_event.event(event)
-            });
-            #[cfg(not(feature = "reassembly"))]
+            })
+            .min(reasm.due_ms());
+        #[cfg(not(feature = "reassembly"))]
+        let lapse_ms = {
+            let mut walk = LapseWalk::new();
+            // SAFETY: each expired member is let go of before its departure is handed out.
+            while let Some(departed) =
+                unsafe { dispatcher.exclusive() }.sweep_one(now, &mut walk, &mut |_| {})
             {
-                let mut walk = LapseWalk::new();
-                // SAFETY: each expired member is let go of before its departure is handed out.
-                while let Some(departed) =
-                    unsafe { dispatcher.exclusive() }.sweep_one(now, &mut walk, &mut |_| {})
-                {
-                    if let Some(lost) = departed {
-                        on_event.event(IterationEvent::MulticastPeerLost(lost));
-                    }
+                if let Some(lost) = departed {
+                    on_event.event(IterationEvent::MulticastPeerLost(lost));
                 }
             }
-            *next_sweep_ms = now.saturating_add(tick_ms);
-        }
+            walk.next_due_ms()
+        };
+        *due_ms = beacon_due(*beaconed_ms).min(lapse_ms);
         None
     }
 }
@@ -3126,15 +3150,17 @@ mod tests {
         );
     }
 
-    /// The pump is due at its beacon, and on its sweep tick only while the group holds a member
-    /// or the socket holds back a datagram of the data emit: a group with neither has nothing to
-    /// do on the tick. Read on a clock that stands at 0, so the reading is what is left.
+    /// The pump is due at its beacon, at its members' first lapse, as a link's lease is due a whole
+    /// lease after its peer was heard, and on its tick only while the socket holds back a datagram
+    /// of the data emit. Read on a clock that stands at 0, so the reading is what is left. Turned
+    /// red by a pump that sweeps on a tick of its own (`MulticastPump::next_due_us`), or that
+    /// leaves the members' lapse out of its due.
     #[test]
-    fn the_pump_is_due_at_its_beacon_and_on_its_tick_only_with_a_member_or_a_held_datagram() {
+    fn the_pump_is_due_at_its_beacon_at_its_members_lapse_and_on_its_tick_with_a_held_datagram() {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
-        params.join_interval_ms = 1_000;
+        params.join_interval_ms = 10_000;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
@@ -3155,8 +3181,8 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(
             pump.next_due_us(),
-            1_000_000,
-            "nothing to sweep: the beacon, a second on"
+            10_000_000,
+            "no member: the beacon, ten seconds on"
         );
 
         // A put the socket has no room for is held, and the tick offers it again.
@@ -3167,9 +3193,9 @@ mod tests {
         wire.borrow_mut().room = 1;
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert!(!pump.tx_held());
-        assert_eq!(pump.next_due_us(), 1_000_000, "CONTROL: nothing held");
+        assert_eq!(pump.next_due_us(), 10_000_000, "CONTROL: nothing held");
 
-        // A member's JOIN admits it, and the tick sweeps its lease.
+        // A member's JOIN admits it, and its lease is the pump's due: heard at 0, held 5 s.
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
         let mut join = [0u8; JOIN_MAX_BYTES];
@@ -3182,7 +3208,8 @@ mod tests {
         wire.borrow_mut().inbound.push_back(join[..len].to_vec());
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
-        assert_eq!(pump.next_due_us(), 5_000);
+        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
     }
 
     /// What the group receives and sends is counted into the counters its holder attached: each
