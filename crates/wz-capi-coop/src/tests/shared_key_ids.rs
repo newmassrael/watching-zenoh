@@ -872,10 +872,12 @@ fn a_liveliness_subscribers_interest_follows_the_links_form() {
 #[cfg(feature = "liveliness-get")]
 fn alive_by(engine: &IpEngine, declared: ExprId) {
     let issued = engine.liveliness_get_on_wire(
-        ASKED,
-        &WireKey::aliased(declared, None),
-        5_000,
-        wz_session_core::reply_sink::DeadlineTold::Reply,
+        wz_capi_port::LivelinessGetAsk {
+            keyexpr: ASKED,
+            wire: &WireKey::aliased(declared, None),
+            timeout_ms: 5_000,
+            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+        },
         None,
         ReplyCallback::shared(|_: &dyn ReplyView| {}),
     );

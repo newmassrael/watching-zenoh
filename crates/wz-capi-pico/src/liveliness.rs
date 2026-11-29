@@ -652,13 +652,16 @@ pub unsafe extern "C" fn z_liveliness_get(
             token.map(wz_capi_port::cancellation::TokenRef::shared),
             &mut |asked, fan, callback| {
                 engine.liveliness_get_on_wire(
-                    asked,
-                    &WireKey::literal(),
-                    timeout_ms,
-                    // zenoh-pico's liveliness get keeps no deadline at all
-                    // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
-                    // never hands an error reply: the deadline wz keeps ends it with the drop alone.
-                    wz_session_core::reply_sink::DeadlineTold::Silent,
+                    wz_capi_port::LivelinessGetAsk {
+                        keyexpr: asked,
+                        wire: &WireKey::literal(),
+                        timeout_ms,
+                        // zenoh-pico's liveliness get keeps no deadline at all
+                        // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                        // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
+                        // deadline wz keeps ends it with the drop alone.
+                        told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                    },
                     fan,
                     callback,
                 )

@@ -2110,6 +2110,25 @@ pub fn request_of(handle: PendingGetHandle) -> RequestId {
     handle.to_bits().get()
 }
 
+/// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
+/// begins, read off the get by its caller. The callback is handed apart, since a refused get hands
+/// it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingGetAsk<'k> {
+    /// What the get is, which bounds how many of it the table holds.
+    pub kind: GetKind,
+    /// The replies the get accepts.
+    pub accept: crate::reply_acceptance::ReplyAcceptance<'k>,
+    /// How its replies are consolidated over every leg.
+    pub mode: crate::query_mode::ConsolidationMode,
+    /// The legs that each owe it a Final.
+    pub legs: u16,
+    /// When it ends unanswered, `u64::MAX` for never.
+    pub deadline: u64,
+    /// How its caller is told of that end.
+    pub told: crate::reply_sink::DeadlineTold,
+}
+
 /// A get begun: its row and the request id its query carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetBegun {
@@ -4115,28 +4134,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         kind == GetKind::Query
     }
 
-    /// Begin a get of `kind` whose replies pass `accept`, consolidated by `mode` over every
-    /// leg, owed a Final by each of its `legs`, ending unanswered at `deadline` (`u64::MAX` for
-    /// never), which its caller is told of as `told` says: its row and the request id every leg's
-    /// query carries. A caller that issues the legs one at a time begins it with one, its own,
-    /// which it ends once it has issued them ([`Self::add_leg`]).
+    /// Begin the get `ask` names, holding `callback`: of its `kind`, its replies passing its
+    /// `accept`, consolidated by its `mode` over every leg, owed a Final by each of its `legs`,
+    /// ending unanswered at its `deadline`, which its caller is told of as its `told` says: its
+    /// row and the request id every leg's query carries. A caller that issues the legs one at a
+    /// time begins it with one, its own, which it ends once it has issued them
+    /// ([`Self::add_leg`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
     /// key (`KeyexprTooLong` past what a row holds, `TableFull` when the key arena has no room),
     /// and the callback is handed back.
-    // Each parameter is a column of the row it begins, which the caller reads off the get.
-    #[allow(clippy::too_many_arguments)]
     pub fn begin_get(
         &mut self,
-        kind: GetKind,
-        accept: crate::reply_acceptance::ReplyAcceptance<'_>,
-        mode: crate::query_mode::ConsolidationMode,
-        legs: u16,
-        deadline: u64,
-        told: crate::reply_sink::DeadlineTold,
+        ask: PendingGetAsk<'_>,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
+        let PendingGetAsk {
+            kind,
+            accept,
+            mode,
+            legs,
+            deadline,
+            told,
+        } = ask;
         if !self.has_room_for_get(kind) {
             return Err(Refused {
                 why: RegisterError::TableFull,

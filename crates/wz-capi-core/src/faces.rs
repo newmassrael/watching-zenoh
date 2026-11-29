@@ -11803,10 +11803,12 @@ mod face_up_order_tests {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
             SessionEngine::liveliness_get_on_link_set(
                 engine,
-                "wz/link/live",
-                &WireKey::literal(),
-                1000,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: "wz/link/live",
+                    wire: &WireKey::literal(),
+                    timeout_ms: 1000,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
                 links,
                 None,
                 callback,

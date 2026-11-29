@@ -484,7 +484,7 @@ use {
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyView},
-    wz_session_core::session_tables::{GetEnd, GetKind, PendingGetHandle},
+    wz_session_core::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
 
@@ -12356,18 +12356,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// that finds no face left (`Self::end_asker_in`), or after the issue where it returned before
     /// that hold or the snapshot has a fan (`Self::end_asker`).
     #[cfg(feature = "liveliness-get")]
-    // The port's arguments of the snapshot, and the row the issue writes.
-    #[allow(clippy::too_many_arguments)]
     fn ask_snapshot_legs(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        timeout_ms: u32,
-        told: DeadlineTold,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
         get: &mut Option<PendingGetHandle>,
     ) -> Result<usize, Declined> {
+        let wz_capi_port::LivelinessGetAsk {
+            keyexpr,
+            wire,
+            timeout_ms,
+            told,
+        } = ask;
         // One leg for each face whose link is up; a session with no link up reaches nobody, and
         // the snapshot is over at once. A closed session asks nothing.
         if self.live().is_none() {
@@ -12439,12 +12440,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         };
                         let row = ReplyRow::for_get(callback, GetShown::new(true, tag));
                         let begun = tables_mut(registry).begin_get(
-                            GetKind::Snapshot,
-                            ReplyAcceptance::Any,
-                            wz_session_core::query_mode::ConsolidationMode::None,
-                            1,
-                            deadline_ms,
-                            told,
+                            PendingGetAsk {
+                                kind: GetKind::Snapshot,
+                                accept: ReplyAcceptance::Any,
+                                mode: wz_session_core::query_mode::ConsolidationMode::None,
+                                legs: 1,
+                                deadline: deadline_ms,
+                                told,
+                            },
                             row,
                         );
                         match begun {
@@ -12565,12 +12568,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let deadline_ms = ask.deadline_ms;
                 let row = ReplyRow::for_get(callback, GetShown::new(ask.expose, ask.fan));
                 let begun = tables_mut(registry).begin_get(
-                    GetKind::Query,
-                    ReplyAcceptance::for_query(ask.keyexpr, ask.accept),
-                    ask.consolidation,
-                    1,
-                    deadline_ms.unwrap_or(u64::MAX),
-                    ask.told,
+                    PendingGetAsk {
+                        kind: GetKind::Query,
+                        accept: ReplyAcceptance::for_query(ask.keyexpr, ask.accept),
+                        mode: ask.consolidation,
+                        legs: 1,
+                        deadline: deadline_ms.unwrap_or(u64::MAX),
+                        told: ask.told,
+                    },
                     row,
                 );
                 match begun {
@@ -14092,16 +14097,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_wire(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        timeout_ms: u32,
-        told: DeadlineTold,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         let mut asked = None;
-        let issued =
-            self.ask_snapshot_legs(keyexpr, wire, timeout_ms, told, fan, callback, &mut asked);
+        let issued = self.ask_snapshot_legs(ask, fan, callback, &mut asked);
         self.end_asker(asked);
         self.hand_out_asked_ends();
         issued
