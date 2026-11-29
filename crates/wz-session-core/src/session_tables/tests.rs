@@ -4514,11 +4514,12 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired = LivelinessSubscribers::of_mut(&mut tables.subscribers).fire_matching(
-            "l/a",
-            historical,
-            |_, row: RowAccess<'_, u32>| told.push(*row.row()),
-        );
+        let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
+            &mut tables.subscribers,
+        )
+        .fire_matching("l/a", historical, |_, row: RowAccess<'_, u32>| {
+            told.push(*row.row())
+        });
         assert_eq!(fired, told.len());
         told
     };
@@ -4533,7 +4534,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     );
     assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        LivelinessSubscribers::of_mut(&mut tables.subscribers)
+        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -4546,7 +4547,8 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    LivelinessSubscribers::of_mut(&mut tables.subscribers).mark_history_complete(id);
+    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
+        .mark_history_complete(id);
     assert!(complete(&tables));
 }
 

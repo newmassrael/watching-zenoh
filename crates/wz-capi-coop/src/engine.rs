@@ -140,7 +140,7 @@ use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink, PeerIdentity,
     PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine,
-    StatementNotHonoured, StepRefused, SubId, SubscriberSink, WireKey,
+    StatementNotHonoured, StepRefused, SubscriberSink, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.

@@ -5824,6 +5824,35 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> QueryableRows
     }
 }
 
+/// The liveliness subscribers of tables that keep none: a peer's token reaches none of them, and is
+/// kept as one no subscriber hears is. What a caller that keeps no liveliness subscriber's table
+/// hands a token's plane.
+impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
+    crate::declare::liveliness_subscriber::LocalLivelinessSubscribers for AbsentTable<T>
+{
+    type Sink = T::Sink;
+    type RowId = T::RowId;
+
+    fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
+        &mut self,
+        _keyexpr: &str,
+        _historical: bool,
+        _deliver: D,
+    ) -> usize {
+        0
+    }
+
+    fn pattern_of(&self, _interest_id: u64) -> Option<&str> {
+        None
+    }
+
+    fn row_of(&mut self, _interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)> {
+        None
+    }
+
+    fn mark_history_complete(&mut self, _interest_id: u64) {}
+}
+
 /// The queryables of tables that keep none: a peer's query finds none of them, and is ended as one
 /// that reaches no queryable is.
 impl<T: crate::query::LocalQueryables> crate::query::LocalQueryables for AbsentTable<T> {
