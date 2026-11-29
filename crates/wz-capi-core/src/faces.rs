@@ -1389,15 +1389,32 @@ fn declare_token_on(
     // A link that refuses the declaration takes the row with it, as a refused declare did.
     let announced = session.announce_token_row(&row, mapping_id, suffix).ok()?;
     Some(FaceToken {
-        _row: row,
+        _row: Some(row),
+        _announced: announced,
+    })
+}
+
+/// What `session`'s link is told of `row`, a token the registry's entry holds, in `wire`'s form,
+/// as [`announce_subscriber_on`] tells it of a subscription.
+fn announce_token_on(
+    session: &TokioSession,
+    row: &LivelinessTokenRow<TokioRuntime>,
+    keyexpr: &str,
+    wire: &WireKey,
+) -> Option<FaceToken> {
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let announced = session.announce_token_row(row, mapping_id, suffix).ok()?;
+    Some(FaceToken {
+        _row: None,
         _announced: announced,
     })
 }
 
 /// One face's hold of a C liveliness token, as [`FaceSub`] is of a subscription: the row first,
-/// so that it is dropped before the retraction is sent.
+/// unless the entry holds it, so that it is dropped before the retraction is sent.
 struct FaceToken {
-    _row: LivelinessTokenRow<TokioRuntime>,
+    _row: Option<LivelinessTokenRow<TokioRuntime>>,
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
 
@@ -1948,6 +1965,8 @@ struct TokenEntry {
     /// The declaring ABI's retraction shape, kept so a replayed token retracts
     /// the way the first one does.
     options: LivelinessOptions,
+    /// The token's row in the plane's half; see [`SubEntry::row`].
+    row: Option<LivelinessTokenRow<TokioRuntime>>,
 }
 
 /// One leg of a liveliness subscription: what a [`LivelinessSink`] mints.
@@ -6017,13 +6036,30 @@ impl SharedSession {
         // against upstream's `1`), while across a real face both saw it. The
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
-        for face in guard.declaration_targets_on(links) {
+        for (face_id, face) in &mut guard.faces {
+            if !links.allows(link_slot_of_face(*face_id)) {
+                continue;
+            }
             if let Some(tok) =
                 declare_token_on(&face.session, id, &keyexpr, &wire, options.clone(), links)
             {
                 face.tokens.insert(id, tok);
             }
         }
+        // The plane's row is the entry's, as a subscription's is.
+        let row = guard.local_face.as_mut().and_then(|plane| {
+            let row = plane
+                .session
+                .register_token_row(
+                    id,
+                    keyexpr.as_str(),
+                    options.clone().with_links(RowLinks::of(links)),
+                )
+                .ok()?;
+            let tok = announce_token_on(&plane.session, &row, &keyexpr, &wire)?;
+            plane.tokens.insert(id, tok);
+            Some(row)
+        });
         // Open-debt item 913 — and every group the session joined is told of it, as its ABI
         // says.
         #[cfg(feature = "multicast-transport")]
@@ -6041,6 +6077,7 @@ impl SharedSession {
             links,
             wire,
             options,
+            row,
         });
         drop(guard);
         tell_liveliness(legs, LivelinessSampleKind::Put, &keyexpr, id);
@@ -6087,7 +6124,9 @@ impl SharedSession {
         // re-enter the session, which the non-reentrant registry mutex would
         // deadlock on — the same discipline every other teardown here follows.
         // The per-face tokens go first, so their retractions reach the wire
-        // before the entry's keyexpr declaration can be released.
+        // before the entry's keyexpr declaration can be released. The entry's row before any
+        // link's announcement.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         if let Some(entry) = dropped_entry {
             self.release_named(entry.held);
@@ -13309,6 +13348,34 @@ mod plane_half_tests {
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one queryable");
         shared.undeclare_queryable(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A C liveliness token is one row of the plane's half, as a subscription is. Red when the
+    /// walk registers the plane's row through `declare_token_on` beside the entry's, or when
+    /// `undeclare_liveliness_token` leaves the entry's row in.
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_token_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.local_tokens.len())
+        };
+        let before = rows();
+        let id = shared
+            .declare_liveliness_token("wz/plane/token".to_owned())
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one token");
+        shared.undeclare_liveliness_token(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }
