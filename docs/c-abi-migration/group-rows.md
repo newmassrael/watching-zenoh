@@ -97,3 +97,64 @@ old path is left beside the new (`twin-sessions.md` section 6 rule).
 - R4 the replies through the face's drain; delete `MulticastReplySink`'s instances. Measure here.
 
 Each step names its deterministic test in `twin-sessions.md` section 7 and the bytes it expects.
+
+## 6. What the code already holds as rows, read at `97138af779` (the order R1 and R2 take)
+
+Read before any edit; nothing below is built. Line numbers are of `97138af779`.
+
+1. **The places exist.** A group's face place is a registry place (`Core::join_groups`,
+   `crates/wz-capi-coop/src/engine.rs` @ `let Ok(held) = self.session.registry.add_face(id) else {`),
+   and the face table is sized by the registry's places (`engine.rs` @
+   `let places = lent.registry.face_places();`), reserved rows wherever `group` is built
+   (`engine/transport.rs` @ `type FacePlaceRows<F, D> = wz_runtime_coop::faces::ReservedRows<F, D>;`).
+   So the group's row of the face table is already there and stays vacant; the group itself lies
+   in `TransportState::groups: Vec<T::Group>` (`crates/wz-runtime-coop/src/transport/state.rs`
+   @ `pub groups: Vec<T::Group>,`), found by `GroupFace::at` where a place is needed.
+2. **The direct form's read table already holds the group as a row with its kind as data.**
+   `DirectSlot` (`engine/direct.rs` @ `pub(super) struct DirectSlot<`) carries
+   `group: Option<GroupPump<..>>` beside the link's `pump`, and `DirectFace` marks the row
+   `holds_group` beside `holds_face` (`DirectFaces::group_rows`, `hold_face`). What is two is
+   the walk: `step_groups` walks `group_rows()` (`step_group_row`, `step_group`,
+   `read_awaited`, `groups_stay_in_run`, `step_groups_in_run`) beside the read's walk of
+   `walked()` through `face_turn`. Both measured cases are this form (`os-host` gives value
+   locks, so no `wz_round`); the work form (`wz_round`) steps the group as a task of its own
+   (`GroupFace::join` with `try_spawn_multicast_session_seeded`) and must keep compiling.
+3. **What a group row in the face table meets.** Every walk of the face table reads a row as a
+   link: `poll_links` steps every place through `TransportState::face_step`
+   (`engine.rs` @ `for at in (0..self.transport.links.places()).rev() {`), which reads the
+   row's `link` and gives its `life` an input (`LinkSupervisor::read_face`); `faces_full`
+   counts `links.held()` against `max_faces`; `links_settle` reads each `life.phase()`;
+   `keep_dial_only` at the close takes every row but the dial role's. A group row put there
+   with `Link::Idle` and an unopened life is read as a taken face that never came up, so each of
+   these must answer the row by its kind: skip it in `poll_face` and `links_settle`, leave it
+   out of `held()` for `faces_full`, and drop it where the close stops the groups today
+   (`engine.rs` @ `self.transport.groups.clear();`), before the tables its handles name.
+4. **The sites that read `transport.groups`** (51 at `97138af779`): `engine.rs` 6382, 7033,
+   7126, 7155, 7172, 7201-7287 (`poll_groups`, indexed by the Vec's position, which is the
+   config's row: `EndpointAt::Group(row)` and `rejoin_group_at` read it), 7497, 7612-7619,
+   8186, 8279, 9031, 9590, 9616, 10144, 10195, 11033, 11061, 11590, 11775-11855, 13533, 13827,
+   14357; `engine/direct.rs` 2572, 3027, 3223, 3328, 3470, 3637, 4770, 4797; `engine/told.rs` 71,
+   92 (`First::Group(at)`, a Vec position), 114, 147, 175; `engine/transport.rs` 67, 74;
+   runtime-coop `transport/state.rs` 412, 428, 598-616, 917-970. A row-held group is reached by
+   its place, so the config's row must be a column of the group (`GroupFace` keeps the
+   `GroupJoin`, not its row) before the Vec goes.
+
+The order this sets:
+
+- R1a (runtime-coop): `FaceRecord` gets, under `group`, `type Group: GroupRecord` and
+  `fn group(&self) -> Option<&Self::Group>`; `TransportState`'s group walks (`took_input`,
+  `holds_input`, `groups_due_ms`, `unwaited`, the input waits, `stop_groups`, the query
+  walks) read the rows' column; `groups` and `add_group` go. A row the supervisor reads as a
+  link answers `group().is_some()` and is passed over by `read_face`.
+- R1b (capi-coop): `Face` gets the column (`group: Option<GroupFace<SinkOf<L>, C>>` where
+  `group` is built, nothing otherwise: the client's row is unchanged), written by
+  `Face::make_in`'s every-field list; `join_groups` fills the vacant place with a group row;
+  the 51 sites read rows; `poll_face`, `links_settle`, `faces_full` and the close answer the
+  kind. Expected: client 0 B; twin about 0 B of text, RAM up by the column in every face row
+  (stated per row at the step).
+- R2 (direct form first): the read's one walk of `walked()` turns a `holds_group` row through
+  the group's step where it turns a link row through `face_turn`; `step_groups`,
+  `step_group_row`, `groups_stay_in_run`, `step_groups_in_run` and `read_groups` go, and
+  `read_awaited` becomes the row's turn's wait. The work form's group task then becomes the
+  row's task as a link's is (`spawn_link`), which deletes `GroupRun` and `GroupPlace` there.
+- R3, R4 as section 5.
