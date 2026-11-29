@@ -113,6 +113,13 @@ fn a_row_keeps_locators_up_to_its_bounds_and_counts_the_rest() {
         .take(caps::SCOUT_HELLO_LOCATORS)
         .collect();
     assert_eq!(kept, expected);
+    // The views read the same locators in the same order, as many as the out room holds.
+    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+    let written = row.locator_views(&mut views);
+    assert_eq!(views.get(..written), Some(expected.as_slice()));
+    let mut one = [""];
+    assert_eq!(row.locator_views(&mut one), 1);
+    assert_eq!(one, [exact.as_str()]);
     assert_eq!(row.zid, scouted.zid);
 }
 

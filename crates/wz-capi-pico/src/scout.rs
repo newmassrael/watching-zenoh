@@ -431,16 +431,9 @@ impl FirstHello {
     }
 
     /// The node's locators written into `out` as views of its row, in the order its Hello carried
-    /// them, as many as `out` holds; how many were written. Out of line: the open reads them once
-    /// into its views, and every reader there reads those.
-    #[inline(never)]
+    /// them, as many as `out` holds; how many were written (`HelloRow::locator_views`).
     pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {
-        out.iter_mut()
-            .zip(self.row().into_iter().flat_map(|row| row.locators()))
-            .fold(0, |written: usize, (view, text)| {
-                *view = text;
-                written.saturating_add(1)
-            })
+        self.row().map_or(0, |row| row.locator_views(out))
     }
 }
 

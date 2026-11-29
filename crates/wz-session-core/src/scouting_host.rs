@@ -575,6 +575,24 @@ impl HelloRow {
         row
     }
 
+    /// The locators kept written into `out` as views of the row's text, in wire order, as many as
+    /// `out` holds; how many were written. One loop over the kept ends, out of line: a reader that
+    /// keeps the views (an open dialling the node) reads the row once.
+    #[inline(never)]
+    pub fn locator_views<'a>(&'a self, out: &mut [&'a str]) -> usize {
+        let mut start = 0;
+        let mut written = 0;
+        for (&end, view) in self.ends.iter().take(self.kept).zip(out.iter_mut()) {
+            let Some(text) = self.text.get(start..end).and_then(kept_text) else {
+                break;
+            };
+            *view = text;
+            start = end;
+            written = written.saturating_add(1);
+        }
+        written
+    }
+
     /// The locators kept, in wire order.
     pub fn locators(&self) -> impl Iterator<Item = &str> + '_ {
         (0..self.kept).filter_map(|k| HelloFacts::locator(self, k))
