@@ -727,6 +727,63 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
     SessionDrive::close(&*first);
 }
 
+/// An entity a member undeclares is retracted from the group from its row, read before the row
+/// goes, by the key the group was told it on: one datagram leaves at the undeclaration, naming the
+/// subscriber's key, with no list of what the group was told kept beside the session's tables. No
+/// read task runs, so each datagram is written on this thread before the call returns. The CONTROL
+/// is the announcement's datagram. Turned red by an undeclaration that tells the groups nothing
+/// (`replay::retract_from_group` left out of `CoopEngine::undeclare_row`).
+#[test]
+fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || -> Vec<Vec<u8>> {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect()
+    };
+    let names_key = |datagram: &Vec<u8>| {
+        datagram
+            .windows(b"demo/group/told".len())
+            .any(|at| at == b"demo/group/told")
+    };
+    let before = sent().len();
+    let subscriber = member
+        .declare_subscriber_on_wire(
+            "demo/group/told",
+            WireKey::literal(),
+            Locality::Any,
+            None,
+            SubscriberSink::shared(|_: &dyn SampleView| {}),
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let announced = sent();
+    assert_eq!(
+        announced.len() - before,
+        1,
+        "CONTROL: the announcement left"
+    );
+    assert!(announced.last().is_some_and(names_key));
+    member.undeclare_subscriber(subscriber);
+    let retracted = sent();
+    assert_eq!(
+        retracted.len() - before,
+        2,
+        "the retraction left at the undeclaration"
+    );
+    assert!(
+        retracted.last().is_some_and(names_key),
+        "the retraction names the key the row held"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// Wait until the two members each list the other, which is when a member reads what the other
 /// sends: a group admits a member's frames only once it heard that member's JOIN.
 fn until_members_know_each_other(first: &Engine, second: &Engine) {

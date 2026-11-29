@@ -42,7 +42,7 @@ use wz_runtime_coop::CoopRuntime;
 #[cfg(wz_round)]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
 use wz_session_core::caps;
-use wz_session_core::declare_form::{GroupDeclaration, GroupKey, RetractionKey};
+use wz_session_core::declare_form::{GroupDeclaration, RetractionKey};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
@@ -657,8 +657,6 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     keyexpr_ask_owed: Cell<bool>,
     /// The write filters that asked this join of the group, each by the interest id it asked by.
     filters: RefCell<Vec<(FilterId, u64)>>,
-    /// The entities this join of the group was told of, which their retractions are told by.
-    announced: RefCell<Vec<AnnouncedEntity>>,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
@@ -884,7 +882,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             shared,
             keyexpr_ask_owed,
             filters: RefCell::new(Vec::new()),
-            announced: RefCell::new(Vec::new()),
         };
         Some((face, parts))
     }
@@ -1329,10 +1326,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// Tell the group of `entity`, which the session declared, as the group's declarations say
     /// (the port's rules: `GroupDeclarations::announced_id`, `key`, `retraction_key`, the tokio
     /// engine's groups' too), the `Declare` built by the session core's builder
-    /// (`multicast_tx_group_announcement`, written from its parts) and pushed onto the group's stage. What a later retraction
-    /// names is kept when the group is told retractions. Best effort, as a put on the group is:
-    /// a key past the codec's bound is announced nowhere, and a group whose session ended is told
-    /// nothing.
+    /// (`multicast_tx_group_announcement`, written from its parts) and pushed onto the group's
+    /// stage. Best effort, as a put on the group is: a key past the codec's bound is announced
+    /// nowhere, and a group whose session ended is told nothing.
     pub(super) fn announce(&self, entity: GroupEntity<'_>) {
         if self.has_ended() {
             return;
@@ -1347,40 +1343,27 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             told.key(entity.keyexpr, entity.wire),
             |message| self.push_lent(message),
         );
-        if told.retracts() {
-            let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-            self.announced.borrow_mut().push(AnnouncedEntity {
-                entity: entity.entity,
-                what: entity.what,
-                id,
-                mapping_id: key.mapping_id,
-                suffix: key.suffix.map(String::from),
-            });
-        }
     }
 
-    /// Tell the group that the entity `entity` it was told of is retracted
-    /// (`multicast_tx_group_retraction`); an entity it was not told of, or a group that is told no
-    /// retraction, is told nothing.
-    pub(super) fn retract(&self, entity: EntityId) {
-        let announced = {
-            let mut announced = self.announced.borrow_mut();
-            let at = announced.iter().position(|told| told.entity == entity);
-            at.map(|at| announced.remove(at))
-        };
-        let Some(announced) = announced else {
-            return;
-        };
-        if self.has_ended() {
+    /// Tell the group that `entity`, read off its row before the row goes, is retracted
+    /// (`multicast_tx_group_retraction`), by the id it is announced under and the key its
+    /// retraction names, as the group's declarations say: what the group was told is read off
+    /// the session's tables, which the group keeps no list of. An entity the group is not
+    /// announced (one of the session alone), a group told no retraction, or one whose session
+    /// ended, is told nothing. A member told the retraction of an entity it was not announced
+    /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
+    /// that hears an undeclaration of an id it never heard does not.
+    pub(super) fn retract(&self, entity: GroupEntity<'_>) {
+        let told = self.join.declarations;
+        if self.has_ended() || !told.retracts() {
             return;
         }
-        let key = GroupKey {
-            mapping_id: announced.mapping_id,
-            suffix: announced.suffix.as_deref(),
+        let Some(id) = told.announced_id(entity.what, entity.entity, entity.allowed_origin) else {
+            return;
         };
-        let _ = multicast_tx_group_retraction(announced.what, announced.id, key, |message| {
-            self.push_lent(message)
-        });
+        let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
+        let _ =
+            multicast_tx_group_retraction(entity.what, id, key, |message| self.push_lent(message));
     }
 
     /// Ask the group for its members' liveliness tokens on the key of the liveliness subscriber
@@ -2469,16 +2452,6 @@ pub(super) struct GroupEntity<'a> {
     pub(super) wire: &'a WireKey,
     pub(super) retraction: Option<&'a RetractionKey>,
     pub(super) allowed_origin: Locality,
-}
-
-/// An entity the group was told of, and what its retraction is told by: the id it was announced
-/// under and the key its retraction names.
-struct AnnouncedEntity {
-    entity: EntityId,
-    what: GroupDeclaration,
-    id: u64,
-    mapping_id: ExprId,
-    suffix: Option<String>,
 }
 
 /// One publication the session puts on its groups.

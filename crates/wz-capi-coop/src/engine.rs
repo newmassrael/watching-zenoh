@@ -11819,12 +11819,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let keyexpr_place = core.prefix_retraction(prefix);
                 let named_place = core.prefix_retraction(named);
                 // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them by the walk that retracts it from the faces
-                // (`Core::retract_at`).
+                // retracted from them from its row, read before the row goes: a group keeps no
+                // list of what it was told (`replay::retract_from_group`).
                 #[cfg(all(feature = "group", feature = "liveliness"))]
                 if row.table == DeclaredTable::LivelinessSubscribers {
                     for group in core.transport.groups() {
                         group.end_liveliness_ask(id);
+                    }
+                }
+                #[cfg(feature = "group")]
+                {
+                    let tables = tables(&core.session.registry);
+                    for group in core.transport.groups() {
+                        replay::retract_from_group(tables, group, row);
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.registry).undeclare_row(row)?;
