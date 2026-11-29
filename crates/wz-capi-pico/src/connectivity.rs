@@ -543,8 +543,9 @@ fn link_of_row(row: &FaceLinkRow) -> z_loaned_link_t {
 /// pico's closure callback shape: `void call(<loaned>*, void *context)`.
 pub type Callback<T> = Option<unsafe extern "C" fn(*mut T, *mut c_void)>;
 
-/// The listener tables of a session's hub, each with its own rows: the transport events listeners
-/// (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners (`MAX_LINK_EVENTS_LISTENERS`).
+/// The two planes of a session's listeners, which name the rows of the hub's one table: the
+/// transport events listeners (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners
+/// (`MAX_LINK_EVENTS_LISTENERS`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListenerPlane {
     Transports,
@@ -772,10 +773,11 @@ pub(crate) type ListenerPlace = Answering<ListenerState, Listener>;
 // The hub's retire takes the closure out of the delivery, so the place ends nothing of the part.
 impl crate::object_slot::KeptPast for Listener {}
 
-/// A declared listener as the hub holds it: its id, its object, and the hub's hold of its place,
-/// which keeps the place standing while a dispatch can reach it.
+/// A declared listener as the hub holds it: its id, the plane it is of, its object, and the hub's
+/// hold of its place, which keeps the place standing while a dispatch can reach it.
 struct Entry {
     id: u64,
+    plane: ListenerPlane,
     object: *mut ListenerState,
     held: HeldIn,
 }
@@ -795,47 +797,53 @@ struct ListenerRow {
     since: u64,
 }
 
-/// The first of `rows` no listener holds.
-fn free_row(rows: &[ListenerRow]) -> Option<usize> {
-    rows.iter().position(|row| row.entry.is_none())
+impl ListenerRow {
+    /// The listener of `plane` that holds the row, if one does.
+    fn of_plane(&self, plane: ListenerPlane) -> Option<&Entry> {
+        self.entry.as_ref().filter(|entry| entry.plane == plane)
+    }
 }
 
-/// A hub's listeners: for each plane a row for each listener the session's limit of the plane
-/// admits, and the id the next listener of either plane is given.
+/// The rows of a hub's listeners: one for each listener the session's limits of the two planes
+/// admit together.
+const LISTENER_ROWS: usize = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
+    + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
+
+/// How many listeners of `plane` a session holds at most: its `MAX_TRANSPORT_EVENTS_LISTENERS` or
+/// its `MAX_LINK_EVENTS_LISTENERS`.
+fn plane_limit(plane: ListenerPlane) -> usize {
+    match plane {
+        ListenerPlane::Transports => wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+        ListenerPlane::Links => wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
+    }
+}
+
+/// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, and
+/// the id the next listener of either plane is given.
 struct Table {
-    transports: [ListenerRow; wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS],
-    links: [ListenerRow; wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS],
+    rows: [ListenerRow; LISTENER_ROWS],
     last_id: u64,
 }
 
 impl Table {
     fn new() -> Self {
         Self {
-            transports: core::array::from_fn(|_| ListenerRow::default()),
-            links: core::array::from_fn(|_| ListenerRow::default()),
+            rows: core::array::from_fn(|_| ListenerRow::default()),
             last_id: 0,
         }
     }
 
-    /// The rows of `plane`'s listeners.
-    fn rows(&self, plane: ListenerPlane) -> &[ListenerRow] {
-        match plane {
-            ListenerPlane::Transports => &self.transports,
-            ListenerPlane::Links => &self.links,
+    /// A row no listener holds, while the listeners of `plane` are below its limit.
+    fn free_row(&mut self, plane: ListenerPlane) -> Option<&mut ListenerRow> {
+        let held = self
+            .rows
+            .iter()
+            .filter(|row| row.of_plane(plane).is_some())
+            .count();
+        if held >= plane_limit(plane) {
+            return None;
         }
-    }
-
-    /// The rows of `plane`'s listeners, to change.
-    fn rows_mut(&mut self, plane: ListenerPlane) -> &mut [ListenerRow] {
-        match plane {
-            ListenerPlane::Transports => &mut self.transports,
-            ListenerPlane::Links => &mut self.links,
-        }
-    }
-
-    /// Every row, of either plane.
-    fn every_row(&mut self) -> impl Iterator<Item = &mut ListenerRow> {
-        self.transports.iter_mut().chain(self.links.iter_mut())
+        self.rows.iter_mut().find(|row| row.entry.is_none())
     }
 }
 
@@ -931,10 +939,9 @@ impl Connectivity {
         at: &mut usize,
     ) -> Option<(*mut ListenerState, HeldIn)> {
         let table = lock(&self.listeners);
-        let rows = table.rows(plane);
-        while let Some(row) = rows.get(*at) {
+        while let Some(row) = table.rows.get(*at) {
             *at = at.saturating_add(1);
-            if let Some(entry) = row.entry.as_ref().filter(|_| row.since <= change) {
+            if let Some(entry) = row.of_plane(plane).filter(|_| row.since <= change) {
                 // SAFETY: the entry's place stands while the entry holds it, which it does under
                 // the lock held here.
                 let hold = unsafe { hold_entity::<ListenerState, Listener>(entry.object) };
@@ -948,14 +955,16 @@ impl Connectivity {
     /// has that id.
     fn take(&self, id: u64) -> Option<Entry> {
         lock(&self.listeners)
-            .every_row()
+            .rows
+            .iter_mut()
             .find_map(|row| row.entry.take_if(|entry| entry.id == id))
     }
 
     /// Any entry left in the table, taken off it.
     fn take_any(&self) -> Option<Entry> {
         lock(&self.listeners)
-            .every_row()
+            .rows
+            .iter_mut()
             .find_map(|row| row.entry.take())
     }
 
@@ -979,17 +988,20 @@ impl Connectivity {
         let held = unsafe { hold_entity::<ListenerState, Listener>(object) };
         let mut table = lock(&self.listeners);
         let id = table.last_id.wrapping_add(1);
-        let rows = table.rows_mut(plane);
-        if let Some(slot) = free_row(rows) {
-            if let Some(row) = rows.get_mut(slot) {
-                name(id);
-                row.entry = Some(Entry { id, object, held });
-                row.since = since;
-                table.last_id = id;
-                return Ok(());
-            }
-        }
-        Err(Entry { id, object, held })
+        let entry = Entry {
+            id,
+            plane,
+            object,
+            held,
+        };
+        let Some(row) = table.free_row(plane) else {
+            return Err(entry);
+        };
+        name(id);
+        row.entry = Some(entry);
+        row.since = since;
+        table.last_id = id;
+        Ok(())
     }
 
     /// A row of a face that arrived or left: tell every listener, in pico's order.
@@ -2768,7 +2780,7 @@ pub(crate) mod tests {
         let log = log();
         let object = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
-        for row in lock(&hub.listeners).rows_mut(ListenerPlane::Transports) {
+        for row in lock(&hub.listeners).rows.iter_mut() {
             row.since = 3;
         }
         tell_numbered(&hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
@@ -3083,6 +3095,54 @@ pub(crate) mod tests {
         // SAFETY: as above.
         unsafe { release_listener(transport) };
         assert_eq!(log.released.load(Ordering::SeqCst), rows + 3);
+    }
+
+    /// The hub's one table holds each plane's listeners to that plane's limit: with every
+    /// transport listener it admits declared, one more transport listener is refused while a link
+    /// listener is still admitted. Turned red by a table that admits a listener past its plane's
+    /// limit because rows of the other plane are free, or that counts the transport listeners
+    /// against the link listeners' limit.
+    #[test]
+    fn a_plane_full_of_listeners_leaves_the_other_its_rows() {
+        let hub = hub_in_heap();
+        let engine: Arc<Engine> = Arc::new(shared());
+        let log = log();
+        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
+        let held: Vec<*mut ListenerState> = (0..rows)
+            .map(|_| {
+                declare_transport(&hub, &engine, false, transport_closure(log))
+                    .expect("a transport row is free")
+            })
+            .collect();
+        assert_eq!(
+            declare_transport(&hub, &engine, false, transport_closure(log)).err(),
+            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            "a transport listener past its plane's limit"
+        );
+        let link = declare_link(&hub, &engine, false, None, link_closure(log))
+            .expect("the link plane keeps its rows");
+        tell(&hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
+        assert_eq!(
+            seen(log)
+                .iter()
+                .filter(|line| line.starts_with("transport"))
+                .count(),
+            rows,
+            "each transport listener held is told once"
+        );
+        assert_eq!(
+            seen(log)
+                .iter()
+                .filter(|line| line.starts_with("link"))
+                .count(),
+            1,
+            "the link listener is told once"
+        );
+        for object in held.into_iter().chain([link]) {
+            // SAFETY: each listener declared above, let go of once.
+            unsafe { release_listener(object) };
+        }
+        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
     }
 
     /// The wire role becomes pico's bitmask, and an unknown role becomes
