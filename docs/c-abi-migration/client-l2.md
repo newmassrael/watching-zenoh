@@ -1,6 +1,6 @@
 # Lane client-l2: the client case's base under zenoh-pico, by layer
 
-Status: the design of the lane and its first step. The lane takes the client base of the plan
+Status: the design of the lane and its steps C1 to C3; C4 waits on S2 and B1. The lane takes the client base of the plan
 `twin-budget.md` (the case `pico-client-coop-nostd`) and, under the owner's ruling of 2026-11-29
 (`twin-budget.md` section 3.0: one structure per layer, structure before trims), the parts of it no
 lane in flight owns: the doors that carry the session's work, the sessions bodies the transport and
@@ -77,7 +77,7 @@ that the session holds again.
 | the put (`put_on_links` 2,708, `decide_alone`, `send_on_links`) | | landed lanes (arch-put, W5, S1) | structure final; trims only |
 | the statechart runtime (`sce_rust_runtime` 4,608 of transport) | | B1, the follow-up to SCE ADR 0159 (SCE) | owner's order: compiled machines before the doors |
 | `wz_capi_pico::bytes` | 5,343 | a ledger rule (`twin-budget.md` 2.4, section 7 item 3) | the owner's |
-| **the open's door half** (`z_open`, `open_request`) | 4,626 whole | **this lane** (C1, C2) | C1 below |
+| **the open's door half** (`z_open`, `open_request`) | 4,626 whole | **this lane** (C1, C2) | C1 and C2 landed (section 5) |
 | **the entity doors' prologue** | glue, about 40 to 80 a door (`base-doors.md` 7.1) | **this lane** (C3) | after B6's declare body |
 | **the link's life as the compiled machine's actions** (`link_life` 2,133, `UnicastLink::input` 1,579, `session_actions` 4,529, `drive` 4,081) | 12,322 of transport | **this lane** (B16, C4) | after B1 |
 
@@ -104,8 +104,10 @@ session, maps the result to its preset's codes. For the open, what `z_open` hold
 2. **The links, the regions, the arena's memory and the plan chosen in the door.** These are the
    preset's choices (zenoh-pico's link set, its regions); in the target they are the preset's one
    description, which the session's open reads (`CoopEngine::assemble` already takes them as its
-   arguments). Moving them into one preset value is an area move unless the value is a constant;
-   C2 reads that after C1 is measured.
+   arguments). Moving them into one preset value is an area move unless the value is a constant.
+   C2 (`1ccf906915`) holds the regions, the memory and the plan as one static of constants,
+   `PRESET_OPEN`; the links stay values each open makes, their sockets the session's, their type
+   the build's (`HostLinks`) and their receive capacity a constant of a region build since C1.
 
 B16 (L2): `UnicastLink::input` (1,579 whole) is the link's life written as a dispatcher over the
 machine's events beside the machine's interpreted tables; with the machines compiled (B1), the
@@ -118,7 +120,7 @@ It is priced by line only against B1's printed form, which is SCE's to produce.
 | step | layer | what | expected (est.) | needs |
 |---|---|---|---|---|
 | C1 | L4, memory | the open's snapshots as the build's data (`OpenSnapshots`): zero-sized where the build opens by region, read as `opening_policy()` and `opening_limits()`; the snapshots `resolve_open` composed elsewhere | client doors -150 to -400 (the two values' write in `open_request`, their read in `z_open`, the numbers folded to constants), sessions 0; open Ir -40 to -120 (one `SessionLimits` and one `SessionPolicy` written and read less); receive Ir 0 | none: built here |
-| C2 | L4 | the preset's choices (links, regions, memory, plan) one constant description the session's open reads | read after C1: about neutral unless it folds | C1's measure |
+| C2 | L4 | the preset's choices (regions, memory, plan) one constant description the session's open reads (`PRESET_OPEN`); the links stay values of each open | client 0, twin 0 (section 5) | C1's measure: known |
 | C3 | L4 | the entity doors' prologue (`base-doors.md` 7.1): one non-generic body that reads the session and the key in zenoh-pico's order | client -50 to -100, twin -150 to -300 | the order of zenoh-pico's checks read door by door (section 6); not B6, whose doors' diff touches no prologue |
 | C4 | L2 | B16: the link's life as the compiled machine's actions | priced against B1's printed form | S2 (`sce-seam.md` section 8, the decisions) and B1 (SCE, the bodies); section 7 |
 
@@ -140,12 +142,31 @@ constants there).
 | `f8e22aa75d` | the client case's build | `LinkPhase` imported in `wz-capi-coop` `engine::direct` under `any(feature = "listen", feature = "group")`, the cfg of both its reads; every build without either (the client case, `wz-capi-coop` alone, `wz-capi-pico` with `os-host,link-udp`) failed on the unused import under `-D warnings` | none of its own: the builds that failed |
 | `9eec72646b` | C3, the prologue | `declaration_prologue` and `OnClosed` in `wz-capi-pico` `session.rs`: the publisher, the querier and the declared key (`OnClosed::Declare`), the subscriber, the liveliness token and subscriber and the advanced subscriber (`OnClosed::Refuse`) read the session and the key through it; no door's codes or order move | `session_place_tests::a_declaration_reads_the_session_then_the_key` (red if the key is judged before a refused close, or a close is refused under `Declare`); `open_session_handle_tests::a_declaration_on_no_session_is_refused_as_null_before_its_key` (red if the key is judged first) |
 | `e066a327f7` | C3, the queryable | the queryable's door reads through the prologue and then takes its place (`queryable_place`, `QueryableTaken`), the key before the place as in zenoh-pico's `_z_register_queryable`: a refused key on a session with no place left answers the key's code where it answered `Z_ERR_SYSTEM_OUT_OF_MEMORY` | `query.rs` `tests::a_queryable_judges_its_key_before_it_takes_a_place` (red if the place is taken before the key: no key then answers out of memory) |
+| `88b8b898bd` | C3, the gets' handle | `open_session_handle` built under `cfg(feature = "query")`, the cfg of its two callers (`z_get`, `z_liveliness_get`), its two tests gated the same; the client case failed on it as dead code | none of its own: the build that failed |
+| `1ccf906915` | C2 | `PRESET_OPEN` in `wz-capi-pico` `session.rs`: the build's arena memory (`PRESET_MEMORY`: the host's pages on a host, the allocator elsewhere) and the plan over each stack of links (`preset_plan`: the regions alone, or before the config's rows where a config may state a policy or a limit), one static the open reads; `open_on_coop` decides none of it | `preset_open_tests::an_open_over_the_hosts_links_reads_the_builds_memory_and_regions` (red if `PRESET_MEMORY` names the allocator on a host or the pages off one, or `preset_plan` another plan than the config admits); `an_open_over_the_programs_transport_reads_its_own_regions` (`app-transport`; red if the program's transport is handed the host's regions) |
 
 **C1, measured by main at `002b0bf59e`.** `pico-api-coop-nostd`: 651,212 B against main's
 658,075 (-6,863); the figure holds the two merged lanes' steps (client-transport, open-next) as well
 as C1, so C1's share is not read apart from it. `pico-client-coop-nostd` did not build at
-`002b0bf59e` (the import `f8e22aa75d` fixes), so the client's figure, the one C2 waits on, is
-main's measure of `f8e22aa75d` or later.
+`002b0bf59e` (the import `f8e22aa75d` fixes).
+
+**C1 and C3 together, measured by main at `88b8b898bd`.** Against main's base (182,670 client,
+658,075 twin): `pico-client-coop-nostd` 178,921 (-3,749), `pico-api-coop-nostd` 650,318
+(-7,757); every test and clippy arm green. The figures hold C1, C3 (`9eec72646b`, `e066a327f7`,
+`88b8b898bd`), `f8e22aa75d` and the two lanes merged into this branch (open-next at
+`9a5c2f69df`, client-transport at `89666501f0`); no step's share is read apart from the rest.
+The twin moved -894 from `002b0bf59e` to here, which bounds what C3 and `f8e22aa75d` took there
+together. Neither case grew.
+
+**C2, expected, not measured.** `PRESET_OPEN` is an immutable static of constants, so the door's
+loads of it fold to the values `open_on_coop` wrote before: client 0, twin 0 (within 16 B either
+way, the order of the door's stores), every area; open, receive and declaration Ir 0. What does
+not fold here is the memory's own answer: `OpenStorage::memory` is a `&'static dyn ArenaMemory`
+the engine keeps and calls through (`SessionArena::of_bytes_after` asks `reserves_zeroed` at
+run time, `give_arena_back` calls `release`), so a build of one memory still carries both arms of
+the arena's zeroing. Making the memory a type of the build, as the links and the clock are, is
+the arena's change (`wz-capi-coop` `arena.rs`, `engine.rs`, `state_places.rs`), in the open's
+engine half that open-next owns; it is read here, not taken.
 
 **C1, expected for the client, not measured.** `pico-client-coop-nostd` and
 `pico-api-coop-nostd` (both region builds): doors -150 to -400 (`open_request` no longer writes a
