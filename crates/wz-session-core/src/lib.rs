@@ -1269,6 +1269,10 @@ pub mod send_gate;
 /// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
 
+/// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
+/// it. Unconditional, no_std and no_alloc.
+pub mod due_word;
+
 /// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 /// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
 /// [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No

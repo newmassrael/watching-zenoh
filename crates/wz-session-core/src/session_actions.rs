@@ -1765,12 +1765,7 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
-/// [`LinkState`]'s due when it is to be read anew at the next step: re-armed, or never read.
-const DUE_READ_ANEW: u64 = 0;
-/// [`LinkState`]'s due while the timers read the deadlines ([`LinkState::begin_due_read`]). A
-/// deadline that came to this instant is read anew at each step, which costs a read and misses
-/// nothing.
-const DUE_READING: u64 = u64::MAX - 1;
+use crate::due_word::{DueWord, DUE_READING, DUE_READ_ANEW};
 
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
@@ -1828,8 +1823,11 @@ pub struct LinkState<R: SessionRuntime> {
     /// armed or lowered, the watch of the peer's declarations begun) re-arms it to be read anew at
     /// the next step ([`Self::rearm`]); what moves a deadline only later (a receipt, a frame sent,
     /// a tick ended) writes nothing here and is found when the held due comes, which reads the
-    /// deadlines again: the lazy re-arm of a deferred timer, so a receipt costs one store.
-    due_ms: R::Word,
+    /// deadlines again: the lazy re-arm of a deferred timer, so a receipt costs one store. The word
+    /// is the row's of the driver's table of links where the driver lends one
+    /// (`SessionRuntime::lent_due`, `crate::due_word`), so the table's wait reads it with nothing
+    /// of the link held; the link's own elsewhere.
+    due_ms: DueWord<R::Word>,
     /// The send limits this link was established with.
     #[cfg(any(
         feature = "codec-push",
@@ -2197,7 +2195,7 @@ impl<R: SessionRuntime> LinkState<R> {
     #[inline]
     pub(crate) fn rearm(&self) {
         crate::runtime_cell::WordCell::store(
-            &self.due_ms,
+            self.due_ms.word(),
             DUE_READ_ANEW,
             core::sync::atomic::Ordering::Release,
         );
@@ -2208,7 +2206,7 @@ impl<R: SessionRuntime> LinkState<R> {
     #[inline]
     pub(crate) fn held_due_ms(&self) -> Option<u64> {
         let due = crate::runtime_cell::WordCell::load(
-            &self.due_ms,
+            self.due_ms.word(),
             core::sync::atomic::Ordering::Acquire,
         );
         (due != DUE_READ_ANEW && due != DUE_READING).then_some(due)
@@ -2220,9 +2218,9 @@ impl<R: SessionRuntime> LinkState<R> {
     /// covered.
     pub(crate) fn begin_due_read(&self) {
         use core::sync::atomic::Ordering;
-        let mut seen = crate::runtime_cell::WordCell::load(&self.due_ms, Ordering::Acquire);
+        let mut seen = crate::runtime_cell::WordCell::load(self.due_ms.word(), Ordering::Acquire);
         while let Err(now) = crate::runtime_cell::WordCell::compare_exchange(
-            &self.due_ms,
+            self.due_ms.word(),
             seen,
             DUE_READING,
             Ordering::AcqRel,
@@ -2237,7 +2235,7 @@ impl<R: SessionRuntime> LinkState<R> {
     pub(crate) fn hold_due(&self, due_ms: u64) {
         use core::sync::atomic::Ordering;
         let _ = crate::runtime_cell::WordCell::compare_exchange(
-            &self.due_ms,
+            self.due_ms.word(),
             DUE_READING,
             due_ms,
             Ordering::AcqRel,
@@ -3713,6 +3711,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     unsafe fn init_link(at: *mut LinkState<R>, driver: R::LinkSink, seed: &LinkSeed) {
         #[cfg(not(feature = "transport-stats"))]
         let _ = seed;
+        // Asked before the driver's handle moves into the transmit half.
+        let due = DueWord::of(R::lent_due(&driver));
         write_fields!(
             at,
             LinkState {
@@ -3723,7 +3723,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "alloc")]
                 pending_batch: R::new_mutex(None::<crate::link::RxBytes>),
                 stamps: StampWords::new(),
-                due_ms: <R::Word as crate::runtime_cell::WordCell>::new(DUE_READ_ANEW),
+                due_ms: due,
                 #[cfg(any(
                     feature = "codec-push",
                     feature = "codec-request",
