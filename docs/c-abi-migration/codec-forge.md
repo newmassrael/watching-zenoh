@@ -440,6 +440,25 @@ B2's owner, or after B2 has landed.
   `the_one_writer_of_a_final_writes_the_borrowed_finals_bytes`, which now holds
   `response_final_len` to the bytes (red if the count runs another final).
 
+- **F6, interim, on R2 and the arm's entry.** `RequestWriter::write_layout` hands the envelope as
+  `RequestEnvelopeParts` (the key, the QoS, the target, the timeout, the timestamp stack) and the
+  Query as `GetQuery`, a `QuerySource` of the module's own, to
+  `RequestWire::encode_codec_zenoh_query`, into `Layout`. `GetQuery` presents the parameters
+  and the `_anyke` flag as one `Gathered` run, and each ZBuf entry of its chain (`GetEntry`,
+  `GetBody`) as the run of slices it lies in: the value as its encoding head, its schema and its
+  payload, the source info as its identity body, the attachment as itself; nothing is copied
+  together. The hand layout (the header flags, `continued`, `BodyExtension`, `checked_body`,
+  `write_body`) is gone; the bounds are the parts' construction. Interim: the value's encoding
+  head (the id word and the schema's length) is still laid out here, because every ZBuf entry of
+  a Query is one codec (`query_value_zbuf`) and an R1 description of the value's body would
+  misread the attachment and the source info; it goes when the Query's entries are told apart by
+  their id (SCE, ADR 0100 sections 1.1 and 1.2, in progress). `lent_layout::filled` is generic
+  over the entry. Expected: twin -1,000 to -2,000 against the hand layout (to be measured); client
+  0 (it sends no get). Tests: `lent_request::tests` as before, against the owned builder for
+  every key, envelope extension and body extension, refusals before a byte is written, the count
+  against the bytes (red if `GetQuery` presents the parameters without the flag, or an entry's
+  run leaves a slice out).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

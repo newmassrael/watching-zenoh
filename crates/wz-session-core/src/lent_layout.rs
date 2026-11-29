@@ -19,11 +19,13 @@ use crate::tx_buf::{TxBuf, TxSink};
 
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_zint::ExtZintParts;
@@ -207,6 +209,7 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
 /// An entry no extension fills: a slot of a chain of parts that is never written.
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
@@ -215,16 +218,15 @@ pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 };
 
 /// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of
-/// `chain` they fill: the extension chain of a message described in the codec's parts. The two
-/// arrays are of one length, so every wanted entry has its slot.
+/// `chain` they fill: the extension chain of a message described in the codec's parts, or the
+/// chain of a source of a codec of this crate's own. The two arrays are of one length, so every
+/// wanted entry has its slot.
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(feature = "codec-push", feature = "alloc")
 ))]
-pub(crate) fn filled<'c, 'e, const N: usize>(
-    chain: &'c mut [ExtEntryParts<'e>; N],
-    wanted: [Option<ExtEntryParts<'e>>; N],
-) -> &'c mut [ExtEntryParts<'e>] {
+pub(crate) fn filled<T, const N: usize>(chain: &mut [T; N], wanted: [Option<T>; N]) -> &mut [T] {
     let mut count = 0usize;
     for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
         *slot = entry;
@@ -237,6 +239,7 @@ pub(crate) fn filled<'c, 'e, const N: usize>(
 /// and two VLE `u32`s of five bytes (a responder carries only the first).
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -250,6 +253,7 @@ const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
 /// the writer's, whose bytes the codec's extension writer then writes as the entry's value.
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -264,6 +268,7 @@ pub(crate) struct IdentityBody {
 
 #[cfg(any(
     feature = "codec-response",
+    feature = "codec-request",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -649,6 +654,7 @@ mod tests {
     /// less one, or a body that writes the sequence number of a responder.
     #[cfg(any(
         feature = "codec-response",
+        feature = "codec-request",
         all(
             feature = "codec-push",
             feature = "alloc",

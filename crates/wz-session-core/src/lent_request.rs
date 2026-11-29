@@ -11,39 +11,48 @@
 //! and the Query's consolidation, parameters, value, source info and attachment, each only in a
 //! build that composes it, as the owned builder reads them.
 //!
-//! It writes the bytes itself rather than describe them to the codec, as `lent_push` does for a
-//! publication: the codec's form of a Query's value extension holds the encoding and the payload as
-//! one slice, which the caller does not have without a copy. The timestamp stack a query starts is the
-//! last envelope extension, written by its one writer (`ts_stack::TsStack::write`).
+//! The bytes are the codec's: the description is presented to the entry of `RequestWire` for a
+//! Query (`encode_codec_zenoh_query`) as the envelope's parts and a source of the Query of this
+//! module's own, which presents what lies in several places as a run of slices (SCE ADR 0171,
+//! decision 7): the parameters and the `_anyke` flag after them, and a value's encoding head, its
+//! schema and its payload. Nothing is copied together. A value's encoding head is laid out here:
+//! every ZBuf entry of a Query, the attachment and the source info as well as the value, is read
+//! as one codec (`query_value_zbuf`), so the value's body cannot be described as an encoding and
+//! a payload without describing the other entries so too. The timestamp stack a query starts is
+//! the last envelope extension.
 //!
 //! [`GetParts`]: crate::query_parts::GetParts
 
-use sce_forge_runtime::codec::{CodecError, SceSink};
-use wz_codecs::vle::zint_len as vle_len;
+use sce_forge_runtime::codec::{
+    Bounded, BoundedIter, ByteRun, CodecError, Gathered, Lawful, SceSink,
+};
+use wz_codecs::encoding::{EncodingParts as CodecEncodingParts, EncodingSource};
+use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+use wz_codecs::ext_unit::{ExtUnitParts, ExtUnitSource};
+use wz_codecs::ext_zint::{ExtZintParts, ExtZintSource};
+use wz_codecs::query::{QueryExtensionsLaw, QuerySource};
+use wz_codecs::query_ext_entry::{QueryExtEntrySource, QueryExtEntryVariantSource};
+use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufSource};
+use wz_codecs::request::{RequestEnvelopeParts, RequestWire};
+use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
+use wz_codecs::wireexpr_local::WireexprLocalParts;
+use wz_codecs::zbuf_slice::{ZbufSliceParts, ZbufSliceSource};
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
-use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64, EXT_FLAG_Z};
-use crate::lent_layout::Layout;
+use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
+use crate::lent_layout::{filled, Layout, UNUSED_ENTRY};
 use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::reply_stage::EncodingParts;
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::wireexpr_build::NAMED_FLAG;
 
 /// `_Z_MID_N_REQUEST` with `M`: the key's id is in the sender's mapping, as the owned builder's
-/// `Local` arm states it.
-const REQUEST_HEADER: u8 = 0x1C | 0x40;
+/// `Local` arm states it. The codec sets `N` from the key and `Z` from the chain.
+const REQUEST_HEADER: u8 = wz_codecs::wire_const::N_MID_REQUEST | 0x40;
 
-/// The Request header's flag that an extension chain follows the key.
-const REQUEST_FLAG_Z: u8 = 0x80;
-
-/// `_Z_MID_Z_QUERY`.
+/// `_Z_MID_Z_QUERY`. The codec sets `C`, `P` and `Z` from what the Query presents.
 const QUERY_HEADER: u8 = 0x03;
-/// The Query header's flags: a consolidation, parameters, an extension chain follow.
-const QUERY_FLAG_C: u8 = 0x20;
-const QUERY_FLAG_P: u8 = 0x40;
-const QUERY_FLAG_Z: u8 = 0x80;
 
 /// The envelope's target and timeout extensions, as the owned builder writes them: the target
 /// mandatory, the timeout not.
@@ -52,6 +61,16 @@ const TIMEOUT_HEADER: u8 = ext_identity(TIMEOUT_EXT_ID, false, EXT_ENC_Z64);
 
 /// The longest schema an encoding carries (the codec's bound on `Encoding::schema`).
 const SCHEMA_MAX: usize = 255;
+
+/// The longest body a ZBuf extension carries: upstream reads its length as a `u32`.
+const ZBUF_MAX: usize = 4_294_967_295;
+
+/// The longest encoding head a value's body starts with: the id word's five VLE bytes and the
+/// schema length's two.
+const ENCODING_HEAD_MAX: usize = 5 + 2;
+
+/// The entries the envelope's chain holds at most: the QoS, the target, the timeout, the stack.
+const ENVELOPE_ENTRIES: usize = 4;
 
 /// Whether the build composes each slot of the Query, as the owned builder's metadata path reads
 /// them. Read as constants, so the writer is the same code in every build and leaves out what the
@@ -83,15 +102,8 @@ impl<'a> RequestWriter<'a> {
     /// parts carries them.
     #[cfg(feature = "transport-stats")]
     pub fn payload_len(&self) -> usize {
-        let [value, _, attachment] = body_extensions(&self.parts.query);
-        let value = match value {
-            Some(BodyExtension::Value { payload, .. }) => payload.len(),
-            _ => 0,
-        };
-        let attachment = match attachment {
-            Some(BodyExtension::Attachment(bytes)) => bytes.len(),
-            _ => 0,
-        };
+        let value = sent_value(&self.parts.query).map_or(0, |(_, payload)| payload.len());
+        let attachment = sent_attachment(&self.parts.query).map_or(0, <[u8]>::len);
         value.saturating_add(attachment)
     }
 
@@ -101,9 +113,8 @@ impl<'a> RequestWriter<'a> {
     /// suffix past the protocol's `u16` length, parameters, a value or an attachment past its
     /// `u32` length, a schema past `SCHEMA_MAX`, and a source info whose id is not 1 to 16 bytes.
     pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
-        let body = self.checked_body()?;
         let mut out = Layout::in_turn(sink);
-        self.write_layout(&body, &mut out);
+        self.write_layout(&mut out)?;
         out.finish()
     }
 
@@ -116,14 +127,10 @@ impl<'a> RequestWriter<'a> {
         &self,
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {
-        let body = self.checked_body()?;
         crate::lent_layout::store_tx(
             sink,
             true,
-            &|out: &mut Layout<'_>| -> Result<(), CodecError> {
-                self.write_layout(&body, out);
-                Ok(())
-            },
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> { self.write_layout(out) },
         )
     }
 
@@ -131,138 +138,270 @@ impl<'a> RequestWriter<'a> {
     /// written: the size a session asks its link to lend for it. Refused as [`Self::encode`]
     /// refuses it.
     pub fn encoded_len(&self) -> Result<usize, CodecError> {
-        let body = self.checked_body()?;
-        Ok(self.counted(&body))
-    }
-
-    /// The bytes [`Self::write_layout`] lays out for the get whose body is `body`.
-    fn counted(&self, body: &Body<'a>) -> usize {
         let mut out = Layout::count();
-        self.write_layout(body, &mut out);
-        out.counted()
+        self.write_layout(&mut out)?;
+        Ok(out.counted())
     }
 
-    /// The get's bytes into `out`, its body's extensions `body` as [`Self::checked_body`] read
-    /// them: the Request's header (the `N` bit when a suffix follows the key's id, the chain flag
-    /// when an extension follows), the request id, the key's id and suffix, the envelope's
-    /// extensions in the owned builder's order (the timestamp stack the last), then the Query's
-    /// header, its consolidation, its parameters and its body's extensions, each entry with its
-    /// length.
+    /// The get's bytes into `out`: the envelope's parts (the key, the QoS, the target, the
+    /// timeout and the timestamp stack, in the owned builder's order) and the Query's source
+    /// ([`GetQuery`]) handed to the entry of `RequestWire` for a Query. `LengthOutOfRange`, with
+    /// nothing laid out, for a field past its bound.
     ///
     /// The one body of the get's bytes, for its count, its window and its sink alike: out of line,
     /// so no caller holds a copy of it.
     #[inline(never)]
-    fn write_layout(&self, body: &Body<'a>, out: &mut Layout<'_>) {
+    fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let GetParts { rid, key, query } = self.parts;
-        let suffix = key.suffix();
-        let parameters = sent_parameters(&query);
-        let envelope = envelope_extensions(&query);
+        let local = WireexprLocalParts {
+            id: key.id(),
+            suffix: key
+                .suffix()
+                .map(crate::codec_owned::sent_suffix)
+                .transpose()?,
+        };
+        let keyexpr = WireexprParts {
+            body: WireexprPartsBody::WireexprLocal(&local),
+        };
+        let zints = envelope_extensions(&query);
+        let bodies = zints.map(|entry| ExtZintParts {
+            value: entry.map_or(0, |(_, value)| value),
+        });
+        let [qos, target, timeout] = core::array::from_fn(|at| {
+            zints
+                .get(at)
+                .copied()
+                .flatten()
+                .zip(bodies.get(at))
+                .map(|((header, _), body)| ExtEntryParts {
+                    header,
+                    body: ExtEntryPartsBody::CodecZenohExtZint(body),
+                })
+        });
+        // The timestamp stack is the last envelope extension, as the owned builder places it.
         #[cfg(feature = "pubsub-ts-stack")]
-        let stack = query.ts_stack;
+        let stack_bytes = query.ts_stack.map(crate::ts_stack::TsStack::encode);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stack_body = stack_bytes
+            .as_deref()
+            .map(|bytes| {
+                Ok::<_, CodecError>(wz_codecs::ext_zbuf::ExtZbufParts {
+                    value: crate::codec_owned::sent(bytes)?,
+                })
+            })
+            .transpose()?;
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stack = stack_body.as_ref().map(|stack| ExtEntryParts {
+            header: crate::ts_stack::TS_STACK_EXT_HEADER,
+            body: ExtEntryPartsBody::CodecZenohExtZbuf(stack),
+        });
         #[cfg(not(feature = "pubsub-ts-stack"))]
-        let stack: Option<core::convert::Infallible> = None;
+        let stack = None;
+        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
+        let chain = filled(&mut chain, [qos, target, timeout, stack]);
+        let envelope = RequestEnvelopeParts {
+            header: REQUEST_HEADER,
+            rid,
+            keyexpr: &keyexpr,
+            // A chain of no entry is none: the bounds of a chain hold one entry or more.
+            extensions: Bounded::new(&*chain),
+        };
 
-        let chained = envelope.iter().any(Option::is_some) || stack.is_some();
-        out.byte(
-            REQUEST_HEADER
-                | if suffix.is_some() { NAMED_FLAG } else { 0 }
-                | if chained { REQUEST_FLAG_Z } else { 0 },
-        );
-        out.vle(u64::from(rid));
-        out.vle(u64::from(key.id()));
-        if let Some(text) = suffix {
-            out.vle(widen(text.len()));
-            out.bytes(text.as_bytes());
-        }
-        let mut entries = envelope.iter().flatten().peekable();
-        while let Some(&(header, value)) = entries.next() {
-            out.byte(continued(
-                header,
-                entries.peek().is_some() || stack.is_some(),
-            ));
-            out.vle(value);
-        }
-        // The timestamp stack is the last envelope extension, as the owned builder places it, laid
-        // out by its one writer.
-        #[cfg(feature = "pubsub-ts-stack")]
-        if let Some(stack) = stack {
-            out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
-            out.vle(widen(stack.encoded_len()));
-            let Ok(()) = stack.write(out);
-        }
-
-        out.byte(
-            QUERY_HEADER
-                | if query.consolidation.is_some() {
-                    QUERY_FLAG_C
-                } else {
-                    0
-                }
-                | if parameters.is_some() {
-                    QUERY_FLAG_P
-                } else {
-                    0
-                }
-                | if body.iter().any(Option::is_some) {
-                    QUERY_FLAG_Z
-                } else {
-                    0
-                },
-        );
-        if let Some(mode) = query.consolidation {
-            out.vle(u64::from(mode.wire_byte()));
-        }
-        if let Some((stated, suffix)) = parameters {
-            out.vle(widen(stated.len().saturating_add(suffix.len())));
-            out.bytes(stated);
-            out.bytes(suffix);
-        }
-        let mut entries = body.iter().flatten().peekable();
-        while let Some((extension, len)) = entries.next() {
-            out.byte(continued(extension.header(), entries.peek().is_some()));
-            out.vle(*len);
-            extension.write_body(out);
-        }
-    }
-
-    /// What [`Self::encode`] refuses before a byte is written, as the owned builder refuses it (a
-    /// key suffix past the protocol's `u16` length, parameters, a value or an attachment past its
-    /// `u32` length, a schema past `SCHEMA_MAX`, a source info whose id is not 1 to 16 bytes), and
-    /// otherwise the body's extensions with the length of each: one reading for the writer and
-    /// the count.
-    fn checked_body(&self) -> Result<Body<'a>, CodecError> {
-        let GetParts { key, query, .. } = self.parts;
-        if key
-            .suffix()
-            .is_some_and(|text| u16::try_from(text.len()).is_err())
-        {
-            return Err(CodecError::LengthOutOfRange);
-        }
-        if sent_parameters(&query).is_some_and(|(stated, suffix)| {
-            match stated.len().checked_add(suffix.len()) {
-                Some(len) => u32::try_from(len).is_err(),
-                None => true,
-            }
+        let parameter_pieces = sent_parameters(&query).map(|(stated, anyke)| [stated, anyke]);
+        if parameter_pieces.is_some_and(|[stated, anyke]| {
+            stated
+                .len()
+                .checked_add(anyke.len())
+                .is_none_or(|len| u32::try_from(len).is_err())
         }) {
+            // The protocol's length of the parameters is a `u32`, which the owned builder holds
+            // them to.
             return Err(CodecError::LengthOutOfRange);
         }
-        let [value, source_info, attachment] = body_extensions(&query);
-        Ok([
-            measured(value)?,
-            measured(source_info)?,
-            measured(attachment)?,
-        ])
+        let parameters = parameter_pieces
+            .as_ref()
+            .and_then(|pieces| Bounded::new(Gathered::new(pieces)));
+        let mut head = [0u8; ENCODING_HEAD_MAX];
+        let value_run = sent_value(&query)
+            .map(|(encoding, payload)| value_pieces(&mut head, encoding, payload))
+            .transpose()?;
+        let identity = sent_source_info(&query)
+            .map(|info| {
+                crate::lent_layout::IdentityBody::new(source_zid(info)?, info.eid, Some(info.sn))
+            })
+            .transpose()?;
+        let identity_pieces = identity.as_ref().map(|identity| [identity.value()]);
+        let attachment_pieces = sent_attachment(&query).map(|bytes| [bytes]);
+        let present = [
+            value_run
+                .as_ref()
+                .map(|pieces| GetEntry::new(body_eid::QUERY_VALUE, pieces))
+                .transpose()?,
+            identity_pieces
+                .as_ref()
+                .map(|pieces| GetEntry::new(body_eid::SOURCE_INFO, pieces))
+                .transpose()?,
+            attachment_pieces
+                .as_ref()
+                .map(|pieces| GetEntry::new(body_eid::QUERY_ATTACHMENT, pieces))
+                .transpose()?,
+        ];
+        // The slots past the entries there are copies of the first, which the list leaves out.
+        let mut slots = present
+            .iter()
+            .flatten()
+            .next()
+            .copied()
+            .map(|first| [first; 3]);
+        let extensions = match slots.as_mut() {
+            Some(slots) => {
+                let list =
+                    Bounded::new(&*filled(slots, present)).ok_or(CodecError::InconsistentSource)?;
+                // Every entry here is the plain form, which says the input clear, as the law asks
+                // of an entry that follows no marker.
+                Some(Lawful::new((), list).ok_or(CodecError::InconsistentSource)?)
+            }
+            None => None,
+        };
+        let query = GetQuery {
+            consolidation: query.consolidation.map(|mode| u64::from(mode.wire_byte())),
+            parameters,
+            extensions,
+        };
+        let Ok(()) = RequestWire::encode_codec_zenoh_query(&envelope, &query, out);
+        Ok(())
     }
 }
 
-/// `header` with the chain-continuation bit set when another entry follows it, and clear on the
-/// last.
-const fn continued(header: u8, more: bool) -> u8 {
-    if more {
-        header | EXT_FLAG_Z
-    } else {
-        header & !EXT_FLAG_Z
+/// The Query of a get as the codec's Query reads it: its consolidation, its parameters as the
+/// stated bytes and the `_anyke` flag after them, and its chain, each entry a ZBuf body presented
+/// as the run of slices it lies in.
+struct GetQuery<'q> {
+    consolidation: Option<u64>,
+    parameters: Option<Bounded<Gathered<'q>, { usize::MAX }>>,
+    extensions: Option<Lawful<Bounded<&'q [GetEntry<'q>], { usize::MAX }, 1>, QueryExtensionsLaw>>,
+}
+
+impl QuerySource for GetQuery<'_> {
+    fn header(&self) -> u8 {
+        QUERY_HEADER
     }
+
+    fn consolidation(&self) -> Option<u64> {
+        self.consolidation
+    }
+
+    fn parameters(&self) -> Option<Bounded<impl ByteRun, { usize::MAX }>> {
+        self.parameters
+    }
+
+    fn extensions(
+        &self,
+    ) -> Option<
+        Lawful<
+            BoundedIter<impl Iterator<Item = impl QueryExtEntrySource> + Clone, { usize::MAX }, 1>,
+            QueryExtensionsLaw,
+        >,
+    > {
+        self.extensions.as_ref().map(|list| list.walk())
+    }
+}
+
+/// An entry of a get's Query chain: its header, without the chain bit the codec sets, and its ZBuf
+/// body.
+#[derive(Clone, Copy)]
+struct GetEntry<'p> {
+    header: u8,
+    body: GetBody<'p>,
+}
+
+impl<'p> GetEntry<'p> {
+    /// The entry `header` whose body is `pieces` in order, refused as `LengthOutOfRange` past
+    /// the `u32` length upstream reads a ZBuf body with.
+    fn new(header: u8, pieces: &'p [&'p [u8]]) -> Result<Self, CodecError> {
+        Ok(Self {
+            header,
+            body: GetBody {
+                value: crate::codec_owned::sent(Gathered::new(pieces))?,
+            },
+        })
+    }
+}
+
+impl QueryExtEntrySource for GetEntry<'_> {
+    fn header(&self) -> u8 {
+        self.header
+    }
+
+    fn body(
+        &self,
+    ) -> QueryExtEntryVariantSource<
+        '_,
+        impl ExtUnitSource,
+        impl ExtZintSource,
+        impl QueryValueZbufSource,
+        impl ExtUnitSource,
+    > {
+        let body: QueryExtEntryVariantSource<
+            '_,
+            ExtUnitParts,
+            ExtZintParts,
+            GetBody<'_>,
+            ExtUnitParts,
+        > = QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(&self.body);
+        body
+    }
+}
+
+/// A ZBuf body of a get's Query chain in its plain form, the one an entry that follows no marker
+/// has: its bytes, as the run of slices they lie in.
+#[derive(Clone, Copy)]
+struct GetBody<'p> {
+    value: Bounded<Gathered<'p>, ZBUF_MAX>,
+}
+
+impl QueryValueZbufSource for GetBody<'_> {
+    fn after_shm(
+        &self,
+    ) -> QueryValueZbufAfterShm<
+        &impl EncodingSource,
+        BoundedIter<impl Iterator<Item = impl ZbufSliceSource> + Clone, ZBUF_MAX>,
+        Bounded<impl ByteRun, ZBUF_MAX>,
+    > {
+        let plain: QueryValueZbufAfterShm<
+            &CodecEncodingParts<'_>,
+            BoundedIter<core::slice::Iter<'_, ZbufSliceParts<'_>>, ZBUF_MAX>,
+            Bounded<Gathered<'_>, ZBUF_MAX>,
+        > = QueryValueZbufAfterShm::NotAfterShm { value: self.value };
+        plain
+    }
+}
+
+/// A value's body as the slices it lies in: the encoding's head laid out in `head` (the id word,
+/// and the schema's length when there is one), the schema, the payload. `LengthOutOfRange` for a
+/// schema past `SCHEMA_MAX`.
+fn value_pieces<'p>(
+    head: &'p mut [u8; ENCODING_HEAD_MAX],
+    encoding: EncodingParts<'p>,
+    payload: &'p [u8],
+) -> Result<[&'p [u8]; 3], CodecError> {
+    let schema = encoding.schema.unwrap_or_default();
+    if schema.len() > SCHEMA_MAX {
+        return Err(CodecError::LengthOutOfRange);
+    }
+    let laid = {
+        let mut out = Layout::window(&mut head[..]);
+        out.vle(u64::from(encoding_word(encoding)));
+        if encoding.schema.is_some() {
+            out.vle(schema.len() as u64);
+        }
+        // Five bytes of the word and two of a length of at most 255 always fit the head.
+        let left = out.left().ok_or(CodecError::BufferOverflow)?;
+        ENCODING_HEAD_MAX.saturating_sub(left)
+    };
+    let head: &'p [u8] = head;
+    let head = head.get(..laid).ok_or(CodecError::BufferOverflow)?;
+    Ok([head, schema, payload])
 }
 
 /// The parameters the Query carries, as the bytes stated and the flag written after them
@@ -290,118 +429,22 @@ fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
     ]
 }
 
-/// An extension of the Query body: a header and a body of bytes, written in the owned builder's
-/// order (the value, then the source info, then the attachment).
-#[derive(Debug, Clone, Copy)]
-enum BodyExtension<'a> {
-    /// The value: its encoding, then its payload.
-    Value {
-        encoding: EncodingParts<'a>,
-        payload: &'a [u8],
-    },
-    /// The source the query names.
-    SourceInfo(&'a SourceInfo),
-    /// The attachment.
-    Attachment(&'a [u8]),
+/// The value the build composes and the query states. A value of no payload under the zero
+/// encoding is none, as zenoh-pico's `.body` predicate and the owned builder read it.
+fn sent_value<'a>(query: &QueryParts<'a>) -> Option<(EncodingParts<'a>, &'a [u8])> {
+    query.value.filter(|(encoding, payload)| {
+        VALUE_RIDES && (!payload.is_empty() || encoding.packed_id > 1 || encoding.schema.is_some())
+    })
 }
 
-/// The body's extensions, each with the length of its body, as [`RequestWriter::checked_body`]
-/// reads them: what the writer lays out after the Query's header.
-type Body<'a> = [Option<(BodyExtension<'a>, u64)>; 3];
-
-/// The body's extensions the build composes and the query states. A value of no payload under
-/// the zero encoding is none, as zenoh-pico's `.body` predicate and the owned builder read it.
-fn body_extensions<'a>(query: &QueryParts<'a>) -> [Option<BodyExtension<'a>>; 3] {
-    let value = query
-        .value
-        .filter(|(encoding, payload)| {
-            VALUE_RIDES
-                && (!payload.is_empty() || encoding.packed_id > 1 || encoding.schema.is_some())
-        })
-        .map(|(encoding, payload)| BodyExtension::Value { encoding, payload });
-    let source_info = query
-        .source_info
-        .filter(|_| SOURCE_INFO_RIDES)
-        .map(BodyExtension::SourceInfo);
-    let attachment = Some(query.attachment)
-        .filter(|bytes| ATTACHMENT_RIDES && !bytes.is_empty())
-        .map(BodyExtension::Attachment);
-    [value, source_info, attachment]
+/// The source info the build composes and the query names.
+fn sent_source_info<'a>(query: &QueryParts<'a>) -> Option<&'a SourceInfo> {
+    query.source_info.filter(|_| SOURCE_INFO_RIDES)
 }
 
-/// `extension` with the length of its body, or the refusal of a body past its bound.
-fn measured(
-    extension: Option<BodyExtension<'_>>,
-) -> Result<Option<(BodyExtension<'_>, u64)>, CodecError> {
-    extension
-        .map(|extension| Ok((extension, extension.body_len()?)))
-        .transpose()
-}
-
-impl BodyExtension<'_> {
-    /// The extension's header, without the chain-continuation bit.
-    const fn header(&self) -> u8 {
-        match self {
-            Self::Value { .. } => body_eid::QUERY_VALUE,
-            Self::SourceInfo(_) => body_eid::SOURCE_INFO,
-            Self::Attachment(_) => body_eid::QUERY_ATTACHMENT,
-        }
-    }
-
-    /// The length of the extension's body, which the wire writes before it.
-    fn body_len(&self) -> Result<u64, CodecError> {
-        let len = match self {
-            Self::Value { encoding, payload } => {
-                let schema = match encoding.schema {
-                    Some(schema) if schema.len() > SCHEMA_MAX => {
-                        return Err(CodecError::LengthOutOfRange)
-                    }
-                    Some(schema) => vle_len(widen(schema.len())).checked_add(schema.len()),
-                    None => Some(0),
-                };
-                schema
-                    .and_then(|schema| {
-                        vle_len(u64::from(encoding_word(*encoding))).checked_add(schema)
-                    })
-                    .and_then(|head| head.checked_add(payload.len()))
-            }
-            Self::SourceInfo(info) => {
-                let zid = source_zid(info)?;
-                vle_len(u64::from(info.eid))
-                    .checked_add(vle_len(u64::from(info.sn)))
-                    .and_then(|ids| ids.checked_add(zid.len()))
-                    .and_then(|body| body.checked_add(1))
-            }
-            Self::Attachment(bytes) => Some(bytes.len()),
-        };
-        len.and_then(|len| u32::try_from(len).ok())
-            .map(u64::from)
-            .ok_or(CodecError::LengthOutOfRange)
-    }
-
-    /// Lay out the extension's body, its bounds held by [`Self::body_len`] before it.
-    fn write_body(&self, out: &mut Layout<'_>) {
-        match self {
-            Self::Value { encoding, payload } => {
-                out.vle(u64::from(encoding_word(*encoding)));
-                if let Some(schema) = encoding.schema {
-                    out.vle(widen(schema.len()));
-                    out.bytes(schema);
-                }
-                out.bytes(payload);
-            }
-            Self::SourceInfo(info) => {
-                // An id of 1 to 16 bytes (`source_zid`, which `body_len` held): its length less
-                // one, in the high nibble.
-                let zid = info.zid_prefix();
-                out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
-                out.bytes(zid);
-                out.vle(u64::from(info.eid));
-                out.vle(u64::from(info.sn));
-            }
-            Self::Attachment(bytes) => out.bytes(bytes),
-        }
-    }
+/// The attachment the build composes and the query carries.
+fn sent_attachment<'a>(query: &QueryParts<'a>) -> Option<&'a [u8]> {
+    Some(query.attachment).filter(|bytes| ATTACHMENT_RIDES && !bytes.is_empty())
 }
 
 /// The id word an encoding is written as: its id, and in the low bit whether a schema follows.
@@ -419,11 +462,6 @@ fn source_zid(info: &SourceInfo) -> Result<&[u8], CodecError> {
     Ok(zid)
 }
 
-/// A length as the wire's integer.
-fn widen(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
-}
-
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
@@ -432,6 +470,7 @@ mod tests {
     use crate::wire_key::WireKey;
     use alloc::vec::Vec;
     use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::vle::zint_len as vle_len;
 
     /// The bytes the owned path writes for `parts`.
     fn owned_bytes(parts: &GetParts<'_>) -> Result<Vec<u8>, CodecError> {
@@ -735,7 +774,7 @@ mod tests {
     /// gives: the whole room of a slice, a slice held to a budget, a vector's window of the count,
     /// and a buffer that hands out no window, written in turn. One that does not fit is refused
     /// whole, nothing of it kept. Turned red by a window path that lays out another get than
-    /// `encode`, by a count (`counted`) that is not the bytes laid out, or by a window kept after a
+    /// `encode`, by a count (`encoded_len`) that is not the bytes laid out, or by a window kept after a
     /// refusal.
     #[test]
     fn a_get_is_stored_by_the_transmit_path_as_it_is_written_in_turn() {
