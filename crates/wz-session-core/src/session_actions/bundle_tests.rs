@@ -3434,10 +3434,7 @@ mod link_stamps {
     #[test]
     fn the_lease_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(250));
         let lease = actions.adopted_lease_ms();
@@ -3461,10 +3458,7 @@ mod link_stamps {
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let stamp_ms: u64 = 4_000;
         actions
             .link
@@ -3489,10 +3483,7 @@ mod link_stamps {
     #[test]
     fn the_declaration_watch_reads_the_stamps_the_lease_read() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         // A first event noted: the watch runs from the establishment.
         actions
@@ -3529,10 +3520,7 @@ mod link_stamps {
             super::NoEntropy,
         );
         engine.initialize().unwrap_or_else(|never| match never {});
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let expiry = 100 + 1 + actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3600,10 +3588,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         assert!(
             101 < 100 + 1 + actions.adopted_lease_ms(),
@@ -3644,10 +3629,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3684,10 +3666,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3713,9 +3692,9 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after the timers read the deadlines without it is read at the next step, though
-    /// it was armed by a store that counts nothing. Turned red by timers that compare the count
-    /// alone.
+    /// A duty armed after the timers read the deadlines without it is read at the next step: its
+    /// arming counts a move, which is what the timers compare. Turned red by a
+    /// `LinkState::set_lease_armed` that counts no move (the expiry missed at its time).
     #[test]
     fn a_duty_armed_after_a_read_has_the_timers_read_again() {
         use crate::lease::LeaseCheckOutcome;
@@ -3732,10 +3711,7 @@ mod link_stamps {
             step(100).is_empty(),
             "CONTROL: no lease while the monitor is not running"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
@@ -3755,10 +3731,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         assert!(900 < 10 + 1 + lease, "CONTROL: 900 is before either expiry");
@@ -3806,10 +3779,10 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after a check is in the next step's due, though the store that armed it counts
-    /// no move: the due a step is told is never later than the duty's own. The CONTROL is the due
-    /// before the duty is armed: none. Turned red by a due that keeps what the last check read
-    /// after a duty was armed.
+    /// A duty armed after a check is in the next step's due, by the move its arming counts: the due
+    /// a step is told is never later than the duty's own. The CONTROL is the due before the duty is
+    /// armed: none. Turned red by a due that keeps what the last check read after a duty was armed,
+    /// as one does when `LinkState::set_lease_armed` counts no move.
     #[test]
     fn a_duty_armed_after_a_check_is_in_the_next_steps_due() {
         use crate::session_timeouts::SessionTimeouts;
@@ -3825,10 +3798,7 @@ mod link_stamps {
             None,
             "CONTROL: nothing is armed"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
@@ -3867,10 +3837,7 @@ mod link_stamps {
     fn a_build_without_the_declaration_watch_wakes_for_the_lease_alone() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let before = actions.link.deadlines_moved();
         actions.note_declare_finals_in(IterationEvent::AppWake);
@@ -3893,10 +3860,7 @@ mod link_stamps {
     #[test]
     fn the_keepalive_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(300));
         actions
             .link
@@ -3924,14 +3888,13 @@ mod link_stamps {
         actions.link.fact_established_at(|slot| *slot = Some(1));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         assert_eq!(
-            actions.link.stamps_while(&actions.link.lease_armed),
+            actions
+                .link
+                .stamps_while(crate::session_actions::LinkState::lease_armed),
             None,
             "the duty is lowered with them"
         );
@@ -3943,10 +3906,10 @@ mod link_stamps {
     fn a_duty_reads_the_stamps_only_while_it_is_armed() {
         let (actions, _link) = bundle();
         actions.link.fact_established_at(|slot| *slot = Some(7));
-        let armed = &actions.link.lease_armed;
-        armed.store(false, core::sync::atomic::Ordering::SeqCst);
+        let armed = crate::session_actions::LinkState::lease_armed;
+        actions.link.set_lease_armed(false);
         assert_eq!(actions.link.stamps_while(armed), None, "a lowered duty");
-        armed.store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(
             actions
                 .link
@@ -3955,6 +3918,52 @@ mod link_stamps {
             Some(Some(7)),
             "an armed one reads the row"
         );
+    }
+
+    /// Raising a duty and lowering it each count a move of the link's deadlines, which is all the
+    /// timers compare of a duty: a raised duty brings a deadline from none, a lowered one takes
+    /// it away. The CONTROL is a read of the duty, which counts nothing. Turned red by a setter
+    /// that counts no move, or a getter that counts one.
+    #[test]
+    fn raising_and_lowering_a_duty_each_count_a_move() {
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        let before = link.deadlines_moved();
+        assert!(
+            !link.lease_armed(),
+            "CONTROL: a new link runs no lease monitor"
+        );
+        assert_eq!(
+            link.deadlines_moved(),
+            before,
+            "CONTROL: a read counts nothing"
+        );
+        link.set_lease_armed(true);
+        assert!(link.lease_armed());
+        let raised = link.deadlines_moved();
+        assert_ne!(raised, before, "the lease raised counts a move");
+        link.set_lease_armed(false);
+        assert!(!link.lease_armed());
+        assert_ne!(
+            link.deadlines_moved(),
+            raised,
+            "the lease lowered counts a move"
+        );
+        #[cfg(feature = "transport-keepalive")]
+        {
+            let lowered = link.deadlines_moved();
+            link.set_keepalive_armed(true);
+            assert!(link.keepalive_armed());
+            let worker = link.deadlines_moved();
+            assert_ne!(worker, lowered, "the keepalive raised counts a move");
+            link.set_keepalive_armed(false);
+            assert!(!link.keepalive_armed());
+            assert_ne!(
+                link.deadlines_moved(),
+                worker,
+                "the keepalive lowered counts a move"
+            );
+        }
     }
 
     /// No stamp reads as none: the word that means none is never what a stamp is written as, so
@@ -4727,10 +4736,7 @@ mod unicast_transport {
         let mut engine = engine(&actions);
         assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert!(actions.is_lowlatency() && actions.is_established());
         let lease = actions.adopted_lease_ms();
         assert_eq!(

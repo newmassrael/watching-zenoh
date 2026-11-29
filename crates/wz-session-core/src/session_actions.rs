@@ -1830,7 +1830,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// machine releases on leaving `Established` stops the emits with it: a
     /// session in `Closing` sends nothing after its Close frame.
     #[cfg(feature = "transport-keepalive")]
-    pub keepalive_armed: core::sync::atomic::AtomicBool,
+    keepalive_armed: core::sync::atomic::AtomicBool,
     /// Whether this link's lease monitor runs: set by the FSM's
     /// `start_lease_monitor` on `Established` entry and cleared by
     /// `stop_lease_monitor` on its exit (and by
@@ -1838,7 +1838,9 @@ pub struct LinkState<R: SessionRuntime> {
     /// lease deadline ([`crate::drive::lease_wake_deadline`] is `None`) and
     /// [`crate::drive::check_lease_deadline`] raises nothing, so the machine
     /// is never told `lease.expired` outside the state that handles it.
-    pub lease_armed: core::sync::atomic::AtomicBool,
+    /// Raised and lowered through [`Self::set_lease_armed`] alone, which counts the move, as
+    /// `keepalive_armed` is through `Self::set_keepalive_armed`.
+    lease_armed: core::sync::atomic::AtomicBool,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
     /// `send_close_frame_with_reason` on its entry. `None` until a
@@ -2120,21 +2122,20 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// Every stamp of the link, for a duty that runs while `armed` is raised: `None` when
-            /// it is lowered before the stamps are read or after. A reopen lowers the duties
-            /// before it clears the stamps, so a row read in part after a clear is never answered.
+            /// Every stamp of the link, for a duty that runs while `armed` reads it raised
+            /// ([`Self::lease_armed`], `Self::keepalive_armed`): `None` when it is lowered
+            /// before the stamps are read or after. A reopen lowers the duties before it clears
+            /// the stamps, so a row read in part after a clear is never answered.
             #[inline]
             pub(crate) fn stamps_while(
                 &self,
-                armed: &core::sync::atomic::AtomicBool,
+                armed: impl Fn(&Self) -> bool,
             ) -> Option<LinkStamps> {
-                if !armed.load(core::sync::atomic::Ordering::SeqCst) {
+                if !armed(self) {
                     return None;
                 }
                 let stamps = self.stamps.row();
-                armed
-                    .load(core::sync::atomic::Ordering::SeqCst)
-                    .then_some(stamps)
+                armed(self).then_some(stamps)
             }
 
             /// End the keepalive tick a judge read as beginning at `read`, starting the next at
@@ -2169,6 +2170,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 }
 
 impl<R: SessionRuntime> LinkState<R> {
+    /// Whether this link's lease monitor runs: what gives it a lease deadline.
+    #[inline]
+    pub fn lease_armed(&self) -> bool {
+        self.lease_armed.load(core::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Raise or lower this link's lease monitor. Either moves its deadline, from none to one or
+    /// back, so the store counts a move: the timers hold the deadlines they read under the count
+    /// alone, and a duty's flag is not among what they compare.
+    #[inline]
+    pub fn set_lease_armed(&self, armed: bool) {
+        self.lease_armed
+            .store(armed, core::sync::atomic::Ordering::SeqCst);
+        self.note_deadlines_moved();
+    }
+
+    /// Whether this link's keepalive worker runs: what gives it a keepalive deadline.
+    #[cfg(feature = "transport-keepalive")]
+    #[inline]
+    pub fn keepalive_armed(&self) -> bool {
+        self.keepalive_armed
+            .load(core::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Raise or lower this link's keepalive worker, counting a move as [`Self::set_lease_armed`]
+    /// does.
+    #[cfg(feature = "transport-keepalive")]
+    #[inline]
+    pub fn set_keepalive_armed(&self, armed: bool) {
+        self.keepalive_armed
+            .store(armed, core::sync::atomic::Ordering::SeqCst);
+        self.note_deadlines_moved();
+    }
+
     /// Count a write that may have brought a deadline of this link earlier, once it is written: a
     /// reader that sees the count sees the write.
     #[inline]
@@ -2210,8 +2245,7 @@ impl<R: SessionRuntime> LinkState<R> {
         self.tx
             .spoke
             .store(false, core::sync::atomic::Ordering::Relaxed);
-        self.keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.set_keepalive_armed(true);
     }
 
     /// R2943 — the reliability class egress selection matches this link on:
@@ -9488,14 +9522,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Stop asking for keepalives for this session: the worker the machine starts on `Established`
-    /// and stops when it leaves it, stopped from outside, at the cost of one store. The first step
-    /// of [`Self::close_for_capacity`], on its own so that a node closing many sessions can take
-    /// them all off its keepalive service before it spends the time the closes take.
+    /// and stops when it leaves it, stopped from outside, at the cost of one store and the move it
+    /// counts. The first step of [`Self::close_for_capacity`], on its own so that a node closing
+    /// many sessions can take them all off its keepalive service before it spends the time the
+    /// closes take.
     pub fn stop_keepalives(&self) {
         #[cfg(feature = "transport-keepalive")]
-        self.link
-            .keepalive_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link.set_keepalive_armed(false);
     }
 
     /// Close this session because the node that holds it can no longer serve it: it is one of
@@ -15929,7 +15962,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The stamps are the closed transport's: the replacement starts with no
             // establishment, nothing received and no TX history (pico's fresh transport
             // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the duties
-            // that read them are lowered (`StampWords`).
+            // that read them are lowered (`StampWords`). One move counted for the duties and the
+            // stamps, after every write of them, as each setter counts its own.
             self.link.stamps.clear();
             self.link.note_deadlines_moved();
             // The replacement's handshake is written bare, and its establishment settles the
@@ -17301,18 +17335,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             .note_action(|t| t.start_lease_monitor = t.start_lease_monitor.saturating_add(1));
         // The monitor is the drive loop's lease deadline; arming it is what
         // gives this link one (`drive::lease_wake_deadline`).
-        self.link()
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(true);
     }
 
     #[inline]
     fn stop_lease_monitor(&mut self) {
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
-        self.link()
-            .lease_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(false);
     }
 
     #[inline]
@@ -17339,9 +17369,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             self.inner.note_action(|t| {
                 t.stop_keepalive_worker = t.stop_keepalive_worker.saturating_add(1)
             });
-            self.link()
-                .keepalive_armed
-                .store(false, core::sync::atomic::Ordering::SeqCst);
+            self.link().set_keepalive_armed(false);
         }
     }
 

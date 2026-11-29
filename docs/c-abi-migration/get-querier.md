@@ -189,6 +189,92 @@ turn's body to that lane.
 
 After Q4 to Q7: about 10,750 to 10,850 against zenoh-pico's 11,832, before the turn's lane.
 
+### 8.1 Steps landed
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `f290f83119` | design | section 8: the seven looks at a get's row, the two looks of a reply, the forget of an answered get, the door's moves, the turn left to its owner; steps Q4 to Q8 | none (a note) |
+| `37a503b28f` | Q4 | `engine.rs`: `LegEntry::last`, set where the hold of a leg knows it is the get's last (the links' last face read in the same hold, before the leg is held; the session's own leg); `hold_leg` counts no such leg beside the asker's but hands it the asker's count, with no look for a row begun in that hold and one look (`SessionTables::get_stands`) for a row begun earlier, and `LegHeld::Held` names the get; the links' walk ends no asker after its last leg, and an unsent leg's forget notes the ended gets; a group's leg is never known last and keeps the asker's leg ending in the hold that finds no group | `session_tables::tests::a_get_stands_until_it_ends_or_is_retired` (new: red if `get_stands` reads an ended or retired row as standing); `tests::get::a_get_is_answered_and_ends_with_its_final` (red if the leg takes the count and the asker ends too: the get ends before its reply, the CONTROL; or if the leg adds a count: the get never ends); `tests::face_table::a_get_is_asked_of_every_face_and_ends_with_the_last_final` (red if the first of two legs takes the count: the get ends at the first Final, its CONTROL); `tests::get::a_get_of_one_peer_holds_the_session_once_for_its_links` (one hold); `tests::local_query` (the session's own leg last) |
+| `0a63b05419` | Q5 | `session_tables.rs`: `get_of_request`, the handle read back off a request id with no look (`pending_get` uses it); `admit_reply` reads the row where the gets' table keeps it, beside the held replies, refuses a row that is not a query's and begins the call on the row it looked at; `registry.rs`: `Registry::admit_reply` hands the handle off the id, not `pending_query`'s look | `session_tables::tests::a_reply_is_admitted_by_one_look_at_the_row_its_id_names` (new, `liveliness-get` and `storage-profile`: red if `admit_reply` reads no kind, a snapshot's row taking the reply, or `get_of_request` reads past the generation); `a_reply_is_admitted_by_its_gets_gate_mode_and_standing`, `a_responses_id_names_its_query` |
+| `a032f26b9c` | Q6 | `engine.rs` `hand_out_ended_gets`: `Registry::forget_get` only for a get that did not end answered | `tests::get::a_run_of_answered_gets_each_finds_its_faces_one_row_free` (new, each seed, one row of gets: red if a leg outlives its Final in its face's table, which refuses the next get as `TableFull`) |
+| `2520297d5a` | Q7 | `get.rs`: `GetHeld` went; `GetMoved::adopt` takes `&self`, returns the closure alone and refuses a part with no room where it lies, and `GetMoved::ask` lends the ask off the same value; `get_inner` and `querier.rs` hold one value for the call | `get::tests::a_get_adopts_its_closure_before_a_refusal_for_room` (the null callback, both no-room parts refused after the closure is adopted, and the ask of an adopted get; red if `adopt` refuses before adopting, or the or-pattern drops a part) |
+
+| `b0e5264406` | Q4's failed send | `tests/sim.rs`: `Sim::lose_writes_to(peer)` (query builds), a world under which every write of a datagram end to `peer` is dropped as `LinkDropCause::WriterGone` and reaches nothing: the session learns of it from the drop of its first write after, which closes its link's gate to the sends that follow | `tests::get::a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once` (each seed, two rows of gets: the first get's write is dropped, CONTROL `Ok(1)` and open; the second's one leg is held and its request refused at the closed gate, `Err(Unavailable)`, its one callback let go of before the get returns, no reply; a third get is refused `Unavailable`, not `TableFull`; nothing reaches the stand-in. Red if `forget_unsent_leg` ends no count or `note_ended_gets` after it goes, in a build without `group`: the get open at the return; or if the leg stays in its face's table: the third `TableFull`) |
+| `fe0dee5540` | Q8, first step | `runtime_impl.rs`: `CoopRuntime::time_to_next_timer_us` asks the timer table first and reads the clock only where a timer is registered, so a pump's due after each step (`LinkSession::due_ms`) reads no clock in a session whose runtime registers none, as the C ABI's engine's does not | `runtime_impl::tests::the_time_to_the_next_timer_reads_the_clock_only_where_one_is_registered` (red if the clock is read before the table is asked) |
+| `cddd1c5d8d` | Q4's own leg | `engine.rs`: the session's own last leg, which holds its asker's count, notes the ended gets once its Final is owed, so the delivery after the issue hands the get out | `tests::local_query::a_get_for_peers_alone_asks_no_queryable_of_the_session` (red if the note goes: the get stays open after the issue) |
+| `563a5d5386` | Q5's kind | `session_tables.rs`: `SessionTables::admit_reply` takes the kind of the answer (`GetKind`), and drops a row of another kind (`PendingGetRow::is_of`); `registry.rs`: a peer's and the session's own Response are admitted as `Query`, a snapshot's token as `Snapshot`. Q5 refused every row but a query's, so in a build with `liveliness-get` every token a snapshot was answered by was dropped | `session_tables::tests::a_reply_is_admitted_by_one_look_at_the_row_its_id_names` (a token passes to the snapshot's row, a query takes no token, a snapshot no Response: red if `is_of` reads no kind or `admit_reply` refuses every row but a query's); `tests::snapshot::a_snapshot_lists_the_tokens_alive_and_ends_with_its_final` in a `liveliness-get` build, red at `0a63b05419` |
+| `a9797df211` | revert of `fe0dee5540` | `runtime_impl.rs` as before `fe0dee5540`: main read the table-first form at client +97, twin -31, and a case may not grow; its test went with it | none (the order its test held is the one undone) |
+| `b667b418b7` | Q4's look | `session_tables.rs`: `add_legs(handle, n)` is `add_leg` with a count, and `get_stands` goes: a last leg of a row begun in an earlier hold is `add_legs(get, 0)`, so `hold_leg` inlines one body over the row, not two | `session_tables::tests::a_get_stands_until_it_ends_or_is_retired` on `add_legs(.., 0)` (red if it reads an ended or retired row as standing, or counts a leg when asked for none: the answered get's one Final then leaves it `Owed(1)`); `a_get_counts_the_legs_added_to_it_and_ends_at_the_last`, the snapshot test, `tests::get` as at `37a503b28f` |
+| `1915d960b3` | merge of main `cbdfcef433` | main's `ends_in_hold` (a get with a token ends its asker's leg after the issue, where the fan is read) kept with Q4: a last leg takes the asker's own leg only where `ends_in_hold` (`last: !more && links_last && ends_in_hold`, the own leg `last: ends_in_hold`); the lane's `begin_get` tests take one `PendingGetAsk` | as at `b667b418b7`, and main's tests of the deadline told |
+| `4e927778b6` | the place's one end | `get.rs`: `end_get` is a function of the module, out of line, and a get whose token was cancelled before its callback was made goes back by it, not by an inlined `release_entity`, so `GetPlace`'s drop (the closure, the gate, the fan) is compiled once. Expected `pico-client-coop-nostd` 0 (it links no get), `pico-api-coop-nostd` -100 to -250, Ir 0 on the get's path (the cancelled path only) | `get::tests::a_gets_place_goes_back_with_its_callback`, the cancelled get (`DROPS` 6, the place back): red if `fan_get`'s `end_get(place.cast())` gives the place back twice or not at all |
+| `f2ab9f96f8` | T3: the duties are a move | `session_actions.rs`: `LinkState::lease_armed`/`keepalive_armed` private, read by `lease_armed()`/`keepalive_armed()` and written by `set_lease_armed`/`set_keepalive_armed`, each counting a move (`note_deadlines_moved`); `stamps_while` takes the duty's reader; a reopen lowers both and clears the stamps under one count; `transport_timers.rs` `ReadUnder` is the count and the handshake's standing. Every reader in `wz-runtime-tokio` and its tests through the getters and setters. Expected both cases -30 to +20 B (two loads and two compares fewer at each of the three inlined reads, a count at each arming), Ir -8 to -12 a pump step | `bundle_tests::link_stamps::raising_and_lowering_a_duty_each_count_a_move` (new: red if a setter counts no move or a getter counts one); `a_duty_armed_after_a_read_has_the_timers_read_again` and `a_duty_armed_after_a_check_is_in_the_next_steps_due` now held by the count alone (red if `set_lease_armed` drops its `note_deadlines_moved`: the expiry missed, the due kept); `a_reopen_clears_every_stamp`, `a_duty_reads_the_stamps_only_while_it_is_armed` on the setters |
+
+### 8.2 The API twin after Q1 to Q3
+
+Main's reading of `c7d074ecbd` against `cd4e64b41a`: `opprofile get` W 11,857 to 11,267, the client
+case unchanged (it links no get), `pico-api-coop-nostd` 658,075 to 658,930 (+855 B). Read against
+the base's explain document of the twin (built before Q1), the steps' own code accounts for less:
+
+- Q1: the row's acceptance read in the door (`effective_accept_replies`, its
+  `from_parameter_bytes` 65 B out of line), the options built before the gate so the refusal for
+  no key room drops them, `ReplyGate::admits`' read of the kind; less a `parameters_has_anyke`
+  call and the gate's flag: about +50 to +200.
+- Q2: the fan made and dropped under a branch: about +20 to +50.
+- Q3: `HeldReply::fill` out of line (one body for the hold and the room, its inlined copy in
+  `Registry::admit_to` gone), a scan for a free row, the room in `hand_out_ended_gets`; less the
+  rows' generic removal and `retain`, and `drain`'s inlined copy of the take: about -150 to +50.
+
+At most about +300. The rest is a body the inliner moved, which only the measured tree's explain
+document names: in the base `issue_get` is one body of 1,704 B called by `get_inner` and the
+querier's door, and a copy in each caller would read about +1,000 to +1,300 less the steps' own.
+To attribute it: the twin's explain document of `c7d074ecbd` (or of each of the three commits),
+diffed by symbol against the base's. No size change is made before that reading.
+
+### 8.4 Where the twin's growth lies
+
+Main's readings against one base (main `7dad16d25f`, `cd4e64b41a`'s sizes): Q1 to Q3 alone
+(`c7d074ecbd`) +855 B, Q1 to Q7 (`ba0c450585`) +628 B. Q4 to Q7 together therefore took about
+227 B off the twin, and the growth at the tip by area (sessions +721, driver +316, codec +42,
+doors -49, language -437) is Q1 to Q3's in the main: the language fall is Q3's (the rows' generic
+removal and `retain` gone), and nothing Q4 to Q7 changed is driver code. Read in the code, Q1 to
+Q3's own changes account for at most about +300 (8.2); the rest is a body the inliner placed
+differently, which only an explain document names. Needed to attribute it: the twin's explain
+document of `56fe6017cd` (or of `17878d7d70`, `2b369a852d`, `56fe6017cd` each) diffed by symbol
+against the base's (`size_ledger_gate.py --explain`, vb-14's of `cd4e64b41a`).
+
+Expected, each step against the one before it, `pico-client-coop-nostd` / `pico-api-coop-nostd`:
+`563a5d5386` 0 / 0 to +16 (one argument and a compare against it in `admit_to`); `a9797df211`
+-97 / +31 (`fe0dee5540`'s reading undone); `b667b418b7` 0 / -20 to -60 (one look at the row
+inlined in `hold_leg`, not two).
+
+### 8.3 Q8, the rest of the get's turn
+
+T3 is taken here (main, 2026-11-28); `open-next-1128` owns the open's turns and changes none of
+these bodies. `TransportTimers` already holds the lease's and the keep-alive's deadlines between
+checks (`link_due_held`); what a step pays is the question asked twice, by `fire_due` at the end
+of each datagram and by `next_due_ms` after the step, each polling the handshake tracker and
+reading `ReadUnder::of` (the moves count and the two duties' flags), the second also the
+application layer's wake and the runtime's timers (its clock reading went with `fe0dee5540`).
+
+- Next: the timers keep the due a check settles at `now_ms`, and `next_due_ms` at that instant
+  answers it with no question while the moves count stands; every store of a duty's flag counts a
+  move, so `ReadUnder` is the count and the handshake's standing. Expected about -60 to -90 a
+  step. Test: a step that took a datagram and moved no timer reads no due again; one whose record
+  armed the keep-alive reads it (red if the held due outlives an arming).
+- The facts (`DirectSlot::tell_facts`): the word is stored whether or not it moved; the slot keeps
+  the last word told and stores only a changed one. The reads off the link and the session stay.
+
+Status after `f2ab9f96f8`: the duties' flags are private and counted as moves, so `ReadUnder` is the count and the handshake's standing; the held due and the facts word are not taken. Status after `a9797df211`: neither piece is taken yet, and the clock-first form is back. Both
+pieces put code on the client's path, which links the same pump: the held due is a field and a
+compare at every step, and the facts word a load and a compare where the store is one
+instruction, for an Ir gain the store does not have (`tell_facts`' 85 is the facts' reads off the
+link, not the store). The duty flags are public atomics written from `session_actions.rs`, the
+tokio runtime and its tests (`lease_armed`, `keepalive_armed`), so counting every store of them
+as a move needs them private behind `LinkState` setters first, a change across
+`wz-session-core` and `wz-runtime-tokio`; `ReadUnder` then becomes the count and the handshake's
+standing, which shrinks every case (two loads and two compares fewer at each of its three
+inlined reads).
+
 ## 9. Follow-up: what a `Latest` get held back, at its deadline
 
 Not code yet; recorded so the preset's contract is decided once, by the owner of the pico preset.

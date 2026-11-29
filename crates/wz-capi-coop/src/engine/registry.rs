@@ -86,7 +86,7 @@ use crate::arena::{FacePeers, GetTables};
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::GetLegs;
 #[cfg(feature = "query")]
-use wz_session_core::session_tables::PendingGetHandle;
+use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 #[cfg(wz_lent)]
 use wz_session_core::slot_observer::RequesterRows;
 
@@ -160,16 +160,20 @@ impl Gets {
     }
 }
 
-/// Admit `reply` to the get `get` names under its standing, gate and consolidation
-/// (`SessionTables::admit_reply`): the call begun on its row for a reply let through, to make once
-/// the session is let go of; none for one held back or dropped.
+/// Admit `reply`, an answer of the kind `answers` names, to the get `get` names under its kind,
+/// standing, gate and consolidation (`SessionTables::admit_reply`): the call begun on its row for a
+/// reply let through, to make once the session is let go of; none for one held back or dropped.
+/// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
+/// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
+#[inline(never)]
 fn admit_to(
     tables: &mut super::CoopTables,
     get: PendingGetHandle,
+    answers: GetKind,
     reply: &dyn wz_session_core::reply_sink::ReplyView,
 ) -> Option<GetCall> {
-    match tables.admit_reply(get, reply) {
+    match tables.admit_reply(get, answers, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
@@ -2027,11 +2031,10 @@ impl Registry {
     }
 
     /// Admit `reply`, read by [`Self::lend_reply`] or projected by [`Self::project_reply`], to
-    /// the get its leg on face `face` names (`GetLegs::reply_to`: the face's key gate, then one
-    /// look at the row the id carries), under the get's standing, gate and consolidation
-    /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through,
-    /// to make once the session is let go of. A reply held back, dropped, or of a face the session
-    /// no longer holds begins none.
+    /// the get its id names, past the key gate of its face, under the get's kind, standing, gate and
+    /// consolidation (`SessionTables::admit_reply`, the one look at the get's row): the call begun
+    /// on the get's row for a reply let through, to make once the session is let go of. A reply
+    /// held back, dropped, or of a face the session no longer holds begins none.
     #[cfg(feature = "query")]
     pub(super) fn admit_reply(
         &mut self,
@@ -2039,13 +2042,14 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        // The face's key gate, then the get the id names in the tables: every leg to a peer
-        // carries its get's one id, so no face's table of legs is read for a reply.
+        // The face's key gate, then the get the id names: every leg to a peer carries its get's
+        // one id, so no face's table of legs is read for a reply, and the handle is read off the
+        // id, the row looked at by the admission alone.
         if !face.gets.legs.receive_mut().admits_key(reply) {
             return None;
         }
-        let get = app.tables.pending_query(reply.rid())?;
-        admit_to(&mut app.tables, get, reply)
+        let get = wz_session_core::session_tables::get_of_request(reply.rid())?;
+        admit_to(&mut app.tables, get, GetKind::Query, reply)
     }
 
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the
@@ -2056,7 +2060,7 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let get = self.local.legs.reply_to(reply)?;
-        admit_to(&mut self.app.tables, get, reply)
+        admit_to(&mut self.app.tables, get, GetKind::Query, reply)
     }
 
     /// The session's own queryables owe the leg `rid` names no more: it ends, and with it that leg
@@ -2183,7 +2187,7 @@ impl Registry {
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
         let get = face.gets.snapshots.get_of(snapshot_leg(interest_id))?;
-        admit_to(&mut app.tables, get, reply)
+        admit_to(&mut app.tables, get, GetKind::Snapshot, reply)
     }
 
     /// How often a face's tables were looked up since the open: what a lent Push's count of its

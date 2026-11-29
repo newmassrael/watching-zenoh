@@ -545,7 +545,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 ) -> ZResult {
     guarded(|| {
         // The moved parts of the options are taken first, as `z_get` takes its own (`GetMoved`).
-        let moved = if options.is_null() {
+        let mut moved = if options.is_null() {
             GetMoved::none()
         } else {
             GetMoved::take(
@@ -556,7 +556,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
                 (*options).take_cancellation_token(),
             )
         };
-        let (mut held, mut closure) = match moved.adopt(callback) {
+        let mut closure = match moved.adopt(callback) {
             Ok(adopted) => adopted,
             Err(code) => return code,
         };
@@ -588,7 +588,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
             return Z_OK;
         }
         let params_in = crate::get::parameters_in(parameters, parameters_len);
-        let token = Some(match held.token.take() {
+        let token = Some(match moved.token.take() {
             Some(token) => TokenRef::shared(token),
             // SAFETY: the querier's token lies in its place, which is not given back before
             // `free_querier` has cancelled the token, and that waits for every fan on it.
@@ -596,7 +596,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
         });
         // A get's own encoding wins; without one the value is sent with the
         // encoding the querier was declared with.
-        let ask = held.ask(params_in, state.shape, state.encoding.as_ref());
+        let ask = moved.ask(params_in, state.shape, state.encoding.as_ref());
         issue_get(
             engine,
             state.entity.keyexpr(),
