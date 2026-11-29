@@ -72,7 +72,7 @@ Every table is a slot map on the one untyped core (`slot_map`: `Core`, `RawSlots
 shape a value (stride, drop) so take, find, remove, pin and walk are one body for every table
 (rowstore section 10); what is typed is a column's move in and out.
 
-**Face rows** (`FaceRow`, one table, `caps::MAX_FACES` rows: the dial role's face at place 0, accepted
+**Face rows** (`FaceRow`, one table, its columns in the two halves of 3.3, `caps::MAX_FACES` rows: the dial role's face at place 0, accepted
 and attached faces, group rows; B2 adds members as peers of a group row):
 
 | column | type | replaces |
@@ -110,77 +110,91 @@ bytes column); only their heads move into the face row.
 
 ### 3.3 The one step
 
-The core is a value with no I/O, no lock and no task (P2). The pump holds the lock, the buffers and
-the links, and feeds the core:
+The core is a value with no I/O and no task (P2). A face row has two halves by the lock that guards
+them, as a face has today (`engine/direct.rs`: the read slot is held by the read with the session's
+lock let go, the life is looked at under that lock):
+
+- the **session half** (`kind`, `id`, `life`, the life's due time, `told`, the heads `peer` and
+  `legs`), under the session's one lock, beside the entity and get rows it reaches;
+- the **read half** (`walk`, `transport`, `chains`, the pump's due time, `rests`), under the face's
+  own read slot, which the reader of that face holds with no session lock, so the receive of two
+  faces runs on two threads at once (`twin-budget.md` 3.0: "receive stays parallel across faces").
+
+The one step is the pair of bodies over one face row, each over its half, with the shared tables
+reached only through a hand the step is given:
 
 ```rust
 impl<P: SessionParts> SessionState<P> {
-    /// One input of one face at `now_us`: its life told, its batch walked to the next record
-    /// that owes a callback, its bookkeeping (the reassembly sweep, the gets' deadlines, the
-    /// ledger) run when due. Effects on the link go through `io`; records reach the rows
-    /// through `hand`, which pins what a callback is owed.
-    pub fn step<I: FaceIo, H: RecordHand>(
+    /// Under the session's lock: the face's life told `input` and its effects carried out through
+    /// `io`, then the session's bookkeeping when due (the gets' deadlines, the ledger).
+    pub fn look<I: FaceIo>(
         &mut self,
         face: FaceHandle,
-        input: FaceInput<'_>,
+        input: LinkInput,
         now_us: u64,
         io: &mut I,
-        hand: &mut H,
-    ) -> Stepped;
+    ) -> Looked;
 
-    /// The earliest due time of every face and of the session's own bookkeeping.
+    /// The earliest due time of every face's session half and of the session's bookkeeping.
     pub fn due_us(&self) -> u64;
 
     /// Close every face (a Close on each, through `io`), retire every row.
     pub fn close<I: FaceIo>(&mut self, io: &mut I);
 }
 
-pub enum FaceInput<'b> {
-    Life(LinkInput),          // what the pump read of the link: dial answered, ended, taken, ...
-    Batch(&'b [u8]),          // a batch the pump read into the face's buffer, lent for the step
-    Resume,                   // go on in the batch after the callbacks owed were called
-    Due,                      // nothing came; the face's or the session's time came
+impl FaceRead {
+    /// Under the face's read slot alone: the batch the pump read into the face's buffer walked by
+    /// L2 (`UnicastRx`), each record handed to `hand`, which takes the session's lock for the
+    /// record and lets it go; stops after a record that pinned rows, the cursor kept in `walk`.
+    pub fn walk<H: RecordHand>(&mut self, input: ReadInput<'_>, now_ms: u64, hand: &mut H) -> Walked;
 }
 
-pub enum Stepped {
-    Done,                     // the batch is walked, the life and the bookkeeping moved
-    Owed,                     // a record pinned rows; call them with the lock let go, then Resume
-    Closed,                   // the session ended
+pub enum ReadInput<'b> {
+    Batch(&'b [u8]),          // a batch the pump read, lent for the walk
+    Resume,                   // go on in the batch after the callbacks owed were called
+    Due,                      // the pump's own time (lease, keep-alive) came
+}
+
+pub enum Walked {
+    Done,                     // the batch is walked
+    Owed,                     // a record pinned rows: call them with no lock, then Resume
+    Ended,                    // the link's session ended: the next look tells the life
 }
 ```
 
 `FaceIo` is today's `link_life::LinkIo` (dial, begin the handshake, lose, take out, the departure)
 plus the write of a batch through the face's send place; `carry` stays the one carrier of the
 life's effects. `RecordHand` is where the receive's records reach the rows: the one sink keyed by
-kind (one-receive-walk S2, S3) and the one hand-off (entity-machine E4) are its body.
+kind (one-receive-walk S2, S3) and the one hand-off (entity-machine E4) are its body; it is the only
+way the read half reaches the session half.
 
 Invariants the step keeps, each a behaviour a test holds today:
 
-- **A record is handed before the next is read.** `Stepped::Owed` returns with the walk's cursor in
-  the face row and the batch still lent by the pump (whose read slot of the face stays held), so a
-  callback finds the session free and sees what the records before its own did, as
-  `DirectSink::let_go` and `hold_again` give now (`engine/direct.rs` module doc).
-- **A callback runs with no lock** (D8, P11): the pins `hand` takes are called by the pump after it
-  lets the core's lock go (`pinned::hand_row_by_row`), and `Resume` continues.
+- **A record is handed before the next is read.** `Walked::Owed` returns with the cursor in the read
+  half and the batch still lent by the pump (whose read slot of the face stays held), so a callback
+  finds the session free and sees what the records before its own did, as `DirectSink::let_go` and
+  `hold_again` give now (`engine/direct.rs` module doc).
+- **A callback runs with no lock** (D8, P11): the pins `hand` takes are called by the pump with the
+  session's lock let go (`pinned::hand_row_by_row`), and `Resume` continues.
 - **A face's own send place.** The core never holds a send place. A put routes in the core (the face
-  set), then the pump sends each face's leg through that face's place, taken before the core's lock as
-  now (`wz_face_places`); with `wz_one_send_place` the core's lock is the one place.
-- **Shared state is data.** The face and the record's sender are the step's arguments, so the receive
-  of two faces on two threads (`threads`) serialise only on the core's lock, not on a face.
+  set), then the pump sends each face's leg through that face's place, taken before the session's
+  lock as now (`wz_face_places`); with `wz_one_send_place` the session's lock is the one place.
+- **The lock order** stays: a face's read slot, then its send place, then the session's lock; the
+  look's change of a face's place is a try, owed to the read when held (`DirectSlot::pay_site`).
 
 ### 3.4 Where each engine body goes
 
 | today (`wz-capi-coop/src/engine/direct.rs` unless named) | after |
 |---|---|
-| `read_faces`, `read_direct`, `read_on_task`, `held_elsewhere`, `read_nothing`, `try_read_slot`, `read_ends` | the pump's read: wait (`wait_on_faces`, `link_wait`), for each ready face read into its buffer, `step` until `Done`, call what is owed |
-| `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `take_held_input` | `step`: `Life`/`Due` move the life and the bookkeeping, `Batch`/`Resume` walk |
-| `drive_link`, `DirectLinkIo` | `step`'s life arm over `FaceIo`, `carry` unchanged |
-| `open_links`, `open_turn`, `open_wait` | the pump's open: `step(dial, Life(Open))` then the same loop as a read until the dial face is up |
+| `read_faces`, `read_direct`, `read_on_task`, `held_elsewhere`, `read_nothing`, `try_read_slot`, `read_ends` | the pump's read: wait (`wait_on_faces`, `link_wait`), for each ready face read into its buffer, `walk` until `Done`, call what is owed, `look` where the face is due |
+| `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `take_held_input` | `look` (the life and the bookkeeping, session half) and `walk` (`Batch`, `Resume`, `Due`, read half) |
+| `drive_link`, `DirectLinkIo` | `look` over `FaceIo`, `carry` unchanged |
+| `open_links`, `open_turn`, `open_wait` | the pump's open: `look(dial, Open)` then the same loop as a read until the dial face is up |
 | `begin_handshake`, `place_link_session` | L2's per-face value written in the face row's column by the core; the pump places the link driver in its column |
-| `accept_links`, `take_link`, `drop_taken` | the pump takes the connection; `step(face, Life(Taken))` |
+| `accept_links`, `take_link`, `drop_taken` | the pump takes the connection; `look(face, Taken)` |
 | `turn_replay`, `engine/replay.rs`, `engine/told.rs` | the core's tell over the entity rows (entity-machine E1's one tell) |
 | `DirectSink`, `RecordsLent`, `hand_lent_*` (`engine.rs`), `dispatch_records` | `RecordHand`: S2's sink and E4's hand-off |
-| `step_group_row`, `poll_groups`, `read_groups` (`engine/group.rs`) | B2: a group row stepped by the same `step` |
+| `step_group_row`, `poll_groups`, `read_groups` (`engine/group.rs`) | B2: a group row stepped by the same `look` and `walk` |
 | `<CoopEngine as SessionDrive>::close` (`engine.rs`) | `SessionState::close` and the pump's let-go |
 | `SessionDrive::read`, `step_once`, `spin_once`, `send_keep_alive`, the read task (`ReaderBody`) | the pump |
 
@@ -235,7 +249,7 @@ the slot core: its columns lie at their offsets, zero is empty, the L2 value is 
 | a face's own send place (`face-send-places`, `threads`) | the pump's column of the face row; the core's lock never held across a send place's take | `tests/congestion.rs`, the `faces_reached_by_an_operation` and `places_held_by_an_operation` counts (`engine/direct.rs`) |
 | no heap after the open | the region; refusals are values at the call that asks | the heap-count tests of each preset, `tests/arena.rs` |
 | a callback outside the lock, its drop once after its last call | the row's latch (`RowCallback`), the pump calls | `closure_drops`, `tests/round.rs`, `tests/direct_receive.rs` |
-| a record handed before the next is read | `Stepped::Owed` and `Resume` | `tests/direct_receive.rs` |
+| a record handed before the next is read | `Walked::Owed` and `Resume` | `tests/direct_receive.rs` |
 | the dial role's face is never removed; a lost link is redialled under the same face | the face row at place 0, `kind: Dial` | `link_life` tests, `tests/listen.rs` |
 
 ## 4. Callers to move
@@ -261,9 +275,40 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K3 (the face rows are what the region lays out) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
-| **S1** | the pump and `SessionState::step`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
-| **S2** | a group row stepped by the same step | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions | -4,000 to -7,000 | 0 (no group) |
+| **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
+| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions | -4,000 to -7,000 | 0 (no group) |
 | **S3** | the close and the drive's calls of the C ABI on the pump | `<CoopEngine as SessionDrive>::close`, `CoopEngine`, `Core`, `CoreLock` | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
+
+### 5.1 K1 read to the line
+
+K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6 and 6.9,
+`peer-rows.md` 7.6):
+
+- **The faces' sets.** Most of the registry's bytes are its composition of a face's set: the
+  table of sets (`Registry::sets`, a `BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>`), the
+  marks of which face holds which place (`HeldPlaces`, `holders.split`), the spare sets built at a
+  place's first face (`adding::SpareSets`), and their three constructions, one per storage form
+  (`Registry::init_at` lent, `registry/counted.rs` on use, `registry/placed.rs` region). The face's
+  own record already has a row per place (`Face` in L0's `LinkSupervisor`, `engine.rs` @
+  `impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for Face<C, L> {`),
+  so the set becomes columns of that row (section 3.2's `peer`, `legs`), and the table of sets,
+  the marks and the spares go. This is `peer-rows.md`'s R3b, unblocked since heap-native's
+  `FaceToken` and `OwedTokens` landed (`declare/liveliness_subscriber.rs`).
+- **The application's half.** `Registry::app` (`App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>`,
+  whose `tables` are the `SessionTables`) is reached by every operation through the registry. It
+  becomes a field of the session state beside the faces, and `SessionParts::tables` reads it with no
+  registry between.
+
+The steps, each one commit that keeps every test and that rebases on its own:
+
+| step | change | deletes | twin (est.) |
+|---|---|---|---:|
+| K1a | the peer's side of the observer's dispatch a trait of the session core (`slot_observer.rs`'s twenty entries that take `&mut PeerTables<T>`), implemented by `PeerTables`: one face's view of the relations, whatever holds it | nothing yet; the type a face's columns are reached by in K1b | 0 |
+| K1b | the set of a face the columns of its record: `FaceTables` in `Face`, reached by the dispatch through K1a's trait with the record's place | `Registry::sets`, `HeldPlaces`, `holders.split`, `adding::SpareSets`, `FaceTables::rowless_over_zero`, `give_back`, the sets' lines in `described.rs` | -4,000 to -7,000 |
+| K1c | the application's half a field of the session state | `Registry` as a type around `app`; `SessionParts::tables`'s reach through it | -500 to -1,500 |
+
+Where the groups' places hold a set but no record of L0's table, K1b gives each group's place a
+record (`FaceKind::Group`), as R5a gave it a read slot's row.
 
 Sum of the ranges: -51,000 to -81,000 on the twin; the plan's -85,000 counts what the language area's
 `bounded` copies and the doors' marshal of the port's vocabulary lose with the holders, which no step
@@ -293,12 +338,13 @@ lanes rewrite against the core. S2 waits on B2.
   past its row names nothing; the dial role's row at place 0 refuses removal; a full table refuses a
   face and hands its parts back; the earliest due time is the minimum of the rows' `due_us` and moves
   when a row goes; a face's legs chain is walked and emptied at its loss with each get's leg ended once.
-- **Step.** Over a `FaceIo` double that records each effect: `Life(Open)` on a dial row dials the
-  first endpoint and sets `due_us` to the dial's deadline; `Due` past the deadline dials the next;
-  `Batch` with two records whose first pins a row returns `Owed` with the cursor after the first, and
-  `Resume` hands the second; `Life(Ended)` on an up dial row loses the link and, after the departure,
-  dials again under the same row; on a taken row it takes the row out; `close` writes a Close through
-  `io` once per up face.
+- **Step.** Over a `FaceIo` double that records each effect: `look(dial, Open)` dials the first
+  endpoint and sets the life's due time to the dial's deadline; a look past the deadline dials the
+  next; on an up dial row `look(Ended)` loses the link and, after the departure, dials again under
+  the same row; on a taken row it takes the row out; `close` writes a Close through `io` once per
+  up face. Over a `RecordHand` double: `walk(Batch)` of two records whose first pins a row returns
+  `Owed` with the cursor after the first, and `Resume` hands the second; a walk takes the hand's lock
+  once per record and never across the batch.
 - **Region.** `RegionPlan::of` at compile time equals its run-time evaluation for the same limits; the
   plan's bytes are the sum of its tables' (`SlotRows::places`, `ChainSlots::bytes`); a zeroed region
   placed by the walk holds no row in any table.
