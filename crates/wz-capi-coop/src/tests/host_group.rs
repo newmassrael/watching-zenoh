@@ -54,6 +54,31 @@ type Links = IpLinks<
 
 type Engine = CoopEngine<Links, PosixClock>;
 
+/// [`Links`] as a release build reads them: one closed type, the group's driver its added kind.
+type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
+
+/// The group a session joins over the host's sockets is the host's own transport, held by value:
+/// the links name it as their group (`SessionLinks::Group`), and so do the links closed over the
+/// group's driver, whose added kind drives that same type. Turned red, by not compiling, by links
+/// or a closed set whose group is boxed behind the transport's table.
+#[test]
+fn the_hosts_group_is_held_as_its_own_type() {
+    use core::marker::PhantomData;
+    use wz_runtime_coop::session_drive::SessionLinks;
+    use wz_runtime_posix::multicast::HostGroupTransport;
+
+    fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
+
+    same(
+        PhantomData::<<Links as SessionLinks<crate::LinkCount>>::Group>,
+        PhantomData::<HostGroupTransport<PosixUdpSocket>>,
+    );
+    same(
+        PhantomData::<<ClosedLinks as SessionLinks<crate::LinkCount>>::Group>,
+        PhantomData::<HostGroupTransport<PosixUdpSocket>>,
+    );
+}
+
 /// What every member's beacon advertises: zenoh-pico's terms, beaconed often so the members
 /// learn each other within the test.
 fn profile() -> GroupProfile {
@@ -159,16 +184,18 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = Arc::clone(&heard);
     second
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/host-group/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            {
-                let into = Arc::clone(&into);
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
-                })
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let into = Arc::clone(&into);
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.payload().to_vec());
+                    })
+                },
             },
         )
         .expect("a session with ids left declares");
@@ -229,14 +256,16 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
     let into = Arc::clone(&heard);
     second.call(move |engine| {
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/host-group/**",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.payload().to_vec());
+                    }),
+                },
             )
             .expect("a session with ids left declares");
     });
@@ -274,9 +303,8 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
 /// own batch, are each heard, and cost the face a few turns between them, not one a batch. The
 /// CONTROL is the face found quiet beside the group, which a look refused while any group was
 /// joined. Turned red by a look that refuses a face for a joined group
-/// (`CoopEngine::quiet_until`), a run that refuses a group owing a whole read nothing
-/// (`GroupFace::in_run`), or a kept set that leaves the group's input out
-/// (`LinkSupervisor::run_waits`), whose datagrams would then wait for the run's deadline.
+/// (`CoopEngine::quiet_until`), or a wait that leaves the group's input out
+/// (`LinkSupervisor::idle_wait`), whose datagrams would then wait for the face's deadline.
 #[cfg(all(
     feature = "threads",
     feature = "listen",
@@ -335,11 +363,19 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
     let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = Arc::clone(&heard);
     listener
-        .declare_subscriber_on_wire("demo/run/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/run/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    })
+                },
+            },
+        )
         .expect("the listener declares the subscriber");
     let heard_now = || heard.load(std::sync::atomic::Ordering::SeqCst);
     let put = |from: &Engine| {

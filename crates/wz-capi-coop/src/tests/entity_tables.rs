@@ -75,12 +75,14 @@ fn declare_subscriber(
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            subscriber_sink(dropped),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: subscriber_sink(dropped),
+            },
         )
         .map(|declared| declared.id)
 }
@@ -103,7 +105,16 @@ fn declare_queryable(
         },
     );
     engine
-        .declare_queryable_on_wire(key, WireKey::literal(), false, Locality::Remote, None, sink)
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink,
+            },
+        )
         .map(|declared| declared.id)
 }
 
@@ -123,7 +134,15 @@ fn declare_liveliness_subscriber(
         let _held = &guard;
     });
     engine
-        .declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink)
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink,
+            },
+        )
         .map(|declared| declared.id)
 }
 
@@ -163,12 +182,14 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
         let sink = subscriber_sink(&minted);
         let dropped_before = minted.load(Ordering::SeqCst);
         assert_eq!(
-            engine.declare_subscriber_on_wire(
+            engine.declare_entity_on_wire(
                 "demo/c/s2",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                sink,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink
+                }
             ),
             Err(Refusal::Closed)
         );
@@ -180,7 +201,14 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
         assert_eq!(engine.acquire_keyexpr("demo/c/k2"), Err(Refusal::Closed));
         #[cfg(feature = "liveliness")]
         assert_eq!(
-            engine.declare_liveliness_token_on_wire("demo/c/t", WireKey::literal(), None),
+            engine
+                .declare_entity_on_wire(
+                    "demo/c/t",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token
+                )
+                .map(|declared| declared.id),
             Err(Refusal::Closed)
         );
     });
@@ -344,7 +372,7 @@ fn a_subscriber_past_its_table_is_refused_and_sends_nothing() {
         );
         assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
 
-        engine.undeclare_subscriber(first);
+        engine.undeclare_entity(first);
         assert!(
             declare_subscriber(&engine, "demo/s/3", &dropped).is_ok(),
             "the row the undeclaration gave back takes the next one"
@@ -549,18 +577,17 @@ fn a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go() {
 
 /// One kind of the session's own declarations with a callback, as the tests of its id and of the
 /// order of its refusals declare it: the limit of its table, its declaration with a sink that
-/// counts its drop, and its undeclaration by the row the declaration answered.
+/// counts its drop; every kind is undeclared by the one undeclaration, given the row the
+/// declaration answered.
 struct CalledKind {
     limit: fn(&mut SessionLimits, Quota) -> Result<(), OutsideLimitDomain>,
     declare: fn(&SimEngine, &str, &Arc<AtomicUsize>) -> Result<EntityRow, Refusal>,
-    undeclare: fn(&SimEngine, EntityRow),
 }
 
 /// The subscriber, as [`CalledKind`].
 const SUBSCRIBER: CalledKind = CalledKind {
     limit: SessionLimits::select_max_subscriptions,
     declare: declare_subscriber,
-    undeclare: <SimEngine as SessionEngine>::undeclare_subscriber,
 };
 
 /// The queryable, as [`CalledKind`].
@@ -568,16 +595,13 @@ const SUBSCRIBER: CalledKind = CalledKind {
 const QUERYABLE: CalledKind = CalledKind {
     limit: SessionLimits::select_max_queryables,
     declare: declare_queryable,
-    undeclare: <SimEngine as SessionEngine>::undeclare_queryable,
 };
 
-/// The liveliness subscriber, as [`CalledKind`]: undeclared as a subscriber, its row naming its
-/// own table.
+/// The liveliness subscriber, as [`CalledKind`].
 #[cfg(feature = "liveliness")]
 const LIVELINESS_SUBSCRIBER: CalledKind = CalledKind {
     limit: SessionLimits::select_max_liveliness_subscriptions,
     declare: declare_liveliness_subscriber,
-    undeclare: <SimEngine as SessionEngine>::undeclare_subscriber,
 };
 
 /// A declaration of `kind` answers its row, whose id is the one the tables numbered it by, and
@@ -596,7 +620,7 @@ fn answers_the_id_its_row_was_numbered_by(kind: &CalledKind, keys: [&str; 2]) {
         let first = (kind.declare)(&engine, keys[0], &dropped).expect("a row is free");
         let first_id = engine.entity_id_of(first).expect("the row stands");
         assert!(first_id >= 7, "numbered by the ids handed out from 7 on");
-        (kind.undeclare)(&engine, first);
+        engine.undeclare_entity(first);
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             1,
@@ -614,7 +638,7 @@ fn answers_the_id_its_row_was_numbered_by(kind: &CalledKind, keys: [&str; 2]) {
             second_id > first_id,
             "the next declaration takes an id of its own"
         );
-        (kind.undeclare)(&engine, first);
+        engine.undeclare_entity(first);
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             1,
@@ -650,7 +674,7 @@ fn answers_a_full_table_before_an_id_is_asked_for(kind: &CalledKind, keys: [&str
             1,
             "the sink refused for the room is let go of"
         );
-        (kind.undeclare)(&engine, first);
+        engine.undeclare_entity(first);
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             2,
@@ -695,7 +719,7 @@ fn a_queryable_is_answered_the_id_its_row_was_numbered_by() {
 
 /// A queryable that finds its table full is refused as a full table whether or not an id is left
 /// ([`answers_a_full_table_before_an_id_is_asked_for`]). Turned red by an id asked for ahead of
-/// the tables (`declare_queryable_on_wire` reading `next_entity_id` first).
+/// the tables (the queryable's declaration reading `next_entity_id` first).
 #[cfg(feature = "queryable")]
 #[test]
 fn a_full_queryables_table_is_answered_before_an_id_is_asked_for() {
@@ -713,7 +737,7 @@ fn a_liveliness_subscriber_is_answered_the_id_its_row_was_numbered_by() {
 
 /// A liveliness subscriber that finds its table full is refused as a full table whether or not an
 /// id is left ([`answers_a_full_table_before_an_id_is_asked_for`]). Turned red by an id asked for
-/// ahead of the tables (`declare_liveliness_subscriber_on_wire` reading `next_entity_id` first).
+/// ahead of the tables (the liveliness subscriber's declaration reading `next_entity_id` first).
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_full_liveliness_subscribers_table_is_answered_before_an_id_is_asked_for() {
@@ -807,7 +831,7 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
         );
         assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
 
-        engine.undeclare_queryable(first);
+        engine.undeclare_entity(first);
         assert!(
             declare_queryable(&engine, "demo/qbl/2", &let_go).is_ok(),
             "the row given back takes it"
@@ -825,7 +849,13 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
         let first = engine
-            .declare_liveliness_token_on_wire("demo/t/1", WireKey::literal(), None)
+            .declare_entity_on_wire(
+                "demo/t/1",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .map(|declared| declared.id)
             .expect("a row is free");
         sim.reads_until(&engine, "the router to see the token", || {
             router.seen(|s| s.tokens.len()) == 1
@@ -833,17 +863,30 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
         let seen = router.seen(|s| s.declares);
 
         assert_eq!(
-            engine.declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None),
+            engine
+                .declare_entity_on_wire(
+                    "demo/t/2",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token
+                )
+                .map(|declared| declared.id),
             Err(Refusal::TableFull)
         );
         sim.rest(&engine);
         assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
         assert_eq!(router.seen(|s| s.tokens.len()), 1);
 
-        engine.undeclare_liveliness_token(first);
+        engine.undeclare_entity(first);
         assert!(
             engine
-                .declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None)
+                .declare_entity_on_wire(
+                    "demo/t/2",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token
+                )
+                .map(|declared| declared.id)
                 .is_ok(),
             "the row given back takes it"
         );
@@ -880,7 +923,7 @@ fn a_liveliness_subscriber_past_its_table_is_refused_and_asks_nothing() {
         );
         assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
 
-        engine.undeclare_subscriber(first);
+        engine.undeclare_entity(first);
         assert!(
             declare_liveliness_subscriber(&engine, "demo/ls/2", &dropped).is_ok(),
             "the row given back takes it"
@@ -888,14 +931,12 @@ fn a_liveliness_subscriber_past_its_table_is_refused_and_asks_nothing() {
     });
 }
 
-/// A subscriber and a liveliness subscriber hold the first row of their own tables, whose handles'
-/// bits are the same (the CONTROL); each one's row names its own table alone. A queryable's
-/// undeclaration given either row lets nothing go; the liveliness subscriber, undeclared as a
-/// subscriber, lets its own sink go and leaves the subscriber standing. Turned red by a row that
-/// leaves out its table, or an undeclaration that reads a row of another table as its own.
+/// A subscriber and a liveliness subscriber are rows of the one table of entities, each in a slot
+/// of its own, each one's row naming its own kind (the CONTROL). Turned red by two kinds kept
+/// apart in tables of their own, or a row that leaves out its kind.
 #[cfg(feature = "liveliness")]
 #[test]
-fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
+fn a_liveliness_subscribers_row_is_a_slot_of_the_one_table() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
@@ -905,77 +946,116 @@ fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
         let subscriber = declare_subscriber(&engine, "demo/r/s", &plain).expect("a row is free");
         let liveliness =
             declare_liveliness_subscriber(&engine, "demo/r/l", &live).expect("a row is free");
-        assert_eq!(
+        assert_ne!(
             subscriber.bits() as u32,
             liveliness.bits() as u32,
-            "CONTROL: the two tables' first rows hold the same handle's bits"
+            "CONTROL: the two kinds are rows of one table, each in a slot of its own"
         );
-        assert_ne!(subscriber, liveliness, "the rows name their tables");
-        let dropped = || (plain.load(Ordering::SeqCst), live.load(Ordering::SeqCst));
-        #[cfg(feature = "queryable")]
-        {
-            engine.undeclare_queryable(subscriber);
-            engine.undeclare_queryable(liveliness);
-            assert_eq!(dropped(), (0, 0), "no queryable's row is named");
-        }
-        engine.undeclare_subscriber(liveliness);
-        assert_eq!(
-            dropped(),
-            (0, 1),
-            "the liveliness subscriber's own row went"
-        );
-        assert!(
-            engine.entity_id_of(subscriber).is_some(),
-            "the subscriber stands"
-        );
-        engine.undeclare_subscriber(subscriber);
-        assert_eq!(dropped(), (1, 1), "CONTROL: the subscriber's row names it");
+        assert_ne!(subscriber, liveliness, "the rows name their kinds");
     });
 }
 
-/// Every kind is undeclared by one body (`CoopEngine::undeclare_row`), and each port call hands
-/// it only the rows of the kinds it retracts: a token's undeclaration given a subscriber's row
-/// lets the subscriber stand, and a subscriber's given a token's row lets the token stand; each
-/// own call takes its row (the CONTROL). Turned red by a call that hands the one body a row of a
-/// kind it does not retract.
+/// One undeclaration retracts every kind (`SessionEngine::undeclare_entity`), the kind read off
+/// the row: a token's row takes the token alone, a liveliness subscriber's its own sink alone and
+/// a subscriber's its own, each leaving the others standing; a row retracted already lets nothing
+/// go. Turned red by an undeclaration that leaves a kind out (a token, here) or that reads one
+/// kind's row as another's.
 #[cfg(feature = "liveliness")]
 #[test]
-fn each_undeclaration_takes_only_the_rows_of_its_own_kinds() {
+fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, SessionLimits::defaults());
         let plain = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(AtomicUsize::new(0));
         let subscriber = declare_subscriber(&engine, "demo/k/s", &plain).expect("a row is free");
+        let liveliness =
+            declare_liveliness_subscriber(&engine, "demo/k/l", &live).expect("a row is free");
         let token = engine
-            .declare_liveliness_token_on_wire("demo/k/t", WireKey::literal(), None)
-            .expect("a row is free");
+            .declare_entity_on_wire(
+                "demo/k/t",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .expect("a row is free")
+            .id;
         sim.reads_until(&engine, "the router to see the token", || {
             router.seen(|s| s.tokens.len()) == 1
         });
+        let dropped = || (plain.load(Ordering::SeqCst), live.load(Ordering::SeqCst));
 
-        engine.undeclare_liveliness_token(subscriber);
-        assert!(
-            engine.entity_id_of(subscriber).is_some(),
-            "a token's undeclaration lets a subscriber stand"
-        );
-        assert_eq!(plain.load(Ordering::SeqCst), 0, "its sink is held");
-        engine.undeclare_subscriber(token);
-        assert!(
-            engine.entity_id_of(token).is_some(),
-            "a subscriber's undeclaration lets a token stand"
-        );
-
-        engine.undeclare_liveliness_token(token);
+        engine.undeclare_entity(token);
         assert!(
             engine.entity_id_of(token).is_none(),
-            "CONTROL: the token's own call takes it"
+            "the token's row takes the token"
         );
-        engine.undeclare_subscriber(subscriber);
+        assert_eq!(dropped(), (0, 0), "and no subscriber");
+        engine.undeclare_entity(liveliness);
         assert_eq!(
-            plain.load(Ordering::SeqCst),
+            dropped(),
+            (0, 1),
+            "the liveliness subscriber's row takes its own sink alone"
+        );
+        assert!(
+            engine.entity_id_of(subscriber).is_some(),
+            "the subscriber stands"
+        );
+        engine.undeclare_entity(token);
+        engine.undeclare_entity(liveliness);
+        assert_eq!(dropped(), (0, 1), "a row retracted already lets nothing go");
+        assert!(
+            engine.entity_id_of(subscriber).is_some(),
+            "nor does it take the subscriber"
+        );
+        engine.undeclare_entity(subscriber);
+        assert_eq!(dropped(), (1, 1), "the subscriber's row takes it");
+    });
+}
+
+/// A kind the build keeps no row of is refused as not built, its callback let go of with the
+/// refusal and nothing declared. Turned red by a declaration that takes the order of a kind the
+/// build does not keep into a row of another.
+#[cfg(not(feature = "queryable"))]
+#[test]
+fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
+    use wz_capi_port::{QueryHolder, QueryableSink};
+    use wz_session_core::query_sink::{QueryView, ReplyOut};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = Dropped(dropped.clone());
+        let sink = QueryableSink::shared(
+            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                let _held = &guard;
+            },
+        );
+        let refused = engine
+            .declare_entity_on_wire(
+                "demo/nq",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink,
+                },
+            )
+            .map(|declared| declared.id);
+        assert_eq!(refused, Err(Refusal::NotBuilt));
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
             1,
-            "CONTROL: the subscriber's own call takes it"
+            "the callback goes with the refusal"
+        );
+        let plain = Arc::new(AtomicUsize::new(0));
+        assert!(
+            declare_subscriber(&engine, "demo/nq/s", &plain).is_ok(),
+            "CONTROL: a kind the build keeps is declared"
         );
     });
 }
@@ -1147,7 +1227,7 @@ fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
         );
         assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
 
-        engine.undeclare_subscriber(first);
+        engine.undeclare_entity(first);
         assert!(
             declare_subscriber(&engine, "demo/k/3", &dropped).is_ok(),
             "the key given back takes it"

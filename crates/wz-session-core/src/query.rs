@@ -2515,6 +2515,22 @@ impl<X, Id> QueryDelivered<X, Id> for () {
     }
 }
 
+/// The queryable's callback of a build that keeps none, a type of no value: no row holds one, so
+/// none is asked. Neither is it a [`ResponderSink`], so this names no pair the answering rows'
+/// own do.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+impl<X, Id> QueryDelivered<X, Id> for core::convert::Infallible {
+    fn ask(
+        _cx: &mut X,
+        _id: Id,
+        row: crate::sink::RowAccess<'_, core::convert::Infallible>,
+        _query: &crate::query_sink::ProvenQuery<'_>,
+        _responder: &mut QueryResponder<'_>,
+    ) {
+        match *row.row() {}
+    }
+}
+
 /// One staged element of the interest-response chain a peer's QUERYABLE
 /// `Interest` is owed (see [`QueryableRegistry::respond_to_queryable_interest`]).
 /// Owned, unlike the id-only liveliness items, because an AGGREGATE reply names
@@ -3913,21 +3929,47 @@ impl QueryPeer {
                     );
                 }
             }
-            // A Request the in-place receive path lends: dispatched as a view
-            // over the frame, owing its Final on the same rule.
-            IterationEvent::InPlace(record) => {
-                if let Some(request) = record.request() {
-                    self.dispatch_request_in_place(
-                        queryables,
-                        cx,
-                        request,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        pending_replies,
-                        pending_final_rids,
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record(
+                queryables,
+                cx,
+                &record,
+                peer_keyexpr_table,
+                pending_replies,
+                pending_final_rids,
+            ),
             _ => {}
+        }
+    }
+
+    /// One record of the peer lent where its frame lies: a Request dispatched as a view over the
+    /// frame, owing its Final on the owned form's rule; a record of any other kind is another
+    /// plane's. What a dispatch that tells the record's kind hands a Request to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    #[inline(never)]
+    pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        queryables: &mut L,
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        pending_replies: &mut ReplyStage<S>,
+        pending_final_rids: &mut FinalStage<S>,
+    ) where
+        L::Sink: QueryDelivered<X, L::RowId>,
+    {
+        if let Some(request) = record.request() {
+            self.dispatch_request_in_place(
+                queryables,
+                cx,
+                in_place::LentRequest {
+                    view: request,
+                    #[cfg(feature = "alloc")]
+                    effective_qos: record.effective_qos(),
+                },
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                pending_replies,
+                pending_final_rids,
+            );
         }
     }
 }

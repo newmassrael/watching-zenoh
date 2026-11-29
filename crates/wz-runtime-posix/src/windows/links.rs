@@ -76,8 +76,8 @@ mod tests {
             .pump;
         let on = tcp.input_wait().expect("a stream gives its owner a wait");
         assert!(
-            matches!(on, wz_runtime_coop::session_drive::WaitOn::Socket(_)),
-            "the wait names its socket to the system"
+            matches!(on, wz_runtime_coop::session_drive::WaitOn::Event(_)),
+            "the wait names the event its socket sets"
         );
         // Nothing has been sent: the wait runs out.
         wz_runtime_coop::session_drive::LinkWaits::wait(

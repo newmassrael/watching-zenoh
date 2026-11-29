@@ -18,12 +18,8 @@ use crate::bounded::{Profile, Static, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use wz_codecs::lent::DeclareVariant;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
@@ -933,11 +929,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
@@ -1061,6 +1053,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             peer_keyexpr_table,
             local,
         );
+    }
+
+    /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
+    /// a dispatch that tells the record's kind hands a Declare to.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
     }
 }
 

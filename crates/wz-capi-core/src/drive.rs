@@ -46,8 +46,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{
     drive_session_dyn_send, DriveClosures, EntropyUnavailable, IterationEvent, KeepAliveConf,
-    LinkRxConf, OsEntropy, SendHostStage, SessionInitParams, SessionTimeouts, SessionZid,
-    SigningKey, TxQueueConf, WhatAmI,
+    LinkRxConf, OsEntropy, RecordIntake, SendHostStage, SessionInitParams, SessionTimeouts,
+    SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_open::{bind_endpoint_with_config, AcceptConfig, BoundListener};
@@ -740,6 +740,42 @@ impl ReadGate {
         }
     }
 
+    /// [`Self::wait_running`]'s blocking form, for a face whose own thread steps its session and
+    /// is no gated future ([`pump_face`]): returns at once while the task runs, and otherwise
+    /// holds the thread until it is started (or the session closes). Its place in the gate
+    /// (`registered`, taken at its first call, let go of by [`Self::leave`]) parks for each stop,
+    /// so a stop returns once the thread is held here, as it returns once a gated future has
+    /// parked. `wake` must end whatever the thread blocks in between two calls (its link's wait)
+    /// as well as this hold: a stop wakes it to come here.
+    #[cfg(unix)]
+    fn hold_while_stopped(&self, registered: &mut Option<u64>, wake: &Waker) {
+        loop {
+            let id = self.note_poll(registered, wake);
+            if self.faces_may_run() {
+                return;
+            }
+            self.park(wake);
+            // Re-checked after the waker is published, so a start that landed between the check
+            // and the park is not lost.
+            if self.faces_may_run() {
+                return;
+            }
+            if let Some(id) = id {
+                self.acknowledge_park(id);
+            }
+            std::thread::park();
+        }
+    }
+
+    /// The thread that held `registered` ([`Self::hold_while_stopped`]) ends: a stop has nobody
+    /// left to wait for in its place.
+    #[cfg(unix)]
+    fn leave(&self, registered: Option<u64>) {
+        if let Some(id) = registered {
+            self.task_ended(id);
+        }
+    }
+
     /// Wait until the task runs (or the session closes). A face calls this right
     /// after its open, and the listen role before its accept loop.
     async fn wait_running(&self) {
@@ -1059,15 +1095,47 @@ async fn drive_face_on(
     gate: Arc<ReadGate>,
 ) -> bool {
     match gate.face_drive() {
-        FaceDrive::Serial => drive_face(face, session, &shared, closing, on_up, &gate).await,
+        FaceDrive::Serial => {
+            drive_face(
+                face,
+                session,
+                &shared,
+                closing,
+                on_up,
+                &gate,
+                #[cfg(unix)]
+                None,
+            )
+            .await
+        }
         FaceDrive::PerFace => {
+            // A face whose link its own thread can read steps its session there with no runtime
+            // of its own ([`pump_face`]), the node's ingress asked of each record its receive
+            // walks ([`PumpedSink`]), whether the node states a policy or not.
+            #[cfg(unix)]
+            let mut session = session;
+            #[cfg(unix)]
+            if let Some(handed) = session.inbound.hand_over() {
+                return drive_face(face, session, &shared, closing, on_up, &gate, Some(handed))
+                    .await;
+            }
             let own = gate.clone();
             run_on_own_thread(own, async move {
                 // The thread's own reactor takes the socket, so that its reads are woken by
                 // the socket and not by another thread's reactor.
                 let mut session = session;
                 session.inbound.rebind_to_current_runtime();
-                drive_face(face, session, &shared, closing, on_up, &gate).await
+                drive_face(
+                    face,
+                    session,
+                    &shared,
+                    closing,
+                    on_up,
+                    &gate,
+                    #[cfg(unix)]
+                    None,
+                )
+                .await
             })
             .await
         }
@@ -2102,6 +2170,199 @@ async fn drive_client(
 /// take the face down and drain it. `on_up` runs once the face is registered,
 /// which is where a client's open is released.
 ///
+/// What ends a pumped face's wait from another thread: its link's waker, and the thread itself,
+/// which a stop of the read task holds parked (`ReadGate::hold_while_stopped`).
+#[cfg(unix)]
+struct PumpWake {
+    link: wz_runtime_tokio::face_pump::LinkWaker,
+    /// The face's thread, set by the thread as it starts.
+    thread: std::sync::OnceLock<std::thread::Thread>,
+}
+
+#[cfg(unix)]
+impl std::task::Wake for PumpWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.link.wake();
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
+    }
+}
+
+/// The intake of a face the drive loop drives ([`RecordIntake`]): the node's ingress, through the
+/// face's handle, asked of each record the receive reads when the node states a policy. A face the
+/// registry no longer holds has its records handed, to nobody.
+struct HeldIntake<'a>(&'a Option<crate::faces::FaceHandle>);
+
+impl RecordIntake for HeldIntake<'_> {
+    fn judges(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(crate::faces::FaceHandle::judges)
+    }
+
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.0
+            .as_ref()
+            .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
+                held.admit(facts)
+            })
+    }
+}
+
+/// The sink a pumped face's receive reports to: each event to the face's session
+/// (`FaceHandle::dispatch`), and each record its walk reads, lent or owned, asked of the node's
+/// ingress first (`FaceHandle::admit`) when the node states a policy (`FaceHandle::judges`). A
+/// face the registry no longer holds is handed nothing.
+#[cfg(unix)]
+struct PumpedSink<'a> {
+    held: Option<&'a crate::faces::FaceHandle>,
+}
+
+#[cfg(unix)]
+impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        if let Some(held) = self.held {
+            held.dispatch(event);
+        }
+    }
+
+    fn judges(&self) -> bool {
+        self.held.is_some_and(|held| held.judges())
+    }
+
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.held
+            .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
+                held.admit(facts)
+            })
+    }
+}
+
+/// What a pumped face's thread is given of its face beside its link and its machine
+/// ([`pump_face`]).
+#[cfg(unix)]
+struct PumpedFace<'a> {
+    face: u64,
+    actions: &'a Arc<wz_runtime_tokio::session_glue::SessionLinkActions>,
+    clock: TokioTime,
+    /// The face's re-arm signal: a get's leg issued or ended moves the host's deadline.
+    revised: Option<Arc<Notify>>,
+    shared: &'a Arc<SharedSession>,
+    gate: &'a Arc<ReadGate>,
+}
+
+/// Step the session of a face on a thread of its own over the link `handed` gave, as the
+/// cooperative engine steps a link's session (`FacePump`): each event to the face's session
+/// (`FaceHandle::dispatch`), the host's deadline its earliest pending get, the link's wait ended
+/// by a request from outside the loop and by the face's re-arm signal, and the read gate held
+/// before each step (`ReadGate::hold_while_stopped`), until the session ends or `closing`
+/// resolves. The session's machine `engine` is handed back for the face's drain. A link that
+/// cannot be made, or a thread that cannot start, steps nothing.
+#[cfg(unix)]
+async fn pump_face(
+    at: PumpedFace<'_>,
+    handed: wz_runtime_tokio::session_open::HandedLink,
+    engine: wz_runtime_tokio::face_pump::FaceEngine,
+    closing: Pin<&mut impl Future<Output = ()>>,
+) -> wz_runtime_tokio::face_pump::FaceEngine {
+    let Ok(mut link) = handed.into_face_link() else {
+        return engine;
+    };
+    let wake = Arc::new(PumpWake {
+        link: link.waker(),
+        thread: std::sync::OnceLock::new(),
+    });
+    let ring = Waker::from(Arc::clone(&wake));
+    let stop = Arc::new(AtomicBool::new(false));
+    // The machine goes to the thread through a slot, so that when no thread starts it is still
+    // here to be drained.
+    let slot = Arc::new(StdMutex::new(Some(engine)));
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let PumpedFace {
+        face,
+        actions,
+        clock,
+        revised,
+        shared,
+        gate,
+    } = at;
+    let started = std::thread::Builder::new()
+        .name("wz-capi-face".to_owned())
+        .stack_size(DRIVE_THREAD_STACK_BYTES)
+        .spawn({
+            let (slot, stop, ring, wake) = (slot.clone(), stop.clone(), ring.clone(), wake.clone());
+            let (actions, shared, gate) = (actions.clone(), shared.clone(), gate.clone());
+            move || {
+                use wz_runtime_core::TimeSource as _;
+                let _ = wake.thread.set(std::thread::current());
+                let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+                    return;
+                };
+                let mut pump = wz_runtime_tokio::face_pump::FacePump::new(
+                    actions,
+                    engine,
+                    SessionTimeouts::from_build(),
+                );
+                pump.ring_with(ring.clone(), revised);
+                // Held by this thread alone and let go of before the machine is handed back, so
+                // the registry's entry is the session's last holder when the face goes down.
+                let held = shared.face_handle(face);
+                let mut on_event = PumpedSink {
+                    held: held.as_ref(),
+                };
+                let now = || clock.now_monotonic_ms();
+                let mut registered = None;
+                while !stop.load(Ordering::SeqCst) {
+                    gate.hold_while_stopped(&mut registered, &ring);
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let extra = held.as_ref().and_then(|held| held.next_reply_deadline_ms());
+                    if pump.step(&mut link, &now, extra, &mut on_event).is_some() {
+                        break;
+                    }
+                }
+                gate.leave(registered);
+                drop(held);
+                let _ = done_tx.send(pump.into_engine());
+            }
+        });
+    if started.is_err() {
+        if let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) {
+            return engine;
+        }
+        panic!("a face's thread that did not start took its session's machine");
+    }
+    let mut done_rx = done_rx;
+    tokio::select! {
+        done = &mut done_rx => {
+            if let Ok(engine) = done {
+                return engine;
+            }
+        }
+        () = closing => {}
+    }
+    stop.store(true, Ordering::SeqCst);
+    ring.wake_by_ref();
+    match done_rx.await {
+        Ok(engine) => engine,
+        // The thread ended with no machine: the face's step panicked. The panic is raised again
+        // here, where the task that drives the face reads it as that face's drive having failed.
+        Err(_) => panic!("the thread of a pumped face ended without its session's machine"),
+    }
+}
+
 /// R2950 — split out of the dial loop so a client's one face and a peer's
 /// per-endpoint faces run the same body: the ordering arguments below are the
 /// whole of its correctness, and a second copy would be a second place for
@@ -2116,7 +2377,8 @@ async fn drive_face(
     shared: &Arc<SharedSession>,
     closing: impl std::future::Future<Output = ()>,
     on_up: impl FnOnce(),
-    gate: &ReadGate,
+    gate: &Arc<ReadGate>,
+    #[cfg(unix)] pumped: Option<wz_runtime_tokio::session_open::HandedLink>,
 ) -> bool {
     // R2455 — an `OpenedSession` dismantles ONLY through `into_parts`, which is
     // what carries the writer handle out by name rather than letting it fall
@@ -2172,64 +2434,80 @@ async fn drive_face(
     //
     // Skipped when the session closed while the face was held above: a face that
     // was told to go must not read one frame on its way out.
+    // A face whose read was handed to its own thread is stepped there; any other is driven here.
+    #[cfg(unix)]
+    let handed = pumped;
+    #[cfg(not(unix))]
+    let handed: Option<core::convert::Infallible> = None;
     if !closed_while_held {
-        // The face as its drive holds it: each event and each wake reaches the face's session
-        // with no lookup in the registry (`FaceHandle`). Held in this block alone, so it is let
-        // go before `face_down` below and the registry's entry stays the session's last holder.
-        let held = shared.face_handle(face);
-        // The `IterationEvent<'_, '_>` annotation is load-bearing: `drive_session_until_terminal`
-        // needs a HIGHER-RANKED `FnMut(IterationEvent<'_, '_>)`, and without it inference
-        // pins the closure to one specific lifetime ("implementation of `FnMut` is not
-        // general enough").
-        let dispatch = |event: IterationEvent<'_, '_>| {
-            if let Some(held) = &held {
-                held.dispatch(event);
+        match handed {
+            #[cfg(unix)]
+            Some(handed) => {
+                let at = PumpedFace {
+                    face,
+                    actions: &actions,
+                    clock,
+                    revised: revised.clone(),
+                    shared,
+                    gate,
+                };
+                engine = pump_face(at, handed, engine, closing.as_mut()).await;
             }
-        };
-        // R311y296 — the dial role does NOT go through `accept_loop`, so the
-        // `FaceForwarder::next_extra_deadline_ms` hook that arms the accepted
-        // faces' wakes cannot reach it; this closure is the dial role's equivalent,
-        // passed straight to the drive. Both roles therefore sweep expired `z_get`s
-        // on their own drive thread at the deadline rather than on the ~3333 ms
-        // keepalive cadence — a `connect` session is the ordinary pico get client
-        // (a `z_get` to a router), so leaving this path on the plain drive would
-        // have made the sweep late exactly where it matters most.
-        let next_deadline = || held.as_ref().and_then(|held| held.next_reply_deadline_ms());
-        // Through the runtime's one type-erased loop ([`drive_session_dyn_send`]), which the
-        // node's accepted faces are driven by too: the loop is compiled once for every face of
-        // the library, whichever role and whichever close the face was made with.
-        //
-        // R2702/R2703 — no session-owned stages: the C API drives a session whose §5.16 policy
-        // and whose subscriptions, if any, belong to the embedding application, and this loop
-        // does not own one.
-        let mut hooks = DriveClosures {
-            on_event: dispatch,
-            next_extra_deadline: next_deadline,
-            // The node's traffic policy, applied to each decoded frame before dispatch: the dial
-            // role does not go through `accept_loop` either, so `FaceForwarder::ingress` cannot
-            // reach it and this closure is its equivalent. Nothing to do for a node that states
-            // no policy. The parameter type is named rather than inferred: `|_| {}` infers a
-            // closure that is not general enough over the outcome's lifetime ("implementation
-            // of `FnMut` is not general enough").
-            ingress: |outcome: &mut wz_runtime_tokio::session_glue::DriverLoopOutcome| {
-                if let Some(held) = &held {
-                    held.ingress(outcome);
+            #[cfg(not(unix))]
+            Some(never) => match never {},
+            None => {
+                // The face as its drive holds it: each event and each wake reaches the face's session
+                // with no lookup in the registry (`FaceHandle`). Held in this block alone, so it is let
+                // go before `face_down` below and the registry's entry stays the session's last holder.
+                let held = shared.face_handle(face);
+                // The `IterationEvent<'_, '_>` annotation is load-bearing: `drive_session_until_terminal`
+                // needs a HIGHER-RANKED `FnMut(IterationEvent<'_, '_>)`, and without it inference
+                // pins the closure to one specific lifetime ("implementation of `FnMut` is not
+                // general enough").
+                let dispatch = |event: IterationEvent<'_, '_>| {
+                    if let Some(held) = &held {
+                        held.dispatch(event);
+                    }
+                };
+                // R311y296 — the dial role does NOT go through `accept_loop`, so the
+                // `FaceForwarder::next_extra_deadline_ms` hook that arms the accepted
+                // faces' wakes cannot reach it; this closure is the dial role's equivalent,
+                // passed straight to the drive. Both roles therefore sweep expired `z_get`s
+                // on their own drive thread at the deadline rather than on the ~3333 ms
+                // keepalive cadence — a `connect` session is the ordinary pico get client
+                // (a `z_get` to a router), so leaving this path on the plain drive would
+                // have made the sweep late exactly where it matters most.
+                let next_deadline = || held.as_ref().and_then(|held| held.next_reply_deadline_ms());
+                // Through the runtime's one type-erased loop ([`drive_session_dyn_send`]), which the
+                // node's accepted faces are driven by too: the loop is compiled once for every face of
+                // the library, whichever role and whichever close the face was made with.
+                //
+                // R2702/R2703 — no session-owned stages: the C API drives a session whose §5.16 policy
+                // and whose subscriptions, if any, belong to the embedding application, and this loop
+                // does not own one.
+                let mut hooks = DriveClosures {
+                    on_event: dispatch,
+                    next_extra_deadline: next_deadline,
+                    // The node's traffic policy, asked of each record the receive reads before it is
+                    // handed: the dial role does not go through `accept_loop` either, so
+                    // `FaceForwarder::admit_record` cannot reach it and this is its equivalent.
+                    intake: HeldIntake(&held),
+                    after_dispatch: || None::<SendHostStage<'_>>,
+                };
+                tokio::select! {
+                    _ = drive_session_dyn_send(
+                        &mut driver,
+                        &actions,
+                        &mut engine,
+                        None,
+                        &clock,
+                        &timeouts,
+                        revised.as_deref(),
+                        &mut hooks,
+                    ) => {}
+                    _ = closing.as_mut() => {}
                 }
-            },
-            after_dispatch: || None::<SendHostStage<'_>>,
-        };
-        tokio::select! {
-            _ = drive_session_dyn_send(
-                &mut driver,
-                &actions,
-                &mut engine,
-                None,
-                &clock,
-                &timeouts,
-                revised.as_deref(),
-                &mut hooks,
-            ) => {}
-            _ = closing.as_mut() => {}
+            }
         }
     }
 
@@ -5051,6 +5329,58 @@ pub use router_node::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread that steps its own face is held by a stopped read task as a gated future is: the
+    /// stop returns once the thread is held, the thread passes nothing while the task is stopped,
+    /// and it passes again once the task is started. Ordered by the gate's own handshakes (the
+    /// stop waits for the thread's park, the thread reports each pass), with no sleep. Red on a
+    /// hold that lets the thread pass while the task is stopped, or one whose place in the gate
+    /// never parks (the stop would not return).
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_read_task_holds_a_face_its_own_thread_steps() {
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let gate = Arc::new(ReadGate::new(true));
+        gate.mark_opened();
+        let done = Arc::new(AtomicBool::new(false));
+        let (passes_tx, passes) = mpsc::channel::<()>();
+        let stepping = std::thread::spawn({
+            let (gate, done) = (gate.clone(), done.clone());
+            move || {
+                let wake = Waker::from(Arc::new(Unpark(std::thread::current())));
+                let mut registered = None;
+                while !done.load(Ordering::SeqCst) {
+                    gate.hold_while_stopped(&mut registered, &wake);
+                    let _ = passes_tx.send(());
+                    std::thread::park();
+                }
+                gate.leave(registered);
+            }
+        });
+        passes
+            .recv()
+            .expect("the thread passes while the task runs");
+        gate.stop()
+            .expect("a stop from outside the session's threads");
+        while passes.try_recv().is_ok() {}
+        assert!(
+            passes.try_recv().is_err(),
+            "nothing passes while the task is stopped"
+        );
+        gate.start()
+            .expect("a start from outside the session's threads");
+        passes
+            .recv()
+            .expect("the thread passes once the task is started");
+        done.store(true, Ordering::SeqCst);
+        stepping.thread().unpark();
+        stepping.join().expect("the thread ends");
+    }
 
     /// Both halves of what the links are told reach the parameters every role mints, the
     /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed.

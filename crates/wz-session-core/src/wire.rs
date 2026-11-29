@@ -78,6 +78,18 @@ pub fn push_of_view<'f>(view: &wz_codecs::push::PushView<'f>) -> Result<PushOwne
 /// A received `Request`.
 #[cfg(feature = "codec-request")]
 pub type RequestOwned = wz_codecs::request::RequestOwned<WireStorage>;
+
+/// The owned form of a Request read as its view where its frame lies, made as
+/// [`push_of_view`] makes a Push's.
+#[cfg(all(feature = "alloc", feature = "codec-request"))]
+pub fn request_of_view<'f>(
+    view: &wz_codecs::request::RequestView<'f>,
+) -> Result<RequestOwned, CodecError> {
+    let mut record =
+        wz_codecs::request::RequestIn::<sce_forge_runtime::codec::Lent<'f, WireStorage>>::default();
+    view.into_builder(&mut record)?;
+    record.try_into_owned_in::<WireStorage>()
+}
 /// The body of a [`RequestOwned`].
 #[cfg(feature = "codec-request")]
 pub type RequestOwnedVariant = wz_codecs::request::RequestOwnedVariant<WireStorage>;
@@ -85,6 +97,19 @@ pub type RequestOwnedVariant = wz_codecs::request::RequestOwnedVariant<WireStora
 /// A received `Response`.
 #[cfg(feature = "codec-response")]
 pub type ResponseOwned = wz_codecs::response::ResponseOwned<WireStorage>;
+
+/// The owned form of a Response read as its view where its frame lies, made as
+/// [`push_of_view`] makes a Push's.
+#[cfg(all(feature = "alloc", feature = "codec-response"))]
+pub fn response_of_view<'f>(
+    view: &wz_codecs::response::ResponseView<'f>,
+) -> Result<ResponseOwned, CodecError> {
+    let mut record = wz_codecs::response::ResponseIn::<
+        sce_forge_runtime::codec::Lent<'f, WireStorage>,
+    >::default();
+    view.into_builder(&mut record)?;
+    record.try_into_owned_in::<WireStorage>()
+}
 /// The body of a [`ResponseOwned`].
 #[cfg(feature = "codec-response")]
 pub type ResponseOwnedVariant = wz_codecs::response::ResponseOwnedVariant<WireStorage>;

@@ -125,14 +125,16 @@ where
     let into = Arc::clone(&heard);
     session.call(move |engine| {
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 pattern,
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(read(sample));
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(read(sample));
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
     });
@@ -654,16 +656,12 @@ mod group {
         });
     }
 
-    /// A publish of a member of one thread that joined the group hands the group one leg of its
-    /// own, beside the faces', so a put is sent to the group once; where the faces share the
-    /// session's lock as their one send place (without `face-send-places`), the one leg of the
-    /// publish reaches the faces and the group alike. Turned red by a walk that hands a session's
-    /// groups no leg, as it hands none to a session that joined no group
-    /// (`CoopEngine::on_groups_leg`), by a face's leg that reaches the groups too, or by a shared
-    /// place's one leg that reaches none (`FaceTx::reaches_groups`). Twin of
-    /// `direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg`.
+    /// A put of a member of one thread reaches the group once, written under the take that decides
+    /// it where each face's leg is sent apart, and by the one leg where the faces share one send
+    /// place: one datagram of the member's carries it. Turned red by a put written on no group's
+    /// row (`CoopEngine::put_on_faces` without its groups), or on the group by two paths.
     #[test]
-    fn a_publish_of_a_member_of_one_thread_reaches_the_group_by_one_leg() {
+    fn a_put_of_a_member_of_one_thread_reaches_the_group_once() {
         let network = Arc::new(Network::default());
         let member = {
             let network = Arc::clone(&network);
@@ -671,17 +669,26 @@ mod group {
                 open_member(&network, 1, member_config(1, GROUP)).expect("the member joins")
             })
         };
-        assert_eq!(
-            member.call(|engine| engine.group_legs_of_a_publish()),
-            1,
-            "one leg reaches the group, beside the faces'"
-        );
+        put(&member, "demo/group/once", b"put-once");
+        let carried = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .windows(b"put-once".len())
+                        .any(|at| at == b"put-once")
+            })
+            .count();
+        assert_eq!(carried, 1, "one datagram of the member's carries the put");
     }
 
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Core::ask_groups_for_keyexprs`). Twin of
+    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_turn`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {

@@ -742,3 +742,26 @@ reading of the C arguments, the C layout's views, and the copies a program keeps
   cooperative host build and, until phase P5, on the tokio leg of Layer C1pc; clippy of each crate
   the step touches, alone, for the host, tokio and zephyr feature sets of its
   `package.metadata.wz-docs`.
+
+## 7. F4, landed on the T-DECL lane
+
+The record adopts the door's hold: `WireKey` names the entity's own declaration at its row
+(`KeyexprRef`) and says whether the door hands its hold (`WireKey::handing_own`); the session's
+tables find it at that row (`SessionTables::own_at`) and keep the handed hold as the row's own
+(`OwnDeclaration`), the tokio engine's admission likewise (`admit_entry`), and the door lets the
+hold go unreturned once the entity stands (`EntityKey::recorded`) and gives it back on a refusal.
+No search by id, no second hold, no release. The write filter is not in it (its record keeps its
+`WireKey`; S-FILTER's one row). What it does in each case, its tests and its expected reading are
+`docs/win-budget/size.md` section 11, the one record of the step.
+
+## 8. F6, landed on the T-DECL lane for the entities a session records with their own key
+
+The subscriber's, the liveliness subscriber's, the token's and the queryable's doors read their
+arguments into one `DeclareRequest` and make one call, `SessionEngine::declare_entity`, whose one
+body in the port does the key step, the kind's declaration and the hold's hand-over for both
+engines; the non-wild prefix is the port's rule. What the step does in each case, its tests and its
+expected reading are `docs/win-budget/size.md` section 12. The publisher's and the querier's doors
+make one request too, `SessionEngine::declare_filtered`, which carries pico's rule of the filter's
+Interest as data, takes the entity's id between the key step and the filter, and has the filter's
+row take over the key step's hold; the zenoh-c doors keep the kinds' methods, their semantics
+differing door by door (size.md section 13).

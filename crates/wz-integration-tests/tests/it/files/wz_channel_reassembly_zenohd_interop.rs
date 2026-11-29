@@ -119,7 +119,7 @@ use wz_runtime_tokio::session_open::{
     initiate_and_open_session_with_qos, DialedLink, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 8192;
@@ -375,11 +375,8 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
             &timeouts,
             move |event| {
                 match &event {
-                    IterationEvent::Poll(DriverLoopOutcome::Fragment {
-                        priority,
-                        reliable,
-                        ..
-                    }) => {
+                    IterationEvent::InPlaceFragment(fragment) => {
+                        let (priority, reliable) = (fragment.priority(), &fragment.reliable());
                         // BOTH halves, read off the same event wz builds its
                         // chain key from. Recording the priority alone would
                         // make the reliability axis's two conduits look like

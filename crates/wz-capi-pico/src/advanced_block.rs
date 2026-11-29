@@ -645,7 +645,7 @@ impl Block {
             }
         });
         if let Some(token) = self.token.take() {
-            engine.undeclare_liveliness_token(token);
+            engine.undeclare_entity(token);
         }
         // The job first, then the block's count: a run under way holds the beacon to its end and
         // retracts it then, and none starts after the job stopped.

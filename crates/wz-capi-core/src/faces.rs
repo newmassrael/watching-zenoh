@@ -273,7 +273,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_subscriber`]).
+/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
 pub struct SinkRelease {
     done: Arc<std::sync::atomic::AtomicBool>,
     /// The deliveries of the session the callback was declared on.
@@ -1761,8 +1761,12 @@ struct SubEntry {
     /// reference library names one — see
     /// [`SubscribeOptions::with_retraction_naming`]. Kept for the same reason
     /// as `wire`: a face that joins later replays the subscription and must
-    /// retract it the way the first face does.
+    /// retract it the way the first face does. Read where a group is told of it, as its sink is:
+    /// a face is told of the subscription's row, which holds the rest.
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own subscriber delivers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: SubscriberSink,
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
@@ -1792,7 +1796,10 @@ struct QblEntry {
     held: [Option<KeyexprHandle>; 2],
     /// The key the retraction names beside the id — see
     /// [`SubEntry::retraction`].
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own queryable answers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: QueryableSink,
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
@@ -1817,17 +1824,31 @@ impl RowCallbacks for CoreRows {
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
 /// at the row the ABI found it at ([`WireKey::declared`]), and the one of the entity's own key when
-/// that is another, the one the ABI states ([`WireKey::own_declaration`]) or else the one its
-/// retraction names; the id `0` for none.
+/// that is another, the one the ABI states at its row ([`WireKey::own_declared`]) or else the
+/// one its retraction names; the id `0` for none.
 fn declarations_named(wire: &WireKey, retraction: Option<RetractionKey>) -> [KeyexprRef; 2] {
-    let own = match wire.own_declaration() {
-        0 => retraction.map_or(0, |key| key.mapping_id),
+    let own = match wire.own_declared() {
+        KeyexprRef { id: 0, .. } => KeyexprRef::by_id(retraction.map_or(0, |key| key.mapping_id)),
         stated => stated,
     };
     [
         wire.declared(),
-        KeyexprRef::by_id(if own == wire.mapping_id { 0 } else { own }),
+        if own.id == wire.mapping_id {
+            KeyexprRef::default()
+        } else {
+            own
+        },
     ]
+}
+
+/// The declaration whose hold the ABI hands the entry with `wire` ([`WireKey::handing_own`]),
+/// which the entry keeps as its own; the id `0` for none.
+fn declaration_handed(wire: &WireKey) -> KeyexprRef {
+    if wire.hands_own() {
+        wire.own_declared()
+    } else {
+        KeyexprRef::default()
+    }
 }
 
 /// `key`, the text an entry of the registry keeps, lent with the declaration the entry holds that
@@ -1900,6 +1921,8 @@ fn tell_liveliness(
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
+    /// Whether it asked for the tokens already held: what a group it joins later replays to it.
+    #[cfg(feature = "multicast-transport")]
     history: bool,
     /// The links the subscription is declared to; see [`SubEntry::links`].
     links: LinkRestriction,
@@ -3252,38 +3275,42 @@ impl SharedSession {
         !self.policy.is_inert()
     }
 
-    /// The node's INGRESS admission for the frame face `id` just decoded: a message the policy
-    /// denies is dropped from `outcome` before any subscriber, queryable or reply sink sees it.
-    /// The drive loop calls this for a whole frame and again for a fragment chain that
-    /// completes. A node with no policy returns at the first test, which is every node that
-    /// states none.
-    pub fn ingress(&self, id: u64, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
+    /// The node's INGRESS answer for one record face `id`'s receive read, by its facts: handed,
+    /// handed with the QoS a rule gives it, or handed nowhere, before any subscriber, queryable or
+    /// reply sink sees it. The receive's one walk asks it of every record of a frame and of a
+    /// fragment chain that completes alike, and only of a node that states a policy
+    /// ([`Self::has_policy`]). A face the registry no longer holds has its record handed.
+    pub fn admit_record(
+        &self,
+        id: u64,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        // Cloned out of the lock first: the verdict resolves the message's key through the face's
+        // own alias table, under the observer lock, and the registry's must not be held across it.
+        let session = self.lock().faces.get(&id).map(|face| face.session.clone());
+        match session {
+            Some(session) => self.admit_on(&session, facts),
+            None => wz_session_core::driver_loop::Admission::Deliver,
         }
-        #[cfg(feature = "interceptors")]
-        {
-            // Cloned out of the lock first: the verdict resolves the message's key through the
-            // face's own alias table, under the observer lock, and the registry's must not be
-            // held across that.
-            let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-            if let Some(session) = session {
-                session.apply_acl_ingress(outcome);
-            }
-        }
-        #[cfg(not(feature = "interceptors"))]
-        let _ = (id, outcome);
     }
 
-    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
-    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
-        }
+    /// The node's INGRESS answer for one record the receive of the face whose session the caller
+    /// holds read, by its facts: handed, handed with the QoS a rule gives it, or handed nowhere.
+    /// Asked only of a node that states a policy (`FaceHandle::judges`).
+    fn admit_on(
+        &self,
+        session: &TokioSession,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
         #[cfg(feature = "interceptors")]
-        session.apply_acl_ingress(outcome);
+        {
+            session.admit_ingress_facts(facts)
+        }
         #[cfg(not(feature = "interceptors"))]
-        let _ = (session, outcome);
+        {
+            let _ = (session, facts);
+            wz_session_core::driver_loop::Admission::Deliver
+        }
     }
 
     /// The next timestamp off this node's clock, or `None` when the node holds none (its role does
@@ -3559,9 +3586,11 @@ impl SharedSession {
     /// The entity id of an entry the registry records from here on, and each declaration it names
     /// ([`declarations_named`]) held in the session's one count of a declaration's holders, as
     /// zenoh-pico counts its resource's `_refcount`: the key the entry was declared on holds none
-    /// of its own. One no longer declared takes none. Refused, taking nothing, when a declaration
-    /// it names has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses the
-    /// copy of the key its entity keeps), and when every entity id was handed out
+    /// of its own. One no longer declared takes none, and the one whose hold the ABI hands
+    /// (`handed`, [`declaration_handed`]) takes none either: the entry keeps that hold as its own.
+    /// Refused, taking nothing and leaving a handed hold with the ABI, when a declaration it would
+    /// take a hold of has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses
+    /// the copy of the key its entity keeps), and when every entity id was handed out
     /// (`NoEntityId`). The rows held, for the entry to keep.
     ///
     /// A caller answers a refusal with `?`: the lock it holds is a local of its body and goes
@@ -3570,16 +3599,23 @@ impl SharedSession {
     fn admit_entry(
         guard: &mut Inner,
         named: [KeyexprRef; 2],
+        handed: KeyexprRef,
     ) -> Result<(EntityId, [Option<KeyexprHandle>; 2]), wz_capi_port::Refusal> {
         let rows = named.map(|declared| guard.tables.keyexpr_at(declared));
+        let handed = guard.tables.keyexpr_at(handed);
         // Every count is read before any is taken, so a refusal has no hold to give back.
-        if rows.into_iter().flatten().any(|row| {
-            guard
-                .tables
-                .keyexprs()
-                .get(row)
-                .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
-        }) {
+        if rows
+            .into_iter()
+            .flatten()
+            .filter(|&row| Some(row) != handed)
+            .any(|row| {
+                guard
+                    .tables
+                    .keyexprs()
+                    .get(row)
+                    .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
+            })
+        {
             return Err(wz_capi_port::Refusal::KeyHoldsFull);
         }
         let id = guard
@@ -3587,7 +3623,9 @@ impl SharedSession {
             .ok_or(wz_capi_port::Refusal::NoEntityId)?;
         Ok((
             id,
-            rows.map(|row| row.filter(|&row| guard.tables.retain_keyexpr(row))),
+            rows.map(|row| {
+                row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row))
+            }),
         ))
     }
 
@@ -3751,19 +3789,10 @@ impl SharedSession {
         // what is sent over it names its keys in that form.
         #[cfg(feature = "shared-key-ids")]
         session.install_link_keys(self.key_ids.link_keys(id, &self.session_limits));
-        // This face's events are dispatched through the face session's own subscriber
-        // registry (`Self::dispatch`) and nothing here filters or forwards the owned
-        // messages of a frame, so the drive loop may report a frame of plain Puts as the
-        // places of its records and skip building a message for each.
-        //
-        // Unless the node states a traffic policy: a verdict is read from a message, and a
-        // frame reported as places in the datagram has none to read, so a policy that sat
-        // beside this lane would be stepped around by exactly the traffic the lane exists for
-        // (the receive bypass `tests/interceptors.rs` measures). The policy is installed on the
-        // face's session first, both flows, and the lane stays off for this node's faces only.
+        // The node's traffic policy is installed on the face's session, both flows, before the
+        // face carries anything: every record its receive reads is judged by it.
         #[cfg(feature = "interceptors")]
         self.policy.install_on(&session);
-        actions.set_plain_put_lane(!self.has_policy());
         // R3065 -- the face reads what its peer sends through the node's own clients.
         install_shm_reader(&session, &self.shm_clients);
         // Before the replay below declares anything on the face: the entities it replays are
@@ -4406,25 +4435,38 @@ impl SharedSession {
         // answers (a node to be told of, a list to pass on) is sent on the faces it names.
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
+        // A topology list lent where its frame lies is made its owned message for the plane,
+        // which reads owned lists; an owned batch is read as it came.
         #[cfg(feature = "gossip")]
-        if let (
-            Some(gossip),
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-        ) = (&self.gossip, &event)
-        {
-            let outbound = gossip.inbound(id, messages);
-            if !outbound.is_empty() {
-                let faces = self.lock();
-                Self::send_gossip(&faces.faces, None, outbound);
+        if let Some(gossip) = &self.gossip {
+            let lent;
+            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    &**messages
+                }
+                IterationEvent::InPlace(record) if record.oam().is_some() => {
+                    lent = record.to_message();
+                    lent.as_slice()
+                }
+                _ => &[],
+            };
+            if !messages.is_empty() {
+                let outbound = gossip.inbound(id, messages);
+                if !outbound.is_empty() {
+                    let faces = self.lock();
+                    Self::send_gossip(&faces.faces, None, outbound);
+                }
             }
         }
         // A query by an id of the shared dictionary is kept, so its replies mirror its key
         // form (`shared-key-ids`).
         #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
         session.actions().note_requests(&event);
-        // Read before the event is handed on: of the events a face's drive reports, only
-        // the lease check of a wake is due the sweeps below.
-        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        // Read before the event is handed on: of the events a face's drive reports, only a
+        // wake is due the sweeps below: the lease check of the drive loop's wake, or the
+        // application wake a pumped face's step raises at its earliest get's deadline. A frame
+        // cannot have expired a get.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_) | IterationEvent::AppWake);
         let receiving = ReceivingFrom::enter(session);
         session.dispatch_iteration_event(event);
         drop(receiving);
@@ -5593,7 +5635,11 @@ impl SharedSession {
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the local plane is in this walk. MEASURED against
         // `libzenohc.so` before the repair: a token declared here and a
@@ -5751,7 +5797,11 @@ impl SharedSession {
         sink: LivelinessSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
@@ -5804,6 +5854,7 @@ impl SharedSession {
             held,
             id,
             keyexpr,
+            #[cfg(feature = "multicast-transport")]
             history: options.history,
             links,
             wire,
@@ -6708,7 +6759,11 @@ impl SharedSession {
         // Opened before the lock, so an early return runs what was staged after the lock is gone.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} declares subscriber key={keyexpr} to faces {:?}",
             zid_text(&self.zid),
@@ -6761,7 +6816,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };
@@ -7072,9 +7129,13 @@ impl SharedSession {
         let mut guard = self.lock();
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
         // id spent either; with it the entry's hold of the declaration its key is named by, a
-        // count with no room refusing the filter.
-        let (interest_id, [held, _]) =
-            Self::admit_entry(&mut guard, [wire.declared(), KeyexprRef::default()])?;
+        // count with no room refusing the filter, or the hold the caller hands of it, which the
+        // entry keeps as its own.
+        let (interest_id, [held, _]) = Self::admit_entry(
+            &mut guard,
+            [wire.declared(), KeyexprRef::default()],
+            declaration_handed(wire),
+        )?;
         guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
         let id = guard.next_filter_id;
         #[cfg(feature = "multicast-transport")]
@@ -7475,6 +7536,31 @@ impl SharedSession {
         }
     }
 
+    /// Retract the entity `id` names, of whichever kind: the registry hands every kind its id
+    /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
+    /// read off the list that holds it, and its kind's own undeclaration retracts it. An id no
+    /// list holds does nothing.
+    pub fn undeclare_entity(&self, id: EntityId) {
+        let undeclare: Option<fn(&Self, EntityId)> = {
+            let guard = self.lock();
+            if guard.subs.iter().any(|entry| entry.id == id)
+                || guard.live_subs.iter().any(|entry| entry.id == id)
+            {
+                Some(Self::undeclare_subscriber)
+            } else if guard.qbls.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_queryable)
+            } else if guard.tokens.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_liveliness_token)
+            } else {
+                None
+            }
+        };
+        // Its own undeclaration takes the lock again: none is held across it.
+        if let Some(undeclare) = undeclare {
+            undeclare(self, id);
+        }
+    }
+
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
     /// wait on ([`Self::undeclare_subscriber`]).
     pub(crate) fn keep_sink_release(&self, id: SubId, release: SinkRelease) {
@@ -7634,7 +7720,11 @@ impl SharedSession {
         // Opened before the lock, as a subscriber's is.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
 
         // R311y557 — the LOCAL PLANE is in this walk, which is what an
         // in-process `z_get` reaches. The sink factory receives each target's
@@ -7674,7 +7764,9 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
             row,
         };
@@ -7800,9 +7892,20 @@ impl FaceHandle {
         self.shared.next_reply_deadline_on(&self.session)
     }
 
-    /// [`SharedSession::ingress`] of this face.
-    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress_on(&self.session, outcome);
+    /// Whether the node judges the records this face's receive reads: it states a policy
+    /// ([`wz_session_core::driver_loop::EventSink::judges`]).
+    pub fn judges(&self) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// The node's ingress answer for one record this face's receive read, lent or owned, by its
+    /// facts: the admission of the one receive walk
+    /// ([`wz_session_core::driver_loop::EventSink::admit`]).
+    pub fn admit(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_on(&self.session, facts)
     }
 }
 
@@ -7812,8 +7915,15 @@ impl HeldFace for FaceHandle {
         self.dispatch(event);
     }
 
-    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        FaceHandle::ingress(self, outcome);
+    fn judges_records(&self) -> bool {
+        self.judges()
+    }
+
+    fn admit_record(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.admit(facts)
     }
 
     fn next_extra_deadline_ms(&self) -> Option<u64> {
@@ -7938,10 +8048,19 @@ impl FaceForwarder for CApiForwarder {
         self.shared.dispatch(id.0 + self.base, event);
     }
 
-    /// This face's ingress admission: the node's policy applied to the frame before the
-    /// subscribers see it. See [`SharedSession::ingress`].
-    fn ingress(&self, id: FaceId, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress(id.0 + self.base, outcome);
+    /// Whether the node judges this face's records: it states a policy.
+    fn judges_records(&self, _id: FaceId) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// This face's ingress answer: the node's policy asked of each record before the subscribers
+    /// see it. See [`SharedSession::admit_record`].
+    fn admit_record(
+        &self,
+        id: FaceId,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_record(id.0 + self.base, facts)
     }
 
     /// Arm this face's drive loop on its earliest pending `z_get` deadline, so
@@ -8072,13 +8191,15 @@ mod matching_aggregate_tests {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
-                wz_session_core::locality::Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: wz_session_core::locality::Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         assert!(
@@ -8231,13 +8352,15 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
-                Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         let next = shared.lock().node_ids.next();
@@ -8284,7 +8407,7 @@ mod matching_aggregate_tests {
                 .map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_subscriber(&shared, sub);
+        SessionEngine::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -11378,14 +11501,16 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {});
-        let limited = SessionEngine::declare_subscriber_on_link_set(
+        let limited = SessionEngine::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
-            Locality::Any,
             LinkRestriction::only([2]).expect("one slot"),
             None,
-            sink,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
         );
         assert!(
             limited.is_ok(),
@@ -11703,18 +11828,20 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_subscriber_on_wire(
+        let id = SessionEngine::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
-            wz_session_core::locality::Locality::Any,
             None,
-            sink_dropping(&flag),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink: sink_dropping(&flag),
+            },
         )
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_subscriber(&shared, id);
+        SessionEngine::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -11723,6 +11850,84 @@ mod sink_release_tests {
             shared.lock().sink_releases.is_empty(),
             "the undeclare took its release"
         );
+    }
+
+    /// The port's one undeclaration retracts the entity of whichever kind its row names: the
+    /// registry hands every kind its id from one count, so the id is in one list alone and that
+    /// kind's own undeclaration runs, the others left standing; a row retracted already takes
+    /// nothing. Turned red by an undeclaration that reads the subscribers' list alone, or that
+    /// retracts by the id from a list of another kind.
+    #[test]
+    fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
+        use wz_capi_port::{EntityOrder, SessionEngine};
+
+        let shared = session(0x14);
+        let flag = Arc::new(AtomicBool::new(false));
+        let subscriber = SessionEngine::declare_entity_on_wire(
+            &*shared,
+            "wz/one/sub",
+            WireKey::literal(),
+            None,
+            EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink_dropping(&flag),
+            },
+        )
+        .expect("an open session declares")
+        .id;
+        #[cfg(feature = "liveliness")]
+        {
+            let token = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/token",
+                WireKey::literal(),
+                None,
+                EntityOrder::Token,
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
+            SessionEngine::undeclare_entity(&*shared, token);
+            assert!(
+                shared.lock().tokens.is_empty(),
+                "the token's row takes the token"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+            SessionEngine::undeclare_entity(&*shared, token);
+        }
+        #[cfg(feature = "queryable")]
+        {
+            let queryable = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/qbl",
+                WireKey::literal(),
+                None,
+                EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                },
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
+            SessionEngine::undeclare_entity(&*shared, queryable);
+            assert!(
+                shared.lock().qbls.is_empty(),
+                "the queryable's row takes the queryable"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+        }
+        assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
+        SessionEngine::undeclare_entity(&*shared, subscriber);
+        assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
+        assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
 
     /// A session of its own, with no face.
@@ -11763,20 +11968,22 @@ mod sink_release_tests {
 
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                let _ = &held;
-                entered.store(true, Ordering::SeqCst);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    let _ = &held;
+                    entered.store(true, Ordering::SeqCst);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }),
+            },
         )
         .expect("an open session declares")
         .id
@@ -11826,22 +12033,24 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_queryable_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            wz_capi_port::QueryableSink::shared(move |_, _, _| {
-                if let Some(engine) = weak.upgrade() {
-                    let start = std::time::Instant::now();
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = seen_dropped.load(Ordering::SeqCst);
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) =
-                        Some((start.elapsed(), at_return));
-                }
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
+                    if let Some(engine) = weak.upgrade() {
+                        let start = std::time::Instant::now();
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = seen_dropped.load(Ordering::SeqCst);
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) =
+                            Some((start.elapsed(), at_return));
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
@@ -11900,22 +12109,24 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                if let Some(engine) = weak.upgrade() {
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = (
-                        seen_go.load(Ordering::SeqCst),
-                        seen_dropped.load(Ordering::SeqCst),
-                    );
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    if let Some(engine) = weak.upgrade() {
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = (
+                            seen_go.load(Ordering::SeqCst),
+                            seen_dropped.load(Ordering::SeqCst),
+                        );
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let releasing = {
@@ -13005,9 +13216,10 @@ mod face_match_tests {
         ] {
             let (pair, mut engine) = establish_pair_with_responder_engine(init, resp).await;
             assert!(shared.face_up(face, &pair.resp_actions, false));
-            for outcome in peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down").await {
-                shared.dispatch(face, IterationEvent::Poll(&outcome));
-            }
+            peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down", &mut |event| {
+                shared.dispatch(face, event)
+            })
+            .await;
             links.push((face, pair, engine));
         }
         assert_eq!(
@@ -13033,11 +13245,14 @@ mod dispatch_wake_tests {
     use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
-    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
-    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
-    /// The get's deadline is a millisecond away and the test waits well past it before either
-    /// event, so no clock reading decides what the assertions read.
-    #[tokio::test]
+    /// A pending get past its deadline is swept at the face's application wake, which a pumped
+    /// face's step raises at its earliest get's deadline, and not by a frame that arrives before
+    /// it: a frame cannot have expired a get. On paused time: the get's deadline is a millisecond
+    /// away and the test moves the clock past it before either event, so the assertions read an
+    /// order of events and no measured time. The lease check's wake sweeps too, which the face
+    /// handle's test holds. Red on a dispatch that sweeps at the lease check alone
+    /// (`deadline_wake` in `SharedSession::dispatch_on`).
+    #[tokio::test(start_paused = true)]
     async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = SharedSession::new(
@@ -13066,7 +13281,7 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
 
         shared.dispatch(
             face,
@@ -13074,19 +13289,21 @@ mod dispatch_wake_tests {
         );
         assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
 
-        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        shared.dispatch(face, IterationEvent::AppWake);
         assert_eq!(
             finals.load(Ordering::SeqCst),
             1,
-            "the wake sweeps the get whose deadline passed"
+            "the application wake sweeps the get whose deadline passed"
         );
     }
 
     /// The face as its drive holds it reaches the face's own session with no lock of the
     /// registry: with the registry held by this thread, the handle reads the face's deadline and
-    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
-    /// up by the id, as `SharedSession::dispatch` does.
-    #[tokio::test]
+    /// sweeps the due get at the wake on a thread of its own. On paused time, which the drive's
+    /// thread reads through the test's runtime, so the get is past its deadline by the clock's
+    /// move and not by a wait. Red on a handle that looks its face up by the id, as
+    /// `SharedSession::dispatch` does.
+    #[tokio::test(start_paused = true)]
     async fn a_face_handle_reaches_its_session_with_the_registry_held() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = Arc::new(
@@ -13117,12 +13334,15 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
         let handle = shared.face_handle(face).expect("the face is registered");
 
         let (done_tx, done) = std::sync::mpsc::channel();
         let registry = shared.lock();
+        let runtime = tokio::runtime::Handle::current();
         let drive = std::thread::spawn(move || {
+            // The session's clock is the runtime's paused one only inside the runtime's context.
+            let _entered = runtime.enter();
             let deadline = handle.next_reply_deadline_ms();
             handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
             let _ = done_tx.send(deadline);
@@ -13223,8 +13443,22 @@ mod dispatch_wake_tests {
         use wz_runtime_core::TimeSource as _;
         use wz_runtime_tokio::session_glue::{
             drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+            RecordIntake,
         };
         use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        /// The node's ingress for the face, which every face of a session is driven with.
+        struct NodeIngress<'a>(&'a SharedSession, u64);
+        impl RecordIntake for NodeIngress<'_> {
+            fn judges(&self) -> bool {
+                self.0.has_policy()
+            }
+            fn admit(
+                &mut self,
+                facts: &wz_session_core::judged::JudgedFacts<'_>,
+            ) -> wz_session_core::driver_loop::Admission {
+                self.0.admit_record(self.1, facts)
+            }
+        }
         let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -13271,7 +13505,7 @@ mod dispatch_wake_tests {
                 revised: revised.as_deref(),
             },
             LoopStages {
-                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                intake: NodeIngress(&shared, face),
                 after_dispatch: || core::future::ready(()),
             },
         );

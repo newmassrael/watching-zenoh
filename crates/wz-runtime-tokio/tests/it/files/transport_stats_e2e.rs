@@ -8,7 +8,7 @@
 //! Two wz nodes handshake over a loopback TCP link to Established. The
 //! InitSyn/InitAck/OpenSyn/OpenAck exchange routes EVERY emit through the one
 //! `send_wire` TX seam (where `transport-stats` counts tx_bytes/tx_msgs) and
-//! EVERY inbound frame through the single `dispatch_link_event` RX chokepoint
+//! EVERY inbound frame through the single `dispatch_datagram` RX chokepoint
 //! (where it counts rx_bytes/rx_msgs), so by Established BOTH sides have counted
 //! at least one tx and one rx wire message with non-zero bytes.
 //! `OpenedSession::stats()` exposes the snapshot. Deterministic (a TCP loopback
@@ -68,7 +68,7 @@ async fn handshake_increments_tx_and_rx_counters() {
 
     // By Established, the 2-round handshake has emitted >=2 frames and received
     // >=2 frames on each side (InitSyn/InitAck/OpenSyn/OpenAck), all routed
-    // through the counted send_wire (TX) + dispatch_link_event (RX) seams.
+    // through the counted send_wire (TX) + dispatch_datagram (RX) seams.
     for (who, s) in [
         ("initiator", opened_init.stats()),
         ("acceptor", opened_acc.stats()),

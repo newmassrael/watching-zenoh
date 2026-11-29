@@ -10,9 +10,9 @@ use std::any::Any;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, MatchId,
     MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed, SessionDrive,
-    SessionEngine, SubscriberSink, WireKey,
+    SessionEngine, WireKey,
 };
-use wz_capi_port::{Declared, EntityRow};
+use wz_capi_port::{Declared, EntityOrder, EntityRow};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -388,34 +388,27 @@ impl SessionEngine for SharedSession {
         SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
     }
 
-    fn declare_subscriber_on_wire(
+    fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         wire: WireKey,
-        allowed_origin: Locality,
         retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: EntityOrder,
     ) -> Result<Declared<EntityRow>, Refusal> {
-        let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
-        let declared = self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_subscriber_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
-                allowed_origin,
-                LinkRestriction::Any,
-                retraction,
-                sink,
-            )
-        })?;
-        self.keep_sink_release(declared.id, release);
-        Ok(declared.by_id())
+        SessionEngine::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            wire,
+            LinkRestriction::Any,
+            retraction,
+            order,
+        )
     }
 
     // The registry names its entities by their ids, which the rows it answers are.
-    fn undeclare_subscriber(&self, row: EntityRow) {
+    fn undeclare_entity(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {
-            SharedSession::undeclare_subscriber(self, id);
+            SharedSession::undeclare_entity(self, id);
         }
     }
 
@@ -581,37 +574,6 @@ impl SessionEngine for SharedSession {
         }
     }
 
-    #[cfg(feature = "queryable")]
-    fn declare_queryable_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: wz_capi_port::QueryableSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        self.declared_on_wire(wire, |wire| {
-            self.declare_port_queryable_on_links(
-                keyexpr.to_owned(),
-                wire,
-                complete,
-                allowed_origin,
-                LinkRestriction::Any,
-                retraction,
-                sink,
-            )
-        })
-        .map(Declared::by_id)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn undeclare_queryable(&self, row: EntityRow) {
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_queryable(self, id);
-        }
-    }
-
     // A reply holds the keep's value while it runs, so a release from another thread meanwhile
     // sends the Final once the reply has gone out. The runtime's hold answers under the key it
     // keeps itself, so the caller's is not read.
@@ -644,61 +606,6 @@ impl SessionEngine for SharedSession {
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         self.liveliness_get_on_port(ask, LinkRestriction::Any, fan, callback)
-    }
-
-    // The runtime's token names in its retraction the key it was declared on, which is the key
-    // `retraction` names: so whether it names one is all it needs.
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_liveliness_token_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
-                crate::runtime::session::LivelinessOptions::new()
-                    .with_retraction_naming_the_key(retraction.is_some()),
-                LinkRestriction::Any,
-            )
-        })
-        .map(EntityRow::by_id)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn undeclare_liveliness_token(&self, row: EntityRow) {
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_liveliness_token(self, id);
-        }
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        history: bool,
-        sink: wz_capi_port::LivelinessSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        // `#[non_exhaustive]`: built from its default and narrowed.
-        let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
-        options.history = history;
-        let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
-        let declared = self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_liveliness_subscriber_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
-                options,
-                LinkRestriction::Any,
-                sink,
-            )
-        })?;
-        self.keep_sink_release(declared.id, release);
-        Ok(declared.by_id())
     }
 
     #[cfg(feature = "query")]
@@ -781,105 +688,94 @@ impl SessionEngine for SharedSession {
     // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
     // operation that states one, so none of these refuses.
 
-    fn declare_subscriber_on_link_set(
+    fn declare_entity_on_link_set(
         &self,
         keyexpr: &str,
         wire: WireKey,
-        allowed_origin: Locality,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: EntityOrder,
     ) -> Result<Declared<EntityRow>, Refusal> {
-        let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
-        let declared = self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_subscriber_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
+        match order {
+            EntityOrder::Subscriber {
                 allowed_origin,
-                links,
-                retraction,
                 sink,
-            )
-        })?;
-        self.keep_sink_release(declared.id, release);
-        Ok(declared.by_id())
-    }
-
-    #[cfg(feature = "queryable")]
-    fn declare_queryable_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        complete: bool,
-        reach: wz_capi_port::DeclarationReach,
-        retraction: Option<RetractionKey>,
-        sink: wz_capi_port::QueryableSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        let wz_capi_port::DeclarationReach {
-            allowed_origin,
-            links,
-        } = reach;
-        self.declared_on_wire(wire, |wire| {
-            self.declare_port_queryable_on_links(
-                keyexpr.to_owned(),
-                wire,
+            } => {
+                let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
+                let declared = self.declared_on_wire(wire, |wire| {
+                    SharedSession::declare_subscriber_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        allowed_origin,
+                        links,
+                        retraction,
+                        sink,
+                    )
+                })?;
+                self.keep_sink_release(declared.id, release);
+                Ok(declared.by_id())
+            }
+            #[cfg(feature = "queryable")]
+            EntityOrder::Queryable {
                 complete,
                 allowed_origin,
-                links,
-                retraction,
                 sink,
-            )
-        })
-        .map(Declared::by_id)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_token_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_liveliness_token_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
-                crate::runtime::session::LivelinessOptions::new()
-                    .with_retraction_naming_the_key(retraction.is_some()),
-                links,
-            )
-        })
-        .map(EntityRow::by_id)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_subscriber_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        history: bool,
-        links: LinkRestriction,
-        sink: wz_capi_port::LivelinessSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        // `#[non_exhaustive]`: built from its default and narrowed.
-        let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
-        options.history = history;
-        let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
-        let declared = self.declared_on_wire(wire, |wire| {
-            SharedSession::declare_liveliness_subscriber_on_links(
-                self,
-                keyexpr.to_owned(),
-                wire,
-                options,
-                links,
-                sink,
-            )
-        })?;
-        self.keep_sink_release(declared.id, release);
-        Ok(declared.by_id())
+            } => self
+                .declared_on_wire(wire, |wire| {
+                    self.declare_port_queryable_on_links(
+                        keyexpr.to_owned(),
+                        wire,
+                        complete,
+                        allowed_origin,
+                        links,
+                        retraction,
+                        sink,
+                    )
+                })
+                .map(Declared::by_id),
+            // The runtime's token names in its retraction the key it was declared on, which is the
+            // key `retraction` names: so whether it names one is all it needs. No door lends a
+            // token's key.
+            #[cfg(feature = "liveliness")]
+            EntityOrder::Token => self
+                .declared_on_wire(wire, |wire| {
+                    SharedSession::declare_liveliness_token_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        crate::runtime::session::LivelinessOptions::new()
+                            .with_retraction_naming_the_key(retraction.is_some()),
+                        links,
+                    )
+                })
+                .map(|id| Declared {
+                    id: EntityRow::by_id(id),
+                    key: wz_capi_port::KeyView::ABSENT,
+                }),
+            #[cfg(feature = "liveliness")]
+            EntityOrder::LivelinessSubscriber { history, sink } => {
+                // `#[non_exhaustive]`: built from its default and narrowed.
+                let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
+                options.history = history;
+                let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
+                let declared = self.declared_on_wire(wire, |wire| {
+                    SharedSession::declare_liveliness_subscriber_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        options,
+                        links,
+                        sink,
+                    )
+                })?;
+                self.keep_sink_release(declared.id, release);
+                Ok(declared.by_id())
+            }
+            // A kind this build keeps no entry of: what the order handed goes with the refusal.
+            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            _ => Err(Refusal::NotBuilt),
+        }
     }
 
     #[cfg(feature = "liveliness-get")]
@@ -998,7 +894,7 @@ impl wz_capi_port::QueryHolder for FaceHolder {
 
 #[cfg(feature = "queryable")]
 impl SharedSession {
-    /// The queryable the port declares ([`SessionEngine::declare_queryable_on_wire`]), limited
+    /// The queryable the port declares ([`SessionEngine::declare_entity_on_wire`]), limited
     /// to the links of `links` (policy `entity-link-restriction`, see
     /// [`Self::declare_queryable_on_links`]). The port has no operation that carries a set of
     /// links, so a caller that holds the registry itself and states one calls this.

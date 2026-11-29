@@ -26,19 +26,21 @@
 #[cfg(any(feature = "routing-router-hat", test))]
 use hashbrown::HashMap;
 
+#[cfg(feature = "routing-router-hat")]
 use wz_codecs::wireexpr::WireexprOwned;
-use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
-use wz_session_core::network_message::MessageRef;
+use wz_session_core::judged::JudgedFacts;
+#[cfg(feature = "routing-router-hat")]
 use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant};
-use wz_session_core::wireexpr_resolve::{resolve_wireexpr_in, MappingSpaces};
+use wz_session_core::wireexpr_resolve::MappingSpaces;
 
-/// Resolve the GOVERNED keyexpr a §5.16 ACL enforcer gates for `msg`, alias-aware
-/// against `keyexpr_table` — the SSOT every `InterceptorContext::full_keyexpr`
-/// delegates to (one governed-kind match, not one per context). Push / Request /
-/// Response carry the keyexpr inline; a Declare resolves through
-/// [`declare_governed_keyexpr`]; an `Interest` carries it in its (mode != Final)
-/// body; any other kind — an alias declaration, the keyless `ResponseFinal`, an
-/// `Oam` — carries no governed keyexpr and answers `None`.
+/// Resolve the GOVERNED keyexpr a §5.16 ACL enforcer gates for the message of `facts`,
+/// alias-aware against `keyexpr_table` — the SSOT every
+/// `InterceptorContext::full_keyexpr` delegates to. The key is the one the facts hold
+/// ([`JudgedFacts::key`]): Push / Request / Response carry it inline; a declaration of a
+/// subscriber, a queryable or a token carries it inline and its retraction in the optional
+/// `ext_wire_expr`; an `Interest` carries it in its (mode != Final) body; any other kind — an
+/// alias declaration, the keyless `ResponseFinal`, an `Oam` — carries no governed keyexpr and
+/// answers `None`.
 ///
 /// `None` is NOT an admit verdict: an ungoverned kind admits because
 /// [`acl_action`](super::access_control) returns no action for it,
@@ -47,16 +49,18 @@ use wz_session_core::wireexpr_resolve::{resolve_wireexpr_in, MappingSpaces};
 /// timeout `Err`) is DENIED, as in every governed zenoh arm. The ONE exception is
 /// an INGRESS undeclare, which zenoh deliberately admits when its `ext_wire_expr`
 /// is unset; the enforcer owns that asymmetry, not this resolver, because it
-/// depends on the flow. Adding a new governed kind is a ONE-place edit here.
+/// depends on the flow. A retraction whose peer omitted the extension holds no key, which is that
+/// absent field (zenoh's `access_control.rs:472-485` admits it on ingress, `:762-776` denies it
+/// on egress).
 ///
 /// The peer-only form: what the routing forwarders call, each holding one face's table. A
 /// session that holds both spaces calls [`resolve_governed_keyexpr_in`].
 #[cfg(any(feature = "routing-router-hat", test))]
 pub(crate) fn resolve_governed_keyexpr(
-    msg: MessageRef<'_>,
+    facts: &JudgedFacts<'_>,
     keyexpr_table: &HashMap<u64, String>,
 ) -> Option<String> {
-    resolve_governed_keyexpr_in(msg, MappingSpaces::peer_only(keyexpr_table))
+    resolve_governed_keyexpr_in(facts, MappingSpaces::peer_only(keyexpr_table))
 }
 
 /// [`resolve_governed_keyexpr`] against BOTH id spaces, for a session that holds both.
@@ -73,65 +77,20 @@ pub(crate) fn resolve_governed_keyexpr_in<
     PS: wz_session_core::bounded::Storage,
     OS: wz_session_core::bounded::Storage,
 >(
-    msg: MessageRef<'_>,
+    facts: &JudgedFacts<'_>,
     spaces: MappingSpaces<'_, PS, OS>,
 ) -> Option<String> {
-    match msg {
-        MessageRef::Push(p) => resolve_wireexpr_in(&p.keyexpr.body, spaces),
-        MessageRef::Request(r) => resolve_wireexpr_in(&r.keyexpr.body, spaces),
-        MessageRef::Response(r) => resolve_wireexpr_in(&r.keyexpr.body, spaces),
-        MessageRef::Declare(d) => declare_governed_keyexpr(d, spaces),
-        // An Interest carries its keyexpr in the body zenoh writes only when the
-        // mode is not Final (`zenoh-codec network/interest.rs:69-73`), so a Final
-        // Interest answers `None` here — and is ungoverned at the action arm, the
-        // same place zenoh leaves it unfiltered.
-        MessageRef::Interest(i) => wz_session_core::interest_build::interest_body(&i.header_c_or_f)
-            .and_then(|b| b.keyexpr.as_ref())
-            .and_then(|we| resolve_wireexpr_in(&we.body, spaces)),
-        _ => None,
-    }
-}
-
-/// The governed keyexpr of a `Declare`, alias-resolved — the Declare half of
-/// [`resolve_governed_keyexpr`], split out because the six governed declaration
-/// bodies carry their keyexpr in TWO different places.
-///
-/// `DeclareSubscriber` / `DeclareQueryable` / `DeclareToken` carry it INLINE. The
-/// three undeclares carry only `{ id }` on the wire, so zenoh puts the keyexpr in
-/// the optional `ext_wire_expr` extension (`UndeclareSubscriber { id,
-/// ext_wire_expr }`) — read here through the same
-/// [`resolve_ext_keyexpr`](wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr)
-/// SSOT the forwarders' undeclare ingest already uses. An undeclare whose peer
-/// omitted that extension answers `None`, which is not a resolution FAILURE but
-/// an absent field: on ingress the enforcer admits it (zenoh's deliberate
-/// asymmetry, `access_control.rs:472-485`), on egress it denies (`:762-776`).
-fn declare_governed_keyexpr<
-    PS: wz_session_core::bounded::Storage,
-    OS: wz_session_core::bounded::Storage,
->(
-    declare: &DeclareOwned,
-    spaces: MappingSpaces<'_, PS, OS>,
-) -> Option<String> {
-    if let Some(we) = declare_subscriber_wireexpr(declare)
-        .or_else(|| declare_queryable_wireexpr(declare))
-        .or_else(|| declare_token_wireexpr(declare))
-    {
-        return resolve_wireexpr_in(&we.body, spaces);
-    }
-    let exts = match &declare.body {
-        DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => u.extensions.as_deref(),
-        DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => u.extensions.as_deref(),
-        DeclareOwnedVariant::CodecZenohUndeclToken(u) => u.extensions.as_deref(),
-        _ => return None,
-    };
-    // The extension names its key in the SENDER's space (`M=1`), which is the `peer` slot.
-    resolve_ext_keyexpr(exts, spaces.without_own())
+    // An Interest carries its keyexpr in the body zenoh writes only when the mode is not Final
+    // (`zenoh-codec network/interest.rs:69-73`), so a Final Interest holds no key, and is
+    // ungoverned at the action arm, the same place zenoh leaves it unfiltered.
+    facts.key()?.resolve_in(spaces)
 }
 
 /// The keyexpr `Wireexpr` a `DeclareSubscriber` declares interest in — `None` for
 /// a non-subscriber Declare body. Returns the raw `Wireexpr` (literal OR aliased)
 /// so the caller resolves it against the inbound face's alias table (B1b), rather
 /// than a pre-resolved literal string.
+#[cfg(feature = "routing-router-hat")]
 pub(crate) fn declare_subscriber_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
     match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclSubscriber(sub) => Some(&sub.keyexpr),
@@ -144,26 +103,10 @@ pub(crate) fn declare_subscriber_wireexpr(declare: &DeclareOwned) -> Option<&Wir
 /// [`declare_subscriber_wireexpr`]; returns the raw `Wireexpr` (literal OR
 /// aliased) so the caller resolves it against the inbound face's alias table
 /// (B1b), exactly as the subscriber side.
+#[cfg(feature = "routing-router-hat")]
 pub(crate) fn declare_queryable_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
     match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclQueryable(q) => Some(&q.keyexpr),
-        _ => None,
-    }
-}
-
-/// The keyexpr `Wireexpr` a `DeclareToken` declares a liveliness token for —
-/// `None` for a non-token Declare body. The liveliness-token twin of
-/// [`declare_subscriber_wireexpr`]; the `DeclareToken` carries its keyexpr
-/// inline (like `DeclareSubscriber`), returned raw (literal OR aliased) so the
-/// caller resolves it against the inbound face's alias table (B1b).
-///
-/// R311y458 dropped the `routing-token-tables` gate: [`resolve_governed_keyexpr`]
-/// calls it on every build that compiles this module, so it is no longer dead
-/// code without that feature and gating it would only cfg the §5.16 liveliness
-/// arms out of builds that do enforce them.
-pub(crate) fn declare_token_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
-    match &declare.body {
-        DeclareOwnedVariant::CodecZenohDeclToken(t) => Some(&t.keyexpr),
         _ => None,
     }
 }

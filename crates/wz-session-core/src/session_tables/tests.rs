@@ -136,7 +136,7 @@ fn subscribe(
 fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
     tables
         .subscribers_for(key, local)
-        .map(|(_, row)| *row.callback())
+        .map(|(_, row)| *row.callback().samples().unwrap())
         .collect()
 }
 
@@ -224,7 +224,12 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         retraction: Retraction::ById,
     };
     let sub = tables
-        .declare_subscriber("demo/s", Locality::Any, form.owning(Some(own.handle)), 1)
+        .declare_subscriber(
+            "demo/s",
+            Locality::Any,
+            form.owning(Some(OwnDeclaration::held(own.handle))),
+            1,
+        )
         .unwrap();
     let row = tables.subscribers().get(sub.handle).unwrap().key().as_str();
     // SAFETY: the subscriber's row stands.
@@ -275,7 +280,15 @@ fn every_kind_of_entity_takes_its_id_from_one_space() {
         .declare_liveliness_subscriber("d", true, KeyForm::default(), 3)
         .unwrap();
     assert_eq!([sub.id, qbl.id, token.id, live.id], [1, 2, 3, 4]);
-    assert_eq!(tables.subscribers().get(sub.handle).unwrap().callback(), &1);
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(sub.handle)
+            .unwrap()
+            .callback()
+            .samples(),
+        Some(&1)
+    );
     assert_eq!(
         tables.subscribers().get(sub.handle).unwrap().key().as_str(),
         "a"
@@ -412,12 +425,8 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
         .is_none());
     assert!(
         tables.release_drained_subscriber(&mut 0).is_none(),
-        "CONTROL: its call still runs"
+        "CONTROL: their calls still run"
     );
-    assert!(tables.release_drained_queryable(&mut 0).is_none());
-    assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
-        .is_none());
     assert!(
         !ended::<CClosure<u32>>(calls.0),
         "a live row's call marks nothing"
@@ -425,28 +434,125 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
     assert!(ended::<CClosure<u32>>(calls.1));
     assert!(ended::<CClosure<u32>>(calls.2));
     assert!(ended::<CClosure<u32>>(calls.3));
+    // Every kind of entity is a row of one table, walked once in its order.
     let mut cursor = 0;
-    assert!(tables.release_drained_subscriber(&mut cursor).is_some());
+    let first = tables
+        .release_drained_subscriber(&mut cursor)
+        .expect("the subscriber's drained row");
+    assert!(first.callback().samples().is_some());
+    let second = tables
+        .release_drained_subscriber(&mut cursor)
+        .expect("the queryable's drained row, of the same table");
+    assert!(second.callback().queries().is_some());
+    let third = tables
+        .release_drained_subscriber(&mut cursor)
+        .expect("the liveliness subscriber's drained row, of the same table");
+    assert!(third.callback().tokens().is_some());
     assert!(
         tables.release_drained_subscriber(&mut cursor).is_none(),
         "each once"
     );
     assert!(!tables.subscribers().holds_slot(gone.handle));
+    assert!(!tables.queryables().holds_slot(qbl.handle));
+    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
     assert!(
         tables.subscribers().contains(kept.handle),
         "the live row is not taken"
     );
     assert!(tables.release_drained_subscriber(&mut 0).is_none());
-    assert!(tables.release_drained_queryable(&mut 0).is_some());
-    assert!(!tables.queryables().holds_slot(qbl.handle));
-    assert!(tables.release_drained_queryable(&mut 0).is_none());
+}
+
+/// One walk over a table named as data takes out each drained row once, as its kind's variant.
+/// Every kind of entity with a callback is a row of one table, so any of their names walks every
+/// kind. The CONTROL is the walk while the calls still run, which takes nothing. Turned red by an
+/// arm of `release_drained_row` that walks a table of its own for a kind or wraps another kind's
+/// variant (`TakenRow::of_listener`), and by one that answers a table whose rows hold no callback
+/// with a row.
+#[test]
+fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
+    let mut tables = latched_tables();
+    let sub = tables
+        .declare_subscriber("s", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(2))
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("l", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let calls = (
+        tables.begin_subscriber(sub.handle).unwrap(),
+        tables.begin_queryable(qbl.handle).unwrap(),
+        tables.begin_liveliness_subscriber(live.handle).unwrap(),
+    );
     assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
-        .is_some());
-    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
-    assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
+        .undeclare_subscriber(sub.handle)
+        .unwrap()
+        .taken
         .is_none());
+    assert!(tables
+        .undeclare_queryable(qbl.handle)
+        .unwrap()
+        .taken
+        .is_none());
+    assert!(tables
+        .undeclare_liveliness_subscriber(live.handle)
+        .unwrap()
+        .taken
+        .is_none());
+    let called = [
+        DeclaredTable::Subscribers,
+        DeclaredTable::Queryables,
+        DeclaredTable::LivelinessSubscribers,
+    ];
+    for table in called {
+        assert!(
+            tables.release_drained_row(table, &mut 0).is_none(),
+            "CONTROL: its call still runs"
+        );
+    }
+    assert!(ended::<CClosure<u32>>(calls.0));
+    assert!(ended::<CClosure<u32>>(calls.1));
+    assert!(ended::<CClosure<u32>>(calls.2));
+    for table in [
+        DeclaredTable::Keyexprs,
+        DeclaredTable::Tokens,
+        DeclaredTable::Interests,
+    ] {
+        assert!(
+            tables.release_drained_row(table, &mut 0).is_none(),
+            "a table whose rows call nothing"
+        );
+    }
+    let mut cursor = 0;
+    assert!(
+        matches!(
+            tables.release_drained_row(DeclaredTable::Queryables, &mut cursor),
+            Some(TakenRow::Subscriber(_))
+        ),
+        "the queryables' name walks the one table, its first drained row a subscriber's"
+    );
+    assert!(tables.queryables().holds_slot(qbl.handle));
+    assert!(matches!(
+        tables.release_drained_row(DeclaredTable::Subscribers, &mut cursor),
+        Some(TakenRow::Queryable(_))
+    ));
+    assert!(
+        matches!(
+            tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut cursor),
+            Some(TakenRow::LivelinessSubscriber(_))
+        ),
+        "the same table's next drained row, as its kind's variant"
+    );
+    assert!(
+        tables
+            .release_drained_row(DeclaredTable::Subscribers, &mut cursor)
+            .is_none(),
+        "each once"
+    );
+    assert!(!tables.subscribers().holds_slot(sub.handle));
+    assert!(!tables.queryables().holds_slot(qbl.handle));
+    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
 }
 
 #[test]
@@ -651,6 +757,41 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.keyexpr, Some(prefix.id));
     assert!(tables.keyexprs().is_empty());
+}
+
+/// A row's retraction names its key as the row says, read off the row by the one undeclaration:
+/// a liveliness subscriber's names none, its retraction being its Interest's Final, whatever form
+/// its key was declared in. The CONTROL is the subscriber of the same form, whose retraction names
+/// its key. Turned red by `RetractedEntity::retracted_by_key` reading the row as of another kind,
+/// or by `read_row` naming a key it says is not retracted by one.
+#[test]
+fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
+    let mut tables = Tables::new();
+    let form = KeyForm {
+        prefix: None,
+        own: None,
+        retraction: Retraction::AsAnnounced,
+    };
+    let sub = tables
+        .declare_subscriber("r/s", Locality::Any, form, 1)
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("r/l", false, form, 2)
+        .unwrap();
+    let sub = tables.undeclare_row(DeclaredRow::of(sub.handle)).unwrap();
+    assert!(
+        sub.retraction.is_some(),
+        "CONTROL: a subscriber's retraction names its key"
+    );
+    let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
+    assert!(matches!(
+        live.taken,
+        Some(TakenRow::LivelinessSubscriber(2))
+    ));
+    assert!(
+        live.retraction.is_none(),
+        "a liveliness subscriber's retraction names no key"
+    );
 }
 
 #[test]
@@ -1096,7 +1237,7 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
         tables
             .subscribers()
             .get(declared.handle)
-            .map(|row| *row.callback()),
+            .and_then(|row| row.callback().samples().copied()),
         Some(4)
     );
     assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
@@ -1129,7 +1270,7 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
     let token = tables.declare_token("t", KeyForm::default()).unwrap();
     let qbls: Vec<u32> = tables
         .queryables_for("q", false)
-        .map(|(_, row)| *row.callback())
+        .filter_map(|(_, row)| row.callback().queries().copied())
         .collect();
     assert_eq!(qbls, std::vec![1]);
     assert_eq!(tables.queryables_for("q", true).count(), 0);
@@ -2384,6 +2525,290 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
     assert_eq!(undeclared.taken.unwrap(), 1);
 }
 
+/// The subscribers and the liveliness subscribers are rows of one table, each kind held to its own
+/// bound there: lent two subscribers' rows and one liveliness subscriber's, the table refuses a
+/// third subscriber while a row stands free, and a second liveliness subscriber while a
+/// subscriber's row stands free. A sample reaches no liveliness subscriber's row. The CONTROL is
+/// each kind declared up to its bound. Turned red by `subscriber_kind_has_room` counting the other
+/// kind's rows or no kind's, by `subscriber_rows` lending the table one kind's rows alone, or by a
+/// walk of the samples that does not pass a liveliness subscriber's row by
+/// (`SubscriberRows::each_row_mut`).
+#[test]
+fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
+    use crate::pubsub::LocalSubscribers;
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    assert_eq!(
+        tables.subscribers().capacity(),
+        rows.entity_rows(),
+        "one table is lent every kind's rows"
+    );
+    for (n, key) in [(1, "a/b"), (2, "a/c")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), n)
+            .expect("CONTROL: under the subscribers' bound");
+    }
+    let refused = tables
+        .declare_subscriber("a/d", Locality::Any, KeyForm::default(), 3)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 3)
+    );
+    assert!(
+        tables.subscribers().len() < tables.subscribers().capacity(),
+        "refused by its kind's bound, a row standing free"
+    );
+    let live = tables
+        .declare_liveliness_subscriber("a/l", false, KeyForm::default(), 9)
+        .expect("CONTROL: under the liveliness subscribers' bound");
+    let mut heard = Vec::new();
+    let fired = tables.fire_matching("a/l", false, false, |_, row: RowAccess<'_, u32>| {
+        heard.push(*row.row())
+    });
+    assert_eq!(
+        (fired, heard),
+        (0, Vec::new()),
+        "a sample reaches no liveliness subscriber"
+    );
+    let first = tables
+        .subscribers_for("a/b", false)
+        .map(|(handle, _)| handle)
+        .next();
+    assert!(tables.undeclare_subscriber(first.unwrap()).is_some());
+    let refused = tables
+        .declare_liveliness_subscriber("a/m", false, KeyForm::default(), 8)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 8),
+        "past its kind's bound, a subscriber's row standing free"
+    );
+    assert!(tables.liveliness_subscribers().get(live.handle).is_some());
+}
+
+/// The session's own tokens are rows of the one table of entities, of a kind of their own: each
+/// held to its own bound there, reached by no sample's walk and no peer token's fan, read back as
+/// a token through a word of any of the table's names, and undeclared through such a word as a
+/// token, its retraction read off its row. The CONTROL is the subscriber on the same key, which a
+/// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
+/// `subscriber_kind_has_room` counting another kind's rows for a token, by a walk of the samples or
+/// of a peer's tokens that does not pass a token's row by, or by `undeclare_row` handing a token
+/// back as another kind.
+#[test]
+fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let sub = tables
+        .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound")
+        .handle;
+    let token = tables
+        .declare_token("t/a", KeyForm::default())
+        .expect("under the tokens' bound");
+    assert_eq!(
+        tables.declare_token("t/b", KeyForm::default()),
+        Err(RegisterError::TableFull),
+        "past the tokens' bound, a row of the table standing free"
+    );
+    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert_eq!(
+        DeclaredRow::of(token.handle).row,
+        tables
+            .slots_of(DeclaredTable::Subscribers)
+            .nth_live(1)
+            .expect("the token's row follows the subscriber's"),
+        "one table holds the subscriber and the token"
+    );
+    let reached: Vec<SubscriberHandle> = tables
+        .subscribers_for("t/a", false)
+        .map(|(handle, _)| handle)
+        .collect();
+    assert_eq!(
+        reached,
+        [sub],
+        "CONTROL: a sample reaches the subscriber alone"
+    );
+    {
+        use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+            .fire_matching("t/a", false, |_| true, |_, _| {});
+        assert_eq!(told, 0, "a peer's token reaches no token of the session's");
+    }
+    let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
+    assert_eq!(tokens, [token.handle]);
+    assert!(
+        tables.tokens().get(sub.tag()).is_none(),
+        "a subscriber's row is no token"
+    );
+    let word = DeclaredRow {
+        table: DeclaredTable::Subscribers,
+        row: DeclaredRow::of(token.handle).row,
+    };
+    assert_eq!(
+        tables.entity_of(word).map(|(id, _)| id),
+        None,
+        "named as a subscriber, no subscriber"
+    );
+    let undeclared = tables
+        .undeclare_row(word)
+        .expect("a walk of the table's slots undeclares a token");
+    assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
+    assert_eq!(undeclared.id, token.id);
+    assert!(!tables.tokens().holds_slot(token.handle));
+}
+
+/// The session's own queryables are rows of the one table of entities, of a kind of their own:
+/// held to their own bound there, reached by no sample's walk and no peer token's fan, asked
+/// through the queryables' view alone, their completeness kept on the row, read back as a
+/// queryable through a word of any of the table's names, and undeclared through such a word as a
+/// queryable. The CONTROL is the subscriber on the same key, which a sample reaches and a query
+/// does not. Turned red by `declare_queryable` writing a row of another kind or none, by
+/// `subscriber_kind_has_room` counting another kind's rows for a queryable, by a walk of the
+/// samples or of the queryables that does not pass a row of the other kind by, by a row that drops
+/// its completeness, or by `undeclare_row` handing a queryable back as another kind.
+#[test]
+fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let sub = tables
+        .declare_subscriber("q/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound")
+        .handle;
+    let qbl = tables
+        .declare_queryable("q/a", Locality::Any, true, KeyForm::default(), 2)
+        .expect("under the queryables' bound");
+    let refused = tables
+        .declare_queryable("q/b", Locality::Any, false, KeyForm::default(), 3)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 3),
+        "past the queryables' bound, a row of the table standing free"
+    );
+    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert_eq!(
+        DeclaredRow::of(qbl.handle).row,
+        tables
+            .slots_of(DeclaredTable::Subscribers)
+            .nth_live(1)
+            .expect("the queryable's row follows the subscriber's"),
+        "one table holds the subscriber and the queryable"
+    );
+    let reached: Vec<SubscriberHandle> = tables
+        .subscribers_for("q/a", false)
+        .map(|(handle, _)| handle)
+        .collect();
+    assert_eq!(
+        reached,
+        [sub],
+        "CONTROL: a sample reaches the subscriber alone"
+    );
+    {
+        use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+            .fire_matching("q/a", false, |_| true, |_, _| {});
+        assert_eq!(told, 0, "a peer's token reaches no queryable");
+    }
+    {
+        use crate::query::LocalQueryables;
+        let mut asked = Vec::new();
+        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
+            .fire_matching_queryables(
+                "q/a",
+                KeyFacts::of("q/a"),
+                crate::pubsub::HeardFrom::remote_through(
+                    false,
+                    crate::link_restriction::FaceLink::UNNAMED,
+                ),
+                None,
+                |handle, row| {
+                    asked.push((handle, *row.row()));
+                },
+            );
+        assert_eq!(fired, 1);
+        assert_eq!(
+            asked,
+            [(qbl.handle, 2)],
+            "a query reaches the queryable alone"
+        );
+    }
+    assert!(
+        tables
+            .queryables()
+            .get(qbl.handle)
+            .expect("the queryable's row")
+            .complete(),
+        "its completeness is kept on its row"
+    );
+    assert!(
+        tables.queryables().get(sub.tag()).is_none(),
+        "a subscriber's row is no queryable"
+    );
+    assert_eq!(
+        tables
+            .entity_of(DeclaredRow::of(qbl.handle))
+            .map(|(id, _)| id),
+        Some(qbl.id)
+    );
+    let word = DeclaredRow {
+        table: DeclaredTable::Subscribers,
+        row: DeclaredRow::of(qbl.handle).row,
+    };
+    assert_eq!(
+        tables.entity_of(word).map(|(id, _)| id),
+        None,
+        "named as a subscriber, no subscriber"
+    );
+    let undeclared = tables
+        .undeclare_row(word)
+        .expect("a walk of the table's slots undeclares a queryable");
+    assert!(matches!(undeclared.taken, Some(TakenRow::Queryable(2))));
+    assert_eq!(undeclared.id, qbl.id);
+    assert!(!tables.queryables().holds_slot(qbl.handle));
+}
+
+/// Every kind's row of the one table of entities is admitted and written by one body, which keeps
+/// each kind's facts and moves the epoch a sample's match cache is read under for a subscriber
+/// alone: a queryable keeps its origin and completeness, a liveliness subscriber its history, and
+/// neither, nor a token, moves the epoch. The CONTROL is the subscriber, which moves it by one.
+/// Turned red by `put_listener` moving the epoch for a row no sample reaches, or dropping a field
+/// of `RowFacts` it was handed.
+#[test]
+fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
+    use crate::pubsub::LocalSubscribers;
+    let mut tables = Tables::new();
+    let start = tables.epoch();
+    let qbl = tables
+        .declare_queryable("e/q", Locality::Remote, true, KeyForm::default(), 1)
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("e/l", true, KeyForm::default(), 2)
+        .unwrap();
+    tables.declare_token("e/t", KeyForm::default()).unwrap();
+    assert_eq!(tables.epoch(), start, "no row a sample reaches was written");
+    let row = tables
+        .queryables()
+        .get(qbl.handle)
+        .expect("the queryable's row");
+    assert_eq!(row.origin(), Locality::Remote);
+    assert!(row.complete());
+    assert!(tables
+        .liveliness_subscribers()
+        .get(live.handle)
+        .expect("the liveliness subscriber's row")
+        .history());
+    subscribe(&mut tables, "e/s", Locality::Any, 3);
+    assert_eq!(
+        tables.epoch(),
+        start.wrapping_add(1),
+        "CONTROL: a subscriber's row moves it"
+    );
+}
+
 #[test]
 fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     let rows = small_rows();
@@ -2478,8 +2903,10 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
 
 #[test]
 fn lent_tables_past_a_build_bound_are_refused() {
+    // The one table of entities is bound by the rows of every kind it holds together; each kind's
+    // own bound is held as a row of it is declared (`subscriber_kind_has_room`).
     let rows = TableRows {
-        subscribers: caps::MAX_SUBSCRIPTIONS + 1,
+        subscribers: SUBSCRIBER_ROWS + 1,
         ..small_rows()
     };
     let mut arena = arena(1 << 16);
@@ -2656,7 +3083,7 @@ fn a_build_without_snapshots_holds_no_snapshot() {
 fn a_refused_table_leaves_the_tables_after_it_unlent() {
     let within = small_rows();
     let past = TableRows {
-        subscribers: caps::MAX_SUBSCRIPTIONS + 1,
+        subscribers: SUBSCRIBER_ROWS + 1,
         ..small_rows()
     };
     let before = <Keyexprs<Lent>>::arena_bytes(past.keyexprs).unwrap();
@@ -2684,24 +3111,25 @@ impl RowCallbacks for NoQueryables {
     type GetPresence = Present;
 }
 
-/// Tables that keep no queryable lend no table of them, find none and refuse one, handing its
-/// callback back. The CONTROL is the same rows on tables that keep queryables, which lend the
-/// queryables' table and take the declaration.
+/// Tables that keep no queryable lend the one table of entities no queryable's rows, find none
+/// and refuse one, handing its callback back. The CONTROL is the same rows on tables that keep
+/// queryables, whose one table is lent their rows too and takes the declaration. Turned red by a
+/// table lent a queryable's rows its tables keep none of, or a declaration admitted there.
 #[test]
 fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
     let rows = small_rows();
     let kept = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
     let absent = SessionTables::<NoQueryables, Lent>::arena_bytes(&rows).unwrap();
-    assert_eq!(
-        kept - absent,
-        <Queryables<Calls, Lent>>::arena_bytes(rows.queryables).unwrap(),
-        "the queryables' table is all the difference"
-    );
     let mut lent = arena(absent);
     let mut tables =
         SessionTables::<NoQueryables, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
     assert_eq!(lent.high_water(), absent);
-    assert!(tables.kept_queryables().is_none());
+    assert_eq!(
+        tables.subscribers().capacity(),
+        rows.entity_rows() - rows.queryables,
+        "the one table of entities is lent no queryable's rows"
+    );
+    assert!(tables.queryables().iter().next().is_none());
     let refused = tables
         .declare_queryable("q", Locality::Any, false, KeyForm::default(), 7)
         .unwrap_err();
@@ -2717,6 +3145,7 @@ fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
     ));
     let mut whole = arena(kept);
     let mut control = SessionTables::<Calls, Lent>::lent(&mut whole, keys(256), &rows).unwrap();
+    assert_eq!(control.subscribers().capacity(), rows.entity_rows());
     assert!(
         control
             .declare_queryable("q", Locality::Any, false, KeyForm::default(), 7)
@@ -2757,7 +3186,7 @@ fn lent_tables_lie_where_their_description_counts_them() {
     );
     let lines = SessionTables::<Calls, Lent>::places(0, 0);
     let region = SessionTables::<Calls, Region>::places(0, 0);
-    let counts = rows.counts();
+    let counts = SessionTables::<Calls, Lent>::row_counts(&rows);
     assert_eq!(lines.seq_lines().len(), region.seq_lines().len());
     for (line, placed) in lines.seq_lines().iter().zip(region.seq_lines()) {
         assert_eq!(
@@ -3039,7 +3468,7 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let own = tables.declare_keyexpr("demo/l").unwrap();
     let form = KeyForm {
         prefix: Some(prefix.handle),
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let live = tables
@@ -3351,7 +3780,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
     let own = tables.declare_keyexpr("demo/o").unwrap();
     let form = KeyForm {
         prefix: None,
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let sub = tables
@@ -3366,8 +3795,93 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
     assert_eq!(undeclared.named, Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        KeyForm::default().owning(Some(own.handle)).own,
-        Some(own.handle)
+        KeyForm::default()
+            .owning(Some(OwnDeclaration::held(own.handle)))
+            .own,
+        Some(OwnDeclaration::held(own.handle))
+    );
+}
+
+/// A row takes over the hold its declaring caller hands it of the declaration of its own key: it
+/// takes none of its own, so the declaration goes with the row once the caller let go of it no
+/// other way; a full count does not refuse the hold it already counts; and a refused entity
+/// leaves the hold with the caller. The same holds where the handed declaration is also the one
+/// the key is named by, as a queryable's and a token's are.
+///
+/// # Control
+///
+/// `Declaring::declare` holding the handed declaration once more reds the first and the third
+/// retractions (the declaration outlives the row); `Declaring::holdable` refusing a handed full
+/// count reds the full declaration's token; a refusal that takes the hold reds the last
+/// `undeclare_keyexpr`.
+#[test]
+fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
+    let mut tables = Tables::new();
+    // The caller's hold is the declaration's one count; it hands it to the subscriber's row.
+    let own = tables.declare_keyexpr("demo/h").unwrap();
+    let form = KeyForm::default().owning(Some(OwnDeclaration::handed(own.handle)));
+    let sub = tables
+        .declare_subscriber("demo/h/**", Locality::Any, form, 1)
+        .unwrap();
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(
+        undeclared.named,
+        Some(own.id),
+        "the row's hold was the last"
+    );
+    assert_eq!(tables.keyexpr_by_id(own.id), None);
+
+    // A declaration whose count is full with the caller's hold among its holders is not refused.
+    let full = tables.declare_keyexpr("demo/f").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let handed_full = KeyForm {
+        prefix: Some(full.handle),
+        own: Some(OwnDeclaration::handed(full.handle)),
+        retraction: Retraction::ById,
+    };
+    let token = tables
+        .declare_token("demo/f/x", handed_full)
+        .expect("the handed hold is counted already");
+    assert_eq!(
+        tables.keyexprs().get(full.handle).unwrap().holds(),
+        KeyexprHolds::MAX,
+        "no hold was taken"
+    );
+    assert_eq!(tables.undeclare_token(token.handle).unwrap().keyexpr, None);
+
+    // Named by the declaration it hands too: held once, and let go of with the row.
+    let both = tables.declare_keyexpr("demo/q").unwrap();
+    let form = KeyForm {
+        prefix: Some(both.handle),
+        own: Some(OwnDeclaration::handed(both.handle)),
+        retraction: Retraction::ById,
+    };
+    let token = tables.declare_token("demo/q/x", form).unwrap();
+    let row = tables.tokens().get(token.handle).unwrap().key();
+    assert_eq!(row.holds(), (Some(both.handle), None));
+    let undeclared = tables.undeclare_token(token.handle).unwrap();
+    assert_eq!(
+        undeclared.keyexpr,
+        Some(both.id),
+        "the row's hold was the last"
+    );
+
+    // Refused for a declaration it would hold besides: the caller keeps the hold it handed.
+    while tables.retain_keyexpr(full.handle) {}
+    let kept = tables.declare_keyexpr("demo/k").unwrap();
+    let refusing = KeyForm {
+        prefix: Some(full.handle),
+        own: Some(OwnDeclaration::handed(kept.handle)),
+        retraction: Retraction::ById,
+    };
+    let Err(refused) = tables.declare_subscriber("demo/f/k", Locality::Any, refusing, 2) else {
+        panic!("a subscriber holding the full declaration was declared");
+    };
+    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    assert_eq!(
+        tables.undeclare_keyexpr(kept.handle),
+        Some(kept.id),
+        "the caller's hold is the one left"
     );
 }
 
@@ -3399,7 +3913,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
         tables.declare_token("demo/f/x", by_prefix).map(|_| ()),
         Err(RegisterError::KeyexprHoldsFull)
     );
-    let by_own = KeyForm::default().owning(Some(full.handle));
+    let by_own = KeyForm::default().owning(Some(OwnDeclaration::held(full.handle)));
     let Err(refused) = tables.declare_subscriber("demo/f/x", Locality::Any, by_own, 7) else {
         panic!("a subscriber holding the full declaration was declared");
     };
@@ -3435,7 +3949,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     assert_eq!(tables.retract_keyexpr(gone.handle), Some(gone.id));
     let whole = KeyForm {
         prefix: Some(gone.handle),
-        own: Some(gone.handle),
+        own: Some(OwnDeclaration::held(gone.handle)),
         retraction: Retraction::ById,
     };
     let token = tables.declare_token("demo/g/x", whole).unwrap();
@@ -3982,7 +4496,15 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
 
 /// How many samples the subscriber `handle` names was handed.
 fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
-    tables.subscribers().get(handle).unwrap().callback().0.get()
+    tables
+        .subscribers()
+        .get(handle)
+        .unwrap()
+        .callback()
+        .samples()
+        .unwrap()
+        .0
+        .get()
 }
 
 /// A pair reads each half under the storage policy that keeps it: the peer's aliases of the
@@ -4099,6 +4621,8 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
             .get(second.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         1
@@ -4136,7 +4660,7 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     assert!(ended::<Counted>(call));
     let row = tables.release_subscriber(sub.handle).unwrap();
     assert_eq!(
-        row.callback().0.get(),
+        row.callback().samples().unwrap().0.get(),
         1,
         "delivered to once, before it was undeclared"
     );
@@ -4192,6 +4716,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(peers.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         4
@@ -4202,6 +4728,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(own.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         0,
@@ -4259,11 +4787,25 @@ fn every_subscriber_is_told_a_plain_frame_ended() {
         .unwrap();
     tables.end_plain_frame(&mut ());
     assert_eq!(
-        tables.subscribers().get(any.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(any.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
     assert_eq!(
-        tables.subscribers().get(own.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(own.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
 }
@@ -4425,16 +4967,17 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     }
     let fire = |tables: &mut Tables, remote: bool, target: Option<QueryTarget>| {
         let mut asked = Vec::new();
-        let fired = tables.queryables.fire_matching_queryables(
-            "q/a",
-            KeyFacts::of("q/a"),
-            crate::pubsub::HeardFrom::remote_through(
-                remote,
-                crate::link_restriction::FaceLink::UNNAMED,
-            ),
-            target,
-            |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
-        );
+        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.subscribers)
+            .fire_matching_queryables(
+                "q/a",
+                KeyFacts::of("q/a"),
+                crate::pubsub::HeardFrom::remote_through(
+                    remote,
+                    crate::link_restriction::FaceLink::UNNAMED,
+                ),
+                target,
+                |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
+            );
         assert_eq!(fired, asked.len());
         asked
     };
@@ -4443,19 +4986,22 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     assert_eq!(fire(&mut tables, false, None), [1, 3]);
     #[cfg(feature = "storage-profile")]
     {
-        assert!(tables.queryables.has_local_queryable("q/a", false));
-        assert!(!tables.queryables.has_local_queryable("elsewhere", false));
+        assert!(tables.queryables().has_local_queryable("q/a", false));
+        assert!(!tables.queryables().has_local_queryable("elsewhere", false));
     }
 }
 
 /// The table set's liveliness subscribers are told a peer's tokens by the registry's rule: a live
 /// token reaches every subscriber on a key it intersects, a historical one only those that asked
 /// for history; a subscriber is found by its Interest's id, and the responder's end of its history
-/// marks it.
+/// marks it. A subscriber's row of the one table, on the token's key, is told nothing. Turned red
+/// by the liveliness subscribers' walk handing a subscriber's row (`fire_matching`'s kind check).
 #[test]
 fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule() {
     use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
     let mut tables = Tables::new();
+    // A subscriber's row of the same table, on the same key, is passed by every token.
+    subscribe(&mut tables, "l/a", Locality::Any, 7);
     tables
         .declare_liveliness_subscriber("l/a", false, KeyForm::default(), 1)
         .unwrap();
@@ -4467,7 +5013,10 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired = tables.liveliness_subscribers.fire_matching(
+        let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
+            &mut tables.subscribers,
+        )
+        .fire_matching(
             "l/a",
             historical,
             |_| true,
@@ -4485,10 +5034,9 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .unwrap()
             .id(),
     );
-    assert_eq!(tables.liveliness_subscribers.pattern_of(id), Some("l/a"));
+    assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        tables
-            .liveliness_subscribers
+        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -4501,7 +5049,8 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    tables.liveliness_subscribers.mark_history_complete(id);
+    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
+        .mark_history_complete(id);
     assert!(complete(&tables));
 }
 
@@ -4559,7 +5108,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             "demo/pub",
             false,
             None,
-            Some(declared.handle),
+            Some(OwnDeclaration::held(declared.handle)),
         )
         .unwrap();
     assert_eq!(holds(&tables), Some(2), "the declarer's and the row's");
@@ -4601,7 +5150,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             "demo/full",
             false,
             Some(InterestName::whole("demo/full")),
-            Some(full.handle),
+            Some(OwnDeclaration::held(full.handle)),
         ),
         Err(RegisterError::KeyexprHoldsFull)
     ));
@@ -4610,6 +5159,88 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
         tables.keyexprs().get(full.handle).map(|row| row.holds()),
         Some(KeyexprHolds::MAX),
         "CONTROL: the count is full"
+    );
+}
+
+/// A write filter's row takes over the hold its caller hands of the declaration its key is named
+/// by: held once, by the row, until the filter goes; a full count that holds the handed hold
+/// already does not refuse it; and a refused filter leaves the hold with the caller.
+///
+/// # Control
+///
+/// `declare_filter` holding the handed declaration once more reds the first count (two) and the
+/// last retraction; `Declaring::holdable` refusing a handed full count reds the full filter; a
+/// refusal that takes the hold reds the last `undeclare_keyexpr`.
+#[test]
+fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        publishers: 1,
+        ..rows()
+    });
+    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    // The caller's hold is the declaration's one count; it hands it to the filter's row.
+    let own = tables.declare_keyexpr("demo/pub").unwrap();
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/pub",
+            false,
+            Some(InterestName::whole("demo/pub")),
+            Some(OwnDeclaration::handed(own.handle)),
+        )
+        .unwrap();
+    assert_eq!(holds(&tables, own.handle), Some(1), "the row's hold alone");
+    assert_eq!(
+        tables.write_filters().get(filter.handle).unwrap().own(),
+        Some(own.handle)
+    );
+    let unwatched = tables
+        .undeclare_write_filter(filter.handle, |_, _| {})
+        .unwrap();
+    assert_eq!(unwatched.held, Some(own.handle), "the row's hold goes out");
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        Some(own.id),
+        "the row's hold was the last"
+    );
+
+    // A full count with the handed hold among its holders is not refused, and takes none more.
+    let full = tables.declare_keyexpr("demo/full").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/full",
+            false,
+            None,
+            Some(OwnDeclaration::handed(full.handle)),
+        )
+        .expect("the handed hold is counted already");
+    assert_eq!(holds(&tables, full.handle), Some(KeyexprHolds::MAX));
+    assert!(tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .is_some());
+
+    // Refused for want of room: the caller keeps the hold it handed.
+    let kept = tables.declare_keyexpr("demo/kept").unwrap();
+    assert!(tables
+        .declare_write_filter_as(Plane::Subscribers, "demo/x", false, None, None)
+        .is_ok());
+    assert!(matches!(
+        tables.declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/kept",
+            false,
+            None,
+            Some(OwnDeclaration::handed(kept.handle)),
+        ),
+        Err(RegisterError::TableFull)
+    ));
+    assert_eq!(
+        tables.undeclare_keyexpr(kept.handle),
+        Some(kept.id),
+        "the caller's hold is the one left"
     );
 }
 
@@ -4905,8 +5536,9 @@ fn a_variant_of_a_kind_not_kept_takes_no_room() {
 }
 
 /// Each table of declarations is read through its own slots, and a row of any of them named as
-/// data has the rank its table's walk gives it. Turned red by a table read through another
-/// kind's slots, each table holding a count of rows no other holds.
+/// data has the rank its table's walk gives it; every kind of entity is a row of one table, read
+/// through its slots by any of their names. Turned red by a table read through another table's
+/// slots, each other table holding a count of rows no other holds.
 #[test]
 fn each_table_of_declarations_is_read_through_its_own_slots() {
     let mut tables = Tables::new();
@@ -4954,7 +5586,7 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredTable::LivelinessSubscribers,
     ]
     .map(|table| tables.slots_of(table).len());
-    assert_eq!(lens, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(lens, [1, 17, 3, 17, 17, 17]);
     let last = [
         DeclaredRow::of(keyexpr.handle),
         DeclaredRow::of(subscribers[1].handle),
@@ -4963,10 +5595,14 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredRow::of(tokens[4]),
         DeclaredRow::of(lives[5]),
     ];
-    for (declared, len) in last.into_iter().zip(lens) {
+    // The queryables, the tokens and the liveliness subscribers are rows of the one table of
+    // entities, declared after the two subscribers: the last queryable the sixth row, the last token
+    // the eleventh, the last liveliness subscriber the seventeenth.
+    let ranks = [0, 1, 2, 5, 10, 16];
+    for (declared, rank) in last.into_iter().zip(ranks) {
         let slots = tables.slots_of(declared.table);
-        assert_eq!(slots.rank_of(declared.row), Some(len - 1));
-        assert_eq!(slots.nth_live(len - 1), Some(declared.row));
+        assert_eq!(slots.rank_of(declared.row), Some(rank));
+        assert_eq!(slots.nth_live(rank), Some(declared.row));
     }
     assert_eq!(
         DeclaredRow::of(subscribers[0].handle).table,
@@ -4975,10 +5611,11 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
 }
 
 /// A row's word names its table and its handle, and names that handle back only as a row of its
-/// own table: the first subscriber and the first liveliness subscriber hold the same handle's bits
-/// (the CONTROL), and each one's word names no row of the other's table. A word that names no
-/// table, or no handle, names no row. Turned red by a word that leaves out its table, or a
-/// handle read off a row of another table.
+/// own kind: a subscriber and a liveliness subscriber are two rows of one table (the CONTROL), and
+/// each one's word names no row of the other kind, nor does its slot read as one. A word that
+/// names no table, or no handle, names no row. Turned red by a word that leaves out its table, a
+/// handle read off a row of another kind, or a liveliness subscribers' read of a subscriber's row
+/// (`LivelinessSubscribers::get`, `undeclare_subscriber`'s kind check).
 #[test]
 fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     let mut tables = Tables::new();
@@ -4990,11 +5627,27 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
         .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
         .unwrap()
         .handle;
-    assert_eq!(
+    assert_ne!(
         DeclaredRow::of(subscriber).row,
         DeclaredRow::of(live).row,
-        "CONTROL: the two tables' first rows hold the same handle's bits"
+        "CONTROL: the two kinds' rows are two slots of one table"
     );
+    assert!(
+        tables
+            .liveliness_subscribers()
+            .get(crate::slot_map::Handle::from_bits(DeclaredRow::of(subscriber).row).unwrap())
+            .is_none(),
+        "a subscriber's slot reads as no liveliness subscriber"
+    );
+    assert!(
+        tables
+            .undeclare_subscriber(
+                crate::slot_map::Handle::from_bits(DeclaredRow::of(live).row).unwrap()
+            )
+            .is_none(),
+        "a liveliness subscriber's slot is undeclared as no subscriber"
+    );
+    assert!(tables.liveliness_subscribers().get(live).is_some());
     let word = DeclaredRow::of(subscriber).to_bits();
     assert_ne!(
         word,
@@ -5383,7 +6036,7 @@ fn a_rows_declaration_names_the_keys_it_starts_and_an_entity_lends_its_own() {
     assert_eq!(tables.declared_prefix(announced.handle, "other/x"), None);
     let form = KeyForm {
         prefix: Some(announced.handle),
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let sub = tables
@@ -5495,7 +6148,9 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
     assert!(tables.subscribers().is_empty());
     assert_eq!(tables.next_entity_id(), Some(1));
-    assert_eq!(tables.subscribers().capacity(), caps::MAX_SUBSCRIPTIONS);
+    // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
+    // rows are held to their own bound in it, which the declaration past them meets.
+    assert_eq!(tables.subscribers().capacity(), SUBSCRIBER_ROWS);
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();
@@ -5687,18 +6342,27 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
     assert!(tables.subscribers().contains(three.handle));
 }
 
+/// A call one pin of the latched tables begins, of any kind.
+type PinnedCall = <SubscriberCallback<Latched> as RowCallback>::Call;
+
 /// The numbers of the rows `calls` were begun on, in their order.
-fn numbers(calls: &[<CClosure<u32> as RowCallback>::Call]) -> Vec<u32> {
-    calls.iter().map(|call| call.call).collect()
+fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
+    calls
+        .iter()
+        .map(|call| match call {
+            crate::row_callback::ListenerCall::Samples(call)
+            | crate::row_callback::ListenerCall::Tokens(call) => call.call,
+            crate::row_callback::ListenerCall::Token(call) => match *call {},
+            crate::row_callback::ListenerCall::Queries(call) => call.call,
+        })
+        .collect()
 }
 
 /// End every call of `calls`: whether one was the last call of a row undeclared meanwhile.
-fn end_all<const N: usize>(
-    calls: &mut BoundedVec<<CClosure<u32> as RowCallback>::Call, N, Static>,
-) -> bool {
+fn end_all<const N: usize>(calls: &mut BoundedVec<PinnedCall, N, Static>) -> bool {
     let mut drained = false;
     while let Some(call) = calls.pop() {
-        drained |= ended::<CClosure<u32>>(call);
+        drained |= ended::<SubscriberCallback<Latched>>(call);
     }
     drained
 }
@@ -6008,37 +6672,25 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
     assert_eq!(tables.key_gate_refused().peer_not_allowed, 1);
 }
 
-/// Every liveliness subscriber `fan` pins, each call ended at once: the number each row's
-/// closure was given.
-#[cfg(all(
-    feature = "keyexpr-wildcard-single",
-    feature = "keyexpr-wildcard-double"
-))]
-fn tokens_pinned_in_turn(tables: &LatchedTables, fan: &mut PinnedTokenFan<'_>) -> Vec<u32> {
-    let mut seen = Vec::new();
-    while let Some(call) = tables.pin_next_liveliness_subscriber(fan) {
-        seen.push(call.call);
-        assert!(
-            !ended::<CClosure<u32>>(call),
-            "a live row's call marks nothing"
-        );
-    }
-    seen
-}
-
-/// A peer token's walk pins, one at a time in the table's order, each liveliness subscriber whose
-/// pattern meets its key, and of a historical token only the rows that asked for history; a row
-/// undeclared before the walk reaches it begins no call. The CONTROL is the live token, which
-/// reaches the row that asked no history too. Turned red by a walk that matches by another rule
-/// than the token fan's (`token_reaches`), repeats a row, or pins a row undeclared.
+/// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
+/// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
+/// historical token only the rows that asked for history, each call of the liveliness kind; a
+/// subscriber's row on the same key is passed. A row a callback undeclares after the pin keeps its
+/// slot until its pinned call ended; a row declared after the pin is not among its calls. The
+/// CONTROL is the message's fan on the key, which pins the subscriber's row alone. Turned red by
+/// a token fan that matches by another rule than `token_reaches`, pins the other kind
+/// (`fan_reaches`), or pins a row at a time so that a row declared meanwhile is reached.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
 #[cfg(all(
     feature = "keyexpr-wildcard-single",
     feature = "keyexpr-wildcard-double"
 ))]
 #[test]
-fn a_tokens_walk_pins_each_liveliness_subscriber_it_reaches_in_turn() {
+fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
     let mut tables = latched_tables();
+    tables
+        .declare_subscriber("demo/t", Locality::Any, KeyForm::default(), latched(9))
+        .unwrap();
     tables
         .declare_liveliness_subscriber("demo/**", false, KeyForm::default(), latched(1))
         .unwrap();
@@ -6048,31 +6700,54 @@ fn a_tokens_walk_pins_each_liveliness_subscriber_it_reaches_in_turn() {
     let asked = tables
         .declare_liveliness_subscriber("demo/*", true, KeyForm::default(), latched(3))
         .unwrap();
+    let pinned = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        assert!(tables.pin_subscribers(&mut fan, &mut calls));
+        let kinds: Vec<bool> = calls
+            .iter()
+            .map(|call| matches!(call, crate::row_callback::ListenerCall::Tokens(_)))
+            .collect();
+        (numbers(&calls), kinds, calls)
+    };
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::local("demo/t"));
     assert_eq!(
-        tokens_pinned_in_turn(&tables, &mut PinnedTokenFan::new("demo/t", false)),
-        [1, 3],
-        "CONTROL: a live token reaches every row its key meets"
+        (rows, kinds),
+        (std::vec![9], std::vec![false]),
+        "CONTROL: a message reaches the subscriber's row alone"
     );
+    assert!(!end_all(&mut calls));
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::token("demo/t", true));
     assert_eq!(
-        tokens_pinned_in_turn(&tables, &mut PinnedTokenFan::new("demo/t", true)),
-        [3],
+        (rows, kinds),
+        (std::vec![3], std::vec![true]),
         "a historical token reaches only the rows that asked for history"
     );
-    let mut fan = PinnedTokenFan::new("demo/t", false);
-    let first = tables
-        .pin_next_liveliness_subscriber(&mut fan)
-        .expect("the first row");
-    assert_eq!(first.call, 1);
-    assert!(!ended::<CClosure<u32>>(first));
-    assert!(tables
-        .undeclare_liveliness_subscriber(asked.handle)
-        .unwrap()
-        .taken
-        .is_some());
-    assert!(
-        tables.pin_next_liveliness_subscriber(&mut fan).is_none(),
-        "a row undeclared between two pins begins no call"
+    assert!(!end_all(&mut calls));
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::token("demo/t", false));
+    assert_eq!(
+        (rows, kinds),
+        (std::vec![1, 3], std::vec![true, true]),
+        "a live token reaches every liveliness subscriber its key meets"
     );
+    assert!(
+        tables
+            .undeclare_liveliness_subscriber(asked.handle)
+            .unwrap()
+            .taken
+            .is_none(),
+        "its pinned call holds the undeclared row"
+    );
+    tables
+        .declare_liveliness_subscriber("demo/t", false, KeyForm::default(), latched(4))
+        .unwrap();
+    assert_eq!(
+        numbers(&calls),
+        std::vec![1, 3],
+        "a row declared after the pin is not among its calls"
+    );
+    assert!(end_all(&mut calls), "the last call of the undeclared row");
+    assert!(tables.release_drained_subscriber(&mut 0).is_some());
+    assert!(!tables.liveliness_subscribers().holds_slot(asked.handle));
 }
 
 /// A declaration's row is counted at its own address by the generation its holder's row was taken
@@ -6540,6 +7215,45 @@ fn facts_of(
         .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
 }
 
+/// A walk of the subscribers' one table by its slots, as a session's close walks it, names each row
+/// as a subscriber's, and each is undeclared as the kind its callback is: the liveliness
+/// subscriber's callback is handed back as its own, with no retraction. The CONTROL is the
+/// subscriber's row, the first slot. Turned red by `undeclare_row` refusing a liveliness
+/// subscriber's row named by the subscribers' table, which leaves a close walking it for good, or
+/// by its callback wrapped as a subscriber's.
+#[test]
+fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
+    let mut tables = Tables::new();
+    subscribe(&mut tables, "s", Locality::Any, 1);
+    tables
+        .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
+        .unwrap();
+    let mut taken = Vec::new();
+    while let Some(row) = tables.slots_of(DeclaredTable::Subscribers).nth_live(0) {
+        let undeclared = tables
+            .undeclare_row(DeclaredRow {
+                table: DeclaredTable::Subscribers,
+                row,
+            })
+            .expect("each row of the table is undeclared");
+        assert!(
+            undeclared.retraction.is_none(),
+            "each is retracted by its id"
+        );
+        taken.push(match undeclared.taken.unwrap() {
+            TakenRow::Subscriber(n) => (0, n),
+            TakenRow::LivelinessSubscriber(n) => (3, n),
+            _ => (9, 0),
+        });
+    }
+    assert_eq!(
+        taken,
+        [(0, 1), (3, 2)],
+        "CONTROL first: the subscriber's row"
+    );
+    assert!(tables.subscribers().is_empty());
+}
+
 /// One undeclaration serves every kind of entity, the kind read off the row's table: each row is
 /// answered with its own id and its own callback, its hold of its prefix let go, and its table no
 /// longer holds it.
@@ -6822,7 +7536,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
             "demo/w",
             false,
             None,
-            Some(other.handle),
+            Some(OwnDeclaration::held(other.handle)),
         )
         .unwrap();
     assert_eq!(

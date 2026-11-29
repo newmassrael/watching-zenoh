@@ -84,6 +84,8 @@
 use wz_codecs::whatami::WhatAmI;
 use wz_session_core::limits::RuntimeLimits;
 use wz_session_core::policy::SessionPolicy;
+#[cfg(feature = "codec-push")]
+use wz_session_core::routed_push::RoutedPush;
 
 /// zenoh's `timestamping.enabled` per-role map: whether a node of a given role
 /// timestamps data messages that do not already carry one.
@@ -1014,20 +1016,49 @@ impl NodeHlc {
         self.treat_timestamp_of(push, true)
     }
 
-    /// The verdict on `push`, a delete included only when `stamps_deletes`.
+    /// The verdict on `push`, a delete included only when `stamps_deletes`, written into it.
     #[cfg(feature = "codec-push")]
     fn treat_timestamp_of(
         &self,
         push: &mut wz_session_core::wire::PushOwned,
         stamps_deletes: bool,
     ) -> TimestampVerdict {
+        let applies = stamps_deletes || wz_session_core::push_build::push_is_put(push);
+        // The publication of the node's own session carries its time on a delete as on a put.
+        let carried = if stamps_deletes {
+            wz_session_core::push_build::read_publication_timestamp(push)
+        } else {
+            wz_session_core::push_build::read_push_timestamp(push)
+        };
+        let Some(stamp) = self.verdict_on(applies, carried) else {
+            return TimestampVerdict::Drop;
+        };
+        if let Some(stamp) = stamp {
+            let _ = if stamps_deletes {
+                wz_session_core::push_build::set_publication_timestamp(push, &stamp)
+            } else {
+                wz_session_core::push_build::set_push_timestamp(push, &stamp)
+            };
+        }
+        TimestampVerdict::Relay
+    }
+
+    /// The verdict on a message that carries `carried`, one this node stamps only when `applies`:
+    /// `None` to drop it, else the timestamp to write into it, `None` inside to send it as it came.
+    /// An absorb moves the clock, so it is asked once per message.
+    #[cfg(feature = "codec-push")]
+    fn verdict_on(
+        &self,
+        applies: bool,
+        carried: Option<wz_session_core::sample::TimestampHint>,
+    ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
         #[cfg(feature = "time-hlc")]
         {
             let Some(clock) = self.clock.as_deref() else {
-                return TimestampVerdict::Relay;
+                return Some(None);
             };
-            if !stamps_deletes && !wz_session_core::push_build::push_is_put(push) {
-                return TimestampVerdict::Relay;
+            if !applies {
+                return Some(None);
             }
             // `trusted-only`: a clock that is not to be trusted neither stamps nor judges. The Put
             // goes on exactly as it came, with whatever timestamp it carries, and is counted.
@@ -1035,24 +1066,18 @@ impl NodeHlc {
                 clock
                     .unstamped
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                return TimestampVerdict::Relay;
+                return Some(None);
             }
-            // The publication of the node's own session carries its time on a delete as on a put.
-            let carried = if stamps_deletes {
-                wz_session_core::push_build::read_publication_timestamp(push)
-            } else {
-                wz_session_core::push_build::read_push_timestamp(push)
-            };
             if let Some(inbound) = carried {
                 match clock
                     .hlc
                     .update_with_timestamp(wz_session_core::ntp64::Ntp64::from_word(inbound.time))
                 {
-                    Ok(Ok(())) => return TimestampVerdict::Relay,
+                    Ok(Ok(())) => return Some(None),
                     // A clock that cannot say what time it is cannot judge the timestamp either:
                     // the message goes on as it came, neither dropped for a reading this node
                     // could not take nor re-stamped from a date it does not know.
-                    Err(_) => return TimestampVerdict::Relay,
+                    Err(_) => return Some(None),
                     Ok(Err(_)) => {}
                 }
                 // Absorb rejected the inbound timestamp (beyond the drift
@@ -1060,24 +1085,32 @@ impl NodeHlc {
                 // `drop_future_timestamp` can reach: a bare Put is always
                 // stamped below, and an accepted timestamp already returned.
                 if self.drop_future_timestamp {
-                    return TimestampVerdict::Drop;
+                    return None;
                 }
                 // zenoh's default `false` arm replaces rather than dropping.
             }
-            if let Some(stamp) = self.stamp() {
-                let _ = if stamps_deletes {
-                    wz_session_core::push_build::set_publication_timestamp(push, &stamp)
-                } else {
-                    wz_session_core::push_build::set_push_timestamp(push, &stamp)
-                };
-            }
-            TimestampVerdict::Relay
+            Some(self.stamp())
         }
         #[cfg(not(feature = "time-hlc"))]
         {
-            let _ = (push, stamps_deletes);
-            TimestampVerdict::Relay
+            let _ = (applies, carried);
+            Some(None)
         }
+    }
+
+    /// [`verdict_on`](Self::verdict_on) of a Push this node relays, stamped only when it is a Put
+    /// ([`treat_timestamp`](Self::treat_timestamp)): as it came when this node does not stamp. Reached
+    /// only through [`ForwardStamp`], so the single stamp point is one function and is taken when a
+    /// route has a destination, not before.
+    #[cfg(feature = "codec-push")]
+    fn relay_verdict(
+        &self,
+        received: RoutedPush<'_, '_>,
+    ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
+        if !self.is_stamping() {
+            return Some(None);
+        }
+        self.verdict_on(received.is_put(), received.timestamp())
     }
 
     /// The forward-path stamp over a borrowed Push for the publication of this node's own
@@ -1100,30 +1133,10 @@ impl NodeHlc {
             TimestampVerdict::Relay => Some(alloc::borrow::Cow::Owned(carrier)),
         }
     }
-
-    /// R2892 — [`treat_timestamp`](Self::treat_timestamp) over a BORROWED Push:
-    /// the Put every destination is then served, borrowed unchanged when this
-    /// node does not stamp, or `None` for the drop verdict. Reached only through
-    /// [`ForwardStamp::for_egress`], so the single stamp point is one function
-    /// and is taken when a route has a destination, not before.
-    #[cfg(feature = "codec-push")]
-    fn stamp_for_every_destination<'a>(
-        &self,
-        push: &'a wz_session_core::wire::PushOwned,
-    ) -> Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>> {
-        if !self.is_stamping() {
-            return Some(alloc::borrow::Cow::Borrowed(push));
-        }
-        let mut carrier = push.clone();
-        match self.treat_timestamp(&mut carrier) {
-            TimestampVerdict::Drop => None,
-            TimestampVerdict::Relay => Some(alloc::borrow::Cow::Owned(carrier)),
-        }
-    }
 }
 
 /// The forward-path stamp of one Push a node routes, taken at most once, by the first route
-/// that has a destination for it ([`for_egress`](Self::for_egress)).
+/// that has a destination for it ([`for_relay`](Self::for_relay)).
 ///
 /// Upstream treats the timestamp of a routed Put only once its route is known not to be empty
 /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `if !route.is_empty() {`), so a Put routed
@@ -1135,22 +1148,28 @@ impl NodeHlc {
 /// still carries one timestamp to every destination, and the drop verdict is given to every
 /// block the same way, so a dropped Put reaches no destination, as upstream's `return` reaches
 /// none.
+///
+/// The Push is held as the receive read it ([`RoutedPush`]): a route reads its facts off that, and
+/// the stamp is a verdict on those facts. Every destination is sent the Push relayed from the bytes
+/// it came as, with the stamp written in ([`for_relay`](Self::for_relay)).
 #[cfg(feature = "codec-push")]
-pub struct ForwardStamp<'a> {
+pub struct ForwardStamp<'a, 'f: 'a> {
     /// The clock that stamps, `None` for a Push whose stamp is settled already.
     node: Option<&'a NodeHlc>,
-    received: &'a wz_session_core::wire::PushOwned,
-    taken: core::cell::OnceCell<Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>>>,
+    received: RoutedPush<'a, 'f>,
+    /// The verdict, taken once: `None` for a dropped Push, else the timestamp written into it,
+    /// `None` inside for a Push sent as it came.
+    verdict: core::cell::OnceCell<Option<Option<wz_session_core::sample::TimestampHint>>>,
 }
 
 #[cfg(feature = "codec-push")]
-impl<'a> ForwardStamp<'a> {
+impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
     /// The stamp `node` owes `received`, a Push it relays, not taken yet.
-    pub fn relayed(node: &'a NodeHlc, received: &'a wz_session_core::wire::PushOwned) -> Self {
+    pub fn relayed(node: &'a NodeHlc, received: RoutedPush<'a, 'f>) -> Self {
         Self {
             node: Some(node),
             received,
-            taken: core::cell::OnceCell::new(),
+            verdict: core::cell::OnceCell::new(),
         }
     }
 
@@ -1160,40 +1179,57 @@ impl<'a> ForwardStamp<'a> {
     pub fn settled(push: &'a wz_session_core::wire::PushOwned) -> Self {
         Self {
             node: None,
-            received: push,
-            taken: core::cell::OnceCell::from(Some(alloc::borrow::Cow::Borrowed(push))),
+            received: RoutedPush::Held(push),
+            verdict: core::cell::OnceCell::from(Some(None)),
         }
     }
 
     /// The Push as it arrived, which a route is computed on: the stamp changes its timestamp and
     /// nothing a route reads.
-    pub fn received(&self) -> &'a wz_session_core::wire::PushOwned {
+    pub fn received(&self) -> RoutedPush<'a, 'f> {
         self.received
     }
 
-    /// The Push as it is routed so far, which a line of the routing log names it by: as it was
-    /// stamped once a route took the stamp, as it arrived before that or when it was dropped.
-    pub fn routed(&self) -> &wz_session_core::wire::PushOwned {
-        self.taken
-            .get()
-            .and_then(Option::as_deref)
-            .unwrap_or(self.received)
+    /// The timestamp of the Push as it is routed so far, which a line of the routing log names it
+    /// by: the stamp once a route took it and it stamped the Push, as it arrived otherwise.
+    pub fn routed_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        match self.verdict.get() {
+            Some(Some(Some(stamp))) => Some(stamp.clone()),
+            _ => self.received.timestamp(),
+        }
     }
 
-    /// The Push a destination is sent, stamped on the first call and the same on every later
-    /// one, or `None` when the node drops it.
-    pub fn for_egress(&self) -> Option<&wz_session_core::wire::PushOwned> {
-        self.taken
-            .get_or_init(|| match self.node {
-                Some(node) => node.stamp_for_every_destination(self.received),
-                None => Some(alloc::borrow::Cow::Borrowed(self.received)),
-            })
-            .as_deref()
+    /// The verdict, taken on the first call and the same on every later one.
+    fn verdict(&self) -> &Option<Option<wz_session_core::sample::TimestampHint>> {
+        self.verdict.get_or_init(|| match self.node {
+            Some(node) => node.relay_verdict(self.received),
+            None => Some(None),
+        })
+    }
+
+    /// The Push as it is relayed under `keyexpr`, rewritten by `rewrite` and stamped, made from the
+    /// bytes it arrived as
+    /// ([`RelayPush::of`](wz_session_core::encoded_push::RelayPush::of)), or `None` when the node
+    /// drops it or no literal carries `keyexpr`. The first call takes the stamp, and every later one is
+    /// given the same.
+    pub fn for_relay(
+        &self,
+        keyexpr: &'a str,
+        rewrite: wz_session_core::encoded_push::Rewrite,
+    ) -> Option<wz_session_core::encoded_push::RelayPush<'a>> {
+        let stamp = self.verdict().clone()?;
+        wz_session_core::encoded_push::RelayPush::of(self.received, keyexpr, stamp, rewrite).ok()
+    }
+
+    /// Take the stamp for a route that has destinations it then sends nothing to, as upstream's
+    /// stamp is taken for a route before its filters turn faces away. Whether the Push is relayed.
+    pub fn take(&self) -> bool {
+        self.verdict().is_some()
     }
 
     /// Whether a route has taken the stamp, or it was settled when this was made.
     pub fn is_taken(&self) -> bool {
-        self.taken.get().is_some()
+        self.verdict.get().is_some()
     }
 }
 

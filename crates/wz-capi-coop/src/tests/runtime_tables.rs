@@ -264,7 +264,6 @@ fn print_the_parts_of_a_link_tasks_cell() {
     use wz_runtime_coop::{CoopRuntime, CoopTime};
     use wz_session_core::drive::SessionEngine;
     use wz_session_core::link::BoxedLinkDriver;
-    use wz_session_core::network_message::RecordBuf;
     use wz_session_core::transport_timers::TransportTimers;
     use wz_session_core::unicast_rx::RouterLend;
     use wz_session_core::unicast_rx::UnicastRx;
@@ -276,7 +275,7 @@ fn print_the_parts_of_a_link_tasks_cell() {
     type Router = RouterLend<SessionReassembly>;
     let cell = link_task_bytes::<C>();
     let pump = size_of::<SessionPump<C, Link, dyn BoxedLinkDriver, Router>>();
-    let parts: [(&str, usize); 13] = [
+    let parts: [(&str, usize); 12] = [
         ("pump", pump),
         (
             "  engine (the session machine)",
@@ -285,7 +284,6 @@ fn print_the_parts_of_a_link_tasks_cell() {
         ("  rx (receive)", size_of::<UnicastRx<Router>>()),
         ("    router lend (reassembly)", size_of::<Router>()),
         ("  the session's one router", size_of::<SessionReassembly>()),
-        ("    record buffer", size_of::<RecordBuf>()),
         ("  timers", size_of::<TransportTimers>()),
         ("  actions handle", size_of::<SessionHandle<C>>()),
         ("  runtime", size_of::<CoopRuntime<C>>()),

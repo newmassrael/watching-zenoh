@@ -68,27 +68,40 @@ struct RxDelivery {
 
 type RxLog = Arc<StdMutex<Vec<RxDelivery>>>;
 
-/// Build the per-link drive observer: record `(link_id, reliable, sn)` for every
-/// inbound `FramePayload` that carries at least one Push (a real data delivery on
-/// THIS physical link), so the test can assert which link carried each Put and
-/// that the reliable SN sequence is continuous across a link switch.
+/// Build the per-link drive observer: record `(link_id, reliable, sn)` once for every
+/// inbound frame that carries at least one Push (a real data delivery on THIS physical link),
+/// whether its Push is lent where the frame lies or handed owned, so the test can assert which
+/// link carried each Put and that the reliable SN sequence is continuous across a link switch.
 fn push_recorder(link_id: usize, log: RxLog) -> impl FnMut(IterationEvent<'_, '_>) {
     move |event| {
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        }) = event
-        {
-            if messages
+        let delivered = match event {
+            IterationEvent::InPlace(record) if record.push().is_some() => {
+                Some((record.reliable(), record.sn()))
+            }
+            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
+                reliable,
+                sn,
+                messages,
+                ..
+            }) if messages
                 .iter()
-                .any(|m| matches!(m, NetworkMessage::Push(_)))
+                .any(|m| matches!(m, NetworkMessage::Push(_))) =>
             {
-                log.lock().unwrap().push(RxDelivery {
+                Some((*reliable, *sn))
+            }
+            _ => None,
+        };
+        if let Some((reliable, sn)) = delivered {
+            let mut log = log.lock().unwrap();
+            // One delivery a frame: the records of one frame share its reliability and SN.
+            let same_frame = log.last().is_some_and(|last| {
+                last.link_id == link_id && (last.reliable, last.sn) == (reliable, sn)
+            });
+            if !same_frame {
+                log.push(RxDelivery {
                     link_id,
-                    reliable: *reliable,
-                    sn: *sn,
+                    reliable,
+                    sn,
                 });
             }
         }

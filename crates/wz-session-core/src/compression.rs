@@ -21,7 +21,7 @@
 //! `[BatchHeader][payload]` the link layer then length-frames (the
 //! StreamEnvelope on a streamed link, exactly zenoh's `[length][header][payload]`
 //! wire). The RX un-wrap (`decompress_batch`) runs at the
-//! [`crate::drive::dispatch_link_event`] entry, BEFORE the universal / lowlatency
+//! [`crate::drive::dispatch_datagram`] entry, BEFORE the universal / lowlatency
 //! dispatch — compression is the OUTERMOST wire layer.
 //!
 //! The lz4 codec is the SAME crate zenoh uses (`lz4_flex`, the block format),

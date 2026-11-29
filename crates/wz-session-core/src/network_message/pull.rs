@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The pull of a frame's records on the form that lends every kind
-//! ([`RecordForm::LentControl`](super::RecordForm::LentControl)): each record's body is read
+//! The pull of a frame's records, every kind lent: each record's body is read
 //! where it lies as soon as its kind is read, and handed over.
 
 use super::*;
@@ -90,6 +89,14 @@ fn lend_body<'f, B: RecordBody<'f>>(
 ) -> Result<bool, crate::parse_error::InboundParseError> {
     let mut body = B::View::default();
     B::read(cursor, &mut body)?;
+    // The session's namespace strips the record's key in place or drops it, before it is lent.
+    #[cfg(feature = "routing-namespace")]
+    if let Some(ingress) = each.ingress() {
+        if !B::admit(&mut body, ingress) {
+            each.refuse_record(B::walked(&body));
+            return Ok(true);
+        }
+    }
     each.take_record(B::walked(&body))
 }
 
@@ -113,6 +120,10 @@ trait RecordBody<'f> {
     fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
     where
         'f: 'v;
+    /// Whether `ingress` keeps the body, its key expression changed in place to what the session
+    /// reads it as.
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool;
 }
 
 /// The body of a Push record.
@@ -122,6 +133,10 @@ enum PushBody {}
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]
 impl<'f> RecordBody<'f> for PushBody {
     type View = PushRead<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        ingress.push(&mut view.view.keyexpr)
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -132,7 +147,7 @@ impl<'f> RecordBody<'f> for PushBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Push(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Push(view))
     }
 }
 
@@ -143,6 +158,10 @@ enum RequestBody {}
 #[cfg(feature = "codec-request")]
 impl<'f> RecordBody<'f> for RequestBody {
     type View = wz_codecs::request::RequestView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        ingress.keyed(&mut view.keyexpr)
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -153,7 +172,7 @@ impl<'f> RecordBody<'f> for RequestBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Request(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Request(view))
     }
 }
 
@@ -164,6 +183,10 @@ enum ResponseBody {}
 #[cfg(all(feature = "codec-response", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseBody {
     type View = wz_codecs::response::ResponseView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        ingress.keyed(&mut view.keyexpr)
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -174,7 +197,7 @@ impl<'f> RecordBody<'f> for ResponseBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Response(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Response(view))
     }
 }
 
@@ -185,6 +208,10 @@ enum ResponseFinalBody {}
 #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseFinalBody {
     type View = wz_codecs::response_final::ResponseFinalView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        true
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -195,7 +222,7 @@ impl<'f> RecordBody<'f> for ResponseFinalBody {
     where
         'f: 'v,
     {
-        WalkedRecord::ResponseFinal(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(view))
     }
 }
 
@@ -205,7 +232,11 @@ enum DeclareBody {}
 
 #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
 impl<'f> RecordBody<'f> for DeclareBody {
-    type View = wz_codecs::lent::Declare<'f>;
+    type View = wz_codecs::declare::DeclareView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        ingress.declare(view)
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -216,7 +247,7 @@ impl<'f> RecordBody<'f> for DeclareBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Declare(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(view))
     }
 }
 
@@ -227,6 +258,10 @@ enum InterestBody {}
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for InterestBody {
     type View = wz_codecs::interest::InterestView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        ingress.interest(view)
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -237,7 +272,7 @@ impl<'f> RecordBody<'f> for InterestBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Interest(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(view))
     }
 }
 
@@ -248,22 +283,26 @@ enum OamBody {}
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for OamBody {
     type View = wz_codecs::oam::OamView<'f>;
+    #[cfg(feature = "routing-namespace")]
+    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+        true
+    }
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         read_oam(cursor, view)
     }
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    #[cfg(feature = "alloc")]
     fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
     where
         'f: 'v,
     {
-        WalkedRecord::Oam(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(view))
     }
-    // Only a build with the counters hands an Oam over as itself; any other hands it over as a
-    // skipped record ([`WalkedRecord::Skipped`]).
-    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+    // A heap host reads an Oam (the topology of a mesh); a build with no allocator has no reader
+    // of it and hands it over as a skipped record ([`WalkedRecord::Skipped`]).
+    #[cfg(not(feature = "alloc"))]
     fn walked<'v>(_view: &'v Self::View) -> WalkedRecord<'v, 'f>
     where
         'f: 'v,

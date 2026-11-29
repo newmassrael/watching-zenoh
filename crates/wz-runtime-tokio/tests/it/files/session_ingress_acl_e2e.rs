@@ -6,11 +6,10 @@
 //! subscriber that would otherwise have seen it.
 //!
 //! This exists because both ENDS were already true and the join was not. The
-//! loop calls whatever ingress decorator it is handed, and
-//! `Session::apply_acl_ingress` drops a governed message from a batch — two
-//! facts that unit tests pin separately, and that together say nothing about
-//! whether the loop calls the decorator at a point where the drop still
-//! matters. This tree has paid seven times for a claim true at both ends and
+//! loop asks the intake it is handed about each record its receive reads, and
+//! `Session::admit_ingress_facts` refuses a governed message — two facts that
+//! unit tests pin separately, and that together say nothing about whether the
+//! loop asks at a point where the refusal still matters. This tree has paid seven times for a claim true at both ends and
 //! false in the join, so the witness is end to end or it is not a witness.
 //!
 //! ⚠ The frame under test is not hand-rolled. It is captured by PUBLISHING the
@@ -45,13 +44,34 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal_with_extra_deadline, new_session_actions, new_session_engine,
-    BoxedLinkDriver, ExtraDeadline, LoopStages, SessionActionsBinding, SessionLinkActions,
-    SessionTimeouts,
+    BoxedLinkDriver, ExtraDeadline, LoopStages, RecordIntake, SessionActionsBinding,
+    SessionLinkActions, SessionTimeouts,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
 };
+use wz_session_core::driver_loop::Admission;
+use wz_session_core::judged::JudgedFacts;
+
+/// The intake under test: each record the loop asks about is counted BEFORE the session's
+/// ingress chain answers for it, so the count reports what the loop delivered rather than what
+/// survived.
+struct CountingIngress<'a> {
+    session: &'a TokioSession,
+    arrived: &'a AtomicUsize,
+}
+
+impl RecordIntake for CountingIngress<'_> {
+    fn judges(&self) -> bool {
+        true
+    }
+
+    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        self.session.admit_ingress_facts(facts)
+    }
+}
 
 /// The keyexpr a rule names, and the one the fixture publishes.
 const GOVERNED: &str = "admin/secret";
@@ -121,7 +141,7 @@ fn frame_carrying_put(keyexpr: &str) -> Vec<u8> {
 }
 
 /// Replay `wire` into a fresh session driven by the PRODUCTION loop, with
-/// `config` installed, and answer (messages the decorator SAW arrive, times a
+/// `config` installed, and answer (records the intake was ASKED about, times a
 /// subscriber on `admin/**` fired). `None` installs nothing at all.
 ///
 /// Two numbers rather than one, because one cannot tell "the policy withheld
@@ -162,8 +182,7 @@ async fn arrivals_and_hits(wire: Vec<u8>, config: Option<InterceptorConfig>) -> 
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
     let clock = TokioTime::new();
-    let arrivals = Arc::new(AtomicUsize::new(0));
-    let arrived = arrivals.clone();
+    let arrivals = AtomicUsize::new(0);
     let _ = drive_session_until_terminal_with_extra_deadline(
         &mut driver,
         &actions,
@@ -178,17 +197,11 @@ async fn arrivals_and_hits(wire: Vec<u8>, config: Option<InterceptorConfig>) -> 
         },
         LoopStages {
             // THE SEAM UNDER TEST. Everything else here is production code; the
-            // count is the caller's own bookkeeping, taken BEFORE the decorator
+            // count is the caller's own bookkeeping, taken BEFORE the chain answers
             // so it reports what the loop delivered rather than what survived.
-            ingress: |outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome| {
-                if let wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-                    messages,
-                    ..
-                } = &*outcome
-                {
-                    arrived.fetch_add(messages.len(), Ordering::SeqCst);
-                }
-                session.apply_acl_ingress(outcome);
+            intake: CountingIngress {
+                session: &session,
+                arrived: &arrivals,
             },
             // This session declares no buffered subscription, so there is
             // nothing to drain and the loop allocates nothing here.

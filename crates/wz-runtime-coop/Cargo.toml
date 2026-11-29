@@ -174,10 +174,17 @@ reassembly = [
 # session core's `alloc`, which `alloc` here forwards) are the heap profile's, so
 # a heap build names `alloc` beside this feature, as every consumer does, and a
 # `session-slot` build does not.
+#
+# The loop reads each inbound datagram WHERE THE LINK HOLDS IT and hands the
+# session its records one at a time (`wz_session_core::unicast_rx`, the session
+# core's `rx-in-place`): a link with a buffer of its own lends it, one without
+# lends the frame it read.
 session-unicast = [
     "runtime",
+    "codec-frame",
     "dep:wz-session-core",
     "wz-session-core/session-unicast",
+    "wz-session-core/rx-in-place",
     "wz-session-core/no_std",
 ]
 
@@ -187,10 +194,10 @@ session-unicast = [
 # `Rc`s, and the construction seam is `session_runtime::new_session_in_slot`. A
 # SELECTOR, off by default, and an MCU final binary's: workspace feature
 # unification would otherwise hand a library crate's dependents a runtime whose
-# sessions need a slot table. It implies `rx-in-place` and nothing it does not
-# need: the slot's witness is a session that allocates nothing, which the
-# copying receive loop does not.
-session-slot = ["session-unicast", "rx-in-place", "wz-session-core/session-slot"]
+# sessions need a slot table. It implies `reassembly-slots` and nothing it does
+# not need: the slot's witness is a session that allocates nothing, which chains
+# grown on the heap do not.
+session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-slot"]
 
 # A `udp/` listener over the heap profile's links (`ip_stack::IpLinks::open_listener`): one socket
 # whose peers are told apart by the address each datagram came from (`udp_link::UdpPort`), each
@@ -283,16 +290,12 @@ pool-monitor = ["wz-session-core?/pool-monitor"]
 # goes. Without it no link counts and the faces keep nothing.
 resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 
-# The unicast drive loop reads each inbound datagram WHERE THE LINK HOLDS IT
-# and hands the session its records one at a time, instead of copying the
-# datagram onto the heap, copying the frame's payload out of that copy and
-# collecting the payload's records into a list whose length the peer chooses
-# (`wz_session_core::drive::dispatch_datagram`). A selector for the fixed-memory
-# MCU profile, off by default: the records are dispatched from inside the link's
-# lend, one call deeper than the copying loop dispatches, so a shipped image
-# switches only after its own stack measurement says the margin holds. The receive
-# is the session core's (`wz_session_core::unicast_rx`, its `rx-in-place`).
-rx-in-place = ["session-unicast", "codec-frame", "wz-session-core/rx-in-place"]
+# A session that reassembles stages its fragments into the slots of a
+# `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a
+# fragment copied once from where the link holds it into its slot and the
+# completed message read in that slot, in place of chains grown on the heap. A
+# selector for the fixed-memory MCU profile, off by default.
+reassembly-slots = ["session-unicast"]
 
 # Stage 5 — the session handshake codec + role gates on the MCU profile.
 # These are the MCU mirror of wz-runtime-tokio's same-named forwarders: the

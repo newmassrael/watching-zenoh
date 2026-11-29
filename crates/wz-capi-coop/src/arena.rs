@@ -162,6 +162,8 @@ use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{RowCount, RowCounts};
+#[cfg(not(wz_on_use))]
+use wz_session_core::byte_cells::CountedByteCells;
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
@@ -283,6 +285,7 @@ pub enum ArenaPart {
     RegistryLend,
     RouterLend,
     DirectFaces,
+    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -389,6 +392,7 @@ impl ArenaPart {
             Self::RegistryLend => ("registry lend", ""),
             Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
+            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -525,6 +529,11 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
+/// The places of the face table where the links are tasks of the session (`wz_round`) and the
+/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
+/// row it has there, so the table keeps its places in rows of its own. None where the tables take
+/// their memory on use, whose table takes its rows of the allocator at its making.
+const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -609,6 +618,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
+    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
@@ -1619,7 +1629,7 @@ pub struct TransportRows {
 /// The flag of a cell of the links' tables: the session's lock kind's
 /// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
 #[cfg(not(wz_on_use))]
-type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
 
 /// The flag of the count of the outbound slots a listening session's links share where the tables
 /// take their memory on use: the links' kind's (`TransportRows::bound_links`).
@@ -1792,7 +1802,7 @@ impl TransportRows {
     /// session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
-        let rx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
+        let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
         let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.tx_slots);
         #[cfg(feature = "listen")]
         {
@@ -2375,10 +2385,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // takes its own as it opens, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
+            // Each receive buffer lies behind the head that counts its holders, as the table is
+            // lent (`Arena::counted_cells_bytes`): a cell is the head and the buffer.
             self.put_table(
                 [ArenaPart::LinkReceiveFlags, ArenaPart::LinkReceiveBuffers],
                 self.transport.rx_buffers,
-                link_bytes,
+                match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
+                    Some(cell) => cell,
+                    None => usize::MAX,
+                },
             );
             self.put_table(
                 [ArenaPart::LinkTransmitFlags, ArenaPart::LinkTransmitSlots],
@@ -2777,7 +2792,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn put_entities(&mut self) {
         // The session's one table set, holding the kinds moved onto it so far: the write filters,
         // the matching listeners and the Interests they hold among them.
-        let tables = self.sized(registry_bytes(&self.tables().counts()));
+        let tables = self.sized(registry_bytes(&crate::engine::CoopTables::row_counts(
+            &self.tables(),
+        )));
         self.put(ArenaPart::SessionTables, 1, tables);
         // The keys of those rows and of every other keyed row of the session, in one area that a
         // key takes a block of as long as it is held (`TableLender::keys`), not a row of
@@ -3177,6 +3194,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if TAKES_FACES {
             self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
         }
+    }
+
+    /// Lay out the places of the face table where the links are tasks of the session, a row of
+    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
+    /// only row it has, so the table keeps its places in rows of its own, which the open lends
+    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
+        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the

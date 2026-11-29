@@ -906,12 +906,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # of the §5.20 ingress port, the same shape `scouting-static` already
         # has here, and it arrived with the facade forward that made
         # `wz --features runtime-coop,switchboard` activate anything at all.
-        # B3 (runtime-zero-copy) — `rx-in-place` joins: it gates the pump's
-        # per-path counts (`session_drive::RxPathCounts`, `rx_path_counts`) and
-        # the session's own reassembly arena (`reassembly_rx::ReassemblyArena`
-        # and its re-exports, `SessionPump::reassembly`). No site is at the
-        # crate root; each sits in a `pub mod` or an `impl`, the shape
-        # `AXIS_REACHABLE`'s second clause reads off the sites.
+        # `reassembly-slots` gates the session's own reassembly arena
+        # (`reassembly_rx::ReassemblyArena` and its re-exports,
+        # `SessionPump::reassembly`). No site is at the crate root; each sits in
+        # a `pub mod` or an `impl`, the shape `AXIS_REACHABLE`'s second clause
+        # reads off the sites.
         # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
         # MCU final binary, gating `session_runtime::new_session_in_slot` and the
         # slot handle bindings in `pub mod`s (the shape the sites above have).
@@ -922,7 +921,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # Step L4 of `docs/capi-pico-on-coop-engine.md` -- `host-lock` joins: the
         # host's critical section and the lock of each value the runtime lends the
         # session. It gates `cs::HostMutex`, a `pub use` inside `pub mod cs` and so
-        # not at the crate root, the shape `rx-in-place`'s sites have.
+        # not at the crate root, the shape `reassembly-slots`'s sites have.
         # `app-link` joins: the cooperative engine's links over a transport the program supplies
         # (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
         # by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
@@ -972,9 +971,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "queryable",
                 "raweth",
                 "reassembly",
+                "reassembly-slots",
                 "resource-snapshot",
                 "runtime",
-                "rx-in-place",
                 "scouting-static",
                 "serial",
                 "session-slot",
@@ -1654,9 +1653,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "queryable",
             "raweth",
             "reassembly",
+            "reassembly-slots",
             "resource-snapshot",
             "runtime",
-            "rx-in-place",
             "scouting-static",
             "serial",
             "session-slot",

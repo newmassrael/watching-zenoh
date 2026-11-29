@@ -52,7 +52,7 @@ use wz_runtime_tokio::session_open::{
     DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent, OwnedFrames};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -76,6 +76,16 @@ struct CapturingForwarder {
 }
 
 impl FaceForwarder for CapturingForwarder {
+    // The capture reads each record as the owned message it decodes to.
+    fn read_unit(
+        &self,
+        _id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(&mut OwnedFrames::new(host));
+    }
+
     fn register(&self, _id: FaceId, actions: &Arc<SessionLinkActions>) {
         let mut s = self.state.lock().unwrap();
         if s.primary.is_none() {

@@ -76,15 +76,17 @@ pub fn identity(subject: &CStr) -> Result<&'static Identity, &'static CStr> {
 }
 
 /// The stack of a node at `address` whose links take their buffers from `rx` and `tx`, and whose
-/// `tls/` links present `identity`.
+/// `tls/` links present `identity`, each stream's two rings a cell of `rings`.
 #[cfg(feature = "tls")]
 pub fn stack(
     address: core::net::IpAddr,
     rx: &'static dyn ByteSource,
     tx: &'static dyn ByteSource,
+    rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
 ) -> Stack {
-    IpStack::new(address, rx, tx, ZephyrTcpDial).with_tls(TlsDial::new(ZephyrTcpDial, identity))
+    IpStack::new(address, rx, tx, ZephyrTcpDial)
+        .with_tls(TlsDial::new(ZephyrTcpDial, identity).with_rings(rings))
 }
 
 /// The stack of a node at `address` that also LISTENS for `tls/`: the same stack, whose secure dial
@@ -95,9 +97,11 @@ pub fn accepting_stack(
     address: core::net::IpAddr,
     rx: &'static dyn ByteSource,
     tx: &'static dyn ByteSource,
+    rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
     accept: AcceptBudget,
 ) -> Stack {
-    IpStack::new(address, rx, tx, ZephyrTcpDial)
-        .with_tls(TlsDial::new(ZephyrTcpDial, identity).with_accept(accept))
+    IpStack::new(address, rx, tx, ZephyrTcpDial).with_tls(
+        TlsDial::new(ZephyrTcpDial, identity).with_accept(accept).with_rings(rings),
+    )
 }

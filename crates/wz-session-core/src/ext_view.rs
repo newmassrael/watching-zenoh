@@ -443,6 +443,31 @@ mod query {
         })
     }
 
+    /// [`query_value_payload_len`] for a Query read as its view, where its frame lies: the bytes
+    /// after the encoding of a plain value, or the buffers its slices name.
+    #[cfg(feature = "alloc")]
+    pub fn query_view_value_len(query: &wz_codecs::query::QueryView<'_>) -> usize {
+        use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
+        super::last_by_eid_in(
+            super::walked(query.extensions.as_deref()),
+            crate::ext_header::body_eid::QUERY_VALUE,
+        )
+        .map_or(0, |ext| match &ext.body {
+            QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(zbuf) => match &zbuf.after_shm {
+                QueryValueZbufAfterShm::NotAfterShm { value } => {
+                    crate::encoding::split_value_body(value.into_inner())
+                        .map_or(0, |(_, payload)| payload.len())
+                }
+                QueryValueZbufAfterShm::AfterShm { slices, .. } => slices
+                    .inner()
+                    .iter()
+                    .map(|slice| crate::put_payload::slice_len(&slice))
+                    .sum(),
+            },
+            _ => 0,
+        })
+    }
+
     /// A generic extension entry as the entry of a Query's chain. The three
     /// entries a Query is built with (the value, the source info, the
     /// attachment) are all plain, so a ZBuf body becomes the plain shape of the
@@ -498,4 +523,4 @@ mod query {
 #[cfg(feature = "codec-request")]
 pub use query::query_ext_from_generic;
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
-pub use query::query_value_payload_len;
+pub use query::{query_value_payload_len, query_view_value_len};

@@ -336,20 +336,6 @@ pinned revision for the generation-time policy.
   workspace that uses socket2 (tokio's included) builds this copy; it is excluded from the workspace
   members and is not published. It is identical to upstream on every other target.
 
-## third-party/tokio — tokio 1.52.3 with one QNX arm changed
-
-- **Origin**: the `tokio` 1.52.3 package from crates.io (https://github.com/tokio-rs/tokio), copied
-  with its sources and tests but not its `Cargo.lock`, `CHANGELOG.md` or `docs/`; the sources keep
-  their own headers (none are added).
-- **License**: MIT (`LICENSE` is in the directory).
-- **Change**: `src/net/unix/ucred.rs`, marked `WZ PATCH`: peer credentials on QNX with the io-sock
-  network stack answer `Unsupported`, because `libc` defines no `unpcbid` or `LOCAL_PEEREID` there
-  and the crate did not compile. `third-party/tokio/WZ-PATCH.md` says what changes, what does
-  not, and when to delete the directory.
-- **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
-  workspace that uses tokio builds this copy; excluded from the workspace members, not published.
-  Identical to upstream on every other target.
-
 ## third-party/quinn-udp — quinn-udp 0.5.14 with the QNX TOS option handled
 
 - **Origin**: the `quinn-udp` 0.5.14 package from crates.io (https://github.com/quinn-rs/quinn),

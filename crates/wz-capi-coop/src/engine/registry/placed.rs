@@ -281,7 +281,13 @@ mod tests {
         let (app, sets) = unsafe { (&*addr_of!((*registry).app), &*addr_of!((*registry).sets)) };
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        assert_eq!(tables.subscribers().capacity(), rows.subscribers);
+        // A region lays the one table of entities out at the build's bound of every kind the
+        // session core's features lay out, each kind held to its own bound when the registry is
+        // bound: a region is sized as the build compiles, not as one session's limits read.
+        assert_eq!(
+            tables.subscribers().capacity(),
+            wz_session_core::session_tables::SUBSCRIBER_ROWS
+        );
         assert!(tables.subscribers().is_empty());
         assert_eq!(
             sets.len(),

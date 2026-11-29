@@ -288,6 +288,17 @@ pub fn payload_len<S: MsgPutStorage>(put: &MsgPutOwned<S>) -> usize {
     }
 }
 
+/// [`payload_len`] for a Put read as its view, where its frame lies: its bytes, or the buffers its
+/// slices name, counted slice by slice by the same rule.
+pub fn view_payload_len(put: &wz_codecs::msg_put::MsgPutView<'_>) -> usize {
+    match &put.extensions_has_0x12 {
+        MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => payload.into_inner().len(),
+        MsgPutExtensionsHas0x12::Has0x12 { slices, .. } => {
+            slices.inner().iter().map(|slice| slice_len(&slice)).sum()
+        }
+    }
+}
+
 /// How many payload bytes a list of slices carries, counted as [`payload_len`]
 /// counts a sliced Put's. A Query's value in the sliced layout is the same list
 /// of slices and is counted by the same rule (R3044).

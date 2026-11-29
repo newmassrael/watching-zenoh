@@ -37,14 +37,9 @@ use wz_session_core::declare_build::{build_declare_queryable, set_declare_querya
 use wz_session_core::declare_routing_context::set_declare_source;
 use wz_session_core::keyexpr_match::{keyexpr_includes, keyexpr_intersects};
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::push_build::set_push_keyexpr_literal;
-use wz_session_core::push_routing_context::{
-    read_push_hoplimit, read_push_source, set_push_hoplimit, set_push_source,
-};
 use wz_session_core::queryable_info::QueryableInfo;
+use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::transport_profile::owned::DeclareOwned;
-use wz_session_core::wire::PushOwned;
-use wz_session_core::wireexpr_resolve::wireexpr_names_a_declaration;
 
 use wz_routing_graph::{LinkId, LinkstateNetwork, WhatAmI, Zid};
 
@@ -305,7 +300,7 @@ pub(crate) fn charge_interceptor_drop(
 ) {
 }
 
-/// R2702 — the governed-keyexpr resolver and the three `Declare` keyexpr
+/// R2702 — the governed-keyexpr resolver and the `Declare` keyexpr
 /// readers MOVED to [`crate::interceptor::keyexpr`], and this re-export is how
 /// every caller keeps its unqualified name. They were the only thing tying the
 /// §5.16 seam to a routing build: nothing else under `interceptor/` names a
@@ -470,7 +465,7 @@ pub(crate) type DataRoutes = RouteCache<Arc<[Zid]>>;
 
 /// A data forward: the carrier to send and the tree children to send it to,
 /// the second a route [`DataRoutes`] may be serving.
-pub(crate) type DataForward = (PushOwned, Arc<[Zid]>);
+pub(crate) type DataForward<C> = (C, Arc<[Zid]>);
 
 /// R2910 — a route cache together with the node's test of whether a keyexpr
 /// names a routing resource: what every cached route is asked through.
@@ -703,32 +698,37 @@ pub(crate) fn stamped(stamp: Result<(), CodecError>, what: &str) -> Result<(), C
 /// unresolvable source, a keyexpr no remote peer subscribes to (the self-excluded
 /// [`LinkstatepeerInterest::interested_remote`] view — the self-bubble is the
 /// local sink, never a data forward target), an empty tree direction, an
-/// exhausted hop budget (`hop <= 1`), a chain with no room for the re-stamp
-/// ([`stamped`]), or a carrier the literal-normalize rejects.
+/// exhausted hop budget (`hop <= 1`), or a carrier `carried` does not make.
 ///
-/// The route is computed on `push` as it arrived; the carrier is built from
-/// what `carried` gives, which it is asked for only once the children are known
-/// and the budget allows a hop, and `None` from it drops the Push. That is where
-/// the forward-path stamp is taken ([`ForwardStamp`](crate::node_clock::ForwardStamp)),
-/// which must not be taken for a Push routed nowhere.
+/// The route is computed on `push` as it arrived; the carrier is what `carried`
+/// makes of the source this node names for the Push's origin and the hops left
+/// ([`Rewrite::transit`](wz_session_core::encoded_push::Rewrite::transit)): the
+/// keyexpr NORMALIZED to a literal (a downstream child does not share this
+/// inbound link's alias table, so an aliased id would be unresolvable there; wz
+/// keeps no outbound alias table, so it always emits id == 0). It is asked only
+/// once the children are known and the budget allows a hop, and `None` from it
+/// drops the Push. That is where the forward-path stamp is taken
+/// ([`ForwardStamp`](crate::node_clock::ForwardStamp)), which must not be taken
+/// for a Push routed nowhere.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_push_forward<'c>(
+pub(crate) fn compute_push_forward<C>(
     net: &LinkstateNetwork,
     subs: &LinkstatepeerInterest<()>,
     cached: Cached<'_, DataRoutes>,
     inbound_zid: Option<Zid>,
     inbound_link: Option<LinkId>,
-    push: &PushOwned,
+    push: RoutedPush<'_, '_>,
     keyexpr: &str,
-    carried: impl FnOnce() -> Option<&'c PushOwned>,
-) -> Option<DataForward> {
+    carried: impl FnOnce(wz_session_core::encoded_push::Rewrite) -> Option<C>,
+) -> Option<DataForward<C>> {
+    // The source and the hop budget, read in one walk of the chain.
+    let (source, hop) = push.source_and_hoplimit();
     // Resolve the source (tree root) + this node's psid for it — the same seam a
     // sourced Declare uses; both flood along the source's tree.
-    let (source_zid, out_node_id) =
-        resolve_source_in(net, inbound_zid, inbound_link, read_push_source(push))?;
+    let (source_zid, out_node_id) = resolve_source_in(net, inbound_zid, inbound_link, source)?;
     // R2908 — the route from this source, served from the cache while neither
     // table it reads has changed (upstream's `get_data_route`).
-    let wire = wireexpr_names_a_declaration(&push.keyexpr.body);
+    let wire = push.names_a_declaration();
     let children = data_route(net, subs, cached, &source_zid, keyexpr, wire);
     if children.is_empty() {
         return None;
@@ -739,22 +739,15 @@ pub(crate) fn compute_push_forward<'c>(
     // (this node's node_count). `hop <= 1` = the last unit arrived here: the node
     // still received + locally delivered the data, it just stops the onward flood.
     let budget = net.node_count() as u16;
-    let hop = read_push_hoplimit(push).unwrap_or(budget);
+    let hop = hop.unwrap_or(budget);
     if hop <= 1 {
         return None;
     }
-    // Re-stamp the source psid + decrement the budget, and NORMALIZE the keyexpr
-    // to a literal (a downstream child does not share this inbound link's alias
-    // table, so an aliased id would be unresolvable there; wz keeps no outbound
-    // alias table, so it always emits id == 0) — the same B1 normalize inline.
-    let mut carrier = carried()?.clone();
-    stamped(
-        set_push_source(&mut carrier, out_node_id)
-            .and_then(|()| set_push_hoplimit(&mut carrier, hop - 1)),
-        "a re-forwarded Push",
-    )
-    .ok()?;
-    set_push_keyexpr_literal(&mut carrier, keyexpr).ok()?;
+    // Re-stamp the source psid + decrement the budget, and normalize the keyexpr.
+    let carrier = carried(wz_session_core::encoded_push::Rewrite::transit(
+        out_node_id,
+        hop.saturating_sub(1),
+    ))?;
     Some((carrier, children))
 }
 
@@ -765,14 +758,13 @@ pub(crate) fn compute_push_forward<'c>(
 /// `Ok(None)` to send nowhere. The ORIGINATE twin of [`compute_push_forward`]
 /// (the transit RE-forward core): there the source is a resolved REMOTE node and
 /// the hop budget is DECREMENTED; here the source is SELF (`node_id 0` —
-/// [`set_push_source`]`(_, 0)` REMOVES the ext, zenoh's omit-on-DEFAULT) with a
+/// `set_push_source(_, 0)` REMOVES the ext, zenoh's omit-on-DEFAULT) with a
 /// FRESH budget (`node_count`). Genuinely distinct route semantics (originate vs
 /// re-forward), kept as TWO cores.
 ///
-/// Shared by the node's own publish (`build = build_push_literal`, a FRESH local
-/// sample) and [`RouterForwarder`](crate::router_forward)'s client->mesh
-/// re-injection (`build = reliteralize_push`, a RECEIVED client sample whose
-/// encoding/attachment/timestamp/qos MUST survive) — so the two drift-prone
+/// Used by [`RouterForwarder`](crate::router_forward)'s cross-mesh bridge and
+/// client->mesh re-injection, whose carrier is the RECEIVED sample relayed as it
+/// came (encoding/attachment/timestamp/qos survive), so the two drift-prone
 /// invariants (the `node_count` loop budget + the `node_id 0` self-stamp) live in
 /// ONE place, not a per-caller copy (R311y112 core-extract discipline). Reads
 /// ONLY `net` + `subs` (no faces, no fan-out): the caller fans the returned
@@ -780,10 +772,11 @@ pub(crate) fn compute_push_forward<'c>(
 /// `Ok(None)`) on a keyexpr no remote peer subscribes to (the self-excluded
 /// [`LinkstatepeerInterest::interested_remote`] view — the self-bubble is the
 /// local sink, never a data forward target) or an empty tree direction; a `build`
-/// codec failure propagates as `Err`, and so does a re-injected sample whose chain
-/// has no room for the stamps ([`stamped`]).
+/// codec failure propagates as `Err`.
 ///
-/// `build` is called only once the route has a destination, and `Ok(None)` from
+/// `build` is handed the self-sourced stamps ([`Rewrite::originated`](wz_session_core::encoded_push::Rewrite::originated):
+/// no source, a fresh budget of `node_count` hops) and makes the carrier of them.
+/// It is called only once the route has a destination, and `Ok(None)` from
 /// it is a Push the node does not send (the forward-path stamp's drop verdict,
 /// [`ForwardStamp`](crate::node_clock::ForwardStamp), which is taken there and
 /// must not be taken for a Push routed nowhere): this returns `Ok(None)` too.
@@ -792,15 +785,15 @@ pub(crate) fn compute_push_forward<'c>(
 /// peer subscribes to still yields the carrier, with an empty child set,
 /// because the caller owes it to its gateway faces whatever the subscription
 /// table says. The router passes `false` and keeps the contract above unchanged.
-pub(crate) fn compute_self_publish_forward(
+pub(crate) fn compute_self_publish_forward<C>(
     net: &LinkstateNetwork,
     subs: &LinkstatepeerInterest<()>,
     cached: Cached<'_, DataRoutes>,
     keyexpr: &str,
     wire: bool,
     to_gateways: bool,
-    build: impl FnOnce() -> Result<Option<PushOwned>, CodecError>,
-) -> Result<Option<DataForward>, CodecError> {
+    build: impl FnOnce(wz_session_core::encoded_push::Rewrite) -> Result<Option<C>, CodecError>,
+) -> Result<Option<DataForward<C>>, CodecError> {
     let self_zid = *net.self_zid();
     // R2236 (open-debt item 588) found that a gossip subsystem's edgeless graph
     // gave every self-originated Push zero directions, and answered it HERE.
@@ -814,18 +807,16 @@ pub(crate) fn compute_self_publish_forward(
     if children.is_empty() && !to_gateways {
         return Ok(None);
     }
-    let Some(mut carrier) = build()? else {
-        return Ok(None);
-    };
     // Self-originated: node_id 0 removes the ext_nodeid, so a downstream hop
     // resolves the source to THIS node (its inbound neighbour) and floods along
     // self's tree. Fresh hop budget = node_count (the by-construction
     // transient-loop bound), the same stamp `compute_push_forward` decrements.
-    stamped(
-        set_push_source(&mut carrier, 0)
-            .and_then(|()| set_push_hoplimit(&mut carrier, net.node_count() as u16)),
-        "a self-sourced Push",
-    )?;
+    let Some(carrier) = build(wz_session_core::encoded_push::Rewrite::originated(
+        net.node_count() as u16,
+    ))?
+    else {
+        return Ok(None);
+    };
     Ok(Some((carrier, children)))
 }
 

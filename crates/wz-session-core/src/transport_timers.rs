@@ -11,14 +11,14 @@
 //! the session (a cooperative pump, a thread of its own, an async task) keeps the same timers, in
 //! the same order, and a driver is the wait and nothing else.
 //!
-//! The lease's and the keep-alive's deadlines are read when one of them falls due, not at every
-//! step: a step whose input only moves them later (a receipt, a frame sent) reads none. What can
-//! bring one earlier (a duty raised or lowered, a stamp changed through its door, a lease adopted)
-//! counts a move of the link's deadlines, and the timers compare that count and whether a
-//! handshake deadline stands at every step: a change there has them read the deadlines again at
-//! once. The wait a loop asks for and the
-//! check it hands the time to keep one reading: the loop's question answers the first instant
-//! as last read, which is never later than the deadline itself.
+//! The lease and the keep-alive follow one rule for every preset: a peer is lost a whole lease
+//! after it was last heard, and a KeepAlive is owed at the end of a tick the line was silent in. Their
+//! due is a word of the link (`LinkState`'s due, the column a loop's one wait reads), re-armed lazily
+//! as a deferred timer is: a receipt or a frame sent only stores its stamp, which moves a deadline
+//! later and writes nothing to the due; at the due the deadlines are read again, and a peer heard
+//! since is held for the time left. What may bring a deadline earlier (a lease adopted, a stamp
+//! changed through its door, a duty armed or lowered) re-arms the due to be read at the next step.
+//! The wait a loop asks for and the check it hands the time to keep one reading.
 //!
 //! [`TransportTimers::next_due_ms`]: crate::transport_timers::TransportTimers::next_due_ms
 //! [`TransportTimers::fire_due`]: crate::transport_timers::TransportTimers::fire_due
@@ -34,48 +34,11 @@ use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
 
 /// The timers of one unicast session, beside its machine ([`SessionEngine`]) and its actions
-/// ([`SessionLinkActions`]), which hold the lease's and the keep-alive's stamps.
+/// ([`SessionLinkActions`]), whose link holds the lease's and the keep-alive's due and stamps.
 pub struct TransportTimers {
     /// The handshake deadline of the state the machine is in, armed when the timers first see the
     /// state.
     handshake: HandshakeDeadlineTracker,
-    /// The first instant at which the lease's or the keep-alive's check can fall due, as the
-    /// timers last read the link's deadlines: none runs before it while what they were read under
-    /// holds. A deadline that moved later since is found when this instant comes. 0 until the
-    /// first read and after a check that judged one, so the step after reads them again.
-    link_due_ms: u64,
-    /// What the link's deadlines were last read under; `None` before the first read.
-    read_under: Option<ReadUnder>,
-}
-
-/// What the link's lease and keep-alive deadlines were read under: whether a handshake deadline
-/// stood, which keeps the lease's check out, and the link's count of writes that may have brought
-/// a deadline earlier, a duty raised or lowered among them (`LinkState::set_lease_armed`). The
-/// count is a word read with no lock, and a step whose input moves a deadline only later moves it
-/// not.
-#[derive(Clone, Copy)]
-struct ReadUnder {
-    moved: u64,
-    handshake: bool,
-}
-
-impl ReadUnder {
-    /// What `actions`' link stands under now. The count is read first: a deadline read after it
-    /// sees every write it counts.
-    fn of<R: SessionRuntime, T: TimeSource>(
-        actions: &SessionLinkActions<R, T>,
-        handshake: bool,
-    ) -> Self {
-        Self {
-            moved: actions.link.deadlines_moved(),
-            handshake,
-        }
-    }
-
-    /// Whether deadlines read under `self` still hold under `now`.
-    fn holds_under(self, now: Self) -> bool {
-        self.moved == now.moved && self.handshake == now.handshake
-    }
 }
 
 impl TransportTimers {
@@ -83,8 +46,6 @@ impl TransportTimers {
     pub fn new(timeouts: SessionTimeouts) -> Self {
         Self {
             handshake: HandshakeDeadlineTracker::new(timeouts),
-            link_due_ms: 0,
-            read_under: None,
         }
     }
 
@@ -94,11 +55,10 @@ impl TransportTimers {
     /// see for the first time has its handshake deadline armed from the end of the millisecond
     /// `now_ms` names.
     ///
-    /// Outside a handshake the lease's and the keep-alive's are the first of them as the timers
-    /// last read it, at a check ([`Self::fire_due`]) or at a wait that found no reading to hold,
-    /// while what it was read under holds: a receipt or a write since moved them only later,
-    /// which the check finds when its instant comes, so a step between reads no stamp and no
-    /// clock for them. A wait that reads them anew keeps that reading for the check.
+    /// Outside a handshake the lease's and the keep-alive's are the link's due as last read, while
+    /// it is held: a receipt or a write since moved them only later, which the check finds when the
+    /// due comes, so a step between reads no stamp and no clock for them. A due to be read anew is
+    /// read here and held for the check.
     pub fn next_due_ms<R: SessionRuntime, T: TimeSource>(
         &mut self,
         engine: &SessionEngine<R, T>,
@@ -109,52 +69,21 @@ impl TransportTimers {
             .handshake
             .poll(engine.get_current_state(), now_ms)
             .map(|(deadline_ms, _event)| deadline_ms);
-        let link_ms = match self.link_due_held(actions, handshake.is_some()) {
-            Some(held_ms) => held_ms,
-            None => self.read_link_due(actions, handshake.is_some()),
+        let link_ms = if handshake.is_some() {
+            read_link_due(actions)
+        } else {
+            match actions.link.held_due_ms() {
+                Some(held_ms) => held_ms,
+                None => {
+                    actions.link.begin_due_read();
+                    let due_ms = read_link_due(actions);
+                    actions.link.hold_due(due_ms);
+                    due_ms
+                }
+            }
         };
         let link = (link_ms != u64::MAX).then_some(link_ms);
         earlier(earlier(handshake, link), actions.app_wake_deadline_ms())
-    }
-
-    /// The first instant at which the lease's or the keep-alive's check can fall due, as the
-    /// timers last read it, `u64::MAX` for neither armed, while that reading holds: no handshake
-    /// deadline stands, no check judged one since, and what it was read under is unchanged.
-    /// `None` where they are to be read anew.
-    fn link_due_held<R: SessionRuntime, T: TimeSource>(
-        &self,
-        actions: &SessionLinkActions<R, T>,
-        handshake: bool,
-    ) -> Option<u64> {
-        if handshake || self.link_due_ms == 0 {
-            return None;
-        }
-        self.read_under?
-            .holds_under(ReadUnder::of(actions, false))
-            .then_some(self.link_due_ms)
-    }
-
-    /// The first instant at which the lease's or the keep-alive's check can fall due, read now,
-    /// `u64::MAX` for neither armed. Outside a handshake the reading is held as a check's is, so
-    /// a receipt after it is found by the check at its instant and not by the next wait; under
-    /// one it is not held, since the check there leaves the lease out.
-    fn read_link_due<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        handshake: bool,
-    ) -> u64 {
-        // Read before the deadlines, so the reading held sees every write the count names.
-        let under = (!handshake).then(|| ReadUnder::of(actions, false));
-        #[cfg(feature = "transport-keepalive")]
-        let keepalive = keepalive_wake_deadline(actions);
-        #[cfg(not(feature = "transport-keepalive"))]
-        let keepalive: Option<u64> = None;
-        let due_ms = earlier(lease_wake_deadline(actions), keepalive).unwrap_or(u64::MAX);
-        if let Some(under) = under {
-            self.read_under = Some(under);
-            self.link_due_ms = due_ms;
-        }
-        due_ms
     }
 
     /// Give the session the time `now_ms` and raise what has fallen due by it: the handshake
@@ -163,10 +92,9 @@ impl TransportTimers {
     /// ([`IterationEvent::KeepAlive`]), which sends one when it is owed. A check runs only once
     /// its deadline has passed, so a session whose timers are not due raises nothing.
     ///
-    /// The lease's and the keep-alive's deadlines are read again only when the first of them, as
-    /// last read, has come, or when what they were read under changed (a handshake deadline that
-    /// stood or no longer does, a write that may bring one earlier, a duty raised or lowered); a
-    /// step before that compares words and reads no stamp, clock or lease.
+    /// Outside a handshake a step before the link's held due compares one word and reads no stamp,
+    /// clock or lease; at the due the deadlines are read and judged, and the due held again is what
+    /// they read, or one to be read anew at the next step where a check was judged.
     ///
     /// The application layer's wake is not raised here: a loop raises it before it reads its
     /// input (`SessionLinkActions::take_app_wake_due`), so a stream of input cannot hold it off.
@@ -179,23 +107,35 @@ impl TransportTimers {
     ) {
         // In Established the handshake tracker disarms and the lease's deadline applies: the later
         // of the session's establishment and its last input, plus the adopted window.
-        let handshake = match self.handshake.poll(engine.get_current_state(), now_ms) {
-            Some((deadline_ms, event)) => {
-                if now_ms >= deadline_ms {
-                    engine.process_event(event);
-                }
-                true
+        if let Some((deadline_ms, event)) = self.handshake.poll(engine.get_current_state(), now_ms)
+        {
+            if now_ms >= deadline_ms {
+                engine.process_event(event);
             }
-            None => false,
-        };
-        let under = ReadUnder::of(actions, handshake);
-        let holds = self.read_under.is_some_and(|read| read.holds_under(under));
-        if holds && now_ms < self.link_due_ms {
+            let _ = check_link_deadlines(engine, actions, now_ms, true, on_event);
             return;
         }
-        self.read_under = Some(under);
-        self.link_due_ms = check_link_deadlines(engine, actions, now_ms, handshake, on_event);
+        if actions
+            .link
+            .held_due_ms()
+            .is_some_and(|due_ms| now_ms < due_ms)
+        {
+            return;
+        }
+        actions.link.begin_due_read();
+        let due_ms = check_link_deadlines(engine, actions, now_ms, false, on_event);
+        actions.link.hold_due(due_ms);
     }
+}
+
+/// The first instant at which the lease's or the keep-alive's check can fall due, read now,
+/// `u64::MAX` for neither armed.
+fn read_link_due<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> u64 {
+    #[cfg(feature = "transport-keepalive")]
+    let keepalive = keepalive_wake_deadline(actions);
+    #[cfg(not(feature = "transport-keepalive"))]
+    let keepalive: Option<u64> = None;
+    earlier(lease_wake_deadline(actions), keepalive).unwrap_or(u64::MAX)
 }
 
 /// The earlier of two instants either of which may be absent: the one present when only one is,

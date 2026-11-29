@@ -22,7 +22,7 @@
 //!
 //! This module is the codec LAYER only — the `(0x5, ENC_UNIT, empty body)`
 //! envelope on Init / Open, plus the presence projector the establishment
-//! demux (`crate::drive::dispatch_link_event`) feeds the inbound ext chain
+//! demux (`crate::drive::dispatch_datagram`) feeds the inbound ext chain
 //! into. The runtime per-session `is_lowlatency` state, the offer staging into
 //! the role ext chains, the `&=` merge, and the lean tx / rx data path live in
 //! [`crate::session_actions`] / [`crate::drive`]. It mirrors the

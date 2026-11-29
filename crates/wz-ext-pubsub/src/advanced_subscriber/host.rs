@@ -59,8 +59,8 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::os;
 use wz_capi_port::{
-    EngineHolder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine, SubscriberSink,
-    Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
+    SubscriberSink, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -720,7 +720,7 @@ impl<E: EngineHolder> Drop for Rows<E> {
     fn drop(&mut self) {
         let engine = &self.engine;
         if let Some(row) = self.subscriber.take() {
-            engine.undeclare_subscriber(row);
+            engine.undeclare_entity(row);
         }
         if let Some(job) = self.periodic.take() {
             engine.stop_ticker(job);
@@ -731,13 +731,13 @@ impl<E: EngineHolder> Drop for Rows<E> {
         }
         drop(self.cancel.take());
         if let Some(row) = self.late_publishers.take() {
-            engine.undeclare_subscriber(row);
+            engine.undeclare_entity(row);
         }
         if let Some(row) = self.heartbeat.take() {
-            engine.undeclare_subscriber(row);
+            engine.undeclare_entity(row);
         }
         if let Some(row) = self.detection_token.take() {
-            engine.undeclare_liveliness_token(row);
+            engine.undeclare_entity(row);
         }
     }
 }
@@ -876,7 +876,15 @@ pub trait Declarer<E: EngineHolder> {
         sink: LivelinessSink,
     ) -> Result<EntityRow, HostError> {
         engine
-            .declare_liveliness_subscriber_on_wire(keyexpr, WireKey::literal(), true, sink)
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink,
+                },
+            )
             .map(|declared| declared.id)
             .map_err(HostError::of(NO_LIVELINESS))
     }
@@ -884,7 +892,8 @@ pub trait Declarer<E: EngineHolder> {
     /// The detection token on `keyexpr`.
     fn token(&self, engine: &E, keyexpr: &str) -> Result<EntityRow, HostError> {
         engine
-            .declare_liveliness_token_on_wire(keyexpr, WireKey::literal(), None)
+            .declare_entity_on_wire(keyexpr, WireKey::literal(), None, EntityOrder::Token)
+            .map(|declared| declared.id)
             .map_err(HostError::of(NO_LIVELINESS))
     }
 }
@@ -906,7 +915,15 @@ fn literal_subscription<E: EngineHolder>(
     sink: SubscriberSink,
 ) -> Result<EntityRow, HostError> {
     engine
-        .declare_subscriber_on_wire(keyexpr, WireKey::literal(), origin, None, sink)
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            EntityOrder::Subscriber {
+                allowed_origin: origin,
+                sink,
+            },
+        )
         .map(|declared| declared.id)
         .map_err(HostError::of("the engine has no subscribers"))
 }

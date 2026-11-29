@@ -205,25 +205,31 @@ pub trait GroupTransport {
     fn frame_budget(&self) -> Option<u16> {
         None
     }
+}
+
+/// A group's transport whose half that receives can be taken out of it, of a type the transport
+/// names: what a stack's links hand a session (`SessionLinks::Group`), which holds the half by
+/// value apart from the half its senders share.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub trait SplitGroup: GroupTransport {
+    /// The half that receives.
+    type Receive: GroupReceive + 'static;
 
     /// The half of the transport that receives, taken out of it: from here on this transport
     /// sends, and receives nothing, and what [`GroupTransport::recv_with`] and the reads beside it
     /// answered is the half's to answer. A reader that holds the half apart from the transport's
-    /// senders reads the group without reaching anything a send reaches. `None`, the provided
-    /// answer, from a transport whose two halves are one, which goes on receiving as it did.
-    #[cfg(all(
-        feature = "session-unicast",
-        feature = "alloc",
-        not(feature = "session-slot")
-    ))]
-    fn split_receive(&mut self) -> Option<alloc::boxed::Box<dyn GroupReceive>> {
-        None
-    }
+    /// senders reads the group without reaching anything a send reaches. `None` from a transport
+    /// whose two halves are one ([`NoReceive`]), or once the half was taken out.
+    fn split_receive(&mut self) -> Option<Self::Receive>;
 }
 
 /// The half of a group's transport that receives: the socket joined to the group and the buffer
 /// it reads into, apart from the half the group's senders share
-/// ([`GroupTransport::split_receive`]). Each read answers as the transport's own read of the same
+/// ([`SplitGroup::split_receive`]). Each read answers as the transport's own read of the same
 /// name answers.
 #[cfg(all(
     feature = "session-unicast",
@@ -288,38 +294,8 @@ pub trait GroupReceive {
         false
     }
 
-    /// One receive of the half's socket, made by a reader that holds nothing of its session after
-    /// a wait found the half's input ready ([`Self::input_wait`]): what it found ([`ReadyRead`]).
-    /// A datagram the group's own sender sent is dropped with no receive after it, the next wait
-    /// telling whether more is queued, so it costs that receive and no step of the session, whose
-    /// lock its sender may hold while the host loops the datagram back. The provided form
-    /// receives nothing and answers [`ReadyRead::Unread`], so a half that does not tell is
-    /// stepped as it was.
-    fn read_ready(&mut self) -> ReadyRead {
-        ReadyRead::Unread
-    }
-
     /// Receive nothing more: this half's part of [`GroupTransport::close`].
     fn close(&mut self);
-}
-
-/// What one receive of a group's ready socket found ([`GroupReceive::read_ready`]).
-#[cfg(all(
-    feature = "session-unicast",
-    feature = "alloc",
-    not(feature = "session-slot")
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadyRead {
-    /// A member's datagram, kept for the next [`GroupReceive::recv_with`] to lend: the step that
-    /// follows reads it and need receive nothing more.
-    Kept,
-    /// Nothing for the session: the socket held nothing, or only what the group's own sender
-    /// sent, which was dropped.
-    Nothing,
-    /// Not read: the half does not tell (the provided form), or its receive failed, which
-    /// [`GroupReceive::failed`] then says; the session's step reads the socket as it always has.
-    Unread,
 }
 
 /// What a group's socket did with a datagram it was offered ([`GroupTransport::try_send_to_group`]).
@@ -601,10 +577,241 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
     fn frame_budget(&self) -> Option<u16> {
         (**self).frame_budget()
     }
+}
+
+/// The transport of a stack that joins no group (`SessionLinks::Group`): no value of it can be
+/// made, so a stack that names it hands no group, and every match of a group's transport over it
+/// drops its arm.
+#[derive(Debug)]
+pub enum NoGroup {}
+
+impl GroupTransport for NoGroup {
+    fn open(&mut self) -> bool {
+        match *self {}
+    }
+
+    fn close(&mut self) {
+        match *self {}
+    }
+
+    fn service(&self) {
+        match *self {}
+    }
+
+    fn carrier_up(&self) -> bool {
+        match *self {}
+    }
+
+    fn send_to_group(&mut self, _datagram: &[u8]) {
+        match *self {}
+    }
+
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        match *self {}
+    }
+}
+
+/// The transport of a group one of two joiners joined: the host's UDP groups and its `reth/`
+/// groups beside them ([`GroupJoiner`] over two kinds), or the groups of one of two stacks chosen
+/// at run time. One type for both, so a group's session holds either by value and each call is
+/// the variant's own, with no table between.
+#[derive(Debug)]
+pub enum EitherGroup<A, B> {
+    /// A group of the first kind.
+    Left(A),
+    /// A group of the second kind.
+    Right(B),
+}
+
+/// Every call of the transport, answered by the variant it is.
+macro_rules! on_group {
+    ($self:ident, $group:ident => $body:expr) => {
+        match $self {
+            EitherGroup::Left($group) => $body,
+            EitherGroup::Right($group) => $body,
+        }
+    };
+}
+
+impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> {
+    fn open(&mut self) -> bool {
+        on_group!(self, group => group.open())
+    }
+
+    fn close(&mut self) {
+        on_group!(self, group => group.close())
+    }
+
+    fn service(&self) {
+        on_group!(self, group => group.service())
+    }
+
+    fn carrier_up(&self) -> bool {
+        on_group!(self, group => group.carrier_up())
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        on_group!(self, group => group.send_to_group(datagram))
+    }
+
+    fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+        on_group!(self, group => group.try_send_to_group(datagram))
+    }
+
+    fn wait_for_room(&self, timeout_us: u64) -> bool {
+        on_group!(self, group => group.wait_for_room(timeout_us))
+    }
+
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn room_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        on_group!(self, group => group.room_wait())
+    }
+
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        on_group!(self, group => group.input_wait())
+    }
+
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        on_group!(self, group => group.recv_with(f))
+    }
+
+    fn keeps_input(&self) -> bool {
+        on_group!(self, group => group.keeps_input())
+    }
+
+    fn keep(&mut self) {
+        on_group!(self, group => group.keep())
+    }
+
+    fn lends_until_next_receive(&self) -> bool {
+        on_group!(self, group => group.lends_until_next_receive())
+    }
 
     #[cfg(feature = "session-unicast")]
-    fn split_receive(&mut self) -> Option<alloc::boxed::Box<dyn GroupReceive>> {
-        (**self).split_receive()
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        on_group!(self, group => group.give_back_rx())
+    }
+
+    fn frame_budget(&self) -> Option<u16> {
+        on_group!(self, group => group.frame_budget())
+    }
+}
+
+/// A group of either kind hands out its half that receives as the half of its own kind.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<A: SplitGroup, B: SplitGroup> SplitGroup for EitherGroup<A, B> {
+    type Receive = EitherGroup<A::Receive, B::Receive>;
+
+    fn split_receive(&mut self) -> Option<Self::Receive> {
+        match self {
+            EitherGroup::Left(group) => group.split_receive().map(EitherGroup::Left),
+            EitherGroup::Right(group) => group.split_receive().map(EitherGroup::Right),
+        }
+    }
+}
+
+/// The half that receives of a group of either kind: each read the half of its own kind's.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        on_group!(self, half => half.recv_with(f))
+    }
+
+    fn keeps_input(&self) -> bool {
+        on_group!(self, half => half.keeps_input())
+    }
+
+    fn keep(&mut self) {
+        on_group!(self, half => half.keep())
+    }
+
+    fn lends_until_next_receive(&self) -> bool {
+        on_group!(self, half => half.lends_until_next_receive())
+    }
+
+    fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        on_group!(self, half => half.input_wait())
+    }
+
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        on_group!(self, half => half.give_back_rx())
+    }
+
+    fn failed(&self) -> bool {
+        on_group!(self, half => half.failed())
+    }
+
+    fn awaits_input(&self) -> bool {
+        on_group!(self, half => half.awaits_input())
+    }
+
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        on_group!(self, half => half.await_input(timeout_us, since_us, now_us))
+    }
+
+    fn close(&mut self) {
+        on_group!(self, half => half.close())
+    }
+}
+
+/// The half that receives of a transport whose two halves are one: no value of it can be made,
+/// so such a transport hands none out (`SplitGroup::split_receive` answers `None`).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug)]
+pub enum NoReceive {}
+
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl GroupReceive for NoReceive {
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        match *self {}
+    }
+
+    fn close(&mut self) {
+        match *self {}
+    }
+}
+
+/// A stack that joins no group hands out no half of one.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl SplitGroup for NoGroup {
+    type Receive = NoReceive;
+
+    fn split_receive(&mut self) -> Option<NoReceive> {
+        match *self {}
     }
 }
 
@@ -620,6 +827,10 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
     not(feature = "session-slot")
 ))]
 pub trait GroupJoiner {
+    /// The transport of a group this joiner joins: one type for every group it joins, so the
+    /// session that holds one holds it by value and calls it with no table between.
+    type Transport: SplitGroup + 'static;
+
     /// The group `group` names, joined: the transport a group session runs over. `rx` is the
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
@@ -628,7 +839,7 @@ pub trait GroupJoiner {
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<alloc::boxed::Box<dyn GroupTransport>, crate::session_drive::LinkOpenError>;
+    ) -> Result<Self::Transport, crate::session_drive::LinkOpenError>;
 }
 
 /// The joiner of links that join no group: every group endpoint is
@@ -648,11 +859,13 @@ pub struct NoGroups;
     not(feature = "session-slot")
 ))]
 impl GroupJoiner for NoGroups {
+    type Transport = NoGroup;
+
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         rx: GroupBuffer,
-    ) -> Result<alloc::boxed::Box<dyn GroupTransport>, crate::session_drive::LinkOpenError> {
+    ) -> Result<NoGroup, crate::session_drive::LinkOpenError> {
         let _ = (group, rx);
         Err(crate::session_drive::LinkOpenError::Unsupported)
     }
@@ -796,17 +1009,16 @@ mod tests {
         }
     }
 
-    /// A transport whose two halves are one splits nothing; one that splits hands its receive half
-    /// out once, through the box a session holds it in, and the half reads what the transport
-    /// would have read. Turned red by a box that does not pass the split on (`Box`'s
-    /// `split_receive` left to the provided answer).
+    /// A group of either kind hands out its receive half once, as the half of its own kind, and
+    /// the half reads what the transport would have read; a group whose halves are one hands out
+    /// none. Turned red by an either that hands a half of the other kind, or none, or one twice.
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
         not(feature = "session-slot")
     ))]
     #[test]
-    fn a_split_receive_half_is_handed_on_through_the_box() {
+    fn a_split_receive_half_is_handed_on_as_its_own_kind() {
         struct Half;
 
         impl GroupReceive for Half {
@@ -818,7 +1030,7 @@ mod tests {
             fn close(&mut self) {}
         }
 
-        struct Splits(Option<alloc::boxed::Box<dyn GroupReceive>>);
+        struct Splits(Option<Half>);
 
         impl GroupTransport for Splits {
             fn open(&mut self) -> bool {
@@ -838,20 +1050,55 @@ mod tests {
             fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
                 false
             }
+        }
 
-            fn split_receive(&mut self) -> Option<alloc::boxed::Box<dyn GroupReceive>> {
+        impl SplitGroup for Splits {
+            type Receive = Half;
+
+            fn split_receive(&mut self) -> Option<Half> {
                 self.0.take()
             }
         }
 
-        let mut one = Socket::default();
+        /// A transport whose two halves are one.
+        struct One;
+
+        impl GroupTransport for One {
+            fn open(&mut self) -> bool {
+                true
+            }
+
+            fn close(&mut self) {}
+
+            fn service(&self) {}
+
+            fn carrier_up(&self) -> bool {
+                true
+            }
+
+            fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+            fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+                false
+            }
+        }
+
+        impl SplitGroup for One {
+            type Receive = NoReceive;
+
+            fn split_receive(&mut self) -> Option<NoReceive> {
+                None
+            }
+        }
+
+        let mut one: EitherGroup<Splits, One> = EitherGroup::Right(One);
         assert!(one.split_receive().is_none(), "CONTROL: its halves are one");
-        let mut boxed: alloc::boxed::Box<dyn GroupTransport> =
-            alloc::boxed::Box::new(Splits(Some(alloc::boxed::Box::new(Half))));
-        let mut half = boxed
+        let mut either: EitherGroup<Splits, One> = EitherGroup::Left(Splits(Some(Half)));
+        let mut half = either
             .split_receive()
-            .expect("the receive half, through the box");
-        assert!(boxed.split_receive().is_none(), "handed out once");
+            .expect("the receive half, of its own kind");
+        assert!(matches!(half, EitherGroup::Left(Half)));
+        assert!(either.split_receive().is_none(), "handed out once");
         let mut member = false;
         assert!(half.recv_with(&mut |bytes, _| member = bytes == b"member"));
         assert!(member, "the half reads what the transport would have");
@@ -980,5 +1227,105 @@ mod tests {
         );
         drop(buf);
         assert_eq!(CELLS.in_use(), 0);
+    }
+
+    /// A transport that answers each call as the side it was made for: `Left` is up, takes a
+    /// datagram whole and lends one, `Right` is down, full, and frames to 64 bytes.
+    struct Sided {
+        left: bool,
+        sent: usize,
+    }
+
+    impl GroupTransport for Sided {
+        fn open(&mut self) -> bool {
+            self.left
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            self.left
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {
+            self.sent += 1;
+        }
+
+        fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+            if self.left {
+                self.send_to_group(datagram);
+                GroupSend::Sent
+            } else {
+                GroupSend::Full
+            }
+        }
+
+        fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            if self.left {
+                f(b"left", SocketAddr::from(([192, 0, 2, 1], 7447)));
+            }
+            self.left
+        }
+
+        fn frame_budget(&self) -> Option<u16> {
+            (!self.left).then_some(64)
+        }
+    }
+
+    /// A group of either kind answers each call as the transport it holds: the side that is up
+    /// opens, sends and lends, the side that is down refuses all three and frames to its budget.
+    /// Turned red by an arm of `on_group` that answers for the other side, or by a call the enum
+    /// leaves to the trait's provided answer (a full socket read as `Sent`, a budget read as
+    /// none).
+    #[test]
+    fn a_group_of_either_kind_answers_as_the_transport_it_holds() {
+        let mut left: EitherGroup<Sided, Sided> = EitherGroup::Left(Sided {
+            left: true,
+            sent: 0,
+        });
+        let mut right: EitherGroup<Sided, Sided> = EitherGroup::Right(Sided {
+            left: false,
+            sent: 0,
+        });
+        assert!(left.open() && left.carrier_up());
+        assert!(!right.open() && !right.carrier_up());
+        assert_eq!(left.try_send_to_group(b"d"), GroupSend::Sent);
+        assert_eq!(right.try_send_to_group(b"d"), GroupSend::Full);
+        let mut lent = false;
+        assert!(left.recv_with(&mut |bytes, _| lent = bytes == b"left"));
+        assert!(lent, "the left side lent its datagram");
+        assert!(!right.recv_with(&mut |_, _| panic!("the side that is down lends nothing")));
+        assert_eq!(left.frame_budget(), None);
+        assert_eq!(right.frame_budget(), Some(64));
+        match (left, right) {
+            (EitherGroup::Left(l), EitherGroup::Right(r)) => {
+                assert_eq!(l.sent, 1, "the left side took its datagram");
+                assert_eq!(r.sent, 0, "the right side was full");
+            }
+            _ => panic!("each group keeps the side it was made for"),
+        }
+    }
+
+    /// Links that join no group refuse every group as unsupported, whatever the session gave
+    /// them to receive into, and never make a transport. Turned red by a joiner of no groups
+    /// that answers anything but unsupported.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn links_that_join_no_group_refuse_each_as_unsupported() {
+        let group =
+            wz_session_core::group_locator::parse_group_locator("udp/239.1.2.3:7447#iface=lo")
+                .expect("a group endpoint");
+        for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
+            assert!(matches!(
+                NoGroups.join(&group, rx),
+                Err(crate::session_drive::LinkOpenError::Unsupported)
+            ));
+        }
     }
 }

@@ -22,7 +22,9 @@ use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
 
-use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Static, Storage};
+#[cfg(feature = "session-unicast-accept")]
+use wz_session_core::bounded::Static;
+use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
@@ -37,12 +39,12 @@ use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
-#[cfg(feature = "listen")]
-use crate::session_drive::Locator;
 use crate::session_drive::{
-    LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks,
-    SharedPump, WaitOn,
+    DynLink, LinkFacts, LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
+#[cfg(feature = "listen")]
+use crate::session_drive::{LinkListener, Locator};
 use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
@@ -264,13 +266,15 @@ impl LinkEnd for TaskEnd {
 }
 
 /// One link of a face: the session's half of it (`S`), how its session ends (`E`, [`LinkEnd`]),
-/// the link as the session's step reads it, and what its owner waits on for its input and its
-/// room, read off the link when it is made. It reads as the session's half (`Deref`): what the
-/// session sends over the link is that half's.
+/// the facts of the link the session's step reads ([`LinkFacts`]), and what its owner waits on for
+/// its input and its room, read off the link when it is made. It reads as the session's half
+/// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
+/// table of its facts alone: a face never steps it, so the entries only a step reaches (the
+/// copying receive among them) are not kept alive by the face.
 pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
     end: E,
-    link: CellRc<dyn SessionDatagramLink, N>,
+    link: CellRc<dyn LinkFacts, N>,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
 }
@@ -278,10 +282,10 @@ pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
 /// back (`SessionDatagramLink::waits_for_buffer`): never in a build that only dials, whose links
 /// read into buffers of their own.
-fn waits_for_buffer<L: ?Sized + SessionDatagramLink, N: CountKind>(link: &CellRc<L, N>) -> bool {
+fn waits_for_buffer<L: ?Sized + LinkFacts, N: CountKind>(link: &CellRc<L, N>) -> bool {
     #[cfg(feature = "session-unicast-accept")]
     {
-        link.waits_for_buffer()
+        link.fact_waits_for_buffer()
     }
     #[cfg(not(feature = "session-unicast-accept"))]
     {
@@ -292,20 +296,21 @@ fn waits_for_buffer<L: ?Sized + SessionDatagramLink, N: CountKind>(link: &CellRc
 
 impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
     /// The link whose session half is `session`, ended by `end`: `link` is what the session's
-    /// step reads, behind whatever gates the session put on it, and `input_wait` and `room_wait`
+    /// step reads, behind whatever gates the session put on it, as the type the stack's links are
+    /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
     /// what its owner waits on for its input and its room, read off the link without the gates
     /// ([`SessionDatagramLink::input_wait`], [`SessionDatagramLink::room_wait`]).
-    pub fn new(
+    pub fn new<L: ?Sized + DynLink>(
         session: S,
         end: E,
-        link: CellRc<dyn SessionDatagramLink, N>,
+        link: CellRc<L, N>,
         input_wait: Option<WaitOn>,
         room_wait: Option<WaitOn>,
     ) -> Self {
         Self {
             session,
             end,
-            link,
+            link: L::into_facts(link),
             input: input_wait,
             room: room_wait,
         }
@@ -323,12 +328,12 @@ impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
 
     /// Whether the link holds input it has already taken from its stack.
     pub fn holds_input(&self) -> bool {
-        self.link.holds_input()
+        self.link.fact_holds_input()
     }
 
     /// Whether the link owes its stack the rest of a frame it was handed.
     pub fn owes_write(&self) -> bool {
-        self.link.owes_write()
+        self.link.fact_owes_write()
     }
 
     /// What a wait for room on the link waits on, when its stack gives one.
@@ -383,15 +388,15 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
     }
 
     fn holds_input(&self) -> bool {
-        self.link.holds_input()
+        self.link.fact_holds_input()
     }
 
     fn owes_write(&self) -> bool {
-        self.link.owes_write()
+        self.link.fact_owes_write()
     }
 
     fn owes_write_if_free(&self) -> Option<bool> {
-        self.link.owes_write_if_free()
+        self.link.fact_owes_write_if_free()
     }
 
     fn waits_for_buffer(&self) -> bool {
@@ -408,7 +413,7 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
 
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
-        self.link.write_owed_now();
+        self.link.fact_write_owed_now();
     }
 }
 
@@ -862,6 +867,18 @@ impl ReadFacts {
             waits_for_buffer: waits_for_buffer(link),
             close_reason,
         }
+    }
+
+    /// The facts as a step of the link that took `took` (a unit of its input, or none) leaves
+    /// them: a step that took nothing leaves no input to read at once, whatever the link says it
+    /// holds, so the next read waits on the link instead of reading at once for nothing again, as
+    /// zenoh-pico's read waits on its socket after a read that brought nothing
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`).
+    #[must_use]
+    pub fn after_step(mut self, took: bool) -> Self {
+        self.holds_input &= took;
+        self
     }
 
     /// The facts as one word, written at once.
@@ -1795,8 +1812,8 @@ pub enum HandshakeEnd {
 /// A port the session listens on, and the row of the endpoint its links are stated for, when the
 /// session states one. A build without `listen` opens no port, so it holds none of them.
 #[cfg(feature = "listen")]
-struct Listening<P: SharedPump<N>, N: CountKind> {
-    listener: alloc::boxed::Box<dyn crate::session_drive::LinkListener<P, N>>,
+struct Listening<T> {
+    listener: T,
     endpoint: Option<usize>,
     /// What the port gave the last read's wait to wait on, when the port is asked for a
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
@@ -1840,10 +1857,14 @@ pub enum IdleWait {
     /// room on a link that asks for it as well, or a wake of their stack's waited on beside them,
     /// for at most `ms` milliseconds.
     Input {
-        /// The links, ports and wakes waited on.
+        /// The links, ports and wakes waited on, kept whole across the wait, which moves those it
+        /// found ready to the front.
         on: Vec<LinkWait>,
         /// The longest the wait takes; `0` is a look that waits for nothing.
         ms: u32,
+        /// How many of `on`, from its first, the wait found ready ([`IdleWait::found`]): every
+        /// entry until the wait is made, as a look that waited for nothing reads every one.
+        found: usize,
     },
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
     /// most this many milliseconds.
@@ -1855,24 +1876,43 @@ pub enum IdleWait {
 }
 
 impl IdleWait {
+    /// A wait on `on` for at most `ms` milliseconds, not made yet: every entry counts as found
+    /// until it is.
+    pub fn on(on: Vec<LinkWait>, ms: u32) -> Self {
+        let found = on.len();
+        IdleWait::Input { on, ms, found }
+    }
+
+    /// The entries the wait found ready (its `found`): every entry of a wait not
+    /// made yet, none of one on no entry.
+    pub fn found(&self) -> &[LinkWait] {
+        match self {
+            IdleWait::Input { on, found, .. } => on.get(..*found).unwrap_or(on),
+            _ => &[],
+        }
+    }
+
     /// Wait on the links and ports with `waits`, the waits of their stack
     /// ([`SessionLinks::waits`]), sleeping with `sleep` (milliseconds) where there is nothing to
-    /// wait on. The wait keeps the session's buffer it was made in, for the session to take back
-    /// ([`LinkSupervisor::waited`]): in a build with ports or groups, holding the entries the
-    /// stack found ready ([`LinkWaits::wait_ready`]), which only such a build reads; in one
-    /// without, as it was made. Out of line: a session's open and each of its reads wait.
+    /// wait on. The wait keeps the session's buffer it was made in whole, for the session to take
+    /// back ([`LinkSupervisor::waited`]) or a read to wait on again: in a build with ports or
+    /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
+    /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
+    /// a session's open and each of its reads wait.
     #[inline(never)]
     pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u32)) {
         match self {
             IdleWait::None => {}
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, found } => {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
-                    let ready = waits.wait_ready(on, *ms);
-                    on.truncate(ready);
+                    *found = waits.wait_ready(on, *ms).min(on.len());
                 }
                 #[cfg(not(any(feature = "listen", feature = "group")))]
-                waits.wait(on, *ms);
+                {
+                    waits.wait(on, *ms);
+                    *found = on.len();
+                }
             }
             IdleWait::Sleep(ms) | IdleWait::Behind(ms) => sleep(*ms),
         }
@@ -1887,15 +1927,6 @@ impl IdleWait {
 /// (`MAX_FACES` and the dial role's): a publish waits for a slot only while the slots are fewer.
 #[cfg(feature = "session-unicast-accept")]
 pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
-
-/// What a quiet read of its faces waits on ([`LinkSupervisor::run_waits`]), in the reading
-/// thread's own frame for the whole run of such reads: each face's link, each port and a wake of
-/// the stack's. A session with more faces and ports than its room leaves has its faces read whole,
-/// as zenoh-pico's read waits on a set its platform bounds.
-pub type LoneWaits = BoundedVec<LinkWait, LONE_WAITS, Static>;
-
-/// The room of [`LoneWaits`].
-const LONE_WAITS: usize = 8;
 
 /// The room of [`OwingWaits`]: the fewer of the build's outbound slots and its faces.
 #[cfg(feature = "session-unicast-accept")]
@@ -1922,9 +1953,12 @@ pub trait FacePlaces<F> {
     /// ([`SessionLinks::Dial`]).
     type Dial;
 
-    /// The table whose dial role's face is `dial`, at the first place, with `places` places in
-    /// all (one at least) where the table keeps more than one.
-    fn with_dial(dial: F, places: usize) -> Self;
+    /// Where the places lie, as the table's maker hands it ([`PlaceStore::Room`]).
+    type Room;
+
+    /// The table whose dial role's face is `dial`, at the first place, its places in `room`:
+    /// how many there are in all (one at least) where the table reserves them itself.
+    fn with_dial(dial: F, room: Self::Room) -> Self;
 
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
@@ -1987,8 +2021,8 @@ pub trait FacePlaces<F> {
 /// the places lie is the table's one parameter ([`PlaceStore`]), chosen once a build: one place
 /// inline in the table where the build takes no face beside the dial role's ([`OneRow`]), so
 /// every bound and index of it is a constant and no mark says whether it holds a face; places
-/// reserved at the open past it ([`ReservedRows`]), each marked held or free. The bodies are this
-/// table's, one source for either.
+/// lent to the table for its life past it ([`LentRows`]), each marked held or free. The bodies are
+/// this table's, one source for either.
 pub struct FaceRows<S>(S);
 
 /// What a face table reads of one of its places ([`PlaceStore::Place`]): the face it holds, with
@@ -2031,8 +2065,8 @@ pub struct TablePlace<F, D> {
 }
 
 impl<F, D> TablePlace<F, D> {
-    /// A place no face holds.
-    fn free() -> Self {
+    /// A place no face holds: what a row that lends its place to a [`LentRows`] is made with.
+    pub fn free() -> Self {
         Self {
             held: false,
             face: MaybeUninit::uninit(),
@@ -2089,7 +2123,7 @@ impl<F, D> Place<F, D> for TablePlace<F, D> {
     fn get_at(&self, at: usize) -> Option<&F> {
         if at == 0 {
             debug_assert!(self.held, "the dial role's place holds its face");
-            // SAFETY: the first place is made holding its face (`ReservedRows::with_dial`) and is
+            // SAFETY: the first place is made holding its face (`LentRows::with_dial`) and is
             // never emptied: it is never vacant, never freed, and every cut of a table's walk
             // keeps it (`FaceRows::vacant`, `FaceRows::free`, `PlaceStore::cut`).
             return Some(unsafe { self.face.assume_init_ref() });
@@ -2139,6 +2173,9 @@ impl<F, D> Place<F, D> for TablePlace<F, D> {
         })
     }
 
+    // Out of line: a face is taken out where it lies (`FaceRows::free`, a cut of the walk, a
+    // place's drop) through this one body, whose drop of the face is the face's whole record.
+    #[inline(never)]
     fn clear(&mut self) -> bool {
         // The next face at the place holds no dial.
         Dial::let_go_in(&mut self.row);
@@ -2239,12 +2276,12 @@ impl<'a, F> VacantPlace<'a, F> {
 /// The storages of a face table and their places are this module's alone: each storage keeps the
 /// first place whole.
 mod sealed {
-    /// Implemented by [`super::OneRow`], [`super::ReservedRows`] and their places alone.
+    /// Implemented by [`super::OneRow`], [`super::LentRows`] and their places alone.
     pub trait Sealed {}
 }
 
-/// Where the places of a [`FaceRows`] lie, a form chosen once a build: the walk of the places
-/// up to the last one held, the dial role's first, and the count of places the table has.
+/// Where the places of a [`FaceRows`] lie, a form chosen once a build: the places up to the last
+/// one held, the dial role's first, each by its place, and the count of places the table has.
 pub trait PlaceStore: sealed::Sealed {
     /// The record each place holds.
     type Face;
@@ -2255,27 +2292,44 @@ pub trait PlaceStore: sealed::Sealed {
     /// How each place is kept.
     type Place: Place<Self::Face, Self::Dial>;
 
+    /// Where the places lie, as the table's maker hands it: how many there are, where the form
+    /// reserves them itself, or the rows that hold them, where it lends them
+    /// ([`LentRows`]).
+    type Room;
+
     /// Whether the places hold faces beside the dial role's ([`FacePlaces::TAKES`]).
     const TAKES: bool;
 
-    /// The places of a table whose first holds `dial`, `places` places in all (one at least)
-    /// where the form keeps more than one.
-    fn with_dial(dial: Self::Face, places: usize) -> Self;
+    /// The places of a table whose first holds `dial`, in `room`.
+    fn with_dial(dial: Self::Face, room: Self::Room) -> Self;
 
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
-    /// The places up to the last one held, the dial role's first: never empty.
-    fn walked(&self) -> &[Self::Place];
+    /// The place `at` of the walk, while the walk reaches it.
+    fn place(&self, at: usize) -> Option<&Self::Place>;
+
+    /// [`Self::place`], to change the place.
+    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place>;
+
+    /// Each place of the walk with where it lies, the dial role's first: never empty. Bounded by
+    /// the store's own lifetime, which bounds each place's (a projection outlives what its inputs
+    /// do), so every store's bound is the trait's whatever its places are.
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
+    where
+        Self: 'a;
 
     /// [`Self::walked`], to change each place.
-    fn walked_mut(&mut self) -> &mut [Self::Place];
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
+    where
+        Self: 'a;
 
     /// The place `at` past the dial role's, short of [`Self::places`], brought into the walk
     /// with the free places before it.
     fn reach(&mut self, at: usize) -> Option<&mut Self::Place>;
 
-    /// End the walk after its first `len` places, one at least: the places cut off are dropped.
+    /// End the walk after its first `len` places, one at least: the faces of the places cut off
+    /// are dropped.
     fn cut(&mut self, len: usize);
 }
 
@@ -2289,6 +2343,7 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     type Face = F;
     type Dial = D;
     type Place = DialRolePlace<F, D>;
+    type Room = usize;
     const TAKES: bool = false;
 
     fn with_dial(dial: F, _places: usize) -> Self {
@@ -2304,13 +2359,29 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     }
 
     #[inline(always)]
-    fn walked(&self) -> &[DialRolePlace<F, D>] {
-        &self.0
+    fn place(&self, at: usize) -> Option<&DialRolePlace<F, D>> {
+        self.0.get(at)
     }
 
     #[inline(always)]
-    fn walked_mut(&mut self) -> &mut [DialRolePlace<F, D>] {
-        &mut self.0
+    fn place_mut(&mut self, at: usize) -> Option<&mut DialRolePlace<F, D>> {
+        self.0.get_mut(at)
+    }
+
+    #[inline(always)]
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a DialRolePlace<F, D>)>
+    where
+        Self: 'a,
+    {
+        self.0.iter().enumerate()
+    }
+
+    #[inline(always)]
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut DialRolePlace<F, D>)>
+    where
+        Self: 'a,
+    {
+        self.0.iter_mut().enumerate()
     }
 
     #[inline(always)]
@@ -2322,59 +2393,184 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     fn cut(&mut self, _len: usize) {}
 }
 
-/// The places of a table whose build takes faces beside the dial role's: a place for each, held
-/// or free, reserved at the open for as many as the session holds at once and never grown. Only
-/// the places up to the last one held are kept in the walk, the others reserved behind it, so
-/// every walk over the faces ends at the last face and passes over no free place past it: a
-/// session that keeps places for many faces and holds one or two walks one or two at each step.
-pub struct ReservedRows<F, D> {
-    faces: Vec<TablePlace<F, D>>,
-    places: usize,
+/// One row of an [`OwnRows`]: a place of the face table, reached through that table alone.
+pub type OwnRow<F, D> = core::cell::UnsafeCell<TablePlace<F, D>>;
+
+/// The rows an [`OwnRows`] keeps, of the storage `P` of the session's tables: lent from the
+/// session's arena at the open ([`Lent`]), or counted at the open and taken of the allocator at
+/// the first row ([`OnUse`]).
+pub type OwnTable<F, D, P> = BoundedVec<OwnRow<F, D>, { usize::MAX }, P>;
+
+/// The places of a face table where the session keeps no other row for each face (a cooperative
+/// engine whose links are tasks of the session), in rows the table owns ([`OwnTable`]): a row for
+/// each place, made free when the table is made and never grown, so a face past them is refused.
+/// The places are the table's: its drop drops each face a place still holds, with its dial.
+pub struct OwnRows<F, D, P: Storage> {
+    rows: OwnTable<F, D, P>,
 }
 
-impl<F, D> sealed::Sealed for ReservedRows<F, D> {}
+impl<F, D, P: Storage> OwnRows<F, D, P> {
+    /// The places of `rows`, `places` of them and one at least, each made free in a row of the
+    /// table. `None` where the table refuses one (a lend of fewer rows, an allocator with no room
+    /// for them): memory the open cannot be given.
+    pub fn free_in(mut rows: OwnTable<F, D, P>, places: usize) -> Option<Self> {
+        // The face table reaches a place by its address while the table is moved whole.
+        const {
+            assert!(
+                P::ROWS_STAY_APART,
+                "the rows lie apart from the table, where none moves"
+            )
+        };
+        for _ in 0..places.max(1) {
+            if !rows.push_with(|| core::cell::UnsafeCell::new(TablePlace::free())) {
+                return None;
+            }
+        }
+        Some(Self { rows })
+    }
+}
 
-impl<F, D> PlaceStore for ReservedRows<F, D> {
+// SAFETY: a shared value hands out only the places' addresses, and its face table makes a `&mut`
+// of a place only through a `&mut` of itself (`LentRows`), so through `&` each place is read
+// shared, as a table of `TablePlace`s is.
+unsafe impl<F: Sync, D: Sync, P: Storage> Sync for OwnRows<F, D, P> {}
+
+// SAFETY: each place lies in a row of the table this value owns, made free by `Self::free_in`, the
+// first among them, and the table is neither grown nor cut after, its rows apart from it where none
+// moves (`Storage::ROWS_STAY_APART`, asserted there): a place answered stays where it lies while
+// the value stands, reached through its row's cell by the face table that holds the value alone.
+unsafe impl<F, D, P: Storage> LentPlaces for OwnRows<F, D, P> {
     type Face = F;
     type Dial = D;
-    type Place = TablePlace<F, D>;
+
+    fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<F, D>>> {
+        self.rows
+            .get(at)
+            .and_then(|row| core::ptr::NonNull::new(row.get()))
+    }
+}
+
+/// The places of a table whose build takes faces beside the dial role's, lent to the face table
+/// for its life ([`LentPlaces`]): a column of each face's row where the session keeps a row for
+/// each face apart from its face table (the read's rows of a cooperative engine), so the faces are
+/// one table and no place is reserved apart from the rows; rows of the table's own otherwise
+/// ([`OwnRows`]). Only the places up to the last one held are kept in the walk, so every walk over
+/// the faces ends at the last face and passes over no free place past it: a session that keeps
+/// places for many faces and holds one or two walks one or two at each step. The table's own drop
+/// reads none of the places: each face is dropped with the row that holds it.
+pub struct LentRows<R: LentPlaces> {
+    rows: R,
+    /// How many places, from the dial role's, the walk reaches: one at least.
+    walk: usize,
+}
+
+/// The rows a [`LentRows`] lends its places from: the place of each row, once the row is made.
+///
+/// # Safety
+///
+/// The places the rows answer are the table's alone. A place answered for a row stays answered,
+/// at the same address, valid for reads and writes of a [`TablePlace`], and is reached by nothing
+/// but the [`LentRows`] that holds this value, for as long as that table is used; the table reads
+/// none of them in its drop, so the rows may be dropped before it. Each place is free (it holds no
+/// face and no dial) when it is first answered, and the place of the first row is answered from
+/// the table's making.
+pub unsafe trait LentPlaces {
+    /// The record each place holds.
+    type Face;
+
+    /// The stack's dial each place's row of the dials holds.
+    type Dial;
+
+    /// How many rows there are, made or not.
+    fn rows(&self) -> usize;
+
+    /// The place in row `at`, once the row is made.
+    fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<Self::Face, Self::Dial>>>;
+}
+
+impl<R: LentPlaces> LentRows<R> {
+    /// The place `at`, where the walk reaches it and its row is made.
+    #[inline(always)]
+    fn at(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<R::Face, R::Dial>>> {
+        if at >= self.walk {
+            return None;
+        }
+        self.rows.place(at)
+    }
+}
+
+impl<R: LentPlaces> sealed::Sealed for LentRows<R> {}
+
+impl<R: LentPlaces> PlaceStore for LentRows<R> {
+    type Face = R::Face;
+    type Dial = R::Dial;
+    type Place = TablePlace<R::Face, R::Dial>;
+    type Room = R;
     const TAKES: bool = true;
 
-    fn with_dial(dial: F, places: usize) -> Self {
-        let places = places.max(1);
-        let mut faces = Vec::with_capacity(places);
-        faces.push(TablePlace::holding(dial));
-        Self { faces, places }
+    fn with_dial(dial: R::Face, rows: R) -> Self {
+        let mut table = Self { rows, walk: 1 };
+        if let Some(first) = table.place_mut(0) {
+            // The place is free (`LentPlaces`), so nothing is dropped by the write.
+            *first = TablePlace::holding(dial);
+        }
+        table
     }
 
     fn places(&self) -> usize {
-        self.places
+        self.rows.rows()
     }
 
-    fn walked(&self) -> &[TablePlace<F, D>] {
-        &self.faces
+    fn place(&self, at: usize) -> Option<&Self::Place> {
+        // SAFETY: a place the rows answer is valid and the table's alone (`LentPlaces`), and is
+        // borrowed here as the table is.
+        self.at(at).map(|place| unsafe { place.as_ref() })
     }
 
-    fn walked_mut(&mut self) -> &mut [TablePlace<F, D>] {
-        &mut self.faces
+    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place> {
+        // SAFETY: as `Self::place`, the table borrowed alone, so the place is.
+        self.at(at).map(|mut place| unsafe { place.as_mut() })
     }
 
-    fn reach(&mut self, at: usize) -> Option<&mut TablePlace<F, D>> {
-        if at >= self.places {
+    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
+    where
+        Self: 'a,
+    {
+        // SAFETY: as `Self::place`.
+        (0..self.walk).filter_map(|at| Some((at, unsafe { self.rows.place(at)?.as_ref() })))
+    }
+
+    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
+    where
+        Self: 'a,
+    {
+        let rows = &self.rows;
+        // SAFETY: as `Self::place_mut`; each row's place is a value apart from the others and
+        // from the table, and each is lent once by the walk.
+        (0..self.walk).filter_map(move |at| Some((at, unsafe { rows.place(at)?.as_mut() })))
+    }
+
+    fn reach(&mut self, at: usize) -> Option<&mut Self::Place> {
+        if at >= self.rows.rows() {
             return None;
         }
-        // The free places up to `at` join the walk; the room for every place was reserved by
-        // `with_dial`, so none allocates. A place left with no face is cut with the next face
-        // that goes. One push a place, the table's own growth path: a resize would link its
-        // reserve and its extend for a few places an accept.
-        while self.faces.len() <= at {
-            self.faces.push(TablePlace::free());
-        }
-        self.faces.get_mut(at)
+        let mut place = self.rows.place(at)?;
+        // The rows up to `at` join the walk, each free or holding a face as it was.
+        self.walk = self.walk.max(at.saturating_add(1));
+        // SAFETY: as `Self::place_mut`.
+        Some(unsafe { place.as_mut() })
     }
 
     fn cut(&mut self, len: usize) {
-        self.faces.truncate(len.max(1));
+        let len = len.max(1);
+        for (_, place) in self.walked_mut().filter(|(at, _)| *at >= len) {
+            place.clear();
+        }
+        self.walk = len.min(self.walk);
     }
 }
 
@@ -2383,8 +2579,10 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     type Dial = S::Dial;
 
-    fn with_dial(dial: S::Face, places: usize) -> Self {
-        Self(S::with_dial(dial, places))
+    type Room = S::Room;
+
+    fn with_dial(dial: S::Face, room: S::Room) -> Self {
+        Self(S::with_dial(dial, room))
     }
 
     fn places(&self) -> usize {
@@ -2393,12 +2591,12 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     #[inline(always)]
     fn get(&self, at: usize) -> Option<&S::Face> {
-        self.0.walked().get(at)?.get_at(at)
+        self.0.place(at)?.get_at(at)
     }
 
     #[inline(always)]
     fn get_mut(&mut self, at: usize) -> Option<&mut S::Face> {
-        self.0.walked_mut().get_mut(at)?.get_mut_at(at)
+        self.0.place_mut(at)?.get_mut_at(at)
     }
 
     fn iter<'a>(&'a self) -> impl Iterator<Item = &'a S::Face>
@@ -2421,8 +2619,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked()
-            .iter()
-            .enumerate()
             .filter_map(|(at, place)| Some((at, place.get_at(at)?)))
     }
 
@@ -2432,8 +2628,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked_mut()
-            .iter_mut()
-            .enumerate()
             .filter_map(|(at, place)| Some((at, place.get_mut_at(at)?)))
     }
 
@@ -2448,17 +2642,18 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
         if at == 0 {
             return false;
         }
-        let Some(place) = self.0.walked_mut().get_mut(at) else {
+        let Some(place) = self.0.place_mut(at) else {
             return false;
         };
         let freed = place.clear();
         // The walk ends at the last place still held, the dial role's at the least.
-        let held = self
-            .0
-            .walked()
-            .iter()
-            .rposition(|place| place.holds())
-            .map_or(1, |last| last.saturating_add(1));
+        let held = self.0.walked().fold(1, |held, (at, place)| {
+            if place.holds() {
+                at.saturating_add(1)
+            } else {
+                held
+            }
+        });
         self.0.cut(held);
         freed
     }
@@ -2469,12 +2664,12 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     #[inline(always)]
     fn face_and_row(&self, at: usize) -> Option<(&S::Face, &DialPlace<S::Dial>)> {
-        self.0.walked().get(at)?.face_and_row_at(at)
+        self.0.place(at)?.face_and_row_at(at)
     }
 
     #[inline(always)]
     fn face_and_row_mut(&mut self, at: usize) -> Option<(&mut S::Face, &mut DialPlace<S::Dial>)> {
-        self.0.walked_mut().get_mut(at)?.face_and_row_mut_at(at)
+        self.0.place_mut(at)?.face_and_row_mut_at(at)
     }
 
     fn faces_and_rows_mut<'a>(
@@ -2486,8 +2681,6 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
     {
         self.0
             .walked_mut()
-            .iter_mut()
-            .enumerate()
             .filter_map(|(at, place)| place.face_and_row_mut_at(at))
     }
 }
@@ -2521,7 +2714,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, P, N: CountKind = OneTask> {
     /// holds the dial under way of its face in its row of the dials ([`FacePlaces::face_and_row`]).
     faces: P,
     #[cfg(feature = "listen")]
-    listeners: Vec<Listening<L::Pump, N>>,
+    listeners: Vec<Listening<L::Listener>>,
     /// The one buffer a read's waits are gathered in, reserved at the open for every link, port
     /// and wake a read waits on at once; `None` while a read waits with it, so that a read on
     /// another thread then makes no buffer of its own after the open. Empty whenever it is here:
@@ -2560,12 +2753,13 @@ impl<
         N: CountKind,
     > LinkSupervisor<L, F, P, N>
 {
-    /// The faces of a session over `links`, `dial` the dial role's at the first place: `places`
-    /// places in all (one at least, the dial role's), each with its row of the dials, and `waits`
+    /// The faces of a session over `links`, `dial` the dial role's at the first place: its places
+    /// where `places` says ([`FacePlaces::Room`]: how many in all, one at least, the dial role's,
+    /// where the table reserves them), each with its row of the dials, and `waits`
     /// waits a read makes at once, reserved now; `None` when the heap refuses that room, which an
     /// open answers as it answers an arena that cannot be reserved. The ports are the open's,
     /// taken as it listens (`listen`). Faces taken after are numbered from 1.
-    pub fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
+    pub fn new(links: L, dial: F, places: P::Room, waits: usize) -> Option<Self> {
         Some(Self::with_room(
             links,
             dial,
@@ -2575,7 +2769,7 @@ impl<
     }
 
     /// [`Self::new`] over `room`, the wait room its maker reserved before: nothing here refuses.
-    pub fn with_room(links: L, dial: F, places: usize, room: WaitRoom) -> Self {
+    pub fn with_room(links: L, dial: F, places: P::Room, room: WaitRoom) -> Self {
         Self {
             links,
             faces: P::with_dial(dial, places),
@@ -3166,58 +3360,6 @@ impl<
         waits
     }
 
-    /// What a quiet read of the faces at the places `rows` waits on: each face's link's input
-    /// first, in the order of `rows`, then each of `inputs` (what the session's groups receive
-    /// by, which no face's row holds), then a connection on each port, then `beside` (a wake of
-    /// the stack's). Made once for a run of such reads and kept for its whole length, none of it
-    /// written anew a wait. `None` where a wait on these alone would miss what a wait over the
-    /// whole session finds ([`Self::idle_wait`]): no row is named, a face's link is not
-    /// [`WireLook::Quiet`] or waits in its own loop, two entries give one wait (a datagram port
-    /// its faces share), a port gives no wait, or the entries are more than [`LoneWaits`] holds.
-    pub fn run_waits(
-        &self,
-        rows: impl IntoIterator<Item = usize>,
-        inputs: impl IntoIterator<Item = WaitOn>,
-        beside: Option<LinkWait>,
-    ) -> Option<LoneWaits> {
-        let mut waits = LoneWaits::new_static();
-        for at in rows {
-            let wire = self.faces.get(at)?.link().wire()?;
-            if wire.look() != WireLook::Quiet {
-                return None;
-            }
-            let own = wire.input_wait()?;
-            if waits.iter().any(|wait| wait.on == own) {
-                return None;
-            }
-            waits.push(LinkWait::input(own)).ok()?;
-        }
-        if waits.is_empty() {
-            return None;
-        }
-        for on in inputs {
-            if waits.iter().any(|wait| wait.on == on) {
-                return None;
-            }
-            waits.push(LinkWait::input(on)).ok()?;
-        }
-        #[cfg(feature = "listen")]
-        for listening in &self.listeners {
-            let on = listening
-                .listener
-                .input_wait()
-                .filter(|_| listening.listener.asked_when_ready())?;
-            if waits.iter().any(|wait| wait.on == on) {
-                return None;
-            }
-            waits.push(LinkWait::input(on)).ok()?;
-        }
-        if let Some(wake) = beside {
-            waits.push(wake).ok()?;
-        }
-        Some(waits)
-    }
-
     /// What a read waits for, for at most `most` milliseconds: the input of every link that
     /// holds none already and gives a wait, a connection on every port that gives one, and
     /// `others` after them; no wait at all when a link holds input. A link that owes its stack the
@@ -3351,7 +3493,7 @@ impl<
             put_wait(&mut waits, wake);
         }
         match ms {
-            Some(ms) if !waits.is_empty() => IdleWait::Input { on: waits, ms },
+            Some(ms) if !waits.is_empty() => IdleWait::on(waits, ms),
             // A wait that takes no buffer leaves it here.
             ms => {
                 waits.clear();
@@ -3361,38 +3503,58 @@ impl<
         }
     }
 
-    /// Take back a read's wait ([`IdleWait::wait`]), mark each port it found ready, and tell each
-    /// link its owner waits on whether it found input in its stack (`FaceSession::input_seen`,
-    /// with `listen` or `group`): the session's buffer of its waits, which the wait took whole
-    /// ([`Self::idle_wait`]), emptied here whether the wait was made or not, so the next read
-    /// waits on what it gathers alone. Out of line: the open's steps and each read hand their
-    /// wait back.
+    /// Take back a read's wait ([`IdleWait::wait`]): what it found told (`Self::seen`), and the
+    /// session's buffer of its waits, which the wait took whole ([`Self::idle_wait`]), emptied
+    /// here whether the wait was made or not, so the next read waits on what it gathers alone. Out
+    /// of line: the open's steps and each read hand their wait back.
     #[inline(never)]
     pub fn waited(&mut self, wait: IdleWait) {
+        self.seen(&wait);
+        self.give_back(wait);
+    }
+
+    /// Take back a read's wait with nothing it found told: the buffer a read held across its
+    /// passes, given back where a wait is gathered anew under the same hold, which tells what that
+    /// one finds.
+    #[inline]
+    pub fn give_back(&mut self, wait: IdleWait) {
         if let IdleWait::Input { mut on, .. } = wait {
-            // What the wait left in the buffer is what it found ready (`IdleWait::wait`).
-            // A link the wait did not look at (one that held input, or waited for a buffer) is
-            // told it found nothing all the same: what it holds is read whatever it is told,
-            // and the next wait or move reads its stack.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            for wire in self.faces().filter_map(|face| face.link().wire()) {
-                if let Some(port) = wire.input_wait() {
-                    wire.input_seen(on.iter().any(|ready| ready.on == port));
-                }
-            }
-            #[cfg(feature = "listen")]
-            for listening in &mut self.listeners {
-                if listening
-                    .on
-                    .is_some_and(|port| on.iter().any(|ready| ready.on == port))
-                {
-                    listening.ready = true;
-                    self.moves = self.moves.wrapping_add(1);
-                }
-            }
             on.clear();
             self.waits = Some(on);
         }
+    }
+
+    /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
+    /// found ready, and tell each link its owner waits on whether it found input in its stack
+    /// (`FaceSession::input_seen`, with `listen` or `group`). What a read that keeps the session's
+    /// buffer across its passes tells as each pass's wait ends, the buffer handed back later
+    /// ([`Self::waited`]); telling it again then tells the same. Out of line: one body for the
+    /// hand-back and for the read that keeps the buffer.
+    #[inline(never)]
+    pub fn seen(&mut self, wait: &IdleWait) {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let found = wait.found();
+        // A link the wait did not look at (one that held input, or waited for a buffer) is told it
+        // found nothing all the same: what it holds is read whatever it is told, and the next wait
+        // or move reads its stack.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        for wire in self.faces().filter_map(|face| face.link().wire()) {
+            if let Some(port) = wire.input_wait() {
+                wire.input_seen(found.iter().any(|ready| ready.on == port));
+            }
+        }
+        #[cfg(feature = "listen")]
+        for listening in &mut self.listeners {
+            if listening
+                .on
+                .is_some_and(|port| found.iter().any(|ready| ready.on == port))
+            {
+                listening.ready = true;
+                self.moves = self.moves.wrapping_add(1);
+            }
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = wait;
     }
 
     /// The session's links moved: each link its owner waits on reads its stack at its next step,
@@ -3517,7 +3679,16 @@ mod tests {
 
     /// The faces of these tests over the network `L`, each place of the table holding the dial
     /// of the tests' stack.
-    type Supervised<L, F = TestFace> = LinkSupervisor<L, F, FaceRows<ReservedRows<F, Answer>>>;
+    type Supervised<L, F = TestFace> = LinkSupervisor<L, F, Owned<F, Answer>>;
+
+    /// A table of these tests whose places lie in rows of its own, of the allocator.
+    type Owned<F, D = ()> = FaceRows<LentRows<OwnRows<F, D, wz_session_core::bounded::OnUse>>>;
+
+    /// The rows of a table of these tests, `places` of them, each place free.
+    fn rows<F, D>(places: usize) -> OwnRows<F, D, wz_session_core::bounded::OnUse> {
+        let table = OwnTable::<F, D, wz_session_core::bounded::OnUse>::counted(places);
+        OwnRows::free_in(table, places).expect("the test allocator answers")
+    }
 
     struct TestFace {
         id: FaceId,
@@ -3633,6 +3804,8 @@ mod tests {
     impl SessionLinks for Net {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Busy;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3647,11 +3820,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(
-            &self,
-            _at: Locator,
-        ) -> Result<Box<dyn LinkListener<Rc<Quiet>>>, LinkOpenError> {
-            Ok(Box::new(Busy(Cell::new(0))))
+        fn open_listener(&self, _at: Locator) -> Result<Busy, LinkOpenError> {
+            Ok(Busy(Cell::new(0)))
         }
     }
 
@@ -3664,6 +3834,8 @@ mod tests {
     impl SessionLinks for Ports {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Empty;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3678,11 +3850,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(
-            &self,
-            _at: Locator,
-        ) -> Result<Box<dyn LinkListener<Rc<Quiet>>>, LinkOpenError> {
-            Ok(Box::new(Empty(self.0.clone(), self.1)))
+        fn open_listener(&self, _at: Locator) -> Result<Empty, LinkOpenError> {
+            Ok(Empty(self.0.clone(), self.1))
         }
     }
 
@@ -3800,6 +3969,8 @@ mod tests {
     impl SessionLinks for Hosts {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<Rc<Quiet>>;
         type Waits = crate::session_drive::NoWaits;
 
         const RESOLVES: bool = true;
@@ -4103,6 +4274,48 @@ mod tests {
         );
     }
 
+    /// A wire reads its link's facts the same whether the link is handed to it as the stack's own
+    /// type, as a closed set keeps it, or behind the link's table, as an open set keeps it. Turned
+    /// red by a wire that reads a link of its own type through anything but that link: its answers
+    /// would be the provided ones, no input held and no write owed.
+    #[test]
+    fn a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table() {
+        for holds in [false, true] {
+            let own = CellRc::try_boxed(Quiet { holds }).expect("the heap has room");
+            let behind = CellRc::try_boxed(Quiet { holds })
+                .expect("the heap has room")
+                .into_link();
+            let end = Rc::new(HeldEnd::default());
+            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
+            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            assert_eq!(of_own.holds_input(), holds, "the link of its own type");
+            assert_eq!(of_table.holds_input(), holds, "the link behind its table");
+        }
+        for owes in [false, true] {
+            let own = CellRc::try_boxed(Waited {
+                on: WaitOn::Socket(3),
+                owes,
+            })
+            .expect("the heap has room");
+            let behind = CellRc::try_boxed(Waited {
+                on: WaitOn::Socket(3),
+                owes,
+            })
+            .expect("the heap has room")
+            .into_link();
+            let end = Rc::new(HeldEnd::default());
+            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
+            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            assert_eq!(of_own.owes_write(), owes, "the link of its own type");
+            assert_eq!(of_table.owes_write(), owes, "the link behind its table");
+            assert_eq!(
+                FaceWire::owes_write_if_free(&of_own),
+                Some(owes),
+                "the link of its own type, its send half free"
+            );
+        }
+    }
+
     /// A link its owner waits on by `on`, owing its stack a write when `owes`.
     struct Waited {
         on: WaitOn,
@@ -4161,7 +4374,7 @@ mod tests {
                 link,
                 life: idle_life(),
             },
-            faces,
+            rows(faces),
             2,
         )
         .expect("the heap holds two waits")
@@ -4285,7 +4498,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, ApartFace> =
-            LinkSupervisor::new(Net, dial, 1, 2).expect("the heap holds two waits");
+            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
         assert!(!faces.holds_input(), "CONTROL: a link that holds no input");
         faces.put_link(0, Link::Wire(apart(true, true)));
         assert!(faces.holds_input(), "the handle's input read");
@@ -4316,7 +4529,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, ApartFace> =
-            LinkSupervisor::new(Net, dial, 1, 2).expect("the heap holds two waits");
+            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
         assert!(!faces.owes_write(), "CONTROL: a link that owes nothing");
         faces.put_link(0, Link::Wire(apart(true)));
         assert!(faces.owes_write(), "the link's write owed read");
@@ -4337,7 +4550,7 @@ mod tests {
         };
         let room = WaitRoom::reserved(3).expect("the heap holds three waits");
         let reserved = room.waits.as_ptr();
-        let faces: Supervised<Net> = LinkSupervisor::with_room(Net, dial(), 1, room);
+        let faces: Supervised<Net> = LinkSupervisor::with_room(Net, dial(), rows(1), room);
         let held = faces.waits.as_ref().expect("no read waits with the room");
         assert!(held.is_empty(), "the room holds no wait");
         assert!(
@@ -4349,7 +4562,7 @@ mod tests {
             "the room handed, not one of its own"
         );
         let made: Supervised<Net> =
-            LinkSupervisor::new(Net, dial(), 1, 2).expect("the heap holds two waits");
+            LinkSupervisor::new(Net, dial(), rows(1), 2).expect("the heap holds two waits");
         assert!(
             made.waits
                 .as_ref()
@@ -4883,6 +5096,36 @@ mod tests {
         );
     }
 
+    /// A step that took no unit of its link's input leaves no input to read at once, and changes
+    /// nothing else; a step that took one leaves the facts as the link tells them.
+    ///
+    /// # Control
+    ///
+    /// A step that took a unit keeps the input the link holds. An `after_step` that kept
+    /// `holds_input` whatever the step took reds the second assertion.
+    #[test]
+    fn a_step_that_took_nothing_leaves_no_input_to_read_at_once() {
+        let told = ReadFacts {
+            established: true,
+            holds_input: true,
+            waits_for_buffer: true,
+            close_reason: Some(CloseReason::Generic),
+        };
+        assert_eq!(
+            told.after_step(true),
+            told,
+            "CONTROL: a step that took a unit"
+        );
+        assert_eq!(
+            told.after_step(false),
+            ReadFacts {
+                holds_input: false,
+                ..told
+            },
+            "no input to read at once"
+        );
+    }
+
     /// A link's node is read once its read told it, and as none once the place is given another
     /// link or emptied, until the read tells that link's. Turned red by a clear that leaves the
     /// node (`SiteFacts::clear`), or a node read off words a change left half written.
@@ -5289,7 +5532,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, SiteFace> =
-            LinkSupervisor::new(Net, dial, 1, 2).expect("the heap holds two waits");
+            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
         let (taken, done) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -6249,10 +6492,10 @@ mod tests {
             )
             .expect("a port");
         match faces.idle_wait(10, &mut || 0u64, [], None) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [LinkWait::input(WaitOn::Socket(7))]);
                 assert_eq!(ms, 10);
-                faces.waited(IdleWait::Input { on, ms });
+                faces.waited(IdleWait::on(on, ms));
             }
             _ => panic!("the port's wait"),
         }
@@ -6338,7 +6581,7 @@ mod tests {
         ] {
             let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), owes)), 1);
             match faces.idle_wait(10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms } => {
+                IdleWait::Input { on, ms, .. } => {
                     assert_eq!(on, [first, group], "owes {owes}");
                     assert_eq!(ms, 10);
                 }
@@ -6396,10 +6639,7 @@ mod tests {
             (None, None, None),
             "a read that made no wait tells nothing"
         );
-        faces.waited(IdleWait::Input {
-            on: vec![LinkWait::input(WaitOn::Socket(3))],
-            ms: 10,
-        });
+        faces.waited(IdleWait::on(vec![LinkWait::input(WaitOn::Socket(3))], 10));
         assert_eq!(
             seen(),
             (Some(true), Some(false), None),
@@ -6433,12 +6673,12 @@ mod tests {
                     link,
                     life: idle_life(),
                 },
-                1,
+                rows(1),
                 room,
             )
             .expect("the heap holds the waits");
             match faces.idle_wait(10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms: bound } => {
+                IdleWait::Input { on, ms: bound, .. } => {
                     assert_eq!(on, waited, "room {room}");
                     assert_eq!(bound, ms, "room {room}");
                     assert_eq!(on.capacity(), room, "the buffer is not grown");
@@ -6515,10 +6755,7 @@ mod tests {
     fn a_wait_on_links_is_the_stacks_for_the_whole_time() {
         let link = LinkWait::input(WaitOn::Socket(3));
         let asked = Asked::default();
-        let mut wait = IdleWait::Input {
-            on: vec![link],
-            ms: 10,
-        };
+        let mut wait = IdleWait::on(vec![link], 10);
         wait.wait(&asked, |_| panic!("no sleep"));
         assert_eq!(asked.entries.load(Ordering::Relaxed), 1);
         assert_eq!(asked.ms.load(Ordering::Relaxed), 10);
@@ -6555,25 +6792,77 @@ mod tests {
 
         let link = LinkWait::input(WaitOn::Socket(3));
         let stack = Counted::default();
-        let mut wait = IdleWait::Input {
-            on: vec![link],
-            ms: 10,
-        };
+        let mut wait = IdleWait::on(vec![link], 10);
         wait.wait(&stack, |_| panic!("no sleep"));
+        let found = wait.found().to_vec();
         let IdleWait::Input { on, .. } = wait else {
             panic!("the wait keeps its buffer");
         };
+        assert_eq!(on, [link], "CONTROL: the buffer kept whole");
         let asked = (
             stack.plain.load(Ordering::Relaxed),
             stack.ready.load(Ordering::Relaxed),
         );
         if cfg!(any(feature = "listen", feature = "group")) {
             assert_eq!(asked, (0, 1), "the wait that tells what was ready");
-            assert!(on.is_empty(), "nothing was found ready");
+            assert!(found.is_empty(), "nothing was found ready");
         } else {
             assert_eq!(asked, (1, 0), "the plain wait");
-            assert_eq!(on, [link], "the buffer as it was made");
+            assert_eq!(found, [link], "every entry, as it was made");
         }
+    }
+
+    /// A wait keeps its buffer whole and names the entries its stack found ready, so the same
+    /// buffer serves the next wait on it whole: what a read that leads the session's reads waits on
+    /// across its passes.
+    ///
+    /// # Control
+    ///
+    /// The entry found ready is named. A wait that cut its buffer to what it found reds the
+    /// buffer's length, and the second wait would wait on one entry.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it() {
+        /// Finds the last entry ready at its first wait, and nothing after.
+        #[derive(Default)]
+        struct LastOnce {
+            waits: core::sync::atomic::AtomicU32,
+        }
+
+        impl LinkWaits for LastOnce {
+            fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+
+            fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {
+                if self.waits.fetch_add(1, Ordering::Relaxed) > 0 {
+                    return 0;
+                }
+                let last = on.len().saturating_sub(1);
+                on.swap(0, last);
+                1
+            }
+
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+        }
+
+        let first = LinkWait::input(WaitOn::Socket(3));
+        let last = LinkWait::input(WaitOn::Socket(5));
+        let stack = LastOnce::default();
+        let mut wait = IdleWait::on(vec![first, last], 10);
+        assert_eq!(wait.found(), [first, last], "every entry before the wait");
+        wait.wait(&stack, |_| panic!("no sleep"));
+        assert_eq!(wait.found(), [last], "CONTROL: the entry found ready");
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
+            "the buffer kept whole"
+        );
+        wait.wait(&stack, |_| panic!("no sleep"));
+        assert!(wait.found().is_empty(), "the next wait found nothing");
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
+            "and waited on both"
+        );
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as
@@ -6589,7 +6878,7 @@ mod tests {
                 id: 100,
                 link: Link::Idle,
             },
-            1,
+            rows(1),
             2,
         )
         .expect("the heap holds two waits");
@@ -6650,7 +6939,7 @@ mod tests {
                 id: 100,
                 link: Link::Idle,
             },
-            1,
+            rows(1),
             2,
         )
         .expect("the heap holds two waits");
@@ -6673,7 +6962,7 @@ mod tests {
         let port = LinkWait::input(WaitOn::Socket(9));
         let mut look = faces.idle_wait(0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0 } if *on == [port]),
+            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [port]),
             "a read bounded at nothing looks at the port for no time"
         );
         look.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
@@ -6698,7 +6987,7 @@ mod tests {
                 id: 100,
                 link: Link::Idle,
             },
-            1,
+            rows(1),
             0,
         )
         .expect("the heap holds no wait");
@@ -6736,11 +7025,11 @@ mod tests {
             "CONTROL: a sleep to the next dial"
         );
         match faces.idle_wait(10, &mut || 1_000u64, [], Some(wake)) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [wake]);
                 assert_eq!(ms, 4, "the sleep's time");
                 // The wait is handed back, as a read does, so the next read has the buffer.
-                faces.waited(IdleWait::Input { on, ms });
+                faces.waited(IdleWait::on(on, ms));
             }
             _ => panic!("a sleep beside a wake waits on it"),
         }
@@ -6761,7 +7050,7 @@ mod tests {
         let link = LinkWait::input(WaitOn::Socket(3));
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         match faces.idle_wait(10, &mut || 0u64, [], Some(wake)) {
-            IdleWait::Input { on, ms } => {
+            IdleWait::Input { on, ms, .. } => {
                 assert_eq!(on, [link, wake], "the wake after the links");
                 assert_eq!(ms, 10);
             }
@@ -6781,7 +7070,7 @@ mod tests {
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         let first = faces.idle_wait(10, &mut || 0u64, [], None);
         assert!(
-            matches!(first, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(first, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "CONTROL: the first read waits on the link"
         );
         let (second, made) =
@@ -6799,7 +7088,7 @@ mod tests {
         let (third, made) =
             crate::table_tests::allocations(|| faces.idle_wait(10, &mut || 0u64, [], None));
         assert!(
-            matches!(third, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(third, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "the buffer handed back waits on the link again"
         );
         assert_eq!(made, 0, "the buffer handed back is the one reserved");
@@ -6818,13 +7107,13 @@ mod tests {
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
         let bounded = faces.idle_wait(10, &mut || 0u64, [], None);
         assert!(
-            matches!(bounded, IdleWait::Input { ref on, ms: 10 } if *on == [link]),
+            matches!(bounded, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
             "CONTROL: a bound above nothing waits on the link for that long"
         );
         faces.waited(bounded);
         let look = faces.idle_wait(0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0 } if *on == [link]),
+            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [link]),
             "a read bounded at nothing looks at the link for no time"
         );
         faces.waited(look);
@@ -6902,7 +7191,7 @@ mod tests {
     fn a_face_is_built_where_its_place_lies_and_dropped_there() {
         let dial = Rc::new(0_u32);
         let one = Rc::new(1_u32);
-        let mut table = FaceRows::<ReservedRows<_, ()>>::with_dial(Rc::clone(&dial), 3);
+        let mut table = Owned::with_dial(Rc::clone(&dial), rows(3));
         let made = table
             .vacant(1)
             .and_then(|place| place.fill(|slot| slot.write(Rc::clone(&one))))
@@ -6945,7 +7234,7 @@ mod tests {
     /// assertions; a walk that read the free places reds the `placed` list.
     #[test]
     fn a_table_of_many_faces_keeps_each_face_at_its_place() {
-        let mut table = FaceRows::<ReservedRows<_, ()>>::with_dial(10_u32, 3);
+        let mut table = Owned::with_dial(10_u32, rows(3));
         assert_eq!(table.places(), 3);
         assert_eq!(
             put(&mut table, 0, 11),
@@ -6972,37 +7261,26 @@ mod tests {
     /// A table of many faces walks its places up to the last one held and no further: a face put
     /// at a far place brings the free places before it into the walk, and the walk ends at the
     /// last face again once that face is taken out or every face but the dial role's goes. The
-    /// places reserved past the row stay, and a face put at the last of them takes no memory.
+    /// places past the walk stay, and a face put at the last of them adds no place.
     ///
     /// # Control
     ///
-    /// A `take` that left the row as long as it was (no `truncate`) reds the row's length after
-    /// the face at place 4 is taken out.
+    /// A `cut` that left the walk as long as it was reds the walk's length after the face at
+    /// place 4 is taken out; a `reach` that stopped one place short reds the put at place 4.
     #[test]
     fn a_table_of_many_faces_walks_its_places_up_to_the_last_face_held() {
-        let mut table = FaceRows::<ReservedRows<_, ()>>::with_dial(10_u32, 11);
-        let room = table.0.faces.capacity();
-        assert_eq!(
-            table.0.faces.len(),
-            1,
-            "the dial role's place alone is walked"
-        );
+        let mut table = Owned::with_dial(10_u32, rows(11));
+        assert_eq!(table.0.walk, 1, "the dial role's place alone is walked");
         assert_eq!(put(&mut table, 4, 14), Ok(()));
-        assert_eq!(
-            table.0.faces.len(),
-            5,
-            "the walk reaches the face at place 4"
-        );
+        assert_eq!(table.0.walk, 5, "the walk reaches the face at place 4");
         assert_eq!(put(&mut table, 1, 11), Ok(()));
         assert_eq!(
-            table.0.faces.len(),
-            5,
+            table.0.walk, 5,
             "a face before the last does not lengthen the walk"
         );
         assert!(table.free(4));
         assert_eq!(
-            table.0.faces.len(),
-            2,
+            table.0.walk, 2,
             "the walk ends at the face at place 1 again"
         );
         assert_eq!(table.placed().collect::<Vec<_>>(), [(0, &10), (1, &11)]);
@@ -7011,17 +7289,60 @@ mod tests {
         assert_eq!(put(&mut table, 10, 20), Ok(()), "the last place is put");
         assert_eq!(put(&mut table, 11, 21), Err(21), "past the table");
         assert_eq!(
-            table.0.faces.capacity(),
-            room,
-            "no place was added to the room reserved"
+            table.0.rows.rows.len(),
+            11,
+            "no place was added to the rows made at the open"
         );
         table.keep_dial_only();
         assert_eq!(
-            table.0.faces.len(),
-            1,
+            table.0.walk, 1,
             "the dial role's place alone is walked again"
         );
         assert_eq!(table.places(), 11, "the places stay, free");
+    }
+
+    /// A table of its own rows makes a free place in a row for each place it is asked, one at
+    /// least, and is refused where its rows hold fewer; the faces its places hold are the rows', so
+    /// the table's drop drops each with its row, the dial role's among them.
+    ///
+    /// # Control
+    ///
+    /// A `free_in` that made one place fewer reds the count of places; one that kept the table
+    /// when a push was refused reds the refusal; a drop that left the rows' faces reds the counts.
+    #[test]
+    fn a_table_of_its_own_rows_makes_each_place_free_and_drops_its_faces() {
+        use core::ptr::NonNull;
+        use wz_session_core::bounded::Arena;
+
+        const BYTES: usize = 32768;
+        #[repr(C, align(16))]
+        struct Memory([u8; BYTES]);
+
+        let memory: &'static mut Memory = Box::leak(Box::new(Memory([0; BYTES])));
+        // SAFETY: the memory is leaked, so it outlives the arena and every row it lends; it is
+        // aligned as an arena's spans start, BYTES long, and used by nothing else.
+        let mut arena = unsafe { Arena::over(NonNull::from(memory).cast::<u8>(), BYTES) };
+        let short = arena
+            .lend::<OwnRow<Rc<u32>, ()>, { usize::MAX }>(2)
+            .expect("the memory holds two rows");
+        assert!(
+            OwnRows::free_in(short, 3).is_none(),
+            "rows fewer than the places refuse the table"
+        );
+        let lent = arena
+            .lend::<OwnRow<Rc<u32>, ()>, { usize::MAX }>(3)
+            .expect("the memory holds three rows");
+        let face = Rc::new(0_u32);
+        let mut table =
+            FaceRows::<LentRows<OwnRows<_, (), wz_session_core::bounded::Lent>>>::with_dial(
+                Rc::clone(&face),
+                OwnRows::free_in(lent, 3).expect("as many rows as places"),
+            );
+        assert_eq!(table.places(), 3, "a place in each row");
+        assert_eq!(put(&mut table, 2, Rc::clone(&face)), Ok(()));
+        assert_eq!(Rc::strong_count(&face), 3, "row 0 and row 2 hold a face");
+        drop(table);
+        assert_eq!(Rc::strong_count(&face), 1, "each face goes with its row");
     }
 
     /// The face of a session that only dials is its dial role's alone, at the one place, whatever
@@ -7049,6 +7370,103 @@ mod tests {
         assert_eq!(
             table.placed_mut().map(|(at, _)| at).collect::<Vec<_>>(),
             [0]
+        );
+    }
+
+    /// Rows kept apart from a face table, each lending its place to a [`LentRows`] as a read's row
+    /// lends its own: the first `made` rows are made, the rest not yet.
+    struct ApartRows<F> {
+        first: core::ptr::NonNull<core::cell::UnsafeCell<TablePlace<F, ()>>>,
+        rows: usize,
+        made: Rc<Cell<usize>>,
+    }
+
+    // SAFETY: the rows are a test's `Vec` that outlives every table over them and is not touched
+    // while one is used; each place is made free, and a row once made stays made.
+    unsafe impl<F> LentPlaces for ApartRows<F> {
+        type Face = F;
+        type Dial = ();
+
+        fn rows(&self) -> usize {
+            self.rows
+        }
+
+        fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<F, ()>>> {
+            if at >= self.rows.min(self.made.get()) {
+                return None;
+            }
+            // SAFETY: `at` is short of the rows, so the row lies in the `Vec`.
+            let row = unsafe { self.first.as_ptr().add(at) };
+            core::ptr::NonNull::new(core::cell::UnsafeCell::raw_get(row))
+        }
+    }
+
+    /// A table whose places lie in rows apart from it holds its faces there: the dial role's at
+    /// the first row from its making, a face put only in a row that is made, the walk the held
+    /// places alone, and a face freed dropped where it lay. The faces are the rows': the table's
+    /// drop drops none of them, the rows' drop drops each.
+    ///
+    /// # Control
+    ///
+    /// A table of reserved places drops its faces with itself; a `LentRows` drop that cleared its
+    /// places reds the count after the table's drop, and a `reach` that lent a row not made reds
+    /// the put at place 3.
+    #[test]
+    fn a_table_of_lent_places_holds_its_faces_in_the_rows() {
+        let face = Rc::new(0_u32);
+        let mut rows: Vec<core::cell::UnsafeCell<TablePlace<Rc<u32>, ()>>> = (0..4)
+            .map(|_| core::cell::UnsafeCell::new(TablePlace::free()))
+            .collect();
+        let made = Rc::new(Cell::new(3));
+        let lent = ApartRows {
+            first: core::ptr::NonNull::new(rows.as_mut_ptr()).expect("a vec's buffer"),
+            rows: rows.len(),
+            made: Rc::clone(&made),
+        };
+        let mut table = FaceRows::<LentRows<ApartRows<Rc<u32>>>>::with_dial(Rc::clone(&face), lent);
+        assert_eq!(table.places(), 4);
+        assert_eq!(
+            Rc::strong_count(&face),
+            2,
+            "the dial role's face is in row 0"
+        );
+        assert!(table.get(0).is_some());
+        assert_eq!(put(&mut table, 1, Rc::clone(&face)), Ok(()));
+        assert_eq!(put(&mut table, 2, Rc::clone(&face)), Ok(()));
+        assert!(
+            put(&mut table, 3, Rc::clone(&face)).is_err(),
+            "a row not made lends no place"
+        );
+        made.set(4);
+        assert_eq!(put(&mut table, 3, Rc::clone(&face)), Ok(()));
+        assert_eq!(Rc::strong_count(&face), 5);
+        assert!(table.free(2), "the face at place 2 goes");
+        assert_eq!(Rc::strong_count(&face), 4, "dropped where it lay");
+        assert_eq!(
+            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
+        assert!(table.free(3));
+        assert_eq!(
+            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
+            [0, 1],
+            "the walk ends at the last place held"
+        );
+        drop(table);
+        assert_eq!(
+            Rc::strong_count(&face),
+            3,
+            "the table's drop drops no face of the rows"
+        );
+        drop(rows);
+        assert_eq!(Rc::strong_count(&face), 1, "the rows' drop drops each");
+
+        let owned = Owned::with_dial(Rc::clone(&face), rows(2));
+        drop(owned);
+        assert_eq!(
+            Rc::strong_count(&face),
+            1,
+            "CONTROL: a table of its own rows drops its faces with them"
         );
     }
 
@@ -7086,7 +7504,7 @@ mod tests {
         let held = Rc::new(0_u32);
         // Each dial is told apart by the place it was put at, beside the count it holds.
         let dial = |at: usize| Dial::new((Rc::clone(&held), at));
-        let mut table = FaceRows::<ReservedRows<u32, (Rc<u32>, usize)>>::with_dial(10, 4);
+        let mut table = Owned::<u32, (Rc<u32>, usize)>::with_dial(10, rows(4));
         assert_eq!(put(&mut table, 1, 11), Ok(()));
         assert_eq!(put(&mut table, 2, 12), Ok(()));
         for at in 0..3 {

@@ -696,16 +696,26 @@ pub(crate) fn push_body(
 /// Exact matters, because the lend path asks a link for a slot of this size (`send_lent`) and a slot
 /// too small is a refused send.
 ///
-/// Its callers are the unicast send (`SessionLinkActions::dispatch_push` and `dispatch_push_at`), the
-/// group's bound of an item (`multicast_tx_bytes`, behind `session-multicast`) and a router's leaf
-/// encoding (`encoded_push::LeafPush::encode`), which sizes the vector it writes the Push it
-/// receives into.
+/// Its callers are the unicast send (`SessionLinkActions::dispatch_push` and `dispatch_push_at`) and
+/// the group's bound of an item (`multicast_tx_bytes`, behind `session-multicast`).
 ///
 /// In the lend-only build (`tx-lend-only`) the count is [`push_body`]'s own run into a buffer that
 /// keeps nothing ([`crate::tx_buf::encoded_len`]), so the Push's encoder is compiled once, over the
 /// sink the send writes its slot through: `measure` is the same field walk compiled a second time
 /// over a sink of its own, which a build that counts its text pays for twice.
-#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[cfg(all(
+    feature = "codec-push",
+    feature = "alloc",
+    any(
+        test,
+        all(feature = "storage-profile", feature = "session-unicast"),
+        all(
+            feature = "session-multicast",
+            feature = "codec-frame",
+            feature = "storage-profile"
+        )
+    )
+))]
 pub(crate) fn push_capacity_hint(push: &PushOwned) -> usize {
     #[cfg(feature = "tx-lend-only")]
     {

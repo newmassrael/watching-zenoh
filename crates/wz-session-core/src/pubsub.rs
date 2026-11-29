@@ -753,8 +753,6 @@ pub struct SubInterestRefusals {
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 mod in_place;
-#[cfg(all(feature = "storage-profile", feature = "alloc", feature = "pubsub-put"))]
-pub use in_place::PlainPutKeys;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -2005,8 +2003,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         event: IterationEvent<'_, '_>,
     ) -> usize {
-        // A build that delivers no sample reads no context.
-        let _ = &cx;
+        // A build that delivers no sample reads no context, and one that reads no frame and lends
+        // no record reads no table.
+        let _ = (&subs, &cx);
         match event {
             #[cfg(feature = "alloc")]
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
@@ -2022,76 +2021,39 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 }
                 untaken
             }
-            // A frame of plain Puts, reported as where they lie in it: the stream
-            // lane, delivered without an owned message per record. The lane is the copying
-            // receive's, which a build whose tables take no owned record does not read by.
-            #[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-            IterationEvent::Poll(DriverLoopOutcome::FramePlainPuts {
-                reliable,
-                payload,
-                puts,
-                ..
-            }) => {
-                if crate::driver_loop::OWNED_RECORDS {
-                    self.dispatch_plain_puts(subs, cx, *reliable, payload, puts)
-                } else {
-                    0
-                }
-            }
-            // A Push lent where its frame lies, and the control records lent beside
-            // it where a build lends them: a Declare's alias is absorbed and a
-            // subscriber Interest is answered from the same views.
-            #[cfg(any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "rx-lent-control"
-            ))]
-            IterationEvent::InPlace(record) => {
-                // One record is of one kind, so its control side and its Push are taken in
-                // either order.
-                #[cfg(feature = "rx-lent-control")]
-                self.dispatch_in_place_control(subs, &record);
-                #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-                {
-                    self.dispatch_in_place(subs, cx, &record)
-                }
-                #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
-                {
-                    0
-                }
-            }
+            // A record lent where its frame lies is taken by its kind.
+            #[cfg(wz_lent_records)]
+            IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
             _ => 0,
         }
     }
 
-    /// The subscribers' side of `event` but its samples, for a caller that hands each Push's
-    /// sample out itself, one subscriber at a time (`Self::lend_in_place`, `Self::take_record`): an
-    /// owned frame's records that are no Push are taken as [`Self::take_control_record`] takes
-    /// them, and a record lent where its frame lies as the lent dispatch takes its control side. A
-    /// Push is left to the caller, so no delivery context is read.
+    /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
+    /// zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
+    /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
+    /// and a record of any other kind left to its own plane. Returns what
+    /// [`Self::dispatch_iteration_event`] returns for it.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
     #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn take_control_of_event<L: LocalSubscribers>(
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
-        event: IterationEvent<'_, '_>,
-    ) {
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    for message in messages {
-                        self.take_control_record(subs, message);
-                    }
-                }
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> usize {
+        // A build that delivers no sample reads no context.
+        let _ = &cx;
+        match record.kind() {
+            #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
+            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
+            crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
+                self.take_control_of_record(subs, record);
+                0
             }
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => self.dispatch_in_place_control(subs, &record),
-            _ => {}
+            _ => 0,
         }
-        // Read by the arms that exist; with none compiled in it is not.
-        let _ = &subs;
     }
 
     /// The control records this registry owns, lent where
@@ -2100,9 +2062,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// session's own subscriptions. Both are the owned forms' rules over the
     /// borrowed views ([`SubscriberPeer::absorb_declare_view`],
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
-    /// registry's.
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
-    fn dispatch_in_place_control<L: LocalSubscribers>(
+    /// registry's. What a caller that hands each Push's sample out itself takes of a record
+    /// that is no Push.
+    #[cfg(feature = "storage-profile")]
+    pub fn take_control_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2114,7 +2077,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2252,11 +2214,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        not(feature = "interest-answer"),
-        any(feature = "alloc", feature = "rx-lent-control")
-    ))]
+    #[cfg(all(feature = "declare-subscriber", not(feature = "interest-answer")))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
     /// R311y530 — `alloc` inbound-parse entry: consume an inbound
@@ -2339,8 +2297,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
-        feature = "interest-answer",
-        feature = "rx-lent-control"
+        feature = "interest-answer"
     ))]
     fn respond_to_subscriber_interest_view<L: LocalSubscribers>(
         &mut self,
@@ -4002,22 +3959,18 @@ impl<P: Storage> SubscriberPeer<P> {
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
-        body: &wz_codecs::lent::DeclareVariant<'_>,
+        body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
     ) {
-        use wz_codecs::lent::DeclareVariant;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
                 let mut frame = Default::default();
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_view_over(
+                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces().from_sender(sender),
                     own,
@@ -7087,7 +7040,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -7113,10 +7065,19 @@ mod tests {
                 },
             ),
             ..Default::default()
-        };
-        let record =
-            InPlaceRecord::declare_of_frame(&declare, true, 0, crate::qos::Priority::DEFAULT)
-                .sent_by(3);
+        }
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&declare),
+        )
+        .expect("it decodes");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )
+        .sent_by(3);
         let mut registry = SubscriberRegistry::new();
         registry.dispatch_iteration_event(IterationEvent::InPlace(record.past_sender_bound()));
         assert_eq!(
@@ -7751,282 +7712,6 @@ mod tests {
             Some("home/temp".to_string()),
         );
         assert_eq!(registry.resolve_inbound_mapping(8), None);
-    }
-
-    /// What one registry records of each sample it delivers, in the form two registries
-    /// can be compared by.
-    fn record_samples(
-        registry: &mut SubscriberRegistry<BoxedSink>,
-        pattern: &str,
-    ) -> Arc<std::sync::Mutex<Vec<String>>> {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen_in = seen.clone();
-        registry
-            .register(pattern, move |sample| {
-                seen_in.lock().unwrap().push(std::format!(
-                    "{} {:?} {:?} {:?} {:?}",
-                    sample.keyexpr(),
-                    sample.payload(),
-                    sample.kind(),
-                    sample.reliability(),
-                    sample.qos()
-                ));
-            })
-            .expect("no quota is stated on this table");
-        seen
-    }
-
-    /// A frame of plain Puts reaches a subscriber as the owned path delivers the same
-    /// frame: the same keys (an alias, an alias with a suffix, a literal), payloads, QoS and
-    /// reliability, in the same order, with a key nobody declared dropped by both and a key
-    /// no subscriber matches delivered to nobody by both.
-    ///
-    /// The build that lends every record has no plain-put lane: its receive lends the same frame's
-    /// records where they lie, and that delivery is the one compared there
-    /// (`crate::driver_loop::deliver_frame`).
-    #[test]
-    fn a_frame_of_plain_puts_is_delivered_as_the_owned_path_delivers_it() {
-        let long = vec![5u8; 300];
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8], u8); 7] = [
-            (7, None, b"alias", 0x05),
-            (7, Some("/sub"), b"", 0x05),
-            (0, Some("demo/literal"), &long, 0x1a),
-            (9, None, b"nobody declared 9", 0x05),
-            (0, Some("other/key"), b"matches no subscriber", 0x05),
-            (7, None, b"alias again", 0x1a),
-            (0, Some("demo/literal"), b"x", 0x05),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload, qos) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::from_raw(qos),
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-
-        for reliable in [true, false] {
-            let reliability = Reliability::from_reliable_bool(reliable);
-            let mut owned = SubscriberRegistry::new();
-            let mut lane = SubscriberRegistry::new();
-            let seen_owned = record_samples(&mut owned, "demo/**");
-            let seen_lane = record_samples(&mut lane, "demo/**");
-            for registry in [&mut owned, &mut lane] {
-                registry.dispatch(
-                    &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-                    Reliability::Reliable,
-                );
-            }
-
-            for message in crate::network_message::parse_frame_payload(&batch).unwrap() {
-                owned.dispatch(&message, reliability);
-            }
-            let frame = crate::link::RxBytes::from(batch.clone());
-            let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-            assert_eq!(read.len(), puts.len());
-            let outcome = DriverLoopOutcome::FramePlainPuts {
-                reliable,
-                sn: 0,
-                priority: crate::qos::Priority::DEFAULT,
-                payload: frame,
-                puts: read,
-            };
-            crate::driver_loop::deliver_frame(&outcome, |event| {
-                lane.dispatch_iteration_event(event)
-            });
-
-            let (want, got) = (
-                seen_owned.lock().unwrap().clone(),
-                seen_lane.lock().unwrap().clone(),
-            );
-            assert_eq!(
-                want.len(),
-                5,
-                "the owned path delivers the five that route: {want:?}"
-            );
-            assert_eq!(got, want, "reliable={reliable}");
-        }
-    }
-
-    /// The keys of a frame's plain Puts read one record at a time, as a walk that hands each to
-    /// one subscriber at a time reads them: an alias, a record that repeats it, a literal, and
-    /// an id nobody declared, which reads nothing and leaves no key for the record after it to
-    /// repeat. The CONTROL is the reader's own flag on the repeating records. Turned red by a read
-    /// that lets a repeat rest on a dropped record, or composes a key other than the owned path's.
-    #[cfg(feature = "storage-profile")]
-    #[test]
-    fn the_keys_of_plain_puts_read_one_at_a_time_as_the_frame_names_them() {
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8]); 5] = [
-            (7, None, b"one"),
-            (7, None, b"two"),
-            (0, Some("demo/literal"), b"three"),
-            (9, None, b"nobody declared 9"),
-            (9, None, b"nor here"),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::from_raw(0x05),
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-        let mut registry: SubscriberRegistry<BoxedSink> = SubscriberRegistry::new();
-        registry.dispatch(
-            &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-            Reliability::Reliable,
-        );
-        let frame = crate::link::RxBytes::from(batch);
-        let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-        assert_eq!(
-            read.iter().map(|put| put.repeats_key).collect::<Vec<_>>(),
-            vec![false, true, false, false, true],
-            "CONTROL: the reader marks the records that repeat the key before them"
-        );
-        let SubscriberRegistry { table, peer } = &mut registry;
-        let mut keys = super::in_place::PlainPutKeys::new(&frame);
-        let mut got = Vec::new();
-        for put in &read {
-            let repeats = peer.plain_put_key(&*table, &mut keys, put);
-            let named = repeats.map(|repeats| {
-                let sample = keys.sample(put, Reliability::Reliable, repeats);
-                (
-                    keys.key().to_string(),
-                    crate::sink::SampleView::payload(&sample).to_vec(),
-                )
-            });
-            got.push((repeats, named));
-        }
-        assert_eq!(
-            got,
-            vec![
-                (
-                    Some(false),
-                    Some(("demo/alias".to_string(), b"one".to_vec()))
-                ),
-                (
-                    Some(true),
-                    Some(("demo/alias".to_string(), b"two".to_vec()))
-                ),
-                (
-                    Some(false),
-                    Some(("demo/literal".to_string(), b"three".to_vec()))
-                ),
-                (None, None),
-                (None, None),
-            ]
-        );
-    }
-
-    /// Records that repeat the key before them are delivered as the owned path delivers
-    /// them: the same sequence of keys and payloads to every subscriber, whatever mix of
-    /// literal keys, aliases, aliases with a suffix and undeclared ids the frame holds, with
-    /// the subscribers' matches differing (one takes everything, one a single key, one an
-    /// alias). A repeated key rests on the record before it having been delivered, so a
-    /// dropped record between two equal ones, an alias that changes meaning and a key that
-    /// returns after another are all in the frame, and the reader's own flag is checked to
-    /// have been set where it should and only there. The build that lends every record compares
-    /// the frame lent where it lies, as the test above does.
-    #[test]
-    fn a_frame_of_repeated_keys_is_delivered_as_the_owned_path_delivers_it() {
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8]); 16] = [
-            (0, Some("demo/x"), b"1"),
-            (0, Some("demo/x"), b"2"),
-            (0, Some("demo/x"), b"3"),
-            (9, None, b"undeclared"),
-            (9, None, b"undeclared again"),
-            (0, Some("demo/x"), b"4"),
-            (7, None, b"alias"),
-            (7, None, b"alias 2"),
-            (7, Some("/s"), b"alias with a suffix"),
-            (7, Some("/s"), b"alias with a suffix 2"),
-            (0, Some("demo/y"), b"y"),
-            (0, Some("demo/x"), b"x back"),
-            (0, Some("demo/x"), b"x back 2"),
-            (0, Some("other/key"), b"matches nobody"),
-            (0, Some("other/key"), b"matches nobody 2"),
-            (7, None, b"alias last"),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::DEFAULT,
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-        let patterns = ["demo/**", "demo/x", "demo/alias"];
-
-        let mut owned = SubscriberRegistry::new();
-        let mut lane = SubscriberRegistry::new();
-        let seen_owned: Vec<_> = patterns
-            .iter()
-            .map(|pattern| record_samples(&mut owned, pattern))
-            .collect();
-        let seen_lane: Vec<_> = patterns
-            .iter()
-            .map(|pattern| record_samples(&mut lane, pattern))
-            .collect();
-        for registry in [&mut owned, &mut lane] {
-            registry.dispatch(
-                &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-                Reliability::Reliable,
-            );
-        }
-        for message in crate::network_message::parse_frame_payload(&batch).unwrap() {
-            owned.dispatch(&message, Reliability::Reliable);
-        }
-        let frame = crate::link::RxBytes::from(batch.clone());
-        let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-        assert_eq!(read.len(), puts.len());
-        // Set where the key is the one before it, and only there.
-        let repeats: Vec<bool> = read.iter().map(|put| put.repeats_key).collect();
-        assert_eq!(
-            repeats,
-            [
-                false, true, true, false, true, false, false, true, false, true, false, false,
-                true, false, true, false
-            ]
-        );
-        let outcome = DriverLoopOutcome::FramePlainPuts {
-            reliable: true,
-            sn: 0,
-            priority: crate::qos::Priority::DEFAULT,
-            payload: frame,
-            puts: read,
-        };
-        crate::driver_loop::deliver_frame(&outcome, |event| lane.dispatch_iteration_event(event));
-        for (index, pattern) in patterns.iter().enumerate() {
-            let (want, got) = (
-                seen_owned[index].lock().unwrap().clone(),
-                seen_lane[index].lock().unwrap().clone(),
-            );
-            assert!(!want.is_empty(), "{pattern}: the owned path delivers some");
-            assert_eq!(got, want, "{pattern}");
-        }
-        assert_eq!(
-            seen_lane[0].lock().unwrap().len(),
-            12,
-            "demo/** takes the twelve that are under demo/ or the alias, in order"
-        );
     }
 
     #[test]

@@ -40,9 +40,8 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, drive_session_until_terminal_with_extra_deadline,
-    new_session_actions, new_session_engine, BoxedLinkDriver, DriverLoopOutcome, ExtraDeadline,
-    IterationEvent, KeepAliveCheckOutcome, LoopStages, SessionActionsBinding, SessionLinkActions,
-    SessionTimeouts,
+    new_session_actions, new_session_engine, BoxedLinkDriver, ExtraDeadline, IterationEvent,
+    KeepAliveCheckOutcome, LoopStages, SessionActionsBinding, SessionLinkActions, SessionTimeouts,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
@@ -195,7 +194,7 @@ async fn the_drive_loop_waits_for_a_lagging_buffered_consumer() {
             revised: None,
         },
         LoopStages {
-            ingress: |_: &mut DriverLoopOutcome| {},
+            intake: (),
             // THE SEAM UNDER TEST — everything else here is production code.
             // The count is the caller's own bookkeeping, taken BEFORE the drain
             // is polled: on a single-threaded runtime nothing can run between
@@ -302,7 +301,7 @@ async fn a_parked_drain_does_not_starve_this_sessions_keepalive() {
                 revised: None,
             },
             LoopStages {
-                ingress: |_: &mut DriverLoopOutcome| {},
+                intake: (),
                 after_dispatch: move || {
                     let session = session_drain.clone();
                     async move { session.drain_buffered().await }

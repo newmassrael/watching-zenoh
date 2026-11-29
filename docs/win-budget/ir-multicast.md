@@ -766,31 +766,46 @@ The cause, read from the code:
   `GROUP_READS_PER_MOVE`, whose reads go on until a receive finds nothing (`GroupRun::step`), and
   the host half read again after dropping an own datagram (`HostGroupReceive::receive`).
 
-What was changed (the read side, label wmc3):
+What was made, and where it stands (label wmc3):
 
 | row | change | files |
 |---|---|---|
-| R1 | `GroupReceive::read_ready`: one receive of a ready socket by a reader that holds nothing of the session, answering `ReadyRead` (`Kept`, `Nothing`, `Unread`); the provided form is `Unread`, so a half that does not tell is stepped as before | `wz-runtime-coop/src/group_transport.rs` |
+| R1 | `GroupReceive::read_ready`: one receive of a ready socket by a reader that holds nothing of the session, answering `ReadyRead` (`Kept`, `Nothing`, `Unread`) | `wz-runtime-coop/src/group_transport.rs` |
 | R2 | `HostGroupReceive::read_once`: one non-blocking receive; an own datagram dropped with no receive after it, a member's kept for the step, a failure left to the step | `wz-runtime-posix/src/multicast.rs` |
-| R3 | the quiet run reads each group its wait found ready in the group's row alone (`CoopEngine::read_ready_groups`); a pass that found only own datagrams, on a wait that found no other input, waits again with the session's lock not taken (`waits_again`); a kept datagram is stepped alone (`StepReads::Ready`: one datagram, no mark of input, the next wait being what tells whether more is queued) | `engine/direct.rs`, `engine/group.rs` |
+| R3 | the quiet run read each group its wait found ready in the group's row alone, waited again with the session's lock not taken where it found only own datagrams, and stepped a kept datagram alone (one datagram, no mark of input) | `engine/direct.rs`, `engine/group.rs` |
 
-Expected: in the publishing process an own datagram costs the wait and one receive, and no take
-of the session; a member's datagram costs the wait and one receive, with no would-block receive
-after it. A burst of k datagrams costs k waits and k receives where it cost one wait and k + 1
-receives: fewer calls for k = 1, as many for k = 2, more from k = 3. The arm decides it (*to
-measure*: W's read-thread calls a datagram, the park and wake counts, the throughput cell).
+R1 to R3 were made on the read task's quiet run (`CoopEngine::read_quiet`) and are not in the
+tree. The twin and driver lanes replaced that run with passes on the read task's kept set
+(`CoopEngine::pass_on_kept`, `quiet_pass`, `quiet_step`) and a group's row turned whole under
+its read slot (`CoopEngine::group_turn`), and the group lane made the group's session generic
+over the stack's group type and gave its row a due word (`GroupPump::row_due`). The run R3
+changed exists no more, and R1 and R2 have no reader without it, so the merge of the lane into
+that structure takes the structure as it stands. Three forms of R1 to R3 measured +565 to
++1,076 bytes on the api twin, above the base it must not pass.
 
-Unit tests: `wz-runtime-posix` `multicast::read_once_tests` (`--features host-multicast`, every
-host), `wz-capi-coop` `engine::group::side_tests::a_ready_read_reads_only_the_half_whose_input_the_wait_found`,
-`a_ready_step_reads_one_datagram_and_leaves_no_mark` and
-`engine::direct::ready_tests::a_quiet_run_waits_again_unlocked_only_after_reads_that_found_nothing`.
+How the intent reads on that structure, to be made once the Windows host measures it:
 
-What remains: the group's `sendto` is still made with the session held. After R1 to R3 the read
-thread no longer takes the session for an own datagram, so this no longer costs a hand-off at
-each publish. It still costs one against the publishing thread's other calls, against the read
-thread's dues and against members' datagrams, little for the throughput cell and more for many
-publishing threads. It is not the shape `batch_all` was given (each face's window stepped under
-that face's send place, the session taken once to choose): `batch_all` itself keeps the groups
+- A pass on the kept set gathers its wait whole wherever a group's row exists
+  (`pass_on_kept` answers `KeptPass::Gather` at a row that `holds_group`). So each pass takes
+  the session's lock in `link_wait`, and `group_turn` takes it twice more. On a host that loops a
+  publisher's own datagram back to its joined socket, each publish so wakes the read into the
+  lock the publish holds.
+- The re-expression is a group's row in a pass on the kept set. While the row's due word has
+  not come (`DirectFace::wait_due_us`), a pass whose wait found the group's input reads its half
+  once in the row's slot (R1, R2): a datagram of the group's own costs that receive and no take
+  of the lock, and a member's kept datagram is turned alone, with no receive past it.
+- Where the read waits on the group's input alone, the receive that waits (`read_awaited`)
+  already drops an own datagram inside the receive with no lock held. Which of the two paths the
+  publisher's read task takes on the Windows host is read first (*to measure*: the park and wake
+  counts a publish, the read thread's calls a datagram, the throughput cell), and the change is
+  made at or below the base size.
+
+What remains beside it: the group's `sendto` is made with the session held. Once the read thread
+no longer takes the session for an own datagram, this costs no hand-off at each publish; it
+still costs one against the publishing thread's other calls, against the read thread's dues and
+against members' datagrams, little for the throughput cell and more for many publishing threads.
+It is not the shape `batch_all` was given (each face's window stepped under that face's send
+place, the session taken once to choose): `batch_all` itself keeps the groups
 under the session's lock, because a group's whole send state lies in `GroupFace` inside `Core`,
 not in a send place of its own. That state is the stage, an `Rc` over `Cell`s and `RefCell`s,
 with its driver and its link. Beside the publish, the reply sinks the read step's dispatch
@@ -800,4 +815,4 @@ to be taken on every one of those paths, a data race wherever one is missed, whi
 finds. So it is not made beside the design: a group's send state moves when the group becomes a
 face of the one session (the group lane's B2 and U1), and if the arm shows the send under the
 lock still costs, the send leaves the session's lock in that design, as each face's does. Decided
-by the measurement of wmc3 on the Windows host.
+by the measurement on the Windows host.
