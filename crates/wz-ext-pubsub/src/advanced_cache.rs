@@ -821,17 +821,17 @@ impl TimeFilter for TimeGrammar {
 pub struct PicoTimeReader(pub crate::pico_time_range::HeadRead);
 
 impl TimeFilter for PicoTimeReader {
-    /// The range and the moment it is read at.
-    type Range = (crate::pico_time_range::PicoRange, u64);
+    /// The range resolved at the query's moment, once for all its samples.
+    type Range = crate::pico_time_range::ResolvedRange;
 
     fn read(&self, value: &str, now_ntp64: u64) -> Option<Self::Range> {
         crate::pico_time_range::parse(value, self.0)
             .filter(crate::pico_time_range::PicoRange::filters)
-            .map(|range| (range, now_ntp64))
+            .map(|range| range.resolve_at(now_ntp64))
     }
 
-    fn contains((range, now): &Self::Range, sample_ntp64: u64) -> bool {
-        range.contains_at(sample_ntp64, *now)
+    fn contains(range: &Self::Range, sample_ntp64: u64) -> bool {
+        range.contains(sample_ntp64)
     }
 }
 

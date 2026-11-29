@@ -152,6 +152,41 @@ pub fn resolve(base: u64, offset: f64) -> u64 {
     }
 }
 
+/// One end of a range resolved at a query's moment: unbounded, or an NTP64 word in the range or
+/// the first one past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedBound {
+    /// The range extends without limit in this direction.
+    Unbounded,
+    /// The end is part of the range.
+    Inclusive(u64),
+    /// The end is the first instant outside the range.
+    Exclusive(u64),
+}
+
+/// A range resolved at a query's moment, what each sample's time is compared with: its offsets are
+/// resolved once for the query and not once for each sample, which is the answer zenoh-pico's
+/// `_z_time_range_contains_at_time` gives for every sample of one query, as it resolves at the
+/// one moment the query was read at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedRange {
+    /// The lower end.
+    pub start: ResolvedBound,
+    /// The upper end.
+    pub end: ResolvedBound,
+}
+
+impl PicoBound {
+    /// The end resolved at `now`, an NTP64 word.
+    fn resolve_at(self, now: u64) -> ResolvedBound {
+        match self {
+            PicoBound::Unbounded => ResolvedBound::Unbounded,
+            PicoBound::Inclusive(offset) => ResolvedBound::Inclusive(resolve(now, offset)),
+            PicoBound::Exclusive(offset) => ResolvedBound::Exclusive(resolve(now, offset)),
+        }
+    }
+}
+
 impl PicoRange {
     /// Whether the range filters anything: a range unbounded at both ends is no filter, as
     /// zenoh-pico's cache asks no sample of it.
@@ -159,19 +194,28 @@ impl PicoRange {
         self.start != PicoBound::Unbounded || self.end != PicoBound::Unbounded
     }
 
-    /// Whether a sample stamped `sample` lies in the range resolved at `now`, both NTP64 words,
-    /// as zenoh-pico's `_z_time_range_contains_at_time` asks it.
-    pub fn contains_at(&self, sample: u64, now: u64) -> bool {
+    /// The range resolved at `now`, an NTP64 word.
+    pub fn resolve_at(&self, now: u64) -> ResolvedRange {
+        ResolvedRange {
+            start: self.start.resolve_at(now),
+            end: self.end.resolve_at(now),
+        }
+    }
+}
+
+impl ResolvedRange {
+    /// Whether a sample stamped `sample`, an NTP64 word, lies in the range.
+    pub fn contains(&self, sample: u64) -> bool {
         let start_holds = match self.start {
-            PicoBound::Unbounded => true,
-            PicoBound::Inclusive(offset) => resolve(now, offset) <= sample,
-            PicoBound::Exclusive(offset) => resolve(now, offset) < sample,
+            ResolvedBound::Unbounded => true,
+            ResolvedBound::Inclusive(word) => word <= sample,
+            ResolvedBound::Exclusive(word) => word < sample,
         };
         start_holds
             && match self.end {
-                PicoBound::Unbounded => true,
-                PicoBound::Inclusive(offset) => resolve(now, offset) >= sample,
-                PicoBound::Exclusive(offset) => resolve(now, offset) > sample,
+                ResolvedBound::Unbounded => true,
+                ResolvedBound::Inclusive(word) => word >= sample,
+                ResolvedBound::Exclusive(word) => word > sample,
             }
     }
 }
@@ -292,10 +336,18 @@ mod tests {
     fn membership_is_read_in_ntp64_words_at_the_querys_moment() {
         let now = 1_000 * SEC;
         let range = parse("[now(-10s)..now()[", core_head).unwrap();
-        assert!(range.contains_at(990 * SEC, now));
-        assert!(range.contains_at(999 * SEC, now));
-        assert!(!range.contains_at(989 * SEC, now));
-        assert!(!range.contains_at(1_000 * SEC, now), "the end is outside");
+        let resolved = range.resolve_at(now);
+        assert_eq!(
+            resolved,
+            ResolvedRange {
+                start: ResolvedBound::Inclusive(990 * SEC),
+                end: ResolvedBound::Exclusive(1_000 * SEC),
+            }
+        );
+        assert!(resolved.contains(990 * SEC));
+        assert!(resolved.contains(999 * SEC));
+        assert!(!resolved.contains(989 * SEC));
+        assert!(!resolved.contains(1_000 * SEC), "the end is outside");
         assert_eq!(resolve(now, -0.5), now - SEC / 2);
         assert_eq!(resolve(now, 0.0), now);
         assert!(!parse("[..]", core_head).unwrap().filters());
