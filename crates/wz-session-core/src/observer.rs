@@ -842,7 +842,7 @@ impl ApplicationLayerObserver {
     /// [`Self::stage_queryable_interest`] for an `Interest` lent where its frame lies: the same
     /// reading of it (only a CURRENT queryables interest is answered, a key naming an undeclared
     /// mapping drops), its key resolved by the rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_wireexpr_view`]).
+    /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed`]).
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "query-queryable",
@@ -853,7 +853,7 @@ impl ApplicationLayerObserver {
     fn stage_queryable_interest_view<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
         queryables: &QueryableRegistry<crate::query_sink::BoxedQuerySink>,
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
-        interest: &wz_codecs::lent::Interest<'_>,
+        interest: &wz_codecs::interest::InterestView<'_>,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
     ) {
         if !interest.c() {
@@ -867,7 +867,7 @@ impl ApplicationLayerObserver {
         }
         let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
         let pattern = match &body.keyexpr {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_view(
+            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                 &w.body,
                 peer_table,
                 &mut composed,
@@ -3219,8 +3219,8 @@ mod queryable_interest_reply_tests {
                 .try_as_borrowed()
                 .expect("a borrowed view")
                 .encode_to_vec();
-            let view =
-                wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("decodes");
+            let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+                .expect("decodes");
             observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
                 &view,
                 true,

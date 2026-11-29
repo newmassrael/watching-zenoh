@@ -607,14 +607,14 @@ impl<P: Storage> TokenAnswers<P> {
     /// ([`IterationEvent::InPlace`]): the same reading (a CURRENT bit, a tokens body, an optional
     /// keyexpr, an unresolvable one dropping silently) over the interest as it is decoded where its
     /// frame lies, then the one staging both forms funnel into. The keyexpr is resolved by
-    /// `resolve_wireexpr_view` into a bounded buffer; one past it can match no held token (a held
+    /// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
     /// token's keyexpr fits the same bound), so it is answered with the terminating `Final` alone,
     /// as the subscriber side answers it.
     #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
     fn answer_view<PS: Storage, OS: Storage>(
         &mut self,
         held: &dyn HeldTokens,
-        interest: &wz_codecs::lent::Interest<'_>,
+        interest: &wz_codecs::interest::InterestView<'_>,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
     ) -> Result<(), CapacityFull<()>> {
         if !interest.c() {
@@ -628,7 +628,7 @@ impl<P: Storage> TokenAnswers<P> {
         }
         let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
         let pattern: Option<&str> = match &body.keyexpr {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_view(
+            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                 &w.body,
                 peer_keyexpr_table,
                 &mut composed,

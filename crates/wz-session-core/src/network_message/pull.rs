@@ -226,7 +226,7 @@ enum InterestBody {}
 
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for InterestBody {
-    type View = wz_codecs::lent::Interest<'f>;
+    type View = wz_codecs::interest::InterestView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
