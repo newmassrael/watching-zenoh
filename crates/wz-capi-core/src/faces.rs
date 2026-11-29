@@ -130,7 +130,7 @@ use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
@@ -1239,15 +1239,17 @@ mod receiving_from_tests {
 }
 
 /// Declare a subscriber on one face in `wire`'s form, its row watched by `watch`
-/// ([`reception_watch`]).
+/// ([`reception_watch`]) and limited to `links`, which the face's link always is among.
 fn declare_subscriber_on(
     session: &TokioSession,
     keyexpr: &str,
     wire: &WireKey,
     options: SubscribeOptions,
+    links: LinkRestriction,
     watch: OfferWatch,
     callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
 ) -> Option<FaceSub> {
+    let options = options.with_links(RowLinks::of(links));
     let row = session
         .register_subscriber_row_watched(keyexpr, options, callback, watch)
         .ok()?;
@@ -1297,14 +1299,16 @@ fn on_link<'w>(
     wz_capi_port::LinkKey::Lent(wire)
 }
 
-/// Declare a queryable on one face in `wire`'s form.
+/// Declare a queryable on one face in `wire`'s form, its row limited to `links`.
 fn declare_queryable_on(
     session: &TokioSession,
     keyexpr: &str,
     wire: &WireKey,
     options: QueryableOptions,
+    links: LinkRestriction,
     callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
 ) -> Option<FaceQbl> {
+    let options = options.with_links(RowLinks::of(links));
     let row = session
         .register_queryable_row(keyexpr, options, callback)
         .ok()?;
@@ -1337,7 +1341,9 @@ fn declare_token_on(
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessOptions,
+    links: LinkRestriction,
 ) -> Option<FaceToken> {
+    let options = options.with_links(RowLinks::of(links));
     let row = session.register_token_row(id, keyexpr, options).ok()?;
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
@@ -1365,8 +1371,10 @@ fn declare_liveliness_subscriber_on(
     keyexpr: &str,
     wire: &WireKey,
     options: LivelinessSubscriberOptions,
+    links: LinkRestriction,
     sink: impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static,
 ) -> Option<FaceLiveSub> {
+    let options = options.with_links(RowLinks::of(links));
     let row = session
         .register_liveliness_subscriber_row(id, keyexpr, options, sink)
         .ok()?;
@@ -4020,6 +4028,9 @@ impl SharedSession {
         let session = TokioSession::new(actions.clone(), observer, Arc::new(self.clock))
             .with_node_clock(self.node_hlc.clone())
             .with_local_delivery_drain(LocalDeliveryDrain::DriveTask);
+        // The link the face's peer is heard through and told to, which each row's links are
+        // judged against: the slot the restrictions of this node name the face by.
+        session.set_face_link(FaceLink::of(link_slot_of_face(id)));
         // The key ids every node shares and the form stated for the endpoint of this face, before
         // the face carries anything: what its peer names by an id of the dictionary is read, and
         // what is sent over it names its keys in that form.
@@ -4192,6 +4203,7 @@ impl SharedSession {
                             .retraction
                             .map(|key| RetractionName::of(key, &entry.keyexpr)),
                     ),
+                entry.links,
                 Arc::clone(&watch),
                 (entry.sink)(),
             ) {
@@ -4220,6 +4232,7 @@ impl SharedSession {
                         .retraction
                         .map(|key| RetractionName::of(key, &entry.keyexpr)),
                 ),
+                entry.links,
                 (entry.sink)(&TokioQueryHolder::Unicast(session.clone())),
             ) {
                 qbls.insert(entry.id, qbl);
@@ -4247,6 +4260,7 @@ impl SharedSession {
                 &entry.keyexpr,
                 &entry.wire,
                 entry.options.clone(),
+                entry.links,
             ) {
                 tokens.insert(entry.id, tok);
             }
@@ -4265,6 +4279,7 @@ impl SharedSession {
                 &entry.keyexpr,
                 &entry.wire,
                 opts,
+                entry.links,
                 (entry.sink)(),
             ) {
                 live_subs.insert(entry.id, sub);
@@ -5954,7 +5969,8 @@ impl SharedSession {
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
         for face in guard.declaration_targets_on(links) {
-            if let Some(tok) = declare_token_on(&face.session, id, &keyexpr, &wire, options.clone())
+            if let Some(tok) =
+                declare_token_on(&face.session, id, &keyexpr, &wire, options.clone(), links)
             {
                 face.tokens.insert(id, tok);
             }
@@ -6100,6 +6116,7 @@ impl SharedSession {
                 &keyexpr,
                 &wire,
                 options.clone(),
+                links,
                 sink(),
             ) {
                 face.live_subs.insert(id, sub);
@@ -7060,6 +7077,7 @@ impl SharedSession {
                     .with_retraction_naming(
                         retraction.map(|key| RetractionName::of(key, &keyexpr)),
                     ),
+                links,
                 Arc::clone(&watch),
                 sink(),
             ) {
@@ -8076,6 +8094,7 @@ impl SharedSession {
                 queryable_options(complete, allowed_origin).with_retraction_naming(
                     retraction.map(|key| RetractionName::of(key, &keyexpr)),
                 ),
+                links,
                 callback,
             ) {
                 face.qbls.insert(id, qbl);
@@ -13020,6 +13039,36 @@ mod token_id_tests {
             None,
             "no token is held under an id of the face's own"
         );
+    }
+
+    /// A face opened by the session states the link slot its restrictions name it by to its
+    /// peer's tables, so a row is reached through the face, and told to it, as its links admit:
+    /// a face the second listener accepted is slot 2. Red when `face_up_announced` does not call
+    /// `session.set_face_link(..)` (the face reads as unnamed).
+    #[tokio::test]
+    async fn a_face_states_its_link_slot_to_its_peers_tables() {
+        let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let id = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(id, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let slot = link_slot_of_face(id);
+        assert_eq!(slot, LinkSlot::new(2));
+        let (heard, asked) = session
+            .observer()
+            .guard()
+            .read_parts(|_, face| (face.subscribers.face_link(), face.queries.face_link()));
+        assert_eq!(heard, FaceLink::of(slot));
+        assert_eq!(asked, FaceLink::of(slot));
+        assert_ne!(heard, FaceLink::UNNAMED);
     }
 
     /// A face's link and the plane take their interest, token and entity ids from the node's one
