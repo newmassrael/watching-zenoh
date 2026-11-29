@@ -1588,12 +1588,12 @@ pub unsafe extern "C" fn z_declare_keyexpr(
         if declared.is_null() {
             return Z_ERR_NULL;
         }
-        let state = match session_handle(zs) {
-            Some(s) => s,
-            None => return Z_ERR_NULL,
-        };
-        let literal = match outbound_keyexpr(keyexpr) {
-            Ok(key) => key,
+        let (state, literal) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
         // The key's place is taken before it is declared, so a full pool refuses the key and

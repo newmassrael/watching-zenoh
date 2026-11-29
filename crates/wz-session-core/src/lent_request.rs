@@ -117,34 +117,14 @@ impl<'a> RequestWriter<'a> {
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {
         let body = self.checked_body()?;
-        let at = sink.position();
-        if let Some(room) = sink.reserve_rest() {
-            let total = room.len();
-            let mut out = Layout::window(room);
-            self.write_layout(&body, &mut out);
-            let written = out.left().map(|left| total.wrapping_sub(left));
-            sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
-            return match written {
-                Some(_) => Ok(()),
-                None => Err(CodecError::BufferOverflow),
-            };
-        }
-        match sink.reserve(self.counted(&body))? {
-            Some(window) => {
-                let mut out = Layout::window(window);
-                self.write_layout(&body, &mut out);
-                if out.left() == Some(0) {
-                    Ok(())
-                } else {
-                    Err(CodecError::BufferOverflow)
-                }
-            }
-            None => {
-                let mut out = Layout::in_turn(sink);
-                self.write_layout(&body, &mut out);
-                out.finish()
-            }
-        }
+        crate::lent_layout::store_tx(
+            sink,
+            true,
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> {
+                self.write_layout(&body, out);
+                Ok(())
+            },
+        )
     }
 
     /// The bytes [`Self::encode`] writes for the get, laid out by its one layout with nothing

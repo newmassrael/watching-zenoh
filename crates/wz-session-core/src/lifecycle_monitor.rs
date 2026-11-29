@@ -49,7 +49,18 @@ pub struct Object<'a> {
     /// a key expression is judged by. `None` on the pipe. For [`Verb::Configure`] it is the key
     /// written, so a grant of the verb narrowed to a key expression names the keys it may write.
     pub key: Option<&'a str>,
+    /// For [`Verb::Configure`], the SHA-256 of the value written, when the request names it (a
+    /// sealed write signs it, decision D22). No grant reads it: a grant is narrowed to keys, never
+    /// to values. The record keeps it, so a row of fixed size still names what was written.
+    pub digest: Option<&'a ValueDigest>,
 }
+
+/// The SHA-256 of a written value.
+pub type ValueDigest = [u8; 32];
+
+/// How many bytes of a written value's digest a decision's row keeps (decision D22): the first
+/// sixteen, which name the value among those a node is sent and keep the row of fixed size.
+pub const DECIDED_DIGEST_BYTES: usize = 16;
 
 /// One request to the monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +89,26 @@ impl<'a> Request<'a> {
                 peer: asker.key.map_or("", configured_node),
                 generation: None,
                 key: asker.key,
+                digest: None,
+            },
+            channel: asker.channel,
+        }
+    }
+
+    /// A write of the value whose SHA-256 is `digest` to the key `key` of the node's
+    /// configuration, asked by `asker` over a lifecycle query (decision D22): the object is the
+    /// node `key` names and `key` itself, whatever key the query arrived on, so a grant narrowed
+    /// to a key expression is judged by the key written. The digest is recorded and judged by no
+    /// grant.
+    pub fn write(asker: Asker<'a>, key: &'a str, digest: &'a ValueDigest) -> Self {
+        Self {
+            subject: asker.commander,
+            verb: Verb::Configure,
+            object: Object {
+                peer: configured_node(key),
+                generation: None,
+                key: Some(key),
+                digest: Some(digest),
             },
             channel: asker.channel,
         }
@@ -449,9 +480,10 @@ impl From<Commander<'_>> for Subject {
 }
 
 /// One decision as a record of fixed size keeps it: the subject, the verb, the object as far as
-/// it reads (the peer's zid, a reset's generation), the channel and the decision with its reason.
-/// A peer or a generation that does not read is kept as `None`; the key the request arrived on
-/// is not kept, since its length has no bound.
+/// it reads (the peer's zid, a reset's generation, the first [`DECIDED_DIGEST_BYTES`] of a written
+/// value's digest), the channel and the decision with its reason. A peer or a generation that
+/// does not read is kept as `None`; the key the request arrived on is not kept, since its length
+/// has no bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decided {
     /// Who asked.
@@ -462,6 +494,8 @@ pub struct Decided {
     pub peer: Option<Zid>,
     /// A reset's generation, when its text is a number.
     pub generation: Option<u64>,
+    /// The first bytes of the digest of the value a write names.
+    pub digest: Option<[u8; DECIDED_DIGEST_BYTES]>,
     /// Over what.
     pub channel: Channel,
     /// The decision and its reason.
@@ -479,10 +513,20 @@ impl Decided {
                 .object
                 .generation
                 .and_then(|text| text.parse::<u64>().ok()),
+            digest: request.object.digest.map(decided_digest),
             channel: request.channel,
             decision,
         }
     }
+}
+
+/// The part of `digest` a row keeps: its first [`DECIDED_DIGEST_BYTES`].
+fn decided_digest(digest: &ValueDigest) -> [u8; DECIDED_DIGEST_BYTES] {
+    let mut kept = [0u8; DECIDED_DIGEST_BYTES];
+    for (into, byte) in kept.iter_mut().zip(digest.iter()) {
+        *into = *byte;
+    }
+    kept
 }
 
 /// A commander in the words of the decision record (decision D24): `pipe`, `nobody`,
@@ -559,14 +603,19 @@ impl VerbSet {
         self.0 & Self::bit(verb) != 0
     }
 
-    /// The verb a declaration spells `word` (`open`, `close`, `reset`, `status`).
+    /// The verb a declaration spells `word` (`open`, `close`, `reset`, `status`,
+    /// `configure`). A write of the node's configuration is granted to zids as every verb is
+    /// (decision D23), proven by a sealed write or by the key of the link a write arrived on.
     pub fn verb_of(word: &str) -> Option<Verb> {
-        use crate::lifecycle_wire::{CLOSE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB};
+        use crate::lifecycle_wire::{
+            CLOSE_VERB, CONFIGURE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB,
+        };
         match word {
             OPEN_VERB => Some(Verb::Open),
             CLOSE_VERB => Some(Verb::Close),
             RESET_VERB => Some(Verb::Reset),
             STATUS_VERB => Some(Verb::Status),
+            CONFIGURE_VERB => Some(Verb::Configure),
             _ => None,
         }
     }
@@ -602,7 +651,7 @@ mod heap {
         NoVerbs,
         /// The zid is not lowercase hex with no leading zero, of at most thirty-two digits.
         NotAZid,
-        /// A verb is not `open`, `close`, `reset` or `status`, or is empty.
+        /// A verb is not `open`, `close`, `reset`, `status` or `configure`, or is empty.
         UnknownVerb,
         /// A verb is named twice in one grant.
         RepeatedVerb,
@@ -618,7 +667,7 @@ mod heap {
             match self {
                 Self::NoVerbs => "a grant is <zid>=<verb>[,<verb>...][=<key expression>]",
                 Self::NotAZid => "the zid is not lowercase hex with no leading zero",
-                Self::UnknownVerb => "a verb is not one of open, close, reset, status",
+                Self::UnknownVerb => "a verb is not one of open, close, reset, status, configure",
                 Self::RepeatedVerb => "a verb is named twice in one grant",
                 Self::EmptyKey => "the key expression of a grant is empty",
                 Self::Repeated => "a zid, verb and key expression are granted twice",
@@ -784,6 +833,7 @@ mod tests {
                 peer: "c3d4",
                 generation: None,
                 key,
+                digest: None,
             },
             channel: Channel::Query,
         }
@@ -1026,6 +1076,7 @@ mod tests {
                     peer: "a1b2",
                     generation: None,
                     key: Some(KEY),
+                    digest: None,
                 },
                 channel: Channel::AdminWrite,
             }
@@ -1117,6 +1168,7 @@ mod tests {
                     verb: Verb::Reset,
                     peer,
                     generation: Some(7),
+                    digest: None,
                     channel: Channel::Query,
                     decision: Decision::Permit(Grounds::Granted),
                 },
@@ -1125,6 +1177,7 @@ mod tests {
                     verb: Verb::Close,
                     peer,
                     generation: None,
+                    digest: None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::Unproven),
                 },
@@ -1133,10 +1186,69 @@ mod tests {
                     verb: Verb::Open,
                     peer,
                     generation: None,
+                    digest: None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::NotBound),
                 },
             ]
+        );
+    }
+
+    /// A sealed write's object is the node and the key written, whatever key the query arrived
+    /// on, and its digest is recorded by its first sixteen bytes and judged by no grant: a grant
+    /// narrowed to the key permits every value. Red if `Request::write` took the query's key, or
+    /// `Decided::of` kept another part of the digest or none.
+    #[test]
+    fn a_write_is_judged_by_its_key_and_recorded_with_its_digest() {
+        const KEY: &str = "@/a1b2/peer/config/connect/endpoints";
+        let mut digest = [0u8; 32];
+        for (at, byte) in (0u8..).zip(digest.iter_mut()) {
+            *byte = at;
+        }
+        let other = [0xffu8; 32];
+        let asker = Asker::sealed(&ADMIN, "@/a1b2/peer/session/configure");
+        let write = Request::write(asker, KEY, &digest);
+        assert_eq!(write.verb, Verb::Configure);
+        assert_eq!(
+            write.object,
+            Object {
+                peer: "a1b2",
+                generation: None,
+                key: Some(KEY),
+                digest: Some(&digest),
+            }
+        );
+        let table = Table {
+            grants: Vec::from([(Verb::Configure, ADMIN, Some(KEY))]),
+            ..Table::default()
+        };
+        let kept = Kept::default();
+        let monitor = Monitor::new(&table, &kept);
+        // A sealed commander's permit needs an admission; the grant is what is judged here.
+        assert_eq!(
+            decide(&table, true, &write),
+            Decision::Permit(Grounds::GrantedForKey)
+        );
+        assert_eq!(
+            decide(&table, true, &Request::write(asker, KEY, &other)),
+            Decision::Permit(Grounds::GrantedForKey)
+        );
+        assert!(!monitor.decide(true, &write).permits());
+        let rows = kept.0.borrow();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].digest,
+            Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+        );
+        assert_eq!(rows[0].decision, Decision::Deny(Refusal::NotFresh));
+        // A write that arrived as a sample names no digest, and its row keeps none.
+        assert_eq!(
+            Decided::of(
+                &Request::configure(Asker::admin_write(KEY)),
+                Decision::Deny(Refusal::Unproven)
+            )
+            .digest,
+            None
         );
     }
 
@@ -1156,6 +1268,11 @@ mod tests {
             );
         }
         assert_eq!(grant.key, None);
+        // A write of the configuration is granted by name as every verb is (decision D23).
+        let writer = CommanderGrant::parse("1f=configure").expect("a grant");
+        for verb in EVERY {
+            assert_eq!(writer.verbs.has(verb), verb == Verb::Configure);
+        }
         let narrowed =
             CommanderGrant::parse("1f=open=@/a1b2/peer/session/open/*").expect("a grant");
         assert_eq!(narrowed.key.as_deref(), Some("@/a1b2/peer/session/open/*"));

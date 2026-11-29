@@ -174,6 +174,7 @@ verbs = "close, reset"
                     peer: "d4",
                     generation: None,
                     key: Some("@/c3/peer/session/close/d4"),
+                    digest: None,
                 },
                 channel: Channel::Query,
             }

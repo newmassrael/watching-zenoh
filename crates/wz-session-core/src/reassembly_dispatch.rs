@@ -1794,6 +1794,11 @@ where
     /// `false` when the arena refuses the bytes, which it said would fit
     /// before the machine was driven: an arena whose `fits` and `append`
     /// disagree. The caller ends the chain.
+    ///
+    /// Out of line: the drive's paths for a first fragment and for a continuation part after the
+    /// machine's answer, and each would carry its own copy of the arena's append, on the
+    /// fragment path, which is the receive's cold one.
+    #[inline(never)]
     fn stage(&mut self, idx: usize, sn: u64, payload: &[u8]) -> bool {
         let Self { slots, staging, .. } = self;
         let Some(open) = slots.get_mut(idx).and_then(|slot| slot.open.as_mut()) else {
@@ -1994,6 +1999,22 @@ where
                 .and_then(|slot| slot.open.as_ref())
                 .is_some_and(|open| open.key.same_peer(peer_key));
             if of_peer {
+                self.end_slot(idx, SlotEnding::Abort(ReassemblySlotEvent::FragmentOoo));
+                // At most `SLOTS`.
+                ended = ended.saturating_add(1);
+            }
+        }
+        ended
+    }
+
+    /// End every open chain, whoever's peer it is: the face whose peers' chains the Router holds
+    /// lets all of them go at once, as a group's session that ended does with its members', whose
+    /// keys the next session's members are given again. Each is driven through the abort arm
+    /// [`Self::abort_channel`] drives. Answers how many were ended.
+    pub fn abort_every(&mut self) -> usize {
+        let mut ended = 0usize;
+        for idx in 0..SLOTS {
+            if self.slots.get(idx).is_some_and(|slot| slot.open.is_some()) {
                 self.end_slot(idx, SlotEnding::Abort(ReassemblySlotEvent::FragmentOoo));
                 // At most `SLOTS`.
                 ended = ended.saturating_add(1);
@@ -4827,6 +4848,40 @@ mod one_peer_tests {
         assert_eq!(one.abort_peer(OTHER), 2);
         assert_eq!(one.active_chains(), 0);
         assert_eq!(one.staging_available(), 2);
+    }
+
+    /// A Router of several peers ends every open chain, whoever's, at once, and gives their
+    /// staging back. The CONTROL is the end of one peer's chains, which keeps the other's open.
+    /// Turned red by an end that passes over a chain of some peer or keeps its staging.
+    #[test]
+    fn a_router_ends_every_peers_chain_at_once() {
+        let mut many = Many::new(config(2));
+        for (peer, payload) in [(PEER, b"a"), (OTHER, b"b")] {
+            assert_eq!(
+                many.ingest(
+                    frag(peer, true, Priority::DEFAULT, 1, 1, payload),
+                    MASK,
+                    0,
+                    |_| {}
+                ),
+                IngestOutcome::Begun
+            );
+        }
+        assert_eq!(many.abort_peer(PEER), 1, "CONTROL: one peer's chain");
+        assert_eq!(many.active_chains(), 1, "CONTROL: the other's stays");
+        assert_eq!(
+            many.ingest(
+                frag(PEER, false, Priority::DEFAULT, 1, 1, b"c"),
+                MASK,
+                0,
+                |_| {}
+            ),
+            IngestOutcome::Begun
+        );
+        assert_eq!(many.abort_every(), 2);
+        assert_eq!(many.active_chains(), 0);
+        assert_eq!(many.staging_available(), 2);
+        assert_eq!(many.abort_every(), 0, "nothing is left to end");
     }
 
     /// The Router of one peer keeps nothing of the peer in a chain's key and nothing of the order

@@ -119,6 +119,8 @@ impl StatePolicy for TimerProbePolicy {
     // `<final>` with a `<donedata>`, so it keeps no slot for one (SCE ADR 0075).
     type Scheduler = sce_rust_runtime::PullScheduler<Self::ScheduledSendId>;
     type DoneData = sce_rust_runtime::NoDoneData;
+    // Its document declares no `sce:principal`, so its events carry no person.
+    type Principal = sce_rust_runtime::NoPrincipal;
     // What a document's state tree bounds, which a generated machine's policy
     // reads off its document: this one is a single state with no `<history>`
     // and no transition of its own, one level below `<scxml>`, so a

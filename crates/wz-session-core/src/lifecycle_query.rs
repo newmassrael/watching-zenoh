@@ -116,8 +116,9 @@ use crate::lifecycle_node::{
     lifecycle_verdict, Command, Generation, LifecycleNode, Verb, Verdict, Zid,
 };
 pub use crate::lifecycle_wire::{
-    write_verbs_json, CloseOrder, CloseVerdict, MachineReport, OpenMode, OpenOutcome, OpenVerdict,
-    RefusedReason, ResetVerdict, SessionLinks, StatusVerdict, PASSIVE_CHUNK, VERBS,
+    write_verbs_json, CloseOrder, CloseVerdict, ConfigureVerdict, MachineReport, OpenMode,
+    OpenOutcome, OpenVerdict, RefusedReason, ResetVerdict, SessionLinks, StatusVerdict,
+    PASSIVE_CHUNK, VERBS,
 };
 use crate::lifecycle_wire::{CLOSE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB};
 use crate::query_sink::{QueryView, ReplyError, ReplyOut};
@@ -316,6 +317,8 @@ pub enum Answered {
     Status(StatusVerdict),
     /// A reply was staged: the open query's verdict.
     Open(OpenVerdict),
+    /// A reply was staged: the verdict on a write of the configuration (decision D22).
+    Configure(ConfigureVerdict),
     /// A reply was staged: the capability document.
     Verbs,
     /// A reply was staged: the query carried a sealed command, refused before the monitor judged
@@ -561,6 +564,7 @@ where
             Verdict::Close(verdict) => Answered::Close(verdict),
             Verdict::Reset(verdict) => Answered::Reset(verdict),
             Verdict::Status(verdict) => Answered::Status(verdict),
+            Verdict::Configure(verdict) => Answered::Configure(verdict),
         }
     }
 
@@ -605,7 +609,13 @@ where
     /// The open verb is bound only on a host with an opener; the answer serves no open query on
     /// one without, so this is said for the record's sake.
     fn binds(&self, verb: Verb) -> bool {
-        !matches!(verb, Verb::Open) || O::BOUND
+        match verb {
+            Verb::Open => O::BOUND,
+            // A write of the configuration is the admin write path's, which these queries do not
+            // hold: a write is judged where the admin space applies it.
+            Verb::Configure => false,
+            Verb::Close | Verb::Reset | Verb::Status => true,
+        }
     }
 
     /// The grants of the node's declaration, judged by the monitor of every profile (decision
@@ -1783,6 +1793,7 @@ mod tests {
                     verb: Verb::Close,
                     peer,
                     generation: None,
+                    digest: None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::Unproven),
                 },
@@ -1791,6 +1802,7 @@ mod tests {
                     verb: Verb::Close,
                     peer,
                     generation: None,
+                    digest: None,
                     channel: Channel::Query,
                     decision: Decision::Permit(Grounds::Granted),
                 },
@@ -1974,11 +1986,11 @@ mod tests {
             .with_seal(host())
         }
 
-        fn command(verb: seal::Verb, counter: u64, echo: Option<Echo>) -> seal::Command {
+        fn command(verb: seal::Verb, counter: u64, echo: Option<Echo>) -> seal::Command<'static> {
             seal::Command {
                 verb,
                 node: me(),
-                object: seal::Object {
+                object: seal::Object::Peer {
                     peer: peer_a(),
                     generation: (verb == seal::Verb::Reset).then_some(3),
                 },
@@ -2147,7 +2159,7 @@ mod tests {
             let other_peer = sealed_by(
                 LISTED,
                 &seal::Command {
-                    object: seal::Object {
+                    object: seal::Object::Peer {
                         peer: zid_from_key_text(PEER_B).expect("a zid"),
                         generation: None,
                     },

@@ -47,7 +47,9 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
+#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
+use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "alloc")]
@@ -413,46 +415,6 @@ impl LinkWaits for NoWaits {
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let _ = (on, timeout_us);
         true
-    }
-}
-
-/// The loop's sink as the dispatch of a datagram sees it: what is handed goes to `sink`, and
-/// whether the session takes another record, and whether the datagram stays where the link holds
-/// it when the dispatch stops, are the link's to say.
-#[cfg(feature = "rx-in-place")]
-struct LinkSink<'a, L: ?Sized, F: ?Sized> {
-    link: &'a L,
-    sink: &'a mut F,
-}
-
-#[cfg(feature = "rx-in-place")]
-impl<L: SessionDatagramLink + ?Sized, F: EventSink + ?Sized> EventSink for LinkSink<'_, L, F> {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        self.sink.event(event)
-    }
-
-    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
-        self.sink.record(record)
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.link.takes_input()
-    }
-
-    fn end_records(&mut self) {
-        self.sink.end_records()
-    }
-
-    fn holds_datagram(&self) -> bool {
-        self.link.keeps_input()
-    }
-
-    fn lend_rejoined(&mut self, message: &wz_session_core::byte_cells::KeptBytes) {
-        self.sink.lend_rejoined(message)
-    }
-
-    fn end_rejoined(&mut self, message: wz_session_core::byte_cells::KeptBytes) {
-        self.sink.end_rejoined(message)
     }
 }
 
@@ -1192,6 +1154,40 @@ impl DynSink for dyn BoxedLinkDriver {
         sink: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
         sink
+    }
+}
+
+/// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
+/// that makes a link of its own (a group's send socket) hands the session's actions, so they send
+/// through it as the stack's links' sessions send through theirs. A closed set holds it as the
+/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
+/// instance for both; the driver's trait holds any driver behind its table.
+#[cfg(not(feature = "session-slot"))]
+pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
+    /// `link` in a cell of the heap, as two handles on it: the one the session's actions send
+    /// through, of this type, and one on the link as its own type. `None`, with `link` let go of,
+    /// when the heap refuses the cell.
+    fn hold(
+        link: X,
+    ) -> Option<(
+        crate::link_cells::CellRc<Self, N>,
+        crate::link_cells::CellRc<X, N>,
+    )>;
+}
+
+/// The driver's trait holds a driver of any type behind its table, in a cell of its own.
+#[cfg(not(feature = "session-slot"))]
+impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X, N>
+    for dyn BoxedLinkDriver
+{
+    fn hold(
+        link: X,
+    ) -> Option<(
+        crate::link_cells::CellRc<Self, N>,
+        crate::link_cells::CellRc<X, N>,
+    )> {
+        let link = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
+        Some((link.clone().into_sink(), link))
     }
 }
 
@@ -2337,13 +2333,13 @@ impl<
             let actions = &self.actions;
             let engine = &mut self.engine;
             let received = link.recv_with(&mut |unit| {
-                let mut sink = LinkSink {
-                    link,
-                    sink: &mut *on_event,
-                };
+                // Whether another record is taken is the session's sink's to say; whether the
+                // datagram stays where it lies is the link's, read once for the datagram.
+                let mut sink =
+                    wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
                 turn.datagram(unit, engine, actions, &mut sink);
-                // The dispatch stopped where the session had no room: the link keeps the
-                // datagram, and a later step reads on from there, where the receive noted.
+                // The dispatch stopped where the session took no further record: the link keeps
+                // the datagram, and a later step reads on from there, where the receive noted.
                 #[cfg(feature = "alloc")]
                 if turn.resumes_datagram() {
                     link.keep();

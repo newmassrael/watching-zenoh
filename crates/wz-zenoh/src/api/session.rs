@@ -1749,7 +1749,16 @@ impl Engine {
                 tokio_engine::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, fan, reply| {
-                        node.liveliness_get_on_wire(key, wire, timeout_ms, fan, reply)
+                        node.liveliness_get_on_wire(
+                            wz_capi_port::LivelinessGetAsk {
+                                keyexpr: key,
+                                wire,
+                                timeout_ms,
+                                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                            },
+                            fan,
+                            reply,
+                        )
                     }),
                 )
             }
@@ -1763,7 +1772,14 @@ impl Engine {
                         // Each face's leg holds a count of the query's one callback.
                         let reply = Arc::new(reply);
                         let mut leg = || shared.face_leg(&reply);
-                        Ok(shared.liveliness_get_on_links(key, timeout_ms, links, fan, &mut leg))
+                        Ok(shared.liveliness_get_on_links(
+                            key,
+                            timeout_ms,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            links,
+                            fan,
+                            &mut leg,
+                        ))
                     }),
                 )
             }
@@ -3370,12 +3386,10 @@ mod tokio_engine {
             options.wire_ts_stack = None;
             options
         };
-        // One leg: the router's. The face holds the callback of the leg for as long as the query
+        // One leg: the router's. The face holds the query's one callback for as long as the query
         // is under way and lets go of it when the router tells it the end, which is what ends the
         // query for the callback.
-        let mut leg = leg_minter(callback, fan, consolidation);
-        let on_reply = leg();
-        drop(leg);
+        let on_reply = reply_callback(callback, fan, consolidation);
         // A reply of an instrumented query is completed as the node hands it to the session, on
         // the thread that hands it and ahead of the consolidation: upstream's session records the
         // receive of a reply as it arrives, so the first of two replies is received before the

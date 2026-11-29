@@ -181,9 +181,12 @@ fn a_limited_liveliness_get_is_refused_by_name() {
     let into = std::sync::Arc::clone(&called);
     assert_eq!(
         engine.liveliness_get_on_link_set(
-            "demo/links/**",
-            &WireKey::literal(),
-            0,
+            wz_capi_port::LivelinessGetAsk {
+                keyexpr: "demo/links/**",
+                wire: &WireKey::literal(),
+                timeout_ms: 0,
+                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+            },
             one_link(),
             None,
             ReplyCallback::shared(move |_: &dyn ReplyView| {

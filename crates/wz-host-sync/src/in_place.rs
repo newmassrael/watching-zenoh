@@ -57,22 +57,35 @@ impl<T> Mutex<T> {
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is
     /// overwritten without being dropped. A maker that panics leaves `place` as unwritten.
     pub unsafe fn init_at(place: NonNull<Self>, make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T) {
-        let at = place.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract), and each field is
-        // written once through a pointer to it: the value in its cell (`UnsafeCell<T>` and
-        // `MaybeUninit<T>` each have the layout of `T`) by `make`, which lent the cell back and so
-        // wrote it, then the lock.
+        // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands back is
+        // written by `make` before anything reads it.
         unsafe {
-            let cell = &mut *addr_of_mut!((*at).value).cast::<MaybeUninit<T>>();
-            let field: *const T = cell.as_ptr();
-            let made: *const T = make(cell);
+            let field = Self::init_lock_at(place);
+            let made: *const T = make(&mut *field.as_ptr().cast::<MaybeUninit<T>>());
             assert!(
-                core::ptr::eq(made, field),
+                core::ptr::eq(made, field.as_ptr()),
                 "the value is written in the place it was handed"
             );
+        }
+    }
+
+    /// A mutex made in `place` in two steps: the lock, which no thread holds, now, and the place of
+    /// its value handed back for the caller to write there, so a value of many parts is written
+    /// part by part where it stays and never whole in a frame on its way.
+    ///
+    /// # Safety
+    /// As for [`Self::init_at`]; and the caller writes a whole `T` at the place handed back before
+    /// the mutex is taken, dropped, or reached by another thread.
+    pub unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
+        let at = place.as_ptr();
+        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the lock's fields
+        // are written once each, and the value's place lies inside it (`UnsafeCell<T>` has the
+        // layout of `T`), so it is not null.
+        unsafe {
             addr_of_mut!((*at).raw).write(RawLock::new());
             #[cfg(feature = "std")]
             addr_of_mut!((*at).poisoned).write(AtomicBool::new(false));
+            NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
         }
     }
 
@@ -704,6 +717,36 @@ mod tests {
         let mut place = MaybeUninit::<Mutex<u32>>::uninit();
         // SAFETY: the place is this frame's; the panic leaves it unwritten and undropped.
         unsafe { Mutex::<u32>::init_at(NonNull::from(&mut place).cast(), |_| elsewhere) };
+    }
+
+    /// A mutex made in two steps, its lock first and its value written after at the place the lock
+    /// handed back, holds and lets go as one made with a maker: the place lies inside the mutex's
+    /// bytes, the lock is made free, and it hands out what was written there. Turned red by a
+    /// place handed back outside the mutex, or by a lock made held.
+    #[test]
+    fn a_mutex_made_in_two_steps_holds_what_was_written_at_its_place() {
+        let mut place = MaybeUninit::<Mutex<u32>>::uninit();
+        let start = place.as_ptr() as usize;
+        // SAFETY: the place is this frame's, unmoved until it is dropped below; the value is
+        // written before the mutex is reached.
+        let value = unsafe { Mutex::<u32>::init_lock_at(NonNull::from(&mut place).cast()) };
+        let at = value.as_ptr() as usize;
+        assert!(
+            at >= start
+                && at + core::mem::size_of::<u32>() <= start + core::mem::size_of::<Mutex<u32>>(),
+            "the value's place lies in the mutex's place"
+        );
+        // SAFETY: the place handed back, written once before the mutex is reached.
+        unsafe { value.as_ptr().write(9) };
+        // SAFETY: the lock was made and its value written above.
+        let mutex = unsafe { place.assume_init_ref() };
+        let guard = mutex.lock();
+        assert!(mutex.try_lock().is_none(), "a held mutex is not given");
+        drop(guard);
+        assert_eq!(mutex.try_lock().map(|value| *value), Some(9));
+        assert!(!mutex.is_poisoned(), "made in two steps, not poisoned");
+        // SAFETY: the whole mutex lies in `place`, and it is dropped once.
+        unsafe { place.assume_init_drop() };
     }
 
     /// A waiter on the condition variable sees what its notifier wrote under the mutex, by

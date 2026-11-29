@@ -800,7 +800,7 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
             // Unreachable in any build that can ask: `session-matching`
             // forwards `keyexpr-includes`, and only a matching poll
             // passes `require_complete`. See the sibling note in
-            // `declare::queryable::declared_answers`.
+            // `declare::remote::reach_of`.
             #[cfg(not(feature = "keyexpr-includes"))]
             {
                 false

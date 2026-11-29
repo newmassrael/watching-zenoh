@@ -354,13 +354,54 @@ unsafe fn clone_reply_marshal(src: *const z_loaned_reply_t) -> Result<*mut c_voi
     let Some(marshal) = reply_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
+    keep_reply_copy(marshal)
+}
+
+/// A copy of `marshal` in a place of its own from the pool of replies, bound at its final address:
+/// what every door that keeps a reply past its callback makes, the reply's and the error's alike,
+/// which lend the one marshal under two types. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is
+/// full or the copy's bytes find no room.
+#[inline(never)]
+fn keep_reply_copy(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
     let copy = marshal.deep_copy().map_err(crate::bytes::NoRoom::code)?;
     let owned = slot.fill(copy);
-    (*owned).bind();
+    // SAFETY: the slot was filled with the copy just now, at the place it keeps.
+    unsafe { (*owned).bind() };
     Ok(owned.cast::<c_void>())
+}
+
+/// The one body of the two reply clones (`z_reply_clone`, `z_reply_err_clone`): the owned block at
+/// `dst`, of the type `facts` describes, nulled and then holding a kept copy of the marshal at
+/// `src`. `Z_ERR_NULL` for a null `dst`, or a null `src` with `dst` left null.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
+/// handle; `src` is null or a marshal this crate lent a callback.
+#[inline(never)]
+unsafe fn clone_reply_into(
+    dst: *mut u8,
+    src: *const ReplyMarshal,
+    facts: &crate::abi::TypeFacts,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if dst.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_null(dst, facts);
+        if src.is_null() {
+            return Z_ERR_NULL;
+        }
+        match keep_reply_copy(&*src) {
+            Ok(handle) => {
+                dst.cast::<*mut c_void>().write(handle);
+                Z_OK
+            }
+            Err(code) => code,
+        }
+    })
 }
 
 crate::abi::impl_boxed_element!(
@@ -983,6 +1024,10 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
     let mut opts = QueryOptionsOf::get()
         .with_allowed_destination(qos.destination)
         .with_timeout_ms(get_timeout_ms(timeout_ms))
+        // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
+        // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
+        // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
+        .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent)
         // R311y551 — the request-side QoS trio. This function's own doc, and
         // `z_get`'s, used to record these as "carried for layout and dropped —
         // a NAMED DIVERGENCE ... wz's `QueryOptions` has no QoS arm to route
@@ -1546,7 +1591,7 @@ pub(crate) fn issue_get(
         keyexpr,
         gate,
         token,
-        |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
+        &mut |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
     )
 }
 
@@ -1578,6 +1623,13 @@ pub(crate) fn issue_get(
 /// the get's callback: `get_on_wire` for a query, `liveliness_get_on_wire` for a liveliness
 /// snapshot. Both are asked in the one way, so the place, the cancellation, the callback's
 /// ownership and the order they are dropped in are stated once.
+/// It is compiled once: `issue` is a trait object, the edge where the two kinds part, so a
+/// build with both links one body of the fan and not a copy for each.
+/// The engine's issue of one get, as [`fan_get`] hands it the key, the fan a token cancels and
+/// the get's one callback.
+pub(crate) type IssueGet<'a> =
+    dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
+
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1585,7 +1637,7 @@ pub(crate) fn fan_get(
     keyexpr: &str,
     gate: Option<ReplyGate>,
     token: Option<TokenRef>,
-    issue: impl FnOnce(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal>,
+    issue: &mut IssueGet<'_>,
 ) -> ZResult {
     let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -1837,15 +1889,6 @@ const _: () = {
     assert!(core::mem::size_of::<z_owned_reply_err_t>() == REPLY_ERR_BYTES);
 };
 
-impl z_owned_reply_err_t {
-    fn null_value() -> Self {
-        Self {
-            handle: core::ptr::null_mut(),
-            _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
-        }
-    }
-}
-
 /// The ENCODING of an error reply's value (pico `z_reply_err_encoding`).
 ///
 /// Reads through the SAME `ReplyMarshal` both producers point at — see
@@ -1876,29 +1919,10 @@ pub unsafe extern "C" fn z_reply_err_clone(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_reply_err_t::null_value();
-        let Some(marshal) = reply_err_marshal(src) else {
-            return Z_ERR_NULL;
-        };
-        // A deep copy of the WHOLE marshal, not just the error blob: the owned
-        // value has to answer `z_reply_err_payload` AND `z_reply_err_encoding`
-        // after the callback frame is gone, and both read the marshal.
-        let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let copy = match marshal.deep_copy() {
-            Ok(copy) => copy,
-            Err(no_room) => return no_room.code(),
-        };
-        let owned = slot.fill(copy);
-        (*owned).bind();
-        (*dst).handle = owned as *mut c_void;
-        Z_OK
-    })
+    // A copy of the WHOLE marshal, not just the error blob: the owned value answers
+    // `z_reply_err_payload` AND `z_reply_err_encoding` after the callback frame is gone, and both
+    // read the marshal.
+    clone_reply_into(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts())
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`).
@@ -2028,7 +2052,7 @@ pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_er
 
 /// Deep-copy a reply into an owned one (pico `z_reply_clone`).
 ///
-/// Routed through the SAME `clone_reply_marshal` `z_reply_take_from_loaned`
+/// Routed through the SAME `keep_reply_copy` `z_reply_take_from_loaned`
 /// uses, so the two cannot diverge; the only difference is that this leaves the
 /// source intact.
 ///
@@ -2040,22 +2064,7 @@ pub unsafe extern "C" fn z_reply_clone(
     dst: *mut z_owned_reply_t,
     this_: *const z_loaned_reply_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_reply_t::null_value();
-        if this_.is_null() {
-            return Z_ERR_NULL;
-        }
-        match clone_reply_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    clone_reply_into(dst.cast(), this_.cast(), <z_owned_reply_t>::facts())
 }
 
 /// The global id of the entity that sent a reply (pico
@@ -2163,6 +2172,52 @@ mod tests {
         );
     }
 
+    /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply
+    /// of its own, a null destination is refused, and a null source is refused with the
+    /// destination left null whatever it held.
+    ///
+    /// # Control
+    ///
+    /// A body that does not null the destination before it refuses a null source leaves the
+    /// stale handle in place and reds the last assertion.
+    #[test]
+    fn both_reply_clones_keep_a_copy_through_one_body() {
+        let view = Stamped { time: Some(42) };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&view) };
+        marshal.bind();
+        let at = &marshal as *const ReplyMarshal;
+        // SAFETY: a bound marshal, as a callback is lent it; each clone is dropped once, and the
+        // stale handle below is never read.
+        unsafe {
+            let mut reply = z_owned_reply_t::null_value();
+            assert_eq!(z_reply_clone(&mut reply, at.cast()), Z_OK);
+            assert!(!reply.handle.is_null());
+            assert_ne!(
+                reply.handle.cast_const(),
+                at.cast::<c_void>(),
+                "a copy of its own"
+            );
+            let mut err = z_owned_reply_err_t {
+                handle: core::ptr::null_mut(),
+                _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+            };
+            assert_eq!(z_reply_err_clone(&mut err, at.cast()), Z_OK);
+            assert!(!err.handle.is_null());
+            assert_ne!(err.handle, reply.handle, "each clone keeps its own");
+            z_reply_drop(z_reply_move(&mut reply));
+            z_reply_err_drop(z_reply_err_move(&mut err));
+
+            assert_eq!(z_reply_clone(core::ptr::null_mut(), at.cast()), Z_ERR_NULL);
+            err.handle = at.cast_mut().cast::<c_void>();
+            assert_eq!(z_reply_err_clone(&mut err, core::ptr::null()), Z_ERR_NULL);
+            assert!(
+                err.handle.is_null(),
+                "a refused clone leaves its destination null"
+            );
+        }
+    }
+
     /// The time word the reply's sample answers `z_sample_timestamp` with.
     fn sample_time(view: &Stamped) -> Option<u64> {
         // SAFETY: the marshal is dropped before `view`.
@@ -2184,6 +2239,23 @@ mod tests {
             "from the parts"
         );
         assert_eq!(sample_time(&Stamped { time: None }), None, "none stated");
+    }
+
+    /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
+    /// its dropper alone, whatever else its options state. Turned red by `get_options` leaving the
+    /// options' default, upstream zenoh's timeout reply.
+    #[test]
+    fn a_pico_get_asks_its_deadline_told_silently() {
+        use wz_session_core::reply_sink::DeadlineTold;
+        assert_eq!(
+            get_options(&asking(&[]), false).deadline_told(),
+            DeadlineTold::Silent
+        );
+        assert_eq!(
+            get_options(&asking(b"_time=[..]"), true).deadline_told(),
+            DeadlineTold::Silent,
+            "with parameters and the flag appended"
+        );
     }
 
     /// pico rewrites `timeout_ms == 0` to `Z_GET_TIMEOUT_DEFAULT` before
@@ -2672,7 +2744,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |asked, fan, callback| {
+            &mut |asked, fan, callback| {
                 assert_eq!(
                     asked, "demo/get",
                     "the get asks under the key it was handed"
@@ -2704,7 +2776,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Ok(0),
+            &mut |_, _, _| Ok(0),
         );
         assert_eq!(code, Z_OK, "a get that reached nobody is over");
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
@@ -2717,7 +2789,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Err(Refusal::TableFull),
+            &mut |_, _, _| Err(Refusal::TableFull),
         );
         assert_ne!(code, Z_OK, "a refused get is told so");
         assert_eq!(
@@ -2736,7 +2808,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Ok(0),
+            &mut |_, _, _| Ok(0),
         );
         assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(
@@ -2757,7 +2829,7 @@ mod tests {
             "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, fan, callback| {
+            &mut |_, fan, callback| {
                 assert!(fan.is_some(), "a get with a token hands its fan");
                 kept = Some(callback);
                 Ok(1)
@@ -2779,7 +2851,7 @@ mod tests {
             "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, _, _| panic!("a cancelled get issues no leg"),
+            &mut |_, _, _| panic!("a cancelled get issues no leg"),
         );
         assert_eq!(code, crate::result::Z_ERR_CANCELLED);
         assert_eq!(
@@ -2793,6 +2865,76 @@ mod tests {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
+    /// A query and a liveliness snapshot are fanned by the one body, each in a place of its own
+    /// kind: the place is taken from the kind's pool, held while a leg holds it, and given back
+    /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
+    /// from one pool whatever the kind, or one that mints a leg without holding the place.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness-get"
+    ))]
+    #[test]
+    fn a_query_and_a_snapshot_are_fanned_by_one_body() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        let free = |kind: Kind| {
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, kind)).collect();
+            claimed.len()
+        };
+        for (round, kind) in [Kind::Get, Kind::LivelinessGet].into_iter().enumerate() {
+            let other = if kind == Kind::Get {
+                Kind::LivelinessGet
+            } else {
+                Kind::Get
+            };
+            let (places, others) = (free(kind), free(other));
+            assert!(places > 0, "the session's limit admits {kind:?}");
+            let mut legs = Vec::new();
+            let code = fan_get(
+                &engine,
+                kind,
+                CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop)),
+                "demo/get",
+                None,
+                None,
+                &mut |_, _, callback| {
+                    legs.push(callback);
+                    Ok(1)
+                },
+            );
+            assert_eq!(code, Z_OK);
+            assert_eq!(free(kind), places - 1, "the place is of {kind:?}");
+            assert_eq!(free(other), others, "and of no other kind");
+            assert_eq!(DROPS.load(Ordering::SeqCst), round, "the leg holds it");
+            drop(legs);
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                round + 1,
+                "its end is the get's"
+            );
+            assert_eq!(free(kind), places, "and gives the place back");
+        }
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]

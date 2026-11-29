@@ -435,7 +435,9 @@ for sidecar in "$GEN"/*_test.h; do
     done
     [[ -n "$doc" ]] || { FAILURES+=("$unit: a vector sidecar of no document of the set"); continue; }
     stated="$(grep -c '<sce:test-vector[ >]' "$doc" || true)"
-    runs="$(grep -o '@SCXML L[0-9]*' "$sidecar" | LC_ALL=C sort -u | wc -l)"
+    # A row reports a failure in a line it opens with its document's line number
+    # (`sce_forge_test_vector_line(.., <line>u)`), one number per row.
+    runs="$( { grep -oE 'sce_forge_test_vector_line\([^)]*, [0-9]+u\)' "$sidecar" || true; } | LC_ALL=C sort -u | wc -l)"
     if (( runs != stated )); then
         FAILURES+=("$unit: the document states $stated vector(s) and its sidecar runs $runs")
         continue
@@ -443,7 +445,9 @@ for sidecar in "$GEN"/*_test.h; do
     prog="$HOST/$unit"
     printf '#include <stdio.h>\n#include "%s.h"\n#include "%s_test.h"\nint main(void) {\n    int failures = test_vector_%s();\n    printf("%%d\\n", failures);\n    return failures != 0;\n}\n' \
         "$unit" "$unit" "$unit" > "$prog.c"
-    if ! "$HOST_CC" -std=c11 -Wall -Wextra -Wpedantic -Werror "${INCLUDES[@]}" "$prog.c" -o "$prog" >"$prog.log" 2>&1; then
+    # A failed row's line goes through the log seam; the host's definition is SCE's own.
+    if ! "$HOST_CC" -std=c11 -Wall -Wextra -Wpedantic -Werror "${INCLUDES[@]}" "$prog.c" \
+        "$ROOT/vendor/sce/backends/c/runtime/posix/log.c" -o "$prog" >"$prog.log" 2>&1; then
         sed -n '1,20p' "$prog.log" >&2
         FAILURES+=("$unit: its vector sidecar does not compile on the host")
         continue

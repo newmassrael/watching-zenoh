@@ -839,9 +839,7 @@ impl SessionEngine for RouterState {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_wire(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        _timeout_ms: u32,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -850,9 +848,12 @@ impl SessionEngine for RouterState {
         // hat sends its session's current interest to a gateway; a router tells a peer below it
         // no token it was not asked for. The leg ends at that router's end of its answers (or the
         // node's deadline for them), or at once on a node that asks no router: its callback is
-        // let go then. A token whose cancel has already started is told nothing, and a cancel
-        // ends the leg with what it was told.
+        // let go then, with no timeout reply whichever way the get asked its deadline told. A
+        // token whose cancel has already started is told nothing, and a cancel ends the leg with
+        // what it was told. The key is asked literally, so the ask's wire form, timeout and
+        // `told` are not read.
         use super::{FinalHandler, KeyHandler};
+        let keyexpr = ask.keyexpr;
         let held: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));
         let told = Arc::clone(&held);
         let ended = Arc::clone(&held);

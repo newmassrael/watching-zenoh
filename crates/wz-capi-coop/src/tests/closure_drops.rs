@@ -10,9 +10,15 @@ use std::sync::Arc;
 #[cfg(feature = "key-matching-listener")]
 use std::sync::Weak;
 
+#[cfg(feature = "liveliness")]
+use wz_capi_port::LivelinessSink;
+#[cfg(feature = "queryable")]
+use wz_capi_port::QueryableSink;
 #[cfg(feature = "key-matching-listener")]
 use wz_capi_port::{FilterPlane, MatchingSink};
 use wz_capi_port::{Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
@@ -149,6 +155,53 @@ fn the_close_lets_go_of_every_rows_callback() {
         alive.upgrade().is_none(),
         "the listener's sink is let go of"
     );
+}
+
+/// The close lets go of the callback of each kind of row the build keeps, walked by its one loop: a
+/// queryable's in a build with queryables, a liveliness subscriber's in a build with liveliness.
+///
+/// # Control
+///
+/// A close whose walk left out a kind the build keeps (the engine's `CALLED_TABLES`) reds
+/// `each kind's`.
+#[cfg(any(feature = "queryable", feature = "liveliness"))]
+#[test]
+fn the_close_lets_go_of_each_kind_the_build_keeps() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let counts = Counts::default();
+    #[cfg(feature = "queryable")]
+    {
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let sink = QueryableSink::shared(move |_query, _out, _holder| {
+            let _held = &guard;
+        });
+        assert!(engine
+            .declare_queryable_on_wire(
+                "demo/drop/q",
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                None,
+                sink
+            )
+            .is_ok());
+    }
+    #[cfg(feature = "liveliness")]
+    {
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let sink = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            let _held = &guard;
+        });
+        assert!(engine
+            .declare_liveliness_subscriber_on_wire("demo/drop/l", WireKey::literal(), false, sink)
+            .is_ok());
+    }
+    assert_eq!(counts.callbacks_dropped(), 0, "the callbacks are held");
+    SessionDrive::close(&*engine);
+    let kinds =
+        usize::from(cfg!(feature = "queryable")) + usize::from(cfg!(feature = "liveliness"));
+    assert_eq!(counts.callbacks_dropped(), kinds, "each kind's");
 }
 
 /// A declaration refused for want of a row lets go of its callback with the refusal, once.

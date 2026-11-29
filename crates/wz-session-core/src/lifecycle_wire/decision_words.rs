@@ -12,11 +12,13 @@
 //! A line is, in this order, with the fields in brackets written only when the record has them:
 //!
 //! ```text
-//! made=<n> subject=<who> verb=<verb> [peer=<zid>] [generation=<n>] channel=<channel> decision=<permit|deny> reason=<reason> [key=<key>]
+//! made=<n> subject=<who> verb=<verb> [peer=<zid>] [generation=<n>] channel=<channel> decision=<permit|deny> reason=<reason> [digest=<hex>] [key=<key>]
 //! ```
 //!
 //! `made` is the decision's sequence number in the record it was written to, so a reader counts
-//! the rows it missed (Common Criteria FAU_STG.4). A zid is spelled as a key spells it. The key is
+//! the rows it missed (Common Criteria FAU_STG.4). A zid is spelled as a key spells it. The digest
+//! of a written value is the first sixteen bytes a row keeps of its SHA-256 (decision D22), two
+//! lowercase hex digits a byte in order, so a row of fixed size names what was written. The key is
 //! last and runs to the end of the line, since a key expression's text has no bound; a record of
 //! fixed size keeps no key and writes none.
 
@@ -135,6 +137,7 @@ impl DecisionLine<'_> {
             verb,
             peer,
             generation,
+            digest,
             channel,
             decision,
         } = self.decided;
@@ -158,6 +161,14 @@ impl DecisionLine<'_> {
         out.push_str(decision_word(*decision));
         out.push_str(" reason=");
         out.push_str(reason_word(*decision));
+        if let Some(digest) = digest {
+            out.push_str(" digest=");
+            for byte in digest {
+                for nibble in [byte.checked_shr(4).unwrap_or(0), byte & 0x0f] {
+                    out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+                }
+            }
+        }
         if let Some(key) = self.key {
             out.push_str(" key=");
             out.push_str(key);
@@ -315,6 +326,7 @@ mod tests {
             verb: Verb::Close,
             peer: Some(SEALED),
             generation: None,
+            digest: None,
             channel: Channel::Query,
             decision: Decision::Deny(Refusal::NotListed),
         };
@@ -328,6 +340,7 @@ mod tests {
             verb: Verb::Reset,
             peer: Some(ONE),
             generation: Some(7),
+            digest: None,
             channel: Channel::Push,
             decision: Decision::Permit(Grounds::GrantedToAnyone),
         };
@@ -349,5 +362,31 @@ mod tests {
         .to_string();
         assert_eq!(shown, line(1, &unread, None));
         assert!(!shown.contains("peer="), "{shown}");
+    }
+
+    /// A write keeps the first sixteen bytes of its value's digest, written after the reason and
+    /// before the key, two lowercase hex digits a byte in order. Red if the digest moved, lost its
+    /// separator or were spelled as a number.
+    #[test]
+    fn a_write_names_its_value_by_its_digest() {
+        let mut digest = [0u8; 16];
+        for (at, byte) in (0u8..).zip(digest.iter_mut()) {
+            *byte = at.wrapping_mul(17);
+        }
+        let written = Decided {
+            subject: Subject::Sealed(SEALED),
+            verb: Verb::Configure,
+            peer: None,
+            generation: None,
+            digest: Some(digest),
+            channel: Channel::Query,
+            decision: Decision::Permit(Grounds::GrantedForKey),
+        };
+        assert_eq!(
+            line(9, &written, Some("@/a1/peer/config/connect/endpoints")),
+            "made=9 subject=sealed:2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f verb=configure \
+             channel=query decision=permit reason=granted_for_key \
+             digest=00112233445566778899aabbccddeeff key=@/a1/peer/config/connect/endpoints"
+        );
     }
 }

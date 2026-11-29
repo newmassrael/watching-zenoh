@@ -125,10 +125,7 @@ impl TransportTimers {
             None => self.read_link_due(actions, handshake.is_some()),
         };
         let link = (link_ms != u64::MAX).then_some(link_ms);
-        [handshake, link, actions.app_wake_deadline_ms()]
-            .into_iter()
-            .flatten()
-            .min()
+        earlier(earlier(handshake, link), actions.app_wake_deadline_ms())
     }
 
     /// The first instant at which the lease's or the keep-alive's check can fall due, as the
@@ -163,11 +160,7 @@ impl TransportTimers {
         let keepalive = keepalive_wake_deadline(actions);
         #[cfg(not(feature = "transport-keepalive"))]
         let keepalive: Option<u64> = None;
-        let due_ms = lease_wake_deadline(actions)
-            .into_iter()
-            .chain(keepalive)
-            .min()
-            .unwrap_or(u64::MAX);
+        let due_ms = earlier(lease_wake_deadline(actions), keepalive).unwrap_or(u64::MAX);
         if let Some(under) = under {
             self.read_under = Some(under);
             self.link_due_ms = due_ms;
@@ -216,6 +209,17 @@ impl TransportTimers {
     }
 }
 
+/// The earlier of two instants either of which may be absent: the one present when only one is,
+/// none when neither is. `Option`'s own order would put an absent instant first. Two words
+/// compared: a fold over an iterator of options compiles a loop of its own in each caller.
+fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(at), None) | (None, Some(at)) => Some(at),
+        (None, None) => None,
+    }
+}
+
 /// Read the link's lease and keep-alive deadlines and judge each that has passed by `now_ms`,
 /// each by the deadlines read here, so the stamps are read once: the first instant either can
 /// fall due, `u64::MAX` when neither duty is armed, or 0 when one was judged, since a judge
@@ -259,5 +263,26 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
         0
     } else {
         due_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::earlier;
+
+    /// The earlier of two instants is the one present, or the least of two: the wait a loop is
+    /// told is never put off by an instant that is absent, and never brought to one. The CONTROL
+    /// is `Option`'s own order, which reads an absent instant as the least. Turned red by an
+    /// absent instant read as the earliest, or a present one dropped.
+    #[test]
+    fn the_earlier_of_two_instants_is_the_present_one_or_the_least() {
+        assert!(None < Some(0_u64), "CONTROL: Option orders none first");
+        assert_eq!(earlier(None, None), None);
+        assert_eq!(earlier(Some(5), None), Some(5));
+        assert_eq!(earlier(None, Some(5)), Some(5));
+        assert_eq!(earlier(Some(5), Some(3)), Some(3));
+        assert_eq!(earlier(Some(3), Some(5)), Some(3));
+        assert_eq!(earlier(Some(u64::MAX), Some(4)), Some(4));
+        assert_eq!(earlier(Some(7), Some(7)), Some(7));
     }
 }

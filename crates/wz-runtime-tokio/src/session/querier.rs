@@ -43,6 +43,10 @@ pub struct LivelinessGetOptions {
     /// expired snapshot delivers a synthetic `Err("Timeout")` and then its
     /// final, matching zenoh's liveliness timeout arm.
     pub timeout_ms: u32,
+    /// How the get's caller is told that the timeout ended the snapshot: zenoh's timeout reply
+    /// before the final (the default), or the final alone, as a zenoh-pico get ends at its
+    /// deadline.
+    pub deadline_told: wz_session_core::reply_sink::DeadlineTold,
 }
 
 impl LivelinessGetOptions {
@@ -59,6 +63,12 @@ impl LivelinessGetOptions {
     /// default rather than never-expire (see `Self::effective_timeout_ms`).
     pub fn with_timeout_ms(mut self, timeout_ms: u32) -> Self {
         self.timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Builder — tell the get's caller that its timeout ended it as `told` says.
+    pub fn with_deadline_told(mut self, told: wz_session_core::reply_sink::DeadlineTold) -> Self {
+        self.deadline_told = told;
         self
     }
 
@@ -802,54 +812,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
-            use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
-            // R311y797 — seed with the SAME verdict the poll reports, and
-            // store the SAME criterion the poll computes, so registration
-            // and `get_matching_status` cannot disagree at the instant the
-            // listener is created and cannot drift afterwards: the watch
-            // keeps re-evaluating under this querier's own target.
-            let complete_required = self.complete_required();
-            let locality = self.options.allowed_destination;
-            // The watch holds its key in place: a key it cannot hold is refused before
-            // anything is registered or asked of the peer.
-            let criterion = wz_session_core::declare::queryable::QuerierCriterion::new(
-                &self.keyexpr,
-                locality,
-                complete_required,
-            )
-            .map_err(|_| MatchingListenerError::KeyexprTooLong)?
-            .with_remote_inclusion(self.options.remote_inclusion());
-            let erased: BoxedMatchingCallback = Box::new(callback);
-            let cell: MatchingListenerCell<R> =
-                wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
-            let queue = self.session.fires.clone();
-            let cell_for_sink = cell.clone();
-            let sink = wz_session_core::declare::matching::BoxedMatchingSink::new(move |m| {
-                let cell = cell_for_sink.clone();
-                cell.stage(&queue, move |cb| cb(MatchingStatus { matching: m }));
-            });
-            let id = R::with_mutex_mut(&self.session.observer, |obs| {
-                #[cfg(feature = "query-queryable")]
-                let local = locality.allows_local()
-                    && obs.read_app(|app| {
-                        app.queryables
-                            .has_local_matching(&self.keyexpr, complete_required)
-                    });
-                #[cfg(not(feature = "query-queryable"))]
-                let local = false;
-                // Refused at MAX_MATCHING_LISTENERS as the publisher's listener is.
-                obs.with_parts(|app, face| {
-                    app.admits_matching_listener().then(|| {
-                        app.remote_queryables.declare_matching_listener_seeded(
-                            &*face.remote_queryables,
-                            criterion,
-                            local,
-                            sink,
-                        )
-                    })
-                })
-            })
-            .ok_or(MatchingListenerError::TableFull)?;
+            let (id, cell) = self.register_matching_watch(callback)?;
             // R311y771 — the QUERYABLE-plane twin of the emit in
             // `Publisher::declare_matching_listener`; read its comment for
             // the register-first ordering, the rollback, and the recorded
@@ -922,6 +885,100 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             // unconditional and placed after the handle exists.
             self.session.drain_registration_fires();
             Ok(listener)
+        }
+        #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
+        {
+            let _ = callback;
+            Err(MatchingListenerError::FeatureDisabled)
+        }
+    }
+
+    /// Register the watch of a matching listener of this querier in the application half its
+    /// session reaches, its fires staged for `callback`'s cell, and ask nothing of the link: the
+    /// watch's id in its table and the cell. Refused as [`Self::declare_matching_listener`] is
+    /// refused before it asks the link.
+    #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
+    fn register_matching_watch(
+        &self,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
+    {
+        use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
+        // R311y797 — seed with the SAME verdict the poll reports, and
+        // store the SAME criterion the poll computes, so registration
+        // and `get_matching_status` cannot disagree at the instant the
+        // listener is created and cannot drift afterwards: the watch
+        // keeps re-evaluating under this querier's own target.
+        let complete_required = self.complete_required();
+        let locality = self.options.allowed_destination;
+        // The watch holds its key in place: a key it cannot hold is refused before
+        // anything is registered or asked of the peer.
+        let criterion = wz_session_core::declare::queryable::QuerierCriterion::new(
+            &self.keyexpr,
+            locality,
+            complete_required,
+        )
+        .map_err(|_| MatchingListenerError::KeyexprTooLong)?
+        .with_remote_inclusion(self.options.remote_inclusion());
+        let erased: BoxedMatchingCallback = Box::new(callback);
+        let cell: MatchingListenerCell<R> =
+            wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
+        let queue = self.session.fires.clone();
+        let cell_for_sink = cell.clone();
+        let sink = wz_session_core::declare::matching::BoxedMatchingSink::new(move |m| {
+            let cell = cell_for_sink.clone();
+            cell.stage(&queue, move |cb| cb(MatchingStatus { matching: m }));
+        });
+        let id = R::with_mutex_mut(&self.session.observer, |obs| {
+            #[cfg(feature = "query-queryable")]
+            let local = locality.allows_local()
+                && obs.read_app(|app| {
+                    app.queryables
+                        .has_local_matching(&self.keyexpr, complete_required)
+                });
+            #[cfg(not(feature = "query-queryable"))]
+            let local = false;
+            // Refused at MAX_MATCHING_LISTENERS as the publisher's listener is.
+            obs.with_parts(|app, face| {
+                app.admits_matching_listener().then(|| {
+                    app.remote_queryables.declare_matching_listener_seeded(
+                        &*face.remote_queryables,
+                        criterion,
+                        local,
+                        sink,
+                    )
+                })
+            })
+        })
+        .ok_or(MatchingListenerError::TableFull)?;
+        Ok((id, cell))
+    }
+
+    /// The row of a matching listener of this querier, registered in the application half its
+    /// session reaches and asked of no link: [`Session::announce_matching_row`] asks a link for
+    /// the declarations it counts, on this session or on any other over the same half. A
+    /// registration that already matches delivers its `true` before this returns, as
+    /// [`Self::declare_matching_listener`] does. The row is refused as that declaration is refused
+    /// before it asks the link; a build without `session-matching` or `declare-queryable` refuses with
+    /// [`MatchingListenerError::FeatureDisabled`].
+    pub fn register_matching_row(
+        &self,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
+        #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
+        {
+            let (callback, let_go) = super::matching_listener::latched(callback);
+            let (watch, cell) = self.register_matching_watch(callback)?;
+            let row = MatchingListenerRow::new(
+                self.session.observer.clone(),
+                watch,
+                MatchingScope::RemoteQueryables,
+                self.keyexpr.clone(),
+                cell,
+                let_go,
+            );
+            self.session.drain_registration_fires();
+            Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
         {

@@ -3348,7 +3348,7 @@ impl ArenaMemory for Recorded {
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
-    use crate::{EndpointRefusal, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, Refusal};
 
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
     each_seed(|seed| {
@@ -3371,7 +3371,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
         assert_eq!(
             refused,
             Some(OpenError::Unreachable(EndpointRefusal::new(
-                &long,
+                EndpointAt::Dial(0),
                 Refusal::TextTooLong
             )))
         );
@@ -3421,6 +3421,85 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
         assert_eq!(refused, Some(OpenError::EntropyUnavailable));
         recorded.given_back_once();
     });
+}
+
+/// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
+/// refuses), once its runtime was made of the place it read out of its lend, its ports were handed
+/// to its links and its rooms, faces and admission were made beside the lend, lets go of the lend
+/// once, where it lies: what it made beside the lend, then the tables, then the arena, given back
+/// once and every byte of it. Turned red by a refusal there that leaves the lend held (its arena
+/// kept), lets go of it twice, or keeps the runtime that holds a count of the arena's memory.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
+    use super::{host_links, PosixLinks, LOOPBACK};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
+    use crate::engine::heap_refused;
+    use crate::{LinkCount, OpenKeyIds};
+    use wz_runtime_coop::link_cells::CountKind;
+    use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+
+    /// The bytes the heap refuses the ports' book.
+    const BOOK_BYTES: usize = 64;
+
+    /// The host's links, whose book of udp ports the heap refuses.
+    struct BookRefused(PosixLinks);
+
+    impl SessionLinks<LinkCount> for BookRefused {
+        type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+
+        type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+
+        type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+
+        fn waits(&self) -> Self::Waits {
+            self.0.waits()
+        }
+
+        fn open_acceptor(
+            &self,
+            port: u16,
+        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+            self.0.open_acceptor(port)
+        }
+
+        fn open_initiator(
+            &self,
+            to: Locator,
+        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+            self.0.open_initiator(to)
+        }
+
+        // The plan lays the links' cells out by the host's links, as an open over them does.
+        const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        fn link_cell_bytes(&self) -> usize {
+            self.0.link_cell_bytes()
+        }
+
+        fn lend_ports(&mut self, _ports: <LinkCount as CountKind>::Ports) -> Result<(), usize> {
+            Err(BOOK_BYTES)
+        }
+    }
+
+    let recorded = Recorded::leaked();
+    let refused = CoopEngine::open_made_in(
+        BookRefused(host_links(LOOPBACK, PosixTcpDial).waited_by_owner()),
+        PosixClock,
+        PosixEntropy,
+        client_config,
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        OpenStorage {
+            memory: recorded,
+            plan: PlanFrom::config(&HeldPlaces::NONE),
+        },
+    )
+    .err();
+    assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
+    recorded.given_back_once();
 }
 
 /// A plan laid out when the build is compiled is the plan an open lays out at run time, row by
@@ -3540,6 +3619,22 @@ fn as_a_region_keeps(plan: ArenaPlan) -> ArenaPlan {
     }
 }
 
+/// `plan` in the form a region keeps it and an open by the region reads it where it lies
+/// (`arena::RegionPlan`): where the open lays its plans out, a plan that lists no row.
+#[cfg(not(wz_on_use))]
+fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
+    #[cfg(feature = "runtime-plan")]
+    {
+        let mut open = crate::arena::OpenPlan::blank();
+        open.take_on(&plan);
+        open
+    }
+    #[cfg(not(feature = "runtime-plan"))]
+    {
+        plan
+    }
+}
+
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
@@ -3630,8 +3725,6 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let at_open =
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
     region.admit(&config).expect("the region admits its own");
-    let mut taken = ArenaPlan::vacant();
-    region.region().lay_admitted_on(&mut taken);
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
@@ -3645,7 +3738,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the places take bytes past the tables"
     );
-    assert_eq!(taken, as_a_region_keeps(at_open.clone()));
+    assert_eq!(*region.region().plan(), as_an_open_reads(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
