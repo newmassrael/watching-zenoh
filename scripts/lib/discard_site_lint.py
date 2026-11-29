@@ -1002,9 +1002,9 @@ ALLOWED = [
     ),
     (
         "wz-capture/lib.rs",
-        "self.stretches.drain(..cut);",
-        "a QUIC stream's map from plaintext offset to the packets read when it "
-        "was recovered: bookkeeping of where bytes came from, let go of only "
+        "let _ = self.log.pop_front();",
+        "a QUIC stream's run map from plaintext offset to the packet that "
+        "carried it: bookkeeping of where bytes came from, let go of only "
         "behind the oldest message the stream still holds, so no held message "
         "loses its place; the messages a release takes are counted where the "
         "release counts them",
