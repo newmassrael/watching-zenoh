@@ -2546,7 +2546,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             requesters.dispatch_record(record, peer_table);
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, others, taken.ahead);
+        let _ = (&cx, &peers, &requesters, record, others, taken.ahead);
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
