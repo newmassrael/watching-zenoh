@@ -917,7 +917,7 @@ mod tests {
     /// packet that made it contiguous is kept.
     #[test]
     fn a_byte_held_behind_a_hole_goes_with_the_packet_that_carried_it() {
-        use crate::quic::QuicStreamCarrier;
+        use crate::quic::{QuicStreamCarrier, QuicStreamPiece};
         use crate::Direction;
         let mut d = Dissection::new();
         let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
@@ -932,8 +932,7 @@ mod tests {
             Direction::A,
             7,
             false,
-            &init[..4],
-            &[carrier(0, 0)],
+            QuicStreamPiece::carried(&init[..4], &[carrier(0, 0)]),
             &mut (),
         );
         for index in 1..=5 {
@@ -948,8 +947,7 @@ mod tests {
             Direction::A,
             7,
             false,
-            &rest,
-            &[carrier(0, 5), carrier(5, 1)],
+            QuicStreamPiece::carried(&rest, &[carrier(0, 5), carrier(5, 1)]),
             &mut (),
         );
         let held = |d: &Dissection| d.datagram_flows()[0].quic_streams[0].frames().len();

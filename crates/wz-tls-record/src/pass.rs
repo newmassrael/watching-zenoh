@@ -40,7 +40,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use wz_capture::link::FlowKey;
-use wz_capture::quic::{QuicDecryption, QuicKeyFinding, QuicStreamCarrier, QuicStreamFeed};
+use wz_capture::quic::{
+    QuicDecryption, QuicKeyFinding, QuicStreamCarrier, QuicStreamFeed, QuicStreamPiece,
+};
 use wz_capture::tls::{
     Direction, FlowOpeners, KeySource, RecordOpener, MAX_KEPT_RECORDS_PER_DIRECTION,
 };
@@ -345,7 +347,12 @@ impl QuicFlowPass {
                     SequenceKey::Crypto(space) => (space.index() as u64, true),
                 };
                 framing.absorb(dissection.feed_quic_stream_with_sink(
-                    *flow, direction, stream_id, handshake, tail, &carriers, sink,
+                    *flow,
+                    direction,
+                    stream_id,
+                    handshake,
+                    QuicStreamPiece::carried(tail, &carriers),
+                    sink,
                 ));
                 offered.insert(key, delivered);
             }

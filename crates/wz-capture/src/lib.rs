@@ -8775,7 +8775,14 @@ impl Dissection {
         handshake: bool,
         bytes: &[u8],
     ) -> quic::QuicStreamFeed {
-        self.feed_quic_stream_with_sink(flow, direction, stream_id, handshake, bytes, &[], &mut ())
+        self.feed_quic_stream_with_sink(
+            flow,
+            direction,
+            stream_id,
+            handshake,
+            quic::QuicStreamPiece::in_last_packet(bytes),
+            &mut (),
+        )
     }
 
     /// R311y718 (§1.2a) — [`Self::feed_quic_stream`], offering the recovered
@@ -8808,25 +8815,23 @@ impl Dissection {
     ///
     /// # Which packet carried the bytes
     ///
-    /// `carriers` says, in the order of `bytes`, which capture packet carried
-    /// each stretch of them ([`quic::QuicStreamCarrier`]): the packet whose
-    /// STREAM frame carried a byte, which for a byte held behind a hole is not
-    /// the packet that filled the hole. A release of containers lets a message
-    /// go by the packet its first byte came in. Bytes before the first carrier
-    /// (all of them, for none) are taken as carried by the last packet the
-    /// dissection read, and a carrier whose `at` is not past the one before
-    /// it, or not inside `bytes`, says nothing.
-    #[allow(clippy::too_many_arguments)]
+    /// `piece` holds the bytes and which capture packet carried each stretch
+    /// of them ([`quic::QuicStreamPiece`]): the packet whose STREAM frame
+    /// carried a byte, which for a byte held behind a hole is not the packet
+    /// that filled the hole. A release of containers lets a message go by the
+    /// packet its first byte came in. Bytes before the first carrier (all of
+    /// them, for [`quic::QuicStreamPiece::in_last_packet`]) are taken as
+    /// carried by the last packet the dissection read.
     pub fn feed_quic_stream_with_sink(
         &mut self,
         flow: FlowKey,
         direction: Direction,
         stream_id: u64,
         handshake: bool,
-        bytes: &[u8],
-        carriers: &[quic::QuicStreamCarrier],
+        piece: quic::QuicStreamPiece<'_>,
         sink: &mut impl PlaintextSink,
     ) -> quic::QuicStreamFeed {
+        let quic::QuicStreamPiece { bytes, carriers } = piece;
         let mut feed = quic::QuicStreamFeed::default();
         if handshake {
             feed.handshake_offers += 1;
@@ -18020,11 +18025,23 @@ mod datagram_tests {
         let flow = d.datagram_flows()[0].flow;
 
         let mut sink = Recorder::default();
-        let first =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &[], &mut sink);
+        let first = d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&unit),
+            &mut sink,
+        );
         assert_eq!(first.messages, 1, "the first offer must decode its unit");
-        let second =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 7, false, &unit, &[], &mut sink);
+        let second = d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            7,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&unit),
+            &mut sink,
+        );
         assert_eq!(second.messages, 1, "and so must the second");
         assert_eq!(
             second.appends_not_walked, 0,
@@ -18114,12 +18131,24 @@ mod datagram_tests {
         let mut sink = Recorder::default();
         // The length prefix alone: the framer stalls, holding a message whose
         // body has not arrived.
-        let head =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &[], &mut sink);
+        let head = d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            1,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&unit[..2]),
+            &mut sink,
+        );
         assert_eq!(head.messages, 0, "a prefix alone must decode nothing");
         assert_eq!(sink.calls.len(), 0, "and offer nothing to walk");
-        let tail =
-            d.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[2..], &[], &mut sink);
+        let tail = d.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            1,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&unit[2..]),
+            &mut sink,
+        );
         assert_eq!(tail.messages, 1, "the tail completes the message");
         assert_eq!(
             (tail.messages_straddling_offers, tail.appends_not_walked),
@@ -18145,11 +18174,24 @@ mod datagram_tests {
         let mut e = Dissection::with_limits(DissectionLimits::for_live_tap());
         let flow = open(&mut e);
         let mut sink = Recorder::default();
-        e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &unit[..2], &[], &mut sink);
+        e.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            1,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&unit[..2]),
+            &mut sink,
+        );
         let mut rest = alloc::vec::Vec::from(&unit[2..]);
         rest.extend_from_slice(&unit);
-        let both =
-            e.feed_quic_stream_with_sink(flow, Direction::A, 1, false, &rest, &[], &mut sink);
+        let both = e.feed_quic_stream_with_sink(
+            flow,
+            Direction::A,
+            1,
+            false,
+            crate::quic::QuicStreamPiece::in_last_packet(&rest),
+            &mut sink,
+        );
         assert_eq!(both.messages, 2, "the completed one and the whole one");
         assert_eq!(
             (both.messages_straddling_offers, both.appends_not_walked),
