@@ -2359,7 +2359,7 @@ mod in_place {
     }
 
     /// A member's frames end their runs of Pushes as a link's frames do: what a run put off is
-    /// drained at the end of the frame it came in (`Registry::settle`), once a frame, and not
+    /// drained at the end of the frame it came in (`Dispatch::settle`), once a frame, and not
     /// once for every datagram a step of the group read. CONTROL: every frame's sample is heard.
     /// Turned red by a group's walk whose sink is told no frame's end, which drains a step's
     /// Pushes once after the step.

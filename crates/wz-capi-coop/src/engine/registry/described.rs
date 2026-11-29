@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The descriptions of the registry and of one set of face tables, in the two forms that lay them
-//! out at the open: one list of lines for each (`RegionLines`), which a region of the build's shape
-//! places over the rows it lays out beside them (`placed`) and a plan walks, each line lent the
-//! arena's next span (`Registry::new`, `FaceTables::lend`). The tables' own descriptions are the
-//! session core's (`SessionTables::places`, `SlotObserverOf::places`, `PeerTables::places`,
-//! `GetLegs::places`); these join them at the offsets the registry and a set keep them at, so
-//! where a table lies and how many rows it is lent is one fact, read by both forms.
+//! The descriptions of the application's half, of the registry and of one set of face tables, in
+//! the two forms that lay them out at the open: one list of lines for each (`RegionLines`), which
+//! a region of the build's shape places over the rows it lays out beside them (`placed`) and a
+//! plan walks, each line lent the arena's next span (`Registry::init_at`, `FaceTables::lend`).
+//! The tables' own descriptions are the session core's (`SessionTables::places`,
+//! `SlotObserverOf::places`, `PeerTables::places`, `GetLegs::places`); these join them at the
+//! offsets the application's half, the registry and a set keep them at, so where a table lies and
+//! how many rows it is lent is one fact, read by both forms.
 //!
-//! A plan walks the registry's own lines at the open, and each face's set when the face is made in
-//! its place's span (`sets::SetSource`), so the pages of the places no face takes stay unwritten.
+//! A plan walks the application's half's lines and then the registry's at the open, from one
+//! lender, and each face's set when the face is made in its place's span (`sets::SetSource`), so
+//! the pages of the places no face takes stay unwritten.
 //!
 //! A set describes no reply stage: this engine's queryable answers outside the session's lock into
 //! a stage of its own (`crate::arena`'s `peer_rows`), so a face's stage holds no row in either
@@ -44,7 +46,7 @@ use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
 #[cfg(feature = "query")]
 use super::Gets;
-use super::{App, FaceTables, Peer, Registry};
+use super::{App, AppHold, FaceTables, Peer, Registry};
 use crate::engine::CoopTables;
 #[cfg(any(feature = "query", wz_lent))]
 use crate::RowPolicy;
@@ -238,20 +240,34 @@ const LOCAL_LINES: usize = GET_LINES;
 #[cfg(not(feature = "local-queryable"))]
 const LOCAL_LINES: usize = 0;
 
-/// The lines of the registry's own description (`Registry::places`), at most: the application's
-/// lists' and tables', the owed tokens' and the session's own gets'. Each face's set is the face's
-/// record's, described by the set's own lines where it lies (`FaceTables::places`).
-pub(super) const REGISTRY_LINES: usize =
-    SLOT_OBSERVER_LINES + SESSION_TABLE_LINES + OWED_LINES + LOCAL_LINES;
+/// The lines of the application's half's description (`AppHold::places`), at most: its lists'
+/// and its tables'.
+pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
-/// Where a region keeps the rows of each part of the registry's own description, from the start of
-/// what the description describes. A plan keeps none: it lends each line the arena's next span and
-/// reads no line's offset into them (`Self::LENT`).
-pub(super) struct RegistryRowsAt {
+/// The lines of the registry's own description (`Registry::places`), at most: the owed tokens' and
+/// the session's own gets'. Each face's set is the face's record's, described by the set's own
+/// lines where it lies (`FaceTables::places`).
+pub(super) const REGISTRY_LINES: usize = OWED_LINES + LOCAL_LINES;
+
+/// Where a region keeps the rows of each part of the application's half's description, from the
+/// start of what the description describes. A plan keeps none: it lends each line the arena's next
+/// span and reads no line's offset into them (`Self::LENT`).
+pub(super) struct AppRowsAt {
     /// The application's lists' rows (an `ObserverRegionRows`).
     pub(super) app: usize,
     /// The application's tables' rows (a `SessionRows`).
     pub(super) tables: usize,
+}
+
+#[cfg(wz_lent)]
+impl AppRowsAt {
+    /// A plan's: no rows kept beside the application's half.
+    const LENT: Self = Self { app: 0, tables: 0 };
+}
+
+/// Where a region keeps the rows of each part of the registry's own description, as
+/// [`AppRowsAt`] says of the application's half's.
+pub(super) struct RegistryRowsAt {
     /// The session's own gets' rows.
     #[cfg(feature = "local-queryable")]
     pub(super) local: usize,
@@ -261,27 +277,33 @@ pub(super) struct RegistryRowsAt {
 impl RegistryRowsAt {
     /// A plan's: no rows kept beside the registry.
     const LENT: Self = Self {
-        app: 0,
-        tables: 0,
         #[cfg(feature = "local-queryable")]
         local: 0,
     };
 }
 
-impl Registry {
-    /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
-    /// application's lists' lines and its tables' (the session's own tokens among their rows), the
-    /// tokens owed by the faces that went where faces go, and the session's own gets' where it
-    /// answers its own; and the handle each keeps to the key arena. A set's own lines are the set's
-    /// description (`FaceTables::places`), walked where the set lies.
-    pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
+impl AppHold {
+    /// The description of an application's half at `at` and, in a region, its rows where `rows`
+    /// says: its lists' lines and its tables' (the session's own tokens among their rows), and the
+    /// handle each keeps to the key arena.
+    pub(super) const fn places(at: usize, rows: AppRowsAt) -> RegionLines<APP_LINES> {
         let app = at.wrapping_add(offset_of!(Self, app));
-        let lines = RegionLines::EMPTY
+        RegionLines::EMPTY
             .with(&App::places(app, rows.app), 0)
             .with(
                 &CoopTables::places(app.wrapping_add(offset_of!(App, tables)), rows.tables),
                 0,
-            );
+            )
+    }
+}
+
+impl Registry {
+    /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
+    /// tokens owed by the faces that went where faces go, and the session's own gets' where it
+    /// answers its own; and the handle each keeps to the key arena. A set's own lines are the set's
+    /// description (`FaceTables::places`), walked where the set lies.
+    pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
+        let lines = RegionLines::EMPTY;
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         let lines = lines.seq(super::owed::Owed::place(
             at.wrapping_add(offset_of!(Self, owed)),
@@ -291,31 +313,58 @@ impl Registry {
             &Gets::places(at.wrapping_add(offset_of!(Self, local)), rows.local),
             0,
         );
+        // A build whose faces never go and that answers none of its own gets describes no table
+        // of the registry's: its place and its rows name nothing.
+        #[cfg(not(feature = "local-queryable"))]
+        let _ = rows;
+        #[cfg(not(any(
+            all(feature = "liveliness", any(feature = "listen", feature = "group")),
+            feature = "local-queryable"
+        )))]
+        let _ = at;
         lines
     }
 }
 
 #[cfg(wz_lent)]
+impl AppHold {
+    /// The application's half's description from its start: the lines `Registry::init_at` lends
+    /// first.
+    pub(super) const LINES: RegionLines<APP_LINES> = Self::places(0, AppRowsAt::LENT);
+}
+
+#[cfg(wz_lent)]
 impl Registry {
-    /// The registry's own description from its start: the lines `Registry::new` lends.
+    /// The registry's own description from its start: the lines `Registry::init_at` lends after
+    /// the application's half's.
     pub(super) const LINES: RegionLines<REGISTRY_LINES> = Self::places(0, RegistryRowsAt::LENT);
 }
 
-/// The bytes of an arena the lines of the registry's own description take under `counts`, each
-/// line of a count `counts` leaves at none lent no row: a part of what a plan reports of the
-/// registry (`crate::arena::ArenaPart`), the lines of the counts the part names, so the parts add
-/// up to what the open's walk lends (`Registry::new`). `None` past the address space.
+/// The bytes of an arena the lines of the application's half's description and of the registry's
+/// own take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
+/// what a plan reports of the registry (`crate::arena::ArenaPart`), the lines of the counts the
+/// part names, so the parts add up to what the open's walks lend (`Registry::init_at`). `None`
+/// past the address space.
 #[cfg(wz_lent)]
 pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {
-    seq_bytes(Registry::LINES.seq_lines(), counts)
+    match (
+        seq_bytes(AppHold::LINES.seq_lines(), counts),
+        seq_bytes(Registry::LINES.seq_lines(), counts),
+    ) {
+        (Some(app), Some(registry)) => app.checked_add(registry),
+        _ => None,
+    }
 }
 
-/// The bytes of one row of the table of the registry's own description that `count` lends (the
-/// tokens owed): what a plan reports as that table's row.
-/// None where the build describes no table of that count.
+/// The bytes of one row of the table of the two descriptions that `count` lends (the tokens
+/// owed), the application's half's read first: what a plan reports as that table's row. None where
+/// the build describes no table of that count.
 #[cfg(wz_lent)]
 pub(crate) const fn registry_row_bytes(count: RowCount) -> Option<usize> {
-    stride_of(Registry::LINES.seq_lines(), count)
+    match stride_of(AppHold::LINES.seq_lines(), count) {
+        Some(stride) => Some(stride),
+        None => stride_of(Registry::LINES.seq_lines(), count),
+    }
 }
 
 /// The bytes of one row of the first of `lines` lent by `count`, none where no line is.

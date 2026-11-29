@@ -8,8 +8,6 @@
 //! counted as the plan counts a face's (`sets::SetSource`), so a face's coming takes nothing but
 //! its tables' first rows, and its going gives them back.
 
-use core::mem::ManuallyDrop;
-
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
@@ -21,27 +19,40 @@ use wz_session_core::session_tables::TableRows;
 use super::DeclWatches;
 #[cfg(feature = "local-queryable")]
 use super::Gets;
-use super::{App, Registry};
+use super::{App, AppHold, Registry};
 use crate::arena::{ArenaRefused, FacePeers, GetTables};
 use crate::engine::RoundDelivery;
 
+impl AppHold {
+    /// The application's half of a session that holds nothing and has been told nothing, made by
+    /// value: its tables of the rows `tables` counts, each holding no row until its first and held
+    /// to `limits`, every key counted against `keys`, the session's key budget. Refused when
+    /// `limits` admit more declaration watchers than the build.
+    pub(in crate::engine) fn counted(
+        keys: BudgetKeys,
+        tables: TableRows,
+        limits: &SessionLimits,
+    ) -> Result<Self, ArenaRefused> {
+        App::counted(keys, tables, limits)
+            .map(Self::new)
+            .map_err(ArenaRefused::Lend)
+    }
+}
+
 impl Registry {
-    /// A session that holds nothing and has been told nothing, made by value: the application's
-    /// tables of the rows `tables` counts, what builds each face's set of `gets` rows of gets and
-    /// `peers`' rows of its peer's tables as the face is made, and the session's own gets where it
-    /// answers its own, every table holding no row until its first and held to `limits`, every key
-    /// counted against `keys`, the session's key budget. What the application's subscribers match
-    /// goes to `delivery`. Refused when `limits` admit more declaration watchers or watches than
-    /// the build.
+    /// A session's registry that holds nothing and has been told nothing, made by value: what
+    /// builds each face's set of `gets` rows of gets and `peers`' rows of its peer's tables as the
+    /// face is made, and the session's own gets where it answers its own, every table holding no
+    /// row until its first and held to `limits`, every key counted against `keys`, the session's
+    /// key budget. What the application's subscribers match goes to `delivery`. Refused when
+    /// `limits` admit more declaration watches than the build.
     pub(in crate::engine) fn counted(
         limits: &SessionLimits,
         keys: BudgetKeys,
-        tables: TableRows,
         gets: GetTables,
         peers: FacePeers,
         delivery: RoundDelivery,
     ) -> Result<Self, ArenaRefused> {
-        let app = App::counted(keys, tables, limits).map_err(ArenaRefused::Lend)?;
         let sets = super::sets::SetSource::counted(keys, gets.rows, &peers, *limits);
         #[cfg(feature = "local-queryable")]
         let local = Gets::counted(keys, gets.rows, limits);
@@ -65,7 +76,6 @@ impl Registry {
         ))]
         let decl_watches = DeclWatches::under(limits).map_err(ArenaRefused::Lend)?;
         Ok(Self {
-            app: ManuallyDrop::new(app),
             delivery,
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
@@ -138,16 +148,10 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
-        let mut registry = super::super::Registry::counted(
-            &limits,
-            keys,
-            rows,
-            plan.gets(),
-            plan.peers(),
-            delivery(),
-        )
-        .expect("the build's limits admit the build's watches");
-        let tables = &registry.app.tables;
+        let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
+        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers(), delivery())
+            .expect("the build's limits admit the build's watches");
+        let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
         // queryables' rows too.
@@ -180,15 +184,21 @@ mod tests {
         );
         assert_eq!(budget.counts().used, 0, "no key is counted yet");
         drop(faces);
+        drop(app);
         drop(registry);
     }
 
-    /// A registry of a session that adds faces beside its dial role's, its faces' sets and its
-    /// index of held sets counted for `faces` faces, the first the dial face's when `dial`, every
-    /// table of one row, and a row for a liveliness subscriber, which the tests of retractions
-    /// declare.
+    /// The application's half and the registry of a session that adds faces beside its dial
+    /// role's, its faces' sets counted for `faces` faces, the first the dial face's when `dial`,
+    /// every table of one row, and a row for a liveliness subscriber, which the tests of
+    /// retractions declare.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn many(limits: &SessionLimits, keys: BudgetKeys, faces: usize, dial: bool) -> Registry {
+    fn many(
+        limits: &SessionLimits,
+        keys: BudgetKeys,
+        faces: usize,
+        dial: bool,
+    ) -> (AppHold, Registry) {
         let gets = GetTables {
             rows: RequesterRows {
                 queries: 1,
@@ -207,28 +217,28 @@ mod tests {
             pools: wz_session_core::peer_tables::PeerPoolRows::default(),
             dial,
         };
-        Registry::counted(
-            limits,
+        let app = AppHold::counted(
             keys,
             TableRows {
                 liveliness_subscribers: 1,
                 ..Default::default()
             },
-            gets,
-            peers,
-            delivery(),
+            limits,
         )
-        .expect("the limits admit the build's watches")
+        .expect("the limits admit the build's watchers");
+        let registry = Registry::counted(limits, keys, gets, peers, delivery())
+            .expect("the limits admit the build's watches");
+        (app, registry)
     }
 
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
-    /// declaration is dispatched.
+    /// declaration is dispatched against the application's half `app`.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn declares_on(registry: &mut Registry, set: &mut FaceTables, key: &str) -> bool {
+    fn declares_on(app: &mut App, set: &mut FaceTables, key: &str) -> bool {
         use wz_session_core::declare_build::build_declare_subscriber;
         let peer = &mut set.peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");
-        registry.app.remote_subscribers.dispatch_declare(
+        app.remote_subscribers.dispatch_declare(
             &mut peer.remote_subscribers,
             &declare.body,
             peer.subscribers.mapping_spaces(),
@@ -251,14 +261,14 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let mut registry = many(&limits, keys, 3, true);
+        let (mut app, mut registry) = many(&limits, keys, 3, true);
         assert_eq!(registry.face_places(), 3);
         let mut faces = TestFaces::with_dial(&mut registry);
         let face = faces.add(&mut registry, 5).expect("a place is free");
         assert_eq!(face.at(), 1);
         let key = "demo/declared/k";
         assert!(
-            declares_on(&mut registry, faces.of(5), key),
+            declares_on(&mut app, faces.of(5), key),
             "the set built for it holds what its peer declares"
         );
         assert_eq!(
@@ -276,10 +286,11 @@ mod tests {
             !faces.of(6).peer.remote_subscribers.has_matching(key),
             "the next face's set holds nothing of the last's"
         );
-        assert!(declares_on(&mut registry, faces.of(6), key));
+        assert!(declares_on(&mut app, faces.of(6), key));
         faces.add(&mut registry, 7).expect("the last place");
         assert!(faces.add(&mut registry, 8).is_none(), "past every place");
         drop(faces);
+        drop(app);
         drop(registry);
     }
 
@@ -299,7 +310,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let mut registry = many(&limits, keys, 2, true);
+        let (app, mut registry) = many(&limits, keys, 2, true);
         let mut faces = TestFaces::with_dial(&mut registry);
         let face = faces.add(&mut registry, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers.alias_rows();
@@ -324,6 +335,7 @@ mod tests {
             "the place's next face is counted as a peer's"
         );
         drop(faces);
+        drop(app);
         drop(registry);
     }
 
@@ -338,7 +350,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let mut registry = many(&limits, keys, 1, false);
+        let (mut app, mut registry) = many(&limits, keys, 1, false);
         assert_eq!(
             registry.face_places(),
             2,
@@ -354,10 +366,11 @@ mod tests {
             .expect("the place kept for the face that comes");
         assert_eq!(face.at(), 1);
         assert!(
-            declares_on(&mut registry, faces.of(5), "demo/declared/one"),
+            declares_on(&mut app, faces.of(5), "demo/declared/one"),
             "the face that comes takes a counted set"
         );
         drop(faces);
+        drop(app);
         drop(registry);
     }
 
@@ -385,13 +398,11 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let mut registry = many(&limits, keys, 3, true);
+        let (mut app, mut registry) = many(&limits, keys, 3, true);
         let mut faces = TestFaces::with_dial(&mut registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
-        registry
-            .app
-            .tables
+        app.tables
             .declare_liveliness_subscriber(
                 "demo/**",
                 false,
@@ -418,7 +429,7 @@ mod tests {
             faces.add(&mut registry, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let Registry { app, delivery, .. } = &mut registry;
+            let delivery = &mut registry.delivery;
             let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
@@ -464,7 +475,8 @@ mod tests {
         #[cfg(wz_round)]
         {
             assert!(
-                registry.retract_owed(&mut faces, &mut || true),
+                super::super::Dispatch::of(&mut app, &mut registry, &mut faces)
+                    .retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
@@ -510,6 +522,7 @@ mod tests {
             "with nothing owed, a face is admitted again"
         );
         drop(faces);
+        drop(app);
         drop(registry);
     }
 }

@@ -377,37 +377,27 @@ pub(super) struct RecordsLent<'a, X> {
 
 impl<X: RecordActions> RecordsLent<'_, X> {
     /// Dispatch `event`, an event of the face that is no record (a copied frame, a verdict of the
-    /// link), to the planes `planes` names of the face's tables in `registry`, the held
+    /// link), to the planes `planes` names of the face's tables `hand` reaches, the held
     /// session's, and send what it staged.
     #[cfg(feature = "queryable")]
-    fn dispatch(
-        &self,
-        registry: &mut Registry,
-        faces: &mut dyn FaceSets,
-        event: IterationEvent<'_, '_>,
-        planes: Planes,
-    ) {
+    fn dispatch(&self, hand: &mut Dispatch<'_>, event: IterationEvent<'_, '_>, planes: Planes) {
         let face = self.face;
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        registry.hear_decl_link(|| self.answer.record_peer());
-        registry.dispatch_event_to(faces, face, event, planes);
-        registry.flush_pending_replies(faces, face, self.answer.sink());
-        self.owe_finals(registry, faces);
+        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.dispatch_event_to(face, event, planes);
+        hand.flush_pending_replies(face, self.answer.sink());
+        self.owe_finals(hand.registry, hand.faces);
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
-    /// kind names of the face's tables in `registry`, the held session's, and send what it staged.
+    /// kind names of the face's tables `hand` reaches, the held session's, and send what it
+    /// staged.
     #[cfg(feature = "queryable")]
-    fn dispatch_record(
-        &self,
-        registry: &mut Registry,
-        faces: &mut dyn FaceSets,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
+    fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
         if self.drops(record) {
             return;
         }
@@ -417,10 +407,10 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        registry.hear_decl_link(|| self.answer.record_peer());
-        registry.dispatch_record(faces, face, record);
-        registry.flush_pending_replies(faces, face, self.answer.sink());
-        self.owe_finals(registry, faces);
+        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.dispatch_record(face, record);
+        hand.flush_pending_replies(face, self.answer.sink());
+        self.owe_finals(hand.registry, hand.faces);
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
@@ -472,30 +462,19 @@ impl<X: RecordActions> RecordsLent<'_, X> {
 
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
-    fn dispatch(
-        &self,
-        registry: &mut Registry,
-        faces: &mut dyn FaceSets,
-        event: IterationEvent<'_, '_>,
-        planes: Planes,
-    ) {
+    fn dispatch(&self, hand: &mut Dispatch<'_>, event: IterationEvent<'_, '_>, planes: Planes) {
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        registry.hear_decl_link(|| self.answer.record_peer());
-        registry.dispatch_to(faces, self.face, event, planes, self.answer.sink());
+        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.dispatch_to(self.face, event, planes, self.answer.sink());
     }
 
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
-    fn dispatch_record(
-        &self,
-        registry: &mut Registry,
-        faces: &mut dyn FaceSets,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
+    fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
         if self.drops(record) {
             return;
         }
@@ -504,8 +483,8 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        registry.hear_decl_link(|| self.answer.record_peer());
-        registry.dispatch_record_to(faces, self.face, record, self.answer.sink());
+        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.dispatch_record_to(self.face, record, self.answer.sink());
     }
 }
 
@@ -585,7 +564,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
-    /// The drains a run of Pushes put off ([`Registry::settle`]), once for the run: at the end of
+    /// The drains a run of Pushes put off ([`Dispatch::settle`]), once for the run: at the end of
     /// the frame, or before the first record of it that is not a Push (`within_frame`), which a
     /// test counts as a build whose links are tasks does (`FaceDispatch`). What the drains leave
     /// to hand out is the read's to hand out, once after every face and group it stepped
@@ -598,17 +577,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             let Some(mut held) = self.engine.live() else {
                 return;
             };
-            let core = &mut held.0;
-            let registry = &mut core.session.registry;
+            let mut hand = held.0.hand();
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             if within_frame {
-                registry.count_drain_within_frame();
+                hand.registry.count_drain_within_frame();
             }
-            registry.settle(
-                &mut core.transport.links,
-                self.records.face,
-                self.records.answer.sink(),
-            );
+            hand.settle(self.records.face, self.records.answer.sink());
         }
         #[cfg(not(all(test, feature = "std", feature = "queryable")))]
         let _ = within_frame;
@@ -708,16 +682,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             RecordKind::Response => self.engine.hand_lent(&self.records, &record, kind),
             // A ResponseFinal is read by the pending gets alone. The leg it ends is the session's
             // own ask and stages nothing for the face's peer, so it owes no drain
-            // (`Registry::settle`); the get it ends is handed out by the read's delivery.
+            // (`Dispatch::settle`); the get it ends is handed out by the read's delivery.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 if let Some(mut held) = self.engine.live() {
-                    let core = &mut held.0;
-                    core.session.registry.dispatch_reply(
-                        &mut core.transport.links,
-                        self.records.face,
-                        &record,
-                    );
+                    held.0.hand().dispatch_reply(self.records.face, &record);
                     // The Final may have ended its get: the delivery after the read hands it out.
                     self.engine.note_ended_gets(&held.0);
                 }
@@ -4754,7 +4723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The one hand-off of a record of the face `records` reads, lent where its frame lies, of
     /// the kind `kind` names: read under the session's lock by its kind once
-    /// (`Registry::lend_record`), then handed to what it reaches with the lock let go of. A
+    /// (`Dispatch::lend_record`), then handed to what it reaches with the lock let go of. A
     /// Response's reply goes to the get it answers (`replies`); a Request's query to each
     /// queryable it reaches, its Final owed after (`queries`); a Declare's alive token answering a
     /// pending liveliness get to that get as a reply is, and otherwise the rest of the declaration
@@ -4781,11 +4750,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if kind == RecordKind::Request {
             super::queries::QueryFace::keep_query_keys(records, &IterationEvent::InPlace(*record));
         }
-        let core = &mut held.0;
-        let lent =
-            core.session
-                .registry
-                .lend_record(&mut core.transport.links, face, record, &mut room);
+        let mut hand = held.0.hand();
+        let lent = hand.lend_record(face, record, &mut room);
         match lent {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
@@ -4813,12 +4779,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Lent::Owed => match kind {
                 #[cfg(feature = "query")]
                 RecordKind::Response => {
-                    let core = &mut held.0;
-                    let projected = core.session.registry.project_reply(
-                        &mut core.transport.links,
-                        face,
-                        record,
-                    );
+                    let projected = held.0.hand().project_reply(face, record);
                     if let Some(reply) = projected {
                         self.hand_reply(held, face, &reply);
                     }
@@ -4876,13 +4837,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         event: IterationEvent<'_, '_>,
         planes: Planes,
     ) {
-        let core = &mut held.0;
-        records.dispatch(
-            &mut core.session.registry,
-            &mut core.transport.links,
-            event,
-            planes,
-        );
+        records.dispatch(&mut held.0.hand(), event, planes);
         #[cfg(feature = "query")]
         self.note_ended_gets(&held.0);
     }
@@ -4896,12 +4851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         records: &RecordsLent<'_, X>,
         record: &InPlaceRecord<'_, '_>,
     ) {
-        let core = &mut held.0;
-        records.dispatch_record(
-            &mut core.session.registry,
-            &mut core.transport.links,
-            record,
-        );
+        records.dispatch_record(&mut held.0.hand(), record);
         #[cfg(feature = "query")]
         self.note_ended_gets(&held.0);
     }

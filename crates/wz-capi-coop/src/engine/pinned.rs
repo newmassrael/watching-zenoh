@@ -46,11 +46,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.session.registry.lookups();
-        let core = &mut held.0;
-        let push =
-            core.session
-                .registry
-                .lend_push(&mut core.transport.links, face, record, &mut room);
+        let mut hand = held.0.hand();
+        let push = hand.lend_push(face, record, &mut room);
         #[cfg(test)]
         let lent = matches!(push, Ok(Some(_)));
         let sample = match push {
@@ -61,11 +58,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Ok(Some(sample)) => Some(unsafe { past_the_lock(sample, record) }),
             Ok(None) => None,
             Err(OwedToProjection) => {
-                let core = &mut held.0;
-                owned = core
-                    .session
-                    .registry
-                    .project_push(&mut core.transport.links, face, record);
+                owned = held.0.hand().project_push(face, record);
                 owned.as_ref().map(|projected| SampleRef::of(projected))
             }
         };
@@ -121,13 +114,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 feature = "declarations-synced-event"
             ))]
             if let wz_session_core::network_message::NetworkMessage::Declare(_) = message {
-                let core = &mut held.0;
-                core.session.registry.dispatch_declare_message(
-                    &mut core.transport.links,
-                    face,
-                    message,
-                    || records.answer.record_peer(),
-                );
+                held.0
+                    .hand()
+                    .dispatch_declare_message(face, message, || records.answer.record_peer());
                 drop(held);
                 self.deliver();
                 let Some(again) = self.live() else {
@@ -139,11 +128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // (`replies`); the subscribers' side has nothing to take of it.
             #[cfg(feature = "query")]
             if let wz_session_core::network_message::NetworkMessage::Response(response) = message {
-                let core = &mut held.0;
-                let taken =
-                    core.session
-                        .registry
-                        .take_reply(&mut core.transport.links, face, response);
+                let taken = held.0.hand().take_reply(face, response);
                 if let Some(reply) = taken {
                     self.hand_reply(held, face, &reply);
                 }
@@ -161,13 +146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "liveliness-get")]
             if let wz_session_core::network_message::NetworkMessage::Declare(declare) = message {
                 let mut room = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
-                let core = &mut held.0;
-                let claimed = core.session.registry.claim_token(
-                    &mut core.transport.links,
-                    face,
-                    declare,
-                    &mut room,
-                );
+                let claimed = held.0.hand().claim_token(face, declare, &mut room);
                 if let Some(interest_id) = claimed {
                     let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&room);
                     self.hand_token(held, face, interest_id, key);
@@ -179,26 +158,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "liveliness")]
             if let wz_session_core::network_message::NetworkMessage::Declare(declare) = message {
                 let mut news = TokenNews::default();
-                let core = &mut held.0;
-                let taken = core.session.registry.take_owned_token(
-                    &mut core.transport.links,
-                    face,
-                    declare,
-                    &mut news,
-                );
+                let taken = held.0.hand().take_owned_token(face, declare, &mut news);
                 if taken {
                     drop(held);
                     self.hand_peer_token(&news, false);
                     continue;
                 }
             }
-            let core = &mut held.0;
-            let Some(owned) = core.session.registry.take_subscriber_record(
-                &mut core.transport.links,
-                face,
-                message,
-                reliability,
-            ) else {
+            let Some(owned) = held
+                .0
+                .hand()
+                .take_subscriber_record(face, message, reliability)
+            else {
                 continue;
             };
             let sample = SampleRef::of(&owned);
@@ -273,7 +244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut held) = self.pin_hold(past_close) else {
             return;
         };
-        let whole = tables_mut(&mut held.0.session.registry).pin_subscribers(&mut fan, &mut calls);
+        let whole = tables_mut(&mut held.0.session.app).pin_subscribers(&mut fan, &mut calls);
         drop(held);
         self.hand_pinned(calls, whole, Handed::Token(sample), &mut fan, past_close);
     }
@@ -288,7 +259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: &mut PinnedFanOut<'_>,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows>::new_static();
-        let whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
+        let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
         drop(held);
         self.hand_pinned(calls, whole, Handed::Sample(sample), fan, false)
     }
@@ -363,7 +334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
-                whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
+                whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
             }
             if drained {
                 self.let_go_of_drained_rows(DeclaredTable::Subscribers);

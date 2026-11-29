@@ -283,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
-        held_before(super::tables(&self.session.registry), Some(lap_of(table))).saturating_add(rank)
+        held_before(super::tables(&self.session.app), Some(lap_of(table))).saturating_add(rank)
     }
 
     /// The place in the replay's order of the declaration `declared` names, the one past the last
@@ -295,7 +295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
-        let tables = super::tables(&self.session.registry);
+        let tables = super::tables(&self.session.app);
         let slots = tables.slots_of(declared.table);
         let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
         held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
@@ -303,7 +303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// How many declarations the session holds, which is how many a replay owes.
     fn sequence_len(&self) -> usize {
-        held_before(super::tables(&self.session.registry), None)
+        held_before(super::tables(&self.session.app), None)
     }
 
     /// Tell the peer of the face at `at` of the declaration at `place` through the link's wire
@@ -312,7 +312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// no link, or `tx` no wire.
     fn emit(&self, at: usize, place: usize, tx: super::LinkTx<'_, C, SinkOf<L>>) -> Option<bool> {
         let wire = self.transport.links.face(at)?.link.wire()?;
-        let tables = super::tables(&self.session.registry);
+        let tables = super::tables(&self.session.app);
         let declared = declared_at(tables, place);
         super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
             declared.is_none_or(|declared| tell(tables, actions, declared))
@@ -533,12 +533,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         tx: super::LinkTx<'_, C, SinkOf<L>>,
     ) -> bool {
         let place = self.place_of(declared);
-        let registry = &self.session.registry;
+        let app = &self.session.app;
         let taken = announce_on(
             self.transport.links.places_mut(),
             place,
             on_refusal,
-            &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(registry), actions, declared),
+            &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
             undo,
             tx,
         );
@@ -546,7 +546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
         #[cfg(feature = "group")]
         if taken {
-            let tables = super::tables(registry);
+            let tables = super::tables(app);
             for group in self.transport.groups() {
                 tell_group(tables, group, declared);
             }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The session's faces as its state reaches them, each face's tables of pending gets as their
-//! earliest deadline is read, and the index of the earliest deadline over those tables.
+//! Each face's tables of pending gets as their earliest deadline is read, and the index of the
+//! earliest deadline over those tables.
 //!
 //! A leg of a get is its entry in the table of the face it was asked of, and nothing besides: the
 //! entry's sink says the leg's end when the entry is dropped (its Final, its deadline, its
@@ -14,15 +14,6 @@ use crate::bounded::Storage;
 use crate::reply_sink::ReplySink;
 #[cfg(feature = "storage-profile")]
 use crate::slot_observer::{NoRequesters, Requesters};
-
-/// The faces of a session as its state reaches them: the session's gets pending on them, whose
-/// earliest deadline the engine's registry keeps. What a face's peer declared lies in the face's
-/// own record, which the engine hands its registry beside it.
-pub trait SessionFaces {
-    /// When the earliest get pending on any face is due. To write: the faces may keep a bound of
-    /// it that an end of a get was not told to, which the read brings up to date ([`DueIndex`]).
-    fn next_get_deadline_ms(&mut self) -> Option<u64>;
-}
 
 /// A face's tables of pending gets, as their earliest deadline is read.
 pub trait LegTables {
