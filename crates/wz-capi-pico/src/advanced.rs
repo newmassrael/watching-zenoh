@@ -1049,15 +1049,17 @@ impl SampleKept {
 /// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here, with the
 /// hold of the place it keeps open until the host gives it back ([`let_go_core`]).
 ///
-/// The engine of the subscriber's session lies here too, written with the part and ended with the
-/// place ([`end_kept`]): its session holds the miss listeners' rows, which the host's listener
-/// and each owned listener's handle reach after the owner let go, each holding the place while it
-/// does (the host's part its hold, a handle a keep), and a place of the tokio engine's pools keeps
-/// no engine of its own.
+/// The session the place lies in holds the miss listeners' rows, which the host's listener and each
+/// owned listener's handle reach after the owner let go, each holding the place while it does (the
+/// host's part its hold, a handle a keep): on the cooperative engine through the one count the
+/// place's lender keeps ([`place_engine`]); on the tokio engine, whose places are its pools' and
+/// keep no engine, through a count kept here, written with the part and ended with the place
+/// ([`end_kept`]).
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
+    #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
 }
 
@@ -1067,7 +1069,11 @@ impl AdvSubKept {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for it, and holds none.
-    unsafe fn write_in(at: NonNull<Self>, sample: SampleKept, engine: EngineHold) {
+    unsafe fn write_in(
+        at: NonNull<Self>,
+        sample: SampleKept,
+        #[cfg(feature = "engine-tokio")] engine: EngineHold,
+    ) {
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // it is inside the place.
@@ -1075,6 +1081,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
+            #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
         // Every field is named here, so a field added and not written above fails to compile.
@@ -1083,16 +1090,55 @@ impl AdvSubKept {
                 sample: _,
                 core: _,
                 core_hold: _,
-                engine: _,
+                #[cfg(feature = "engine-tokio")]
+                    engine: _,
             } = kept;
         };
     }
 }
 
-// The engine is the one part its holders reach apart, none of them knowing it goes last; every
-// other part is taken out by what holds it.
+// The tokio engine's count is the one part its holders reach apart, none of them knowing it goes
+// last; every other part is taken out by what holds it.
+#[cfg(feature = "engine-tokio")]
 impl crate::object_slot::KeptPast for AdvSubKept {
     const END: Option<unsafe fn(*mut Self)> = Some(end_kept);
+}
+
+// Every part is taken out by what holds it, and the engine is the lender's.
+#[cfg(not(feature = "engine-tokio"))]
+impl crate::object_slot::KeptPast for AdvSubKept {}
+
+/// An advanced subscriber reaches its session's engine through its place, whose lender keeps the
+/// one count, its owner's and every holder's after it alike.
+#[cfg(not(feature = "engine-tokio"))]
+impl crate::object_slot::SessionEntity for AdvSubState {
+    type Placed = AdvSubPlace;
+}
+
+/// The engine of the session of the advanced subscriber whose place `state` begins, which stands
+/// while the place does: the lender's on the cooperative engine.
+///
+/// # Safety
+/// `state` begins an [`AdvSubPlace`], which stands for `'a`.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn place_engine<'a>(state: *const AdvSubState) -> &'a EngineHold {
+    // SAFETY: the caller's: the place's lender holds the engine until the place goes back.
+    unsafe { crate::object_slot::entity_engine(state) }
+}
+
+/// The engine the kept part of the place keeps, on the tokio engine.
+///
+/// # Safety
+/// As the cooperative form's.
+#[cfg(feature = "engine-tokio")]
+unsafe fn place_engine<'a>(state: *const AdvSubState) -> &'a EngineHold {
+    // SAFETY: the caller's: the engine was written with the place's kept part and is let go of
+    // only as the place goes back (`end_kept`); it is read through a shared borrow.
+    unsafe {
+        &*core::ptr::addr_of!(
+            (*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state)).engine
+        )
+    }
 }
 
 /// The place of an advanced subscriber goes back: the engine its kept part holds is let go of
@@ -1102,6 +1148,7 @@ impl crate::object_slot::KeptPast for AdvSubKept {
 /// # Safety
 /// `kept` is the kept part of an advanced subscriber's place going back, which nothing reads
 /// again; called once.
+#[cfg(feature = "engine-tokio")]
 unsafe fn end_kept(kept: *mut AdvSubKept) {
     // SAFETY: the caller's: the engine was written with the part (`AdvSubKept::write_in`) and is
     // dropped once, here, where it was written.
@@ -1109,20 +1156,15 @@ unsafe fn end_kept(kept: *mut AdvSubKept) {
 }
 
 /// The listener rows of the session of the advanced subscriber whose place `state` begins, held
-/// by the engine its kept part keeps, so they are reached after the state's owner let go, while
-/// the place stands. `None` from an engine that holds none, whose session declares no listener.
+/// by the engine its place reaches ([`place_engine`]), so they are reached after the state's owner
+/// let go, while the place stands. `None` from an engine that holds none, whose session declares no listener.
 ///
 /// # Safety
 /// `state` begins an [`AdvSubPlace`], which stands for `'a`: its owner holds it, or a hold or a
 /// keep counted in it does.
 unsafe fn listener_rows<'a>(state: *const AdvSubState) -> Option<&'a ExtListenerRows> {
-    // SAFETY: the caller's: the engine was written with the place's kept part and is let go of
-    // only as the place goes back (`end_kept`); it is read through a shared borrow.
-    let engine = unsafe {
-        &*core::ptr::addr_of!(
-            (*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state)).engine
-        )
-    };
+    // SAFETY: the caller's.
+    let engine = unsafe { place_engine(state) };
     wz_capi_port::SessionEngine::ext_listeners(EngineHold::as_ref(engine))
 }
 
@@ -1467,14 +1509,17 @@ unsafe fn declare_subscriber_state(
         }
     };
     let write_kept = |at: NonNull<AdvSubKept>| {
+        let sample = SampleKept::new(closure, background.then(|| session.hold()));
         // SAFETY: as above, for what the place keeps past the state.
+        #[cfg(feature = "engine-tokio")]
         unsafe {
-            AdvSubKept::write_in(
-                at,
-                SampleKept::new(closure, background.then(|| session.hold())),
-                crate::session::EngineHold::clone(engine),
-            )
-        }
+            AdvSubKept::write_in(at, sample, crate::session::EngineHold::clone(engine))
+        };
+        // SAFETY: as above.
+        #[cfg(not(feature = "engine-tokio"))]
+        unsafe {
+            AdvSubKept::write_in(at, sample)
+        };
     };
     let write = |at: *mut AdvSubPlace| {
         // SAFETY: the slot hands a place valid for writes of an `AdvSubPlace`, holding none; the
@@ -3792,6 +3837,69 @@ mod tests {
         );
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// An advanced subscriber reaches its session's engine through two counts: its place's lender,
+    /// which its listener rows are reached through after its owner let go, and its subscriber's,
+    /// which retracts its entities; its place keeps none of its own, and its undeclare gives both
+    /// back.
+    ///
+    /// # Control
+    ///
+    /// A kept part that keeps a count of the engine beside the lender's reds the first assertion.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn an_advanced_subscriber_reaches_its_engine_through_its_place() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, EngineHold,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let before = EngineHold::holders(&engine);
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/reach".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        let code = unsafe {
+            ze_declare_advanced_subscriber(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            EngineHold::holders(&engine) - before,
+            2,
+            "the place's lender and the subscriber's rows hold the engine, the kept part does not"
+        );
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(EngineHold::holders(&engine), before, "both went back");
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
