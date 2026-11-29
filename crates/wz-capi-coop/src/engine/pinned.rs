@@ -312,9 +312,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// not this one, and one a callback undeclares keeps its slot until its call here ended and is
     /// let go of then with no lock held. A subscriber undeclared meanwhile is still handed the
     /// sample; a liveliness subscriber is not handed the token, as no call follows its
-    /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows after its own
-    /// unhanded, unless `past_close`. `whole` says whether the pin reached the table's end;
-    /// a pin that did not is taken up again where it stopped.
+    /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows
+    /// after its own unhanded, unless `past_close`. `whole` says whether the pin reached the
+    /// table's end; a pin that did not is taken up again where it stopped.
     fn hand_pinned(
         &self,
         mut calls: PinnedSubscribers<CoopRows>,
