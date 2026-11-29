@@ -1875,6 +1875,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
+    /// The waits a quiet pass began bounded at nothing: a look the whole read makes again, which
+    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_ms`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
         not(wz_round),
@@ -1989,6 +1997,9 @@ impl Takes {
         any(feature = "listen", feature = "group")
     ))]
     fn quiet_wait_bound(&self, ms: u32) {
+        if ms == 0 {
+            self.quiet_zero_waits.fetch_add(1, Ordering::Relaxed);
+        }
         self.quiet_wait_bound_ms
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
