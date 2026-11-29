@@ -3147,9 +3147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let wait = self
                 .wait_on_faces(due_us, NO_STEP_BOUND_MS)
                 .ok_or(SessionClosed)?;
-            if let Some(mut held) = self.live() {
-                self.hand_back_wait(&mut held.0, wait);
-            }
+            self.hand_back_held(wait);
         }
         #[cfg(not(feature = "threads"))]
         let _ = (task, due_us);
@@ -3278,9 +3276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             KeptPass::Pass(_) => (false, most_ms),
             KeptPass::End => {
                 if let Some(wait) = wait.take() {
-                    if let Some(mut held) = self.live() {
-                        self.hand_back_wait(&mut held.0, wait);
-                    }
+                    self.hand_back_held(wait);
                 }
                 return (self.read_nothing(), false);
             }
@@ -3471,9 +3467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A buffer no face's look handed back goes back now, under a take of its own.
         if let Some(wait) = wait.filter(|wait| matches!(wait, IdleWait::Input { .. })) {
-            if let Some(mut held) = self.live() {
-                self.hand_back_wait(&mut held.0, wait);
-            }
+            self.hand_back_held(wait);
         }
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
@@ -4275,6 +4269,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "threads")]
         if handed {
             self.hand_back.handed_back();
+        }
+    }
+
+    /// [`Self::hand_back_wait`] under a take of the session's lock of its own: the one body of every
+    /// read that takes the lock for nothing but to hand its wait back. Nothing once the session
+    /// closed. Out of line where a read task reads beside the program's calls, whose reads hand
+    /// back at three sites; one site elsewhere, which holds it in line.
+    #[cfg_attr(feature = "threads", inline(never))]
+    fn hand_back_held(&self, wait: IdleWait) {
+        if let Some(mut held) = self.live() {
+            self.hand_back_wait(&mut held.0, wait);
         }
     }
 
