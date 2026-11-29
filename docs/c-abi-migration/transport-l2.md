@@ -269,6 +269,15 @@ before on one that does not.
   which its send and its drop count read alike. The link half: the link's `dispatch_*` hand
   `dispatch_network_message_at` one `OutboundMessage`, the group's per-kind constructors become the
   session's, and the link's count rides in its `TxCount`.
+- TR2 as built (link and group, main's rulings of 11-29): every message, a link's or a group's, is
+  counted on the band of the conduit its frame rides (after the non-QoS clamp; a group by
+  `GroupTxLimits::conduit_of`), so `TxCount` keeps only the class. Each kind is framed by one
+  constructor of `OutboundMessage` (`publication`, `query`, `reply`, `response_final`,
+  `declaration`, `interest`, `oam`), which the link's senders and the group's `multicast_tx_*` share.
+  `MulticastTxItem` and its owned emit are gone: an owned message is the link's `NetworkMessage` in an
+  `owned_send::OwnedSend` (channel and, for a publication, band), framed for the link and the group
+  by `owned_send`; reply-ness is `NetworkMessage::is_reply`, read off the message, which the tokio
+  reply gate asks.
 
 ## 6.4 The ruling on the lease and the merged machine (owner-delegated, 2026-11-29)
 
