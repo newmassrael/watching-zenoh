@@ -285,7 +285,13 @@ deadlines, judge what has passed and hold what is left. `TransportTimers`' per-s
 the deadlines were read under (the move count and the two armed flags) and the link's move count are
 deleted: a step before the due compares one word. A re-arm written while the timers read is kept by a
 reading mark the hold must find (`begin_due_read`, `hold_due`). The group's members and beacon are the
-group lane's, on `PeerRx` (section 7).
+group lane's, on `PeerRx` (section 7), built so (`aaceb5925a`, `3d42024b18`, `145f2809bd`): the group's due
+holds its beacon (a `join_interval_ms` after the last JOIN, the group's keep-alive), its members' first
+lapse and its chains' first deadline; a member's receipt stores its heard stamp in its `PeerRx` and
+nothing else; an admission or a JOIN that restates a lease re-arms the due; at the due one walk judges
+each member's lease a whole lease after it was heard (`MulticastDispatcher::sweep_one` over a
+`LapseWalk`) and reads the next lapse of those left, whatever the step read, in the direct form's step
+(the due a word of the group's row) and the MCU pump alike (the pump's tick sweep is gone).
 
 ## 7. Seams
 

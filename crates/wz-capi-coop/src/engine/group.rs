@@ -1651,9 +1651,9 @@ struct GroupPlace<T> {
 
 /// One session of a group, beside its dispatcher in the group's place: its
 /// parameters, its transport, the cells of its join as the session holds them (the JOIN its face
-/// asks, where it says when it is next due, the meter it spaces what it receives on), the group's
-/// stage as it reads it, where the walk of a datagram the transport keeps stopped, and its
-/// beacon's and sweep's cadences on the clock's epoch.
+/// asks, the meter it spaces what it receives on), the group's stage as it reads it, where the walk
+/// of a datagram the transport keeps stopped, and its one due: its beacon, its members' first lapse
+/// and its chains' first deadline.
 #[cfg(not(wz_round))]
 struct GroupRun<T> {
     params: MulticastParams,
@@ -1858,8 +1858,8 @@ impl<T: GroupTransport> GroupPlace<T> {
 #[cfg(not(wz_round))]
 impl<T: GroupTransport> GroupRun<T> {
     /// One step: the stop, the carrier, the frame the stage's driver holds, the beacon, then up
-    /// to `turn.most` datagrams read, each walked into `events` as it is read, and the sweep on a
-    /// step that read none. The order is the MCU image's loop's over a stage
+    /// to `turn.most` datagrams read, each walked into `events` as it is read, and, at the due,
+    /// the members' leases and the chains judged. The order is the MCU image's loop's over a stage
     /// (`MulticastPump::step_reading`), whose comments say why each part stands where it does;
     /// everything the group sends leaves through the stage on the thread that sends it, so no pull
     /// seam is read and nothing is written here but the frame the socket refused, the beacon and

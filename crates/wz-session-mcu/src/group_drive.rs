@@ -1491,11 +1491,12 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// a datagram. The reads end at the first receive that finds none, at the holder's input gate,
     /// which is asked before each datagram, and at a walk the holder had no room to finish. `most`
     /// is what bounds how long a flood keeps the thread from a sibling session; the burst is one
-    /// iteration of the test budget, and the sweep runs on a step that read none, as with one.
+    /// iteration of the test budget, and the members' leases are judged at the group's due, read or
+    /// not, as with one.
     /// Whether the reads ended on `most` is told by [`Self::read_to_bound`].
     ///
-    /// `now_us` is the holder's reading of the runtime's clock, which the step's beacon, sweep
-    /// and member stamps are measured by: a holder that read the clock for its own turn hands that
+    /// `now_us` is the holder's reading of the runtime's clock, which the step's beacon, lease
+    /// judgements and member stamps are measured by: a holder that read the clock for its own turn hands that
     /// reading on, so the step takes none.
     pub fn step_reading<'s, 'g, F, G>(
         &mut self,
