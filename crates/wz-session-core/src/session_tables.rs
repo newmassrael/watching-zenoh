@@ -2498,16 +2498,25 @@ trait RetractedEntity: Entity {
     /// Its callback and its key, the row let go of: the key for the retraction to name once the
     /// row went from the tables.
     fn into_parts(self) -> (Self::Callback, Self::Key);
+    /// Whether its retraction names its key: a liveliness subscriber's is its Interest's Final,
+    /// which names none.
+    fn retracted_by_key(&self) -> bool;
 }
 
-impl<Key: KeyBacking, Cb: RowCallback> RetractedEntity for SubscriberRow<Key, Cb> {
+impl<Key: KeyBacking, S, L, T, Q> RetractedEntity for SubscriberRow<Key, Listener<S, L, T, Q>>
+where
+    Listener<S, L, T, Q>: RowCallback,
+{
     type Key = Key;
-    type Callback = Cb;
+    type Callback = Listener<S, L, T, Q>;
     fn entity_key(&self) -> &EntityKey<Key> {
         &self.key
     }
-    fn into_parts(self) -> (Cb, Key) {
+    fn into_parts(self) -> (Listener<S, L, T, Q>, Key) {
         (self.callback, self.key.key)
+    }
+    fn retracted_by_key(&self) -> bool {
+        self.callback.tokens().is_none()
     }
 }
 
@@ -2584,12 +2593,16 @@ fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
 ) -> RowRead<P::Key> {
     let idle = row.retire();
     let key = row.entity_key();
+    let names = if row.retracted_by_key() {
+        retraction_names(keyexprs, key)
+    } else {
+        None
+    };
     RowRead {
         id: row.entity_id(),
         holds: key.holds(),
         idle,
-        retraction: retraction_names(keyexprs, key)
-            .map(|names| (names, (!idle).then(|| key.key.clone()))),
+        retraction: names.map(|names| (names, (!idle).then(|| key.key.clone()))),
     }
 }
 
@@ -3707,18 +3720,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | DeclaredTable::LivelinessSubscribers
             | DeclaredTable::Tokens
             | DeclaredTable::Queryables => {
+                // A liveliness subscriber's row reads no retraction of its key off itself
+                // (`RetractedEntity::retracted_by_key`).
                 let handle = SubscriberHandle::from_bits(row.row)?;
-                let tokens = self.subscribers.get(handle)?.callback.kind() == ListenerKind::Tokens;
-                let undeclared = self.undeclare_listener(handle)?;
-                Some(Undeclared {
-                    id: undeclared.id,
-                    taken: undeclared.taken.map(TakenRow::of_listener),
-                    keyexpr: undeclared.keyexpr,
-                    named: undeclared.named,
-                    // A liveliness subscriber's retraction is its Interest's Final, which names
-                    // no key.
-                    retraction: if tokens { None } else { undeclared.retraction },
-                })
+                Some(
+                    self.undeclare_listener(handle)?
+                        .taking(TakenRow::of_listener),
+                )
             }
             DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
         }

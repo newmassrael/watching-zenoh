@@ -754,6 +754,41 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     assert!(tables.keyexprs().is_empty());
 }
 
+/// A row's retraction names its key as the row says, read off the row by the one undeclaration:
+/// a liveliness subscriber's names none, its retraction being its Interest's Final, whatever form
+/// its key was declared in. The CONTROL is the subscriber of the same form, whose retraction names
+/// its key. Turned red by `RetractedEntity::retracted_by_key` reading the row as of another kind,
+/// or by `read_row` naming a key it says is not retracted by one.
+#[test]
+fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
+    let mut tables = Tables::new();
+    let form = KeyForm {
+        prefix: None,
+        own: None,
+        retraction: Retraction::AsAnnounced,
+    };
+    let sub = tables
+        .declare_subscriber("r/s", Locality::Any, form, 1)
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("r/l", false, form, 2)
+        .unwrap();
+    let sub = tables.undeclare_row(DeclaredRow::of(sub.handle)).unwrap();
+    assert!(
+        sub.retraction.is_some(),
+        "CONTROL: a subscriber's retraction names its key"
+    );
+    let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
+    assert!(matches!(
+        live.taken,
+        Some(TakenRow::LivelinessSubscriber(2))
+    ));
+    assert!(
+        live.retraction.is_none(),
+        "a liveliness subscriber's retraction names no key"
+    );
+}
+
 #[test]
 fn a_prefix_the_key_does_not_start_with_or_that_is_gone_is_not_used() {
     let mut tables = Tables::new();
