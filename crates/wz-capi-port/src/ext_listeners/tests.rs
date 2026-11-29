@@ -49,8 +49,8 @@ fn table(grows: bool) -> Box<ExtListenerRows> {
 /// # Control
 ///
 /// A walk that does not test the row's owner calls the other owner's row; one that takes the rows
-/// in the table's order and not by id calls the second, which lies in the first row, before the
-/// first.
+/// in the table's order and not in the order declared calls the second, which lies in the first
+/// row, before the first.
 #[test]
 fn rows_are_walked_per_owner_in_declaration_order() {
     let rows = table(false);
@@ -75,7 +75,6 @@ fn rows_are_walked_per_owner_in_declaration_order() {
         second_row.index() < first_row.index(),
         "the second lies first"
     );
-    assert!(first_row.id() < second_row.id(), "ids grow");
     let mut seen = Vec::new();
     rows.each(1, &mut |listener| seen.push(listener.context()));
     let context = |counts: &'static Counts| core::ptr::from_ref(counts).cast_mut().cast::<c_void>();
@@ -254,13 +253,45 @@ fn a_retraction_outside_a_callback_waits_for_the_running_call() {
     assert_eq!(rows.waiting(), 0);
 }
 
+/// A row's name is one word whose low half says where the row lies: read back from the word it
+/// names the same row, and the row taken again is named by another word.
+///
+/// # Control
+///
+/// A name that leaves out how many times its row was taken names the row taken again by the
+/// same word.
+#[test]
+fn a_rows_name_is_one_word_that_changes_each_time_the_row_is_taken() {
+    let rows = table(false);
+    let (first, _) = counted();
+    let Ok(first_row) = rows.insert(4, first, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(ExtRow::from_word(first_row.word()), first_row);
+    assert_eq!(first_row.word() & INDEX_MASK, first_row.index());
+    rows.retract(first_row, true);
+    let (again, again_counts) = counted();
+    let Ok(again_row) = rows.insert(4, again, 4) else {
+        panic!("a free row");
+    };
+    assert_eq!(again_row.index(), first_row.index(), "the row let go of");
+    assert_ne!(again_row.word(), first_row.word(), "named by another word");
+    rows.retract(ExtRow::from_word(first_row.word()), true);
+    assert_eq!(
+        again_counts.drops.load(Ordering::SeqCst),
+        0,
+        "the first name names nothing now"
+    );
+    assert_eq!(rows.declared(4), 1);
+}
+
 /// Retracting an owner lets every row of it go and no other's, and the name of a row it let go of
 /// names nothing after, though another declaration took its place.
 ///
 /// # Control
 ///
-/// A `retract_owner` that does not test the owner drops owner 2's row; a `retract` that does not
-/// compare the id drops the declaration that took the freed row.
+/// A `retract_owner` that does not test the owner drops owner 2's row; a `retract` that compares
+/// where the row lies and not the whole name drops the declaration that took the freed row.
 #[test]
 fn retracting_an_owner_lets_every_row_of_it_go_and_no_other() {
     let rows = table(false);

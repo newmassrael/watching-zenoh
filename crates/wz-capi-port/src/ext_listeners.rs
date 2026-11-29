@@ -93,38 +93,51 @@ impl Drop for ExtListener {
     }
 }
 
-/// A row's name: where it lies and the id its declaration took, which no other declaration takes,
-/// so a name of a row let go of names nothing after.
+/// The low bits of a row's name, which say where the row lies: half a word, so a table names
+/// 2^16 rows on a 32-bit target and 2^32 on a 64-bit one.
+const INDEX_BITS: u32 = usize::BITS.wrapping_div(2);
+
+/// The bits of a name [`INDEX_BITS`] counts.
+const INDEX_MASK: usize = usize::MAX.wrapping_shr(INDEX_BITS);
+
+/// A row's name, one word on every target, so a handle of the ABI holds it in one of its words:
+/// where the row lies in the low half, and in the high half how many times the row was taken, so
+/// a name of a row let go of names nothing after until that row has been taken as many times again
+/// as the high half counts (2^16 on a 32-bit target), where a declaration id beside the index
+/// would take a second word there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExtRow {
-    index: usize,
-    id: u64,
-}
+pub struct ExtRow(usize);
 
 impl ExtRow {
-    /// The name of the row at `index` declared with `id`, as [`Self::index`] and [`Self::id`]
-    /// read it.
-    pub fn from_parts(index: usize, id: u64) -> Self {
-        Self { index, id }
+    /// The name [`Self::word`] read, as a handle kept it.
+    pub fn from_word(word: usize) -> Self {
+        Self(word)
+    }
+
+    /// The name as one word.
+    pub fn word(self) -> usize {
+        self.0
     }
 
     /// Where the row lies.
     pub fn index(self) -> usize {
-        self.index
+        self.0 & INDEX_MASK
     }
 
-    /// The id its declaration took.
-    pub fn id(self) -> u64 {
-        self.id
+    /// The name of the row at `index` taken for the `taken`th time.
+    fn of(index: usize, taken: usize) -> Self {
+        Self(taken.wrapping_shl(INDEX_BITS) | (index & INDEX_MASK))
     }
 }
 
 /// What the table's lock keeps of a row.
 #[derive(Clone, Copy)]
 struct RowState {
-    /// The id of the declaration that holds the row, `0` while it is free; ids grow, so a walk
+    /// The order of the declaration that holds the row, `0` while it is free; it grows, so a walk
     /// reaches an owner's rows in the order they were declared.
-    id: u64,
+    seq: u64,
+    /// How many times the row was taken, which its name carries; kept while the row is free.
+    taken: usize,
     owner: usize,
     /// The calls reading the row's callback now.
     calls: usize,
@@ -132,12 +145,18 @@ struct RowState {
     leaving: bool,
 }
 
-const VACANT: RowState = RowState {
-    id: 0,
-    owner: 0,
-    calls: 0,
-    leaving: false,
-};
+impl RowState {
+    /// The row free, having been taken `taken` times.
+    const fn vacant(taken: usize) -> Self {
+        Self {
+            seq: 0,
+            taken,
+            owner: 0,
+            calls: 0,
+            leaving: false,
+        }
+    }
+}
 
 /// One row: its state, read and written under the table's lock, and its callback, read by the calls
 /// the state counts and written only while none does.
@@ -149,7 +168,7 @@ struct Row {
 impl Row {
     fn vacant() -> Self {
         Self {
-            state: UnsafeCell::new(VACANT),
+            state: UnsafeCell::new(RowState::vacant(0)),
             listener: UnsafeCell::new(None),
         }
     }
@@ -157,8 +176,8 @@ impl Row {
 
 /// What the table's lock holds besides the rows' states.
 struct Book {
-    /// The id the next declaration takes.
-    next_id: u64,
+    /// The order the next declaration takes.
+    next_seq: u64,
     /// Whether a declaration that finds no free row adds a block of rows.
     grows: bool,
     blocks: Vec<Box<[Row; BLOCK]>>,
@@ -194,7 +213,7 @@ impl ExtListenerRows {
         unsafe {
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).book)), |book| {
                 book.write(Book {
-                    next_id: 1,
+                    next_seq: 1,
                     grows,
                     blocks: Vec::new(),
                     #[cfg(test)]
@@ -234,8 +253,8 @@ impl ExtListenerRows {
     }
 
     /// Declare `listener` on `owner` in a free row: its name, or the callback handed back, for the
-    /// caller to let go of unlocked, when `owner` holds `bound` rows already or no row is free in a
-    /// table that does not grow.
+    /// caller to let go of unlocked, when `owner` holds `bound` rows already, or no row is free in a
+    /// table that does not grow or past which a name could say where a row lies.
     pub fn insert(
         &self,
         owner: usize,
@@ -251,7 +270,7 @@ impl ExtListenerRows {
             };
             // SAFETY: the row stays while the table does; its state is read under the lock.
             let state = unsafe { *(*row).state.get() };
-            if state.id == 0 {
+            if state.seq == 0 {
                 if free.is_none() {
                     free = Some((index, row));
                 }
@@ -275,20 +294,26 @@ impl ExtListenerRows {
             }
             None => return Err(listener),
         };
-        let id = book.next_id;
-        book.next_id = book.next_id.wrapping_add(1).max(1);
+        if index > INDEX_MASK {
+            return Err(listener);
+        }
+        let seq = book.next_seq;
+        book.next_seq = book.next_seq.wrapping_add(1).max(1);
         // SAFETY: a free row's callback is read by no call, and both parts are written under the
         // lock.
-        unsafe {
+        let taken = unsafe {
+            let taken = (*(*row).state.get()).taken.wrapping_add(1);
             *(*row).listener.get() = Some(listener);
             *(*row).state.get() = RowState {
-                id,
+                seq,
+                taken,
                 owner,
                 calls: 0,
                 leaving: false,
             };
-        }
-        Ok(ExtRow { index, id })
+            taken
+        };
+        Ok(ExtRow::of(index, taken))
     }
 
     /// Retract the row `row` names, if it still does: its callback goes now when no call runs it,
@@ -296,12 +321,12 @@ impl ExtListenerRows {
     /// callback).
     pub fn retract(&self, row: ExtRow, wait: bool) {
         let book = self.book.lock();
-        let Some(at) = self.row_at(&book, row.index) else {
+        let Some(at) = self.row_at(&book, row.index()) else {
             return;
         };
         // SAFETY: the row stays while the table does; its state is read under the lock.
         let state = unsafe { *(*at).state.get() };
-        if state.id == 0 || state.id != row.id {
+        if state.seq == 0 || ExtRow::of(row.index(), state.taken) != row {
             return;
         }
         self.leave(book, at, wait);
@@ -322,7 +347,7 @@ impl ExtListenerRows {
             index = index.saturating_add(1);
             // SAFETY: the row stays while the table does; its state is read under the lock.
             let state = unsafe { *(*at).state.get() };
-            if state.id != 0 && state.owner == owner {
+            if state.seq != 0 && state.owner == owner {
                 self.leave(book, at, wait);
             }
         }
@@ -333,7 +358,7 @@ impl ExtListenerRows {
     fn leave(&self, mut book: MutexGuard<'_, Book>, at: *const Row, wait: bool) {
         // SAFETY: the row stays while the table does; its state is written under the lock held.
         let state = unsafe { &mut *(*at).state.get() };
-        let id = state.id;
+        let seq = state.seq;
         state.leaving = true;
         if state.calls == 0 {
             // SAFETY: the row is leaving and no call reads it, so none will.
@@ -352,7 +377,7 @@ impl ExtListenerRows {
             book.waiting = book.waiting.saturating_add(1);
         }
         // SAFETY: as above, read under the lock each time the wait wakes.
-        while unsafe { (*(*at).state.get()).id } == id {
+        while unsafe { (*(*at).state.get()).seq } == seq {
             book = self.vacated.wait(book);
         }
         #[cfg(test)]
@@ -365,7 +390,7 @@ impl ExtListenerRows {
     /// the lock not held during a call: a row retracted during the walk and not reached yet is not
     /// called, and one declared during it is not either.
     pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
-        let end = self.book.lock().next_id;
+        let end = self.book.lock().next_seq;
         let mut from = 1u64;
         loop {
             let book = self.book.lock();
@@ -376,12 +401,12 @@ impl ExtListenerRows {
                 };
                 // SAFETY: the row stays while the table does; its state is read under the lock.
                 let state = unsafe { *(*row).state.get() };
-                let due = state.id >= from && state.id < end && state.owner == owner;
-                if due && !state.leaving && next.is_none_or(|(id, _)| state.id < id) {
-                    next = Some((state.id, row));
+                let due = state.seq >= from && state.seq < end && state.owner == owner;
+                if due && !state.leaving && next.is_none_or(|(seq, _)| state.seq < seq) {
+                    next = Some((state.seq, row));
                 }
             }
-            let Some((id, row)) = next else {
+            let Some((seq, row)) = next else {
                 return;
             };
             // SAFETY: as above; the call is counted under the lock, so the callback is not written
@@ -397,7 +422,7 @@ impl ExtListenerRows {
                 call(listener);
             }
             self.leave_call(row);
-            from = id.saturating_add(1);
+            from = seq.saturating_add(1);
         }
     }
 
@@ -424,7 +449,10 @@ impl ExtListenerRows {
         {
             let _book = self.book.lock();
             // SAFETY: the row stays while the table does; its state is written under the lock.
-            unsafe { *(*at).state.get() = VACANT };
+            unsafe {
+                let state = &mut *(*at).state.get();
+                *state = RowState::vacant(state.taken);
+            }
         }
         self.vacated.notify_all();
     }
@@ -436,14 +464,13 @@ impl ExtListenerRows {
     }
 
     /// The rows of `owner` declared and not retracted.
-    #[cfg(test)]
-    fn declared(&self, owner: usize) -> usize {
+    pub fn declared(&self, owner: usize) -> usize {
         let book = self.book.lock();
         (0..Self::len(&book))
             .filter_map(|index| self.row_at(&book, index))
             // SAFETY: the rows stay while the table does; their states are read under the lock.
             .map(|row| unsafe { *(*row).state.get() })
-            .filter(|state| state.id != 0 && state.owner == owner && !state.leaving)
+            .filter(|state| state.seq != 0 && state.owner == owner && !state.leaving)
             .count()
     }
 }
