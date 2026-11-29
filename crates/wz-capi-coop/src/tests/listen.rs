@@ -1425,25 +1425,24 @@ fn a_get_asked_during_a_programs_read_ends_its_wait() {
 }
 
 /// An established face's row holds its link's lease and keep-alive due: the row's word is lent to
-/// the link as it is placed, so a read's wait reads it with nothing of the link held. Where the
-/// link's word is a cell under the session's one lock, the row lends none and holds no due.
-/// CONTROL: the listener holds an established face. Turned red by a row that lends no word where
-/// the word is an atomic (`LendsRowDue`), or by a link that keeps its due in a word of its own
-/// (`HalvesMaking::lend_due` not asked by `TransportState::place_actions`). Run under each seed
-/// of `SEEDS`.
+/// the link as it is placed, in every form (an atomic read with nothing held, a cell read under the
+/// session's lock). CONTROL: the listener holds an established face. Turned red by a link that
+/// keeps its due in a word of its own (`HalvesMaking::lend_due` not asked by
+/// `TransportState::place_actions`, or `PumpPlace::due` given none). Run under each seed of
+/// `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn an_established_faces_row_holds_its_links_due() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let (lends, words) = listener.established_due_words();
+        let words = listener.established_due_words();
         assert!(!words.is_empty(), "CONTROL: an established face");
         for word in words {
-            assert_eq!(
-                word != wz_session_core::due_word::NO_DUE,
-                lends,
-                "the row holds its link's due where it lends its word"
+            assert_ne!(
+                word,
+                wz_session_core::due_word::NO_DUE,
+                "the row holds its link's due"
             );
         }
     });

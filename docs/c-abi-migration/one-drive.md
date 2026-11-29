@@ -449,9 +449,12 @@ it holds, so the row owns the word and lends it to the link at its making
 `PumpPlace::due`, handed on by `TransportState::place_actions`). A read's wait reads the rows'
 words with nothing of a link held (`DirectFace::wait_due_us`, in `faces_due_us` and the kept set's
 bound), each only while its link is established, so what a link let go of left there ends no
-wait. A row lends its word where the link's word is an atomic (`LendsRowDue`); where the session's
-values are cells under its one lock the link keeps its own word and the wait reads the due the
-face's read last noted, as before. A group's row lends the same column to its group's timers (the
+wait. Every form lends it: the row's word is the session lock kind's (`RowWord`). An atomic one (the
+value locks' form) is read with nothing held; a cell (the confined form, whose links' values are
+reached under the session's lock alone, `UnderCoreLock`) is read only under that lock: by the
+gathered wait (`link_wait`) and by the pass's one take (`quiet_dues`, which turns the faces
+whole once a word came), never by the wait on the kept set, which is bounded by the faces' noted
+dues there. A group's row lends the same column to its group's timers (the
 group lane). Test: `tests::listen::an_established_faces_row_holds_its_links_due`.
 
 T3a (`1aa7e0b989`): the face table's places may lie in rows another table keeps
