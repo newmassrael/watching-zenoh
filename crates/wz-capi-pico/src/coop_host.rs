@@ -314,7 +314,7 @@ pub(crate) use zephyr_host::*;
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]
 mod scouting {
     use wz_capi_port::ScoutAsk;
-    use wz_session_core::scouting_host::{HelloRow, HelloTable, ScoutedHello};
+    use wz_session_core::scouting_host::{HelloRow, HelloTable};
 
     use super::Datagram;
 
@@ -332,12 +332,12 @@ mod scouting {
         wz_capi_coop::scout_datagram::run_scout::<Datagram, _>(clock, ask, table, buffer, on_hello)
     }
 
-    pub(crate) fn scout_first<C: wz_capi_coop::ClockSource + Clone>(
+    pub(crate) fn scout_first<'t, C: wz_capi_coop::ClockSource + Clone>(
         clock: &C,
         ask: ScoutAsk,
-        table: &mut HelloTable,
+        table: &'t mut HelloTable,
         buffer: &mut [u8],
-    ) -> Option<ScoutedHello> {
+    ) -> Option<&'t HelloRow> {
         wz_capi_coop::scout_datagram::scout_first::<Datagram, _>(clock, ask, table, buffer)
     }
 }

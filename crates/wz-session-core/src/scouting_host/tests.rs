@@ -113,7 +113,6 @@ fn a_row_keeps_locators_up_to_its_bounds_and_counts_the_rest() {
         .take(caps::SCOUT_HELLO_LOCATORS)
         .collect();
     assert_eq!(kept, expected);
-    assert_eq!(row.to_hello().locators, expected);
     assert_eq!(row.zid, scouted.zid);
 }
 

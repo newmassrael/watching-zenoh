@@ -589,16 +589,6 @@ impl HelloRow {
     pub fn advertised_locators(&self) -> usize {
         self.kept.saturating_add(self.skipped)
     }
-
-    /// The Hello as a host keeps it, its kept locators copied.
-    pub fn to_hello(&self) -> ScoutedHello {
-        ScoutedHello {
-            version: self.version,
-            whatami: self.whatami,
-            zid: self.zid,
-            locators: self.locators().map(String::from).collect(),
-        }
-    }
 }
 
 impl HelloFacts for HelloRow {
