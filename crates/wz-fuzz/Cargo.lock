@@ -561,6 +561,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
+name = "sce-decimal"
+version = "0.1.0"
+
+[[package]]
 name = "sce-forge-runtime"
 version = "0.1.0"
 dependencies = [
@@ -570,10 +574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-json-text"
+version = "0.1.0"
+
+[[package]]
 name = "sce-portable-bytes"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "sce-decimal",
 ]
 
 [[package]]
@@ -584,6 +593,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
 ]
