@@ -1038,12 +1038,14 @@ pub(crate) unsafe fn session_handle<'a>(
     held_at(val)
 }
 
-/// The handle of a session a declaration or a get is made on: `Z_ERR_NULL` when there is none,
+/// The handle of a session a get is made on: `Z_ERR_NULL` when there is none,
 /// `_Z_ERR_SESSION_CLOSED` when it is closed, as pico's entry points answer both. One body every
-/// such door calls, so the reading and its codes are not copied into each.
+/// get calls, so the reading and its codes are not copied into each; a declaration reads its
+/// session with its key ([`declaration_prologue`]). Only a build with gets has one.
 ///
 /// # Safety
 /// As [`session_handle`].
+#[cfg(feature = "query")]
 #[inline(never)]
 pub(crate) unsafe fn open_session_handle<'a>(
     zs: *const z_loaned_session_t,
@@ -1053,6 +1055,39 @@ pub(crate) unsafe fn open_session_handle<'a>(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     Ok(handle)
+}
+
+/// What a door that declares an entity does with a session that is closed.
+#[derive(Clone, Copy)]
+pub(crate) enum OnClosed {
+    /// Refused with `_Z_ERR_SESSION_CLOSED` before the key is read.
+    Refuse,
+    /// Read as an open session: the declaration meets the close and answers there what zenoh-pico's
+    /// declaration of the kind answers (the write filter of a publisher on a key the session
+    /// declared refuses it with `Z_ERR_GENERIC`).
+    Declare,
+}
+
+/// The session and the key a door that declares an entity reads before it takes the entity's
+/// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
+/// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
+/// judges it. One body out of line every such door calls once, so the two reads, their order and
+/// their codes are not copied into each door.
+///
+/// # Safety
+/// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
+#[inline(never)]
+pub(crate) unsafe fn declaration_prologue<'a, 'k>(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    on_closed: OnClosed,
+) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
+    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
+    if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let key = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    Ok((handle, key))
 }
 
 /// The place a session's handle lies in, and what stays in it once the handle is let go of: a span
@@ -1103,7 +1138,7 @@ impl SessionTail {
 /// What stays beside the handle of the session `zs` names.
 ///
 /// # Safety
-/// `zs` names a session [`open_session_handle`] read, whose place still stands.
+/// `zs` names a session a door read open, whose place still stands.
 unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
     // SAFETY: the caller's: `_val` is the place `z_open` filled, and it stands.
     unsafe { (*((*zs)._val as *const SessionPlace)).beside() }
@@ -1114,8 +1149,8 @@ unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
 /// until it is let go of.
 ///
 /// # Safety
-/// `zs` names a session [`open_session_handle`] read, whose handle is not let go of before what is
-/// counted is.
+/// `zs` names a session a door read open, whose handle is not let go of before what is counted
+/// is.
 pub(crate) unsafe fn session_count(zs: *const z_loaned_session_t) -> crate::ffi::CountIn {
     // SAFETY: the caller's: the session's place stands, as its handle is held.
     unsafe { count_at(core::ptr::NonNull::new_unchecked((*zs)._val)) }
@@ -1680,8 +1715,7 @@ unsafe fn open_request(
         start_admin_space,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
         tls,
-        policy,
-        limits: stated.limits,
+        snapshots: OpenSnapshots::resolved(policy, stated.limits),
         #[cfg(feature = "app-transport")]
         app_transport,
         #[cfg(any(not(feature = "engine-tokio"), feature = "shared-key-ids"))]
@@ -2067,6 +2101,126 @@ mod scouted_locators_tests {
     }
 }
 
+/// The policies and the session limits an open runs under, as [`OpenRequest`] carries them from
+/// the config's reading to the engine's open. A build whose every session opens by the region of its
+/// shape (`OPENS_BY_REGION`) has no config that states either, so both are the build's own
+/// ([`opening_policy`], [`opening_limits`]): carried as nothing, and read where the open hands the
+/// engine the numbers it takes from them, which are then constants of the build and not values
+/// written into the request and read back.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "config-policy", feature = "config-limits"))
+))]
+#[derive(Clone, Copy)]
+struct OpenSnapshots;
+
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "config-policy", feature = "config-limits"))
+))]
+impl OpenSnapshots {
+    /// The snapshots [`resolve_open`] composed, which no config of this build moves off the
+    /// build's own: what the open reads is those.
+    fn resolved(_policy: SessionPolicy, _limits: SessionLimits) -> Self {
+        Self
+    }
+
+    const fn policy(self) -> SessionPolicy {
+        opening_policy()
+    }
+
+    const fn limits(self) -> SessionLimits {
+        opening_limits()
+    }
+}
+
+/// See the region build's twin: a build whose config may state a policy or a limit carries what
+/// [`resolve_open`] composed.
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+#[derive(Clone, Copy)]
+struct OpenSnapshots {
+    policy: SessionPolicy,
+    limits: SessionLimits,
+}
+
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+impl OpenSnapshots {
+    fn resolved(policy: SessionPolicy, limits: SessionLimits) -> Self {
+        Self { policy, limits }
+    }
+
+    fn policy(self) -> SessionPolicy {
+        self.policy
+    }
+
+    fn limits(self) -> SessionLimits {
+        self.limits
+    }
+}
+
+#[cfg(test)]
+mod open_snapshot_tests {
+    use super::OpenSnapshots;
+
+    /// A region build's open carries no snapshot, and reads what `resolve_open` composes for any
+    /// config of the build: for one that states nothing and for one that names an endpoint and a
+    /// mode. Turned red by a source of a policy or a limit added to such a build's open without the
+    /// cfg of `OpenSnapshots` (the composed value then differs from the build's), or by
+    /// `OpenSnapshots::policy` or `limits` answering another value than the opening ones.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        not(any(feature = "config-policy", feature = "config-limits"))
+    ))]
+    #[test]
+    fn a_region_build_opens_under_the_snapshots_its_config_resolves_to() {
+        use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
+        use crate::result::Z_OK;
+        assert_eq!(core::mem::size_of::<OpenSnapshots>(), 0);
+        let mut named = ConfigState::default();
+        assert_eq!(named.insert(Z_CONFIG_MODE_KEY, "client"), Z_OK);
+        assert_eq!(
+            named.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            Z_OK
+        );
+        for cfg in [ConfigState::default(), named] {
+            let mut stated = crate::config_limits::Stated::OPENING;
+            let policy = super::resolve_open(&cfg, &mut stated).expect("a config of no statement");
+            let snapshots = OpenSnapshots::resolved(policy, stated.limits);
+            assert_eq!(snapshots.policy(), policy);
+            assert!(snapshots.limits() == stated.limits);
+            assert!(snapshots.limits() == super::opening_limits());
+        }
+    }
+
+    /// A build whose config may state its snapshots opens under what it was handed, not the
+    /// build's opening values. Turned red by `OpenSnapshots` reading the build's constants there.
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    #[test]
+    fn a_build_that_states_snapshots_opens_under_what_it_stated() {
+        use super::{SessionLimits, SessionPolicy};
+        let handed = if super::opening_limits() == SessionLimits::PICO_PRESET {
+            SessionLimits::PICO_PRESET_BOUND
+        } else {
+            SessionLimits::PICO_PRESET
+        };
+        let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), handed);
+        assert!(snapshots.limits() == handed);
+        assert_eq!(snapshots.policy(), SessionPolicy::defaults());
+    }
+}
+
 /// What `z_open` read off the C config and its options, for the engine that opens it.
 struct OpenRequest {
     /// The place the session's handle is installed in, taken before anything is opened.
@@ -2104,13 +2258,10 @@ struct OpenRequest {
     /// rustls configs from it, the cooperative engine the Mbed TLS channel's dial and listen.
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     tls: CapiTlsConfig,
-    /// The policies the session runs under ([`resolve_open`]), handed to the engine and kept
-    /// with the session's handle.
-    policy: SessionPolicy,
-    /// The session limits the session runs under, resolved with [`Self::policy`]: the engine's
-    /// tables are held to them, whichever engine the session opens on, and the session's handle
-    /// keeps them.
-    limits: wz_session_core::limits::SessionLimits,
+    /// The policies and the session limits the session runs under ([`resolve_open`]), handed to
+    /// the engine and kept with the session's handle: the engine's tables are held to the limits,
+    /// whichever engine the session opens on.
+    snapshots: OpenSnapshots,
     /// The transport the program supplies, when the config carries one: every link goes over it.
     #[cfg(feature = "app-transport")]
     app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
@@ -2153,8 +2304,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         #[cfg(feature = "admin-space")]
         start_admin_space,
         tls,
-        policy,
-        limits,
+        snapshots,
         #[cfg(feature = "app-transport")]
         app_transport,
         #[cfg(feature = "shared-key-ids")]
@@ -2162,6 +2312,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         #[cfg(feature = "time-base")]
         time_base,
     } = request;
+    let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(listen.as_deref(), !connect.is_empty(), &tx_queue, &limits);
@@ -2969,8 +3120,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
     let dial_whatami = request.dial_whatami;
-    let policy = request.policy;
-    let limits = request.limits;
+    let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
@@ -5070,8 +5220,9 @@ mod session_place_tests {
         }
     }
 
-    /// The doors that declare or ask on a session read it through one body: an open session is
-    /// read, and once closed it is refused with pico's code for a closed session.
+    /// The gets read their session through one body: an open session is read, and once closed it
+    /// is refused with pico's code for a closed session.
+    #[cfg(feature = "query")]
     #[test]
     fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
         // SAFETY: every pointer is to a live owned value of this frame.
@@ -5089,14 +5240,74 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut session));
         }
     }
+
+    /// A door that declares an entity reads the session, then the key, through one body: on an
+    /// open session the key is judged whichever way the door treats a close; once the session is
+    /// closed, a door that refuses a close answers `_Z_ERR_SESSION_CLOSED` before its key is read,
+    /// and one that leaves the close to the declaration reads the session and judges the key as
+    /// before. Turned red by `declaration_prologue` judging the key before the close, or refusing
+    /// a closed session for a door that leaves it to the declaration.
+    #[test]
+    fn a_declaration_reads_the_session_then_the_key() {
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::result::Z_ERR_INVALID;
+        // SAFETY: every pointer is to a live owned value of this frame, or null.
+        unsafe {
+            let mut view: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"demo/prologue".as_ptr()),
+                Z_OK
+            );
+            let key = z_view_keyexpr_loan(&view);
+            let mut session = listening_on_loopback();
+            for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
+                let (_, read) = declaration_prologue(z_session_loan(&session), key, on_closed)
+                    .expect("an open session and a canon key");
+                assert_eq!(read, "demo/prologue");
+                assert_eq!(
+                    declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
+                        .err(),
+                    Some(Z_ERR_INVALID)
+                );
+            }
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                declaration_prologue(
+                    z_session_loan(&session),
+                    core::ptr::null(),
+                    OnClosed::Refuse
+                )
+                .err(),
+                Some(Z_ERR_SESSION_CLOSED)
+            );
+            assert_eq!(
+                declaration_prologue(
+                    z_session_loan(&session),
+                    core::ptr::null(),
+                    OnClosed::Declare
+                )
+                .err(),
+                Some(Z_ERR_INVALID)
+            );
+            let (_, read) = declaration_prologue(z_session_loan(&session), key, OnClosed::Declare)
+                .expect("a closed session is read where the declaration meets the close");
+            assert_eq!(read, "demo/prologue");
+            z_session_drop(z_session_move(&mut session));
+        }
+    }
 }
 
 #[cfg(test)]
 mod open_session_handle_tests {
     use super::*;
 
-    /// No session, and a session whose handle slot is empty, are `Z_ERR_NULL` to every door that
-    /// reads one, whatever engine the build has.
+    /// No session, and a session whose handle slot is empty, are `Z_ERR_NULL` to every get, whatever
+    /// engine the build has.
+    #[cfg(feature = "query")]
     #[test]
     fn no_session_is_refused_as_null() {
         // SAFETY: a null pointer, and a loaned session of this frame whose slot is null.
@@ -5110,6 +5321,22 @@ mod open_session_handle_tests {
                 open_session_handle(z_session_loan(&empty)).err(),
                 Some(Z_ERR_NULL)
             );
+        }
+    }
+
+    /// No session is `Z_ERR_NULL` to a declaration whichever way it treats a close, before its
+    /// key is read: a null key beside it is not judged. Turned red by `declaration_prologue`
+    /// judging the key first.
+    #[test]
+    fn a_declaration_on_no_session_is_refused_as_null_before_its_key() {
+        // SAFETY: null pointers, which the prologue reads as no session and no key.
+        unsafe {
+            for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
+                assert_eq!(
+                    declaration_prologue(core::ptr::null(), core::ptr::null(), on_closed).err(),
+                    Some(Z_ERR_NULL)
+                );
+            }
         }
     }
 }
