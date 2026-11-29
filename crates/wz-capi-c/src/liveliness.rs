@@ -752,9 +752,14 @@ pub(crate) unsafe fn liveliness_get_on(
                 per_leg.fire(view);
             })
         };
-        state
-            .shared
-            .liveliness_get_on_links(&ke, timeout_ms, links, fan.as_deref(), &mut leg);
+        state.shared.liveliness_get_on_links(
+            &ke,
+            timeout_ms,
+            wz_session_core::reply_sink::DeadlineTold::Reply,
+            links,
+            fan.as_deref(),
+            &mut leg,
+        );
         // `closure` is the C thread's own clone, held across the walk; it goes before the
         // fan for the reason `crate::get::issue_get` gives.
         drop(closure);

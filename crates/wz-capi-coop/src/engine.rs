@@ -12356,11 +12356,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// that finds no face left (`Self::end_asker_in`), or after the issue where it returned before
     /// that hold or the snapshot has a fan (`Self::end_asker`).
     #[cfg(feature = "liveliness-get")]
+    // The port's arguments of the snapshot, and the row the issue writes.
+    #[allow(clippy::too_many_arguments)]
     fn ask_snapshot_legs(
         &self,
         keyexpr: &str,
         wire: &WireKey,
         timeout_ms: u32,
+        told: DeadlineTold,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
         get: &mut Option<PendingGetHandle>,
@@ -12441,7 +12444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             wz_session_core::query_mode::ConsolidationMode::None,
                             1,
                             deadline_ms,
-                            DeadlineTold::Reply,
+                            told,
                             row,
                         );
                         match begun {
@@ -14092,11 +14095,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         keyexpr: &str,
         wire: &WireKey,
         timeout_ms: u32,
+        told: DeadlineTold,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         let mut asked = None;
-        let issued = self.ask_snapshot_legs(keyexpr, wire, timeout_ms, fan, callback, &mut asked);
+        let issued =
+            self.ask_snapshot_legs(keyexpr, wire, timeout_ms, told, fan, callback, &mut asked);
         self.end_asker(asked);
         self.hand_out_asked_ends();
         issued

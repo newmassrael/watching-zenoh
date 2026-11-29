@@ -184,6 +184,7 @@ fn a_limited_liveliness_get_is_refused_by_name() {
             "demo/links/**",
             &WireKey::literal(),
             0,
+            wz_session_core::reply_sink::DeadlineTold::Reply,
             one_link(),
             None,
             ReplyCallback::shared(move |_: &dyn ReplyView| {

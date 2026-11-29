@@ -842,6 +842,7 @@ impl SessionEngine for RouterState {
         keyexpr: &str,
         _wire: &WireKey,
         _timeout_ms: u32,
+        _told: wz_session_core::reply_sink::DeadlineTold,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -850,7 +851,7 @@ impl SessionEngine for RouterState {
         // hat sends its session's current interest to a gateway; a router tells a peer below it
         // no token it was not asked for. The leg ends at that router's end of its answers (or the
         // node's deadline for them), or at once on a node that asks no router: its callback is
-        // let go then. A token whose cancel has already started is told nothing, and a cancel
+        // let go then, with no timeout reply whichever way the get asked its deadline told. A token whose cancel has already started is told nothing, and a cancel
         // ends the leg with what it was told.
         use super::{FinalHandler, KeyHandler};
         let held: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));

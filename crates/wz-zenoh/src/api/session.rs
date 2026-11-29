@@ -1749,7 +1749,14 @@ impl Engine {
                 tokio_engine::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, fan, reply| {
-                        node.liveliness_get_on_wire(key, wire, timeout_ms, fan, reply)
+                        node.liveliness_get_on_wire(
+                            key,
+                            wire,
+                            timeout_ms,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            fan,
+                            reply,
+                        )
                     }),
                 )
             }
@@ -1763,7 +1770,14 @@ impl Engine {
                         // Each face's leg holds a count of the query's one callback.
                         let reply = Arc::new(reply);
                         let mut leg = || shared.face_leg(&reply);
-                        Ok(shared.liveliness_get_on_links(key, timeout_ms, links, fan, &mut leg))
+                        Ok(shared.liveliness_get_on_links(
+                            key,
+                            timeout_ms,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            links,
+                            fan,
+                            &mut leg,
+                        ))
                     }),
                 )
             }

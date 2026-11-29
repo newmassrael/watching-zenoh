@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyView};
 
 use super::{open, until, CatchAll, Command, Engine, Router};
 
@@ -36,11 +36,30 @@ impl Drop for Ends {
 
 /// Ask which tokens are alive on `keyexpr`, its legs recorded in what is returned, each holding
 /// `registration` (the get's fan, which is its registration on its token) when there is one, as a
-/// C get's callbacks hold theirs.
+/// C get's callbacks hold theirs. Its deadline is told by reply.
 fn ask(
     engine: &Engine,
     keyexpr: &str,
     timeout_ms: u32,
+    fan: Option<&CancellableFan>,
+    registration: Option<Strong<CancellableFan>>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_told(
+        engine,
+        keyexpr,
+        timeout_ms,
+        DeadlineTold::Reply,
+        fan,
+        registration,
+    )
+}
+
+/// [`ask`], its deadline told as `told` says.
+fn ask_told(
+    engine: &Engine,
+    keyexpr: &str,
+    timeout_ms: u32,
+    told: DeadlineTold,
     fan: Option<&CancellableFan>,
     registration: Option<Strong<CancellableFan>>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
@@ -55,8 +74,14 @@ fn ask(
             view.payload().to_vec(),
         ));
     });
-    let issued =
-        engine.liveliness_get_on_wire(keyexpr, &WireKey::literal(), timeout_ms, fan, callback);
+    let issued = engine.liveliness_get_on_wire(
+        keyexpr,
+        &WireKey::literal(),
+        timeout_ms,
+        told,
+        fan,
+        callback,
+    );
     (issued, leg)
 }
 
@@ -225,6 +250,49 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
     assert_eq!(replies.len(), 1, "{replies:?}");
     assert_eq!(replies[0].0, ReplyKind::Err);
     assert_eq!(replies[0].2, b"Timeout");
+    assert_eq!(
+        router.seen(|s| s.interests),
+        before + 1,
+        "the Interest went out"
+    );
+}
+
+/// A snapshot told of its deadline silently, as a zenoh-pico liveliness get is, ends at its
+/// deadline with the drop of its callback alone: no reply, the timeout's included. The CONTROL is
+/// the leg halfway, still open, and the Interest, which went out; the snapshot told by reply is
+/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Turned red by the snapshot's row begun
+/// without the `told` it was asked with.
+#[test]
+fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    router.send(Command::MuteInterests);
+    until(&engine, "the router to go quiet", || {
+        router.seen(|s| s.settled)
+    });
+    let before = router.seen(|s| s.interests);
+    let asked = Instant::now();
+    let (issued, leg) = ask_told(
+        &engine,
+        "demo/snap/a",
+        300,
+        DeadlineTold::Silent,
+        None,
+        None,
+    );
+    assert_eq!(issued, Ok(1));
+    while asked.elapsed() < Duration::from_millis(150) {
+        let _ = SessionDrive::read(&*engine, false);
+    }
+    assert!(
+        !leg.lock().unwrap().ended,
+        "CONTROL: open before its deadline"
+    );
+    until(&engine, "the deadline", || leg.lock().unwrap().ended);
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(300), "ended early: {took:?}");
+    let replies = leg.lock().unwrap().replies.clone();
+    assert!(replies.is_empty(), "{replies:?}");
     assert_eq!(
         router.seen(|s| s.interests),
         before + 1,

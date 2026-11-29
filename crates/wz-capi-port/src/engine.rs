@@ -30,6 +30,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::ReplyOut;
+use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
@@ -672,7 +673,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Ask which liveliness tokens are alive on `keyexpr` (named on the wire as `wire`): one leg
     /// per peer the engine reaches, each ended by its peer's DeclFinal, `timeout_ms` (`0` is the
     /// platform default, never none) or the loss of its link. Its replies are token
-    /// declarations, with the token's key as the reply's. `callback` and `fan` are as
+    /// declarations, with the token's key as the reply's; a get its timeout ended is told so as
+    /// `told` says, by zenoh's timeout reply before its end or by its end alone. `callback` and `fan` are as
     /// [`Self::get_on_wire`]'s: the get's one callback, dropped once when the get is over, and
     /// the fan its legs are tagged with. The number of legs issued, `0`
     /// for a get that reached nobody; refused as [`Self::get_on_wire`] is, and with
@@ -683,10 +685,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         keyexpr: &str,
         wire: &WireKey,
         timeout_ms: u32,
+        told: DeadlineTold,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let _ = (keyexpr, wire, timeout_ms, fan, callback);
+        let _ = (keyexpr, wire, timeout_ms, told, fan, callback);
         Err(Refusal::NotBuilt)
     }
 
@@ -859,17 +862,20 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// [`Self::liveliness_get_on_wire`] limited to the links of `links`: asked of the nodes behind
     /// those links only. A set the engine cannot honour is refused as that statement
     /// ([`Refusal::NotHonoured`]), no leg is issued and `callback` is dropped.
+    // The arguments of `liveliness_get_on_wire`, and the set of links.
+    #[allow(clippy::too_many_arguments)]
     fn liveliness_get_on_link_set(
         &self,
         keyexpr: &str,
         wire: &WireKey,
         timeout_ms: u32,
+        told: DeadlineTold,
         links: LinkRestriction,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.liveliness_get_on_wire(keyexpr, wire, timeout_ms, fan, callback)
+        self.liveliness_get_on_wire(keyexpr, wire, timeout_ms, told, fan, callback)
     }
 }
 
