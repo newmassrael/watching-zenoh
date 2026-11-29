@@ -2568,14 +2568,14 @@ mod tests {
     /// A pool of `buffers` receive buffers of 34 bytes, lent from an arena of its own that the test
     /// process leaks, as a session's arena lends its links' pool.
     #[cfg(feature = "session-unicast-accept")]
-    fn pool(buffers: usize) -> wz_session_core::byte_cells::LentByteCells {
+    fn pool(buffers: usize) -> wz_session_core::byte_cells::CountedByteCells {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         #[derive(Clone, Copy)]
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let bytes = Arena::byte_cells_bytes(34, buffers).expect("a test's pool fits");
+        let bytes = Arena::counted_cells_bytes(34, buffers).expect("a test's pool fits");
         let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
@@ -2587,12 +2587,12 @@ mod tests {
             )
         };
         arena
-            .lend_byte_cells(34, buffers)
+            .lend_counted_cells_of(34, buffers)
             .expect("the arena holds the pool")
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pooled(pool: wz_session_core::byte_cells::LentByteCells) -> Pooled {
+    fn pooled(pool: wz_session_core::byte_cells::CountedByteCells) -> Pooled {
         StreamDriver::over(
             Pipe::default(),
             crate::link_storage::PooledRx::of(pool),
@@ -3570,10 +3570,11 @@ mod tests {
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let bytes = [(34, 1), (32, slots), (0, places)]
-            .iter()
-            .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
-            .sum::<usize>();
+        let bytes = Arena::counted_cells_bytes(34, 1).expect("fits")
+            + [(32, slots), (0, places)]
+                .iter()
+                .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
+                .sum::<usize>();
         let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
@@ -3584,7 +3585,9 @@ mod tests {
                 blocks * ARENA_ALIGN,
             )
         };
-        let rx = arena.lend_byte_cells(34, 1).expect("the receive pool");
+        let rx = arena
+            .lend_counted_cells_of(34, 1)
+            .expect("the receive pool");
         let tx = arena.lend_byte_cells(32, slots).expect("the slot pool");
         let at = arena.lend_byte_cells(0, places).expect("the places");
         let tables = crate::link_storage::LinkTables::pooled(rx, tx, at);

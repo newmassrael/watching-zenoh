@@ -40,9 +40,9 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::NonNull;
-#[cfg(target_has_atomic = "8")]
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
+#[cfg(target_has_atomic = "8")]
+use core::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::bounded::ZeroEmpty;
 use crate::runtime_cell::FlagCell;
@@ -53,11 +53,17 @@ use crate::runtime_cell::FlagCell;
 /// release is ordered after every use of the bytes it gives back. Its all-zero byte is `false`
 /// ([`ZeroEmpty`]), so a table lent from zeroed memory is free as the memory lies.
 pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
+    /// The count of the holders of a buffer of a [`CountedByteCells`] table of this form: a cell
+    /// where one task holds and lets go, an atomic where the last holder may let go on any thread.
+    type Count: CountCell;
+
     /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
     fn take(&self) -> bool;
 }
 
 impl CellFlag for Cell<bool> {
+    type Count = Cell<usize>;
+
     #[inline]
     fn take(&self) -> bool {
         if self.get() {
@@ -70,6 +76,8 @@ impl CellFlag for Cell<bool> {
 
 #[cfg(target_has_atomic = "8")]
 impl CellFlag for AtomicBool {
+    type Count = AtomicUsize;
+
     #[inline]
     fn take(&self) -> bool {
         self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -84,6 +92,340 @@ const _: () = assert!(
     core::mem::size_of::<AtomicBool>() == core::mem::size_of::<Cell<bool>>()
         && core::mem::align_of::<AtomicBool>() == core::mem::align_of::<Cell<bool>>()
 );
+
+/// The count of the holders of a buffer of a [`CountedByteCells`] table: a `Cell<usize>` where one
+/// task holds and lets go, an `AtomicUsize` where a holder may let go on any thread. A count of 0
+/// is a free buffer, and its all-zero bytes are that count.
+pub trait CountCell: 'static {
+    /// Whether the count is an atomic, which a holder on another thread may let go of.
+    const ATOMIC: bool;
+
+    /// A count of 0, for a head written in place.
+    fn zero() -> Self;
+
+    /// The count now, read with `order` where it is atomic.
+    fn get(&self, order: Ordering) -> usize;
+
+    /// Take the buffer when it is free: `true` when this call moved the count from 0 to 1.
+    fn take(&self) -> bool;
+
+    /// One more holder; the count as it was.
+    fn add(&self) -> usize;
+
+    /// One holder fewer, let go with `Release` where the count is atomic; the count as it was.
+    fn sub(&self) -> usize;
+}
+
+impl CountCell for Cell<usize> {
+    const ATOMIC: bool = false;
+
+    fn zero() -> Self {
+        Cell::new(0)
+    }
+
+    #[inline]
+    fn get(&self, _order: Ordering) -> usize {
+        Cell::get(self)
+    }
+
+    #[inline]
+    fn take(&self) -> bool {
+        if Cell::get(self) != 0 {
+            return false;
+        }
+        self.set(1);
+        true
+    }
+
+    #[inline]
+    fn add(&self) -> usize {
+        let was = Cell::get(self);
+        self.set(was.saturating_add(1));
+        was
+    }
+
+    #[inline]
+    fn sub(&self) -> usize {
+        let was = Cell::get(self);
+        self.set(was.saturating_sub(1));
+        was
+    }
+}
+
+#[cfg(target_has_atomic = "8")]
+impl CountCell for AtomicUsize {
+    const ATOMIC: bool = true;
+
+    fn zero() -> Self {
+        AtomicUsize::new(0)
+    }
+
+    #[inline]
+    fn get(&self, order: Ordering) -> usize {
+        self.load(order)
+    }
+
+    #[inline]
+    fn take(&self) -> bool {
+        self.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    #[inline]
+    fn add(&self) -> usize {
+        self.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn sub(&self) -> usize {
+        self.fetch_sub(1, Ordering::Release)
+    }
+}
+
+/// The head a buffer of a [`CountedByteCells`] table lies behind: the count of its holders and
+/// its bytes, with [`RECEIVE_CELL`] set. The layout of the payload block's head of the C ABI, so a
+/// payload there may hold a share of a receive buffer as it holds one of a block of its own.
+#[repr(C, align(16))]
+pub struct CellHead<C: CountCell> {
+    /// The holders of the buffer: the link that claimed it while it holds something of its own
+    /// there, and each payload that keeps bytes of it. 0 is a free buffer.
+    pub refs: C,
+    /// The bytes after the head, with [`RECEIVE_CELL`] set.
+    pub room: usize,
+}
+
+/// The bytes of a [`CellHead`], after which a buffer's bytes lie aligned to 16.
+pub const CELL_HEAD: usize = core::mem::size_of::<CellHead<Cell<usize>>>();
+
+/// The bits below a whole number of heads.
+const HEAD_MASK: usize = CELL_HEAD - 1;
+
+/// What a length is raised by to hold a head and reach the next whole number of heads.
+const HEAD_ROUND_UP: usize = CELL_HEAD + HEAD_MASK;
+
+/// Set in [`CellHead::room`]: the head is a receive buffer's, which goes back to its table when its
+/// count reaches 0 and to no other place.
+pub const RECEIVE_CELL: usize = 1 << (usize::BITS - 2);
+
+#[cfg(target_has_atomic = "8")]
+const _: () = assert!(
+    core::mem::size_of::<CellHead<AtomicUsize>>() == CELL_HEAD
+        && core::mem::align_of::<CellHead<AtomicUsize>>() == CELL_HEAD
+);
+
+/// A table of buffers each laid out behind a [`CellHead`] that counts its holders: the session's
+/// receive pool, whose buffers a payload may keep past the read that lent it, as a share of the
+/// buffer rather than a copy. A buffer is claimed by moving its count from 0 to 1 and is free again
+/// when the last holder lets it go, on any thread where the count is atomic. Laid out in the memory
+/// of a [`LentByteCells`] table whose cells are [`Self::stride_for`] its buffers' length; that
+/// table's flags are not used.
+///
+/// A handle, as a lent table is: a copy names the same buffers.
+#[derive(Debug)]
+pub struct CountedByteCells<F: CellFlag = Cell<bool>> {
+    cells: NonNull<u8>,
+    size: usize,
+    stride: usize,
+    count: usize,
+    form: core::marker::PhantomData<F>,
+}
+
+impl<F: CellFlag> Clone for CountedByteCells<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: CellFlag> Copy for CountedByteCells<F> {}
+
+// SAFETY: a buffer is claimed by a read-modify-write of its atomic count and let go by an ordered
+// one, so threads that claim and let go through copies of the handle keep one account of each
+// buffer's holders; a buffer's bytes are written only by the one holder that claimed it while no
+// other holds it, and the memory outlives every copy and every holder (`Self::within`).
+#[cfg(target_has_atomic = "8")]
+unsafe impl Send for CountedByteCells<AtomicBool> {}
+// SAFETY: as `Send` above; a shared handle claims and reads counts only.
+#[cfg(target_has_atomic = "8")]
+unsafe impl Sync for CountedByteCells<AtomicBool> {}
+
+impl<F: CellFlag> CountedByteCells<F> {
+    /// The length of a cell of the [`LentByteCells`] table a counted table of buffers of `size`
+    /// bytes is laid out in: the head and the buffer, a whole number of heads; `None` past the
+    /// address space.
+    pub const fn stride_for(size: usize) -> Option<usize> {
+        let Some(end) = size.checked_add(HEAD_ROUND_UP) else {
+            return None;
+        };
+        match end.checked_div(CELL_HEAD) {
+            Some(heads) => heads.checked_mul(CELL_HEAD),
+            None => None,
+        }
+    }
+
+    /// The counted table of buffers of `size` bytes laid out in `table`'s cells, every head
+    /// written free; `None` when its cells are not a whole number of heads long or do not hold a
+    /// head and `size` bytes, or `size` is 0.
+    ///
+    /// # Safety
+    /// `table` was laid out for this alone, its cells aligned to 16 (an arena's are): nothing
+    /// claims from it, and its memory stays as long as any copy of the counted table or any buffer
+    /// it lends.
+    pub unsafe fn within(table: LentByteCells<F>, size: usize) -> Option<Self> {
+        let stride = table.size;
+        if stride & HEAD_MASK != 0
+            || size == 0
+            || CELL_HEAD.checked_add(size).is_none_or(|end| end > stride)
+        {
+            return None;
+        }
+        let counted = Self {
+            cells: table.bytes,
+            size,
+            stride,
+            count: table.count,
+            form: core::marker::PhantomData,
+        };
+        for at in 0..counted.count {
+            // SAFETY: `at` is below the count, so the head lies in the table's bytes, aligned to 16
+            // as the cells are, written once here before any claim reads it.
+            unsafe {
+                counted.head_at(at).as_ptr().write(CellHead {
+                    refs: <F::Count as CountCell>::zero(),
+                    room: size | RECEIVE_CELL,
+                });
+            }
+        }
+        Some(counted)
+    }
+
+    /// A table of no buffer, which lends none: what a lender that refused a table hands out.
+    pub const fn none() -> Self {
+        Self {
+            cells: NonNull::dangling(),
+            size: 0,
+            stride: CELL_HEAD,
+            count: 0,
+            form: core::marker::PhantomData,
+        }
+    }
+
+    /// The head of buffer `at`, below the count.
+    fn head_at(&self, at: usize) -> NonNull<CellHead<F::Count>> {
+        // SAFETY: `at` is below the count, so the offset lies inside the table's bytes.
+        unsafe {
+            NonNull::new_unchecked(
+                self.cells
+                    .as_ptr()
+                    .add(at.wrapping_mul(self.stride))
+                    .cast::<CellHead<F::Count>>(),
+            )
+        }
+    }
+
+    /// The count of buffer `at`, below the count.
+    fn refs(&self, at: usize) -> &F::Count {
+        // SAFETY: the head was written by `Self::within` and lies in memory that outlives the
+        // table; only its count is reached through a shared reference.
+        unsafe { &(*self.head_at(at).as_ptr()).refs }
+    }
+
+    /// Lend a free buffer, its count 1, or `None` when every one has a holder.
+    pub fn claim(&self) -> Option<CountedBuf<F>> {
+        let at = (0..self.count).find(|&at| self.refs(at).take())?;
+        Some(CountedBuf {
+            head: self.head_at(at),
+            len: self.size,
+        })
+    }
+
+    /// The length of every buffer.
+    pub const fn size(&self) -> usize {
+        self.size
+    }
+
+    /// How many buffers the table holds.
+    pub const fn capacity(&self) -> usize {
+        self.count
+    }
+
+    /// How many buffers have a holder.
+    pub fn in_use(&self) -> usize {
+        (0..self.count)
+            .filter(|&at| self.refs(at).get(Ordering::Relaxed) != 0)
+            .count()
+    }
+
+    /// The head of the buffer whose bytes hold `at`, `None` for an address in no buffer of the
+    /// table (a head among them).
+    pub fn head_of(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
+        let offset = (at as usize).checked_sub(self.cells.as_ptr() as usize)?;
+        let cell = offset.checked_div(self.stride)?;
+        let within = offset.checked_rem(self.stride)?;
+        let in_bytes = within
+            .checked_sub(CELL_HEAD)
+            .is_some_and(|byte| byte < self.size);
+        (cell < self.count && in_bytes).then(|| self.head_at(cell))
+    }
+}
+
+/// A buffer a [`CountedByteCells`] table lent, one count of its holders, let go when this drops.
+/// Its bytes are written only while it is the one holder ([`Self::is_shared`]).
+pub struct CountedBuf<F: CellFlag = Cell<bool>> {
+    head: NonNull<CellHead<F::Count>>,
+    len: usize,
+}
+
+// SAFETY: the count is atomic and let go by an ordered step, so the holder that drops this need not
+// be on the thread that claimed it; the bytes move with the claim.
+#[cfg(target_has_atomic = "8")]
+unsafe impl Send for CountedBuf<AtomicBool> {}
+
+impl<F: CellFlag> CountedBuf<F> {
+    /// Where the buffer's bytes start, after its head.
+    fn base(&self) -> *mut u8 {
+        // SAFETY: the bytes follow the head within the table's cell (`CountedByteCells::within`).
+        unsafe { self.head.as_ptr().cast::<u8>().add(CELL_HEAD) }
+    }
+
+    /// The buffer's bytes, mutably: for its link to read into while no payload keeps bytes of it.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: the cell's bytes outlive the claim, and `&mut self` is the one borrow of them
+        // through this claim; a payload that keeps bytes of the buffer keeps those below the
+        // link's start, which its link does not write (`Self::is_shared`).
+        unsafe { core::slice::from_raw_parts_mut(self.base(), self.len) }
+    }
+
+    /// The buffer's bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: as `as_mut_slice`, through a shared borrow.
+        unsafe { core::slice::from_raw_parts(self.base(), self.len) }
+    }
+
+    /// The buffer's head, which a payload that keeps bytes of it counts itself in.
+    pub fn head(&self) -> NonNull<CellHead<F::Count>> {
+        self.head
+    }
+
+    /// Whether a holder beside this one keeps bytes of the buffer, which its link must then not
+    /// write below where it has read to.
+    pub fn is_shared(&self) -> bool {
+        // SAFETY: the head lies in memory that outlives every holder.
+        unsafe { self.head.as_ref() }.refs.get(Ordering::Acquire) > 1
+    }
+}
+
+impl<F: CellFlag> AsMut<[u8]> for CountedBuf<F> {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.as_mut_slice()
+    }
+}
+
+impl<F: CellFlag> Drop for CountedBuf<F> {
+    fn drop(&mut self) {
+        // SAFETY: the head lies in memory that outlives every holder.
+        unsafe { self.head.as_ref() }.refs.sub();
+    }
+}
 
 /// One cell of a table.
 struct ByteCell<const SIZE: usize> {
@@ -697,6 +1039,107 @@ mod tests {
         drop(again);
         drop(a);
         assert_eq!(table.in_use(), 0);
+    }
+
+    /// Memory for a counted table in a test, aligned as an arena's cells are.
+    #[repr(C, align(16))]
+    struct Aligned([u8; 96]);
+
+    /// A buffer of a counted table is free only once its last holder goes: its link's claim and a
+    /// share a payload took each hold it, the other buffer is claimed while it is held, and the
+    /// table finds the head of the buffer an address lies in. Turned red by a claim that takes a
+    /// buffer whose count is not 0 (`CountCell::take`), or a drop that frees the buffer with a
+    /// share left (`CountedBuf`'s drop setting the count to 0).
+    #[test]
+    fn a_counted_buffer_is_free_only_when_its_last_holder_goes() {
+        let flags = [Cell::new(false), Cell::new(false)];
+        let mut memory = Aligned([0; 96]);
+        let stride = CountedByteCells::<Cell<bool>>::stride_for(32).expect("a small stride");
+        assert_eq!(stride, 48, "a head and the buffer, whole heads");
+        // SAFETY: two flags, each false, and two cells of `stride` bytes aligned to 16, all in this
+        // frame, which outlives the table and every claim of it; nothing else claims from it.
+        let table = unsafe {
+            CountedByteCells::within(
+                LentByteCells::over(
+                    NonNull::from(&flags).cast::<Cell<bool>>(),
+                    NonNull::from(&mut memory).cast::<u8>(),
+                    stride,
+                    2,
+                ),
+                32,
+            )
+        }
+        .expect("cells of whole heads");
+        assert_eq!((table.size(), table.capacity(), table.in_use()), (32, 2, 0));
+
+        let mut first = table.claim().expect("the first buffer");
+        first.as_mut_slice().fill(7);
+        let head = first.head();
+        // SAFETY: the head lies in `memory`, which outlives this test's every holder.
+        let head_ref = unsafe { head.as_ref() };
+        assert_eq!(head_ref.room, 32 | RECEIVE_CELL);
+        assert!(!first.is_shared(), "CONTROL: its link alone holds it");
+        head_ref.refs.add();
+        assert!(first.is_shared(), "a payload's share counts");
+
+        let inside = first.as_slice()[5..].as_ptr();
+        assert_eq!(table.head_of(inside), Some(head));
+        assert_eq!(
+            table.head_of(head.as_ptr().cast::<u8>()),
+            None,
+            "a head holds no byte"
+        );
+        assert_eq!(
+            table.head_of(first.as_slice().as_ptr().wrapping_add(96)),
+            None
+        );
+
+        drop(first);
+        assert_eq!(
+            table.in_use(),
+            1,
+            "the share holds the buffer its link let go"
+        );
+        let second = table.claim().expect("the other buffer");
+        assert_ne!(second.head(), head);
+        assert!(
+            table.claim().is_none(),
+            "the shared buffer is no one's to claim"
+        );
+
+        head_ref.refs.sub();
+        let again = table.claim().expect("the buffer its last share let go");
+        assert_eq!(again.head(), head);
+        assert!(
+            again.as_slice().iter().all(|&byte| byte == 7),
+            "its bytes are as they were"
+        );
+        drop((second, again));
+        assert_eq!(table.in_use(), 0);
+    }
+
+    /// A table whose cells are not whole heads, or do not hold a head and the buffer, lays out no
+    /// counted table, nor one of buffers of no bytes. Turned red by a `within` that takes such
+    /// cells, whose heads would lie unaligned or whose buffers would run into the next head.
+    #[test]
+    fn a_counted_table_needs_cells_of_whole_heads() {
+        let flags = [Cell::new(false)];
+        let mut memory = Aligned([0; 96]);
+        for (stride, size) in [(CELL_HEAD, 1), (CELL_HEAD + 8, 8), (48, 33), (48, 0)] {
+            // SAFETY: one flag and one cell of `stride` bytes within `memory`, in this frame.
+            let refused = unsafe {
+                CountedByteCells::within(
+                    LentByteCells::over(
+                        NonNull::from(&flags).cast::<Cell<bool>>(),
+                        NonNull::from(&mut memory).cast::<u8>(),
+                        stride,
+                        1,
+                    ),
+                    size,
+                )
+            };
+            assert!(refused.is_none(), "cells of {stride} bytes for {size}");
+        }
     }
 
     /// Kept bytes are the first bytes of their claim, read where the claim lies, at most the whole

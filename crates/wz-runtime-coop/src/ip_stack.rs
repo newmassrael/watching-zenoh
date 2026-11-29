@@ -2814,7 +2814,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let (rx_len, slot_len) = (66, 34);
-        let bytes = Arena::byte_cells_bytes(rx_len, 1)
+        let bytes = Arena::counted_cells_bytes(rx_len, 1)
             .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, 1).map(|tx| rx + tx))
             .expect("within the address space");
         let region: &'static mut [Block] =
@@ -2824,7 +2824,9 @@ mod tests {
         let mut arena =
             unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
         let tables = LinkTables::new(
-            arena.lend_byte_cells(rx_len, 1).expect("the receive table"),
+            arena
+                .lend_counted_cells_of(rx_len, 1)
+                .expect("the receive table"),
             arena
                 .lend_byte_cells(2 * slot_len, 1)
                 .expect("the outbound table"),
@@ -2956,7 +2958,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let (rx_len, slot_len) = (66, 34);
-        let bytes = Arena::byte_cells_bytes(rx_len, 1)
+        let bytes = Arena::counted_cells_bytes(rx_len, 1)
             .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, 1).map(|tx| rx + tx))
             .expect("within the address space");
         let region: &'static mut [Block] =
@@ -2966,7 +2968,9 @@ mod tests {
         let mut arena =
             unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
         let tables = LinkTables::new(
-            arena.lend_byte_cells(rx_len, 1).expect("the receive table"),
+            arena
+                .lend_counted_cells_of(rx_len, 1)
+                .expect("the receive table"),
             arena
                 .lend_byte_cells(2 * slot_len, 1)
                 .expect("the outbound table"),
@@ -3882,7 +3886,7 @@ mod tests {
             struct Block([u8; ARENA_ALIGN]);
 
             let (rx_len, slot_len) = (66, 34);
-            let bytes = Arena::byte_cells_bytes(rx_len, 1)
+            let bytes = Arena::counted_cells_bytes(rx_len, 1)
                 .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, 1).map(|tx| rx + tx))
                 .expect("within the address space");
             let region: &'static mut [Block] =
@@ -3892,7 +3896,9 @@ mod tests {
             let mut arena =
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
             let tables = LinkTables::new(
-                arena.lend_byte_cells(rx_len, 1).expect("the receive table"),
+                arena
+                    .lend_counted_cells_of(rx_len, 1)
+                    .expect("the receive table"),
                 arena
                     .lend_byte_cells(2 * slot_len, 1)
                     .expect("the outbound table"),
