@@ -242,6 +242,14 @@ impl<X, Id> LivelinessDelivered<X, Id> for () {
     fn tell(_cx: &mut X, _id: Id, _row: RowAccess<'_, ()>, _sample: LivelinessSample<'_>) {}
 }
 
+/// The callback of a build that keeps no liveliness subscriber: no row of it is ever made, so
+/// nothing is told through it.
+impl<X, Id> LivelinessDelivered<X, Id> for core::convert::Infallible {
+    fn tell(_cx: &mut X, _id: Id, row: RowAccess<'_, Self>, _sample: LivelinessSample<'_>) {
+        match *row.row() {}
+    }
+}
+
 /// One peer token's news for the session's liveliness subscribers, taken under the tables' lock by
 /// a caller that hands it to each row it reaches once the lock is let go of
 /// ([`PeerTokens::take_lost`] and its kin): the token's key copied whole, so nothing of the peer's

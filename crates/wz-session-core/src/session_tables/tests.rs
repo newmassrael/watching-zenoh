@@ -136,7 +136,7 @@ fn subscribe(
 fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
     tables
         .subscribers_for(key, local)
-        .map(|(_, row)| *row.callback())
+        .map(|(_, row)| *row.callback().samples().unwrap())
         .collect()
 }
 
@@ -275,7 +275,15 @@ fn every_kind_of_entity_takes_its_id_from_one_space() {
         .declare_liveliness_subscriber("d", true, KeyForm::default(), 3)
         .unwrap();
     assert_eq!([sub.id, qbl.id, token.id, live.id], [1, 2, 3, 4]);
-    assert_eq!(tables.subscribers().get(sub.handle).unwrap().callback(), &1);
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(sub.handle)
+            .unwrap()
+            .callback()
+            .samples(),
+        Some(&1)
+    );
     assert_eq!(
         tables.subscribers().get(sub.handle).unwrap().key().as_str(),
         "a"
@@ -412,12 +420,9 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
         .is_none());
     assert!(
         tables.release_drained_subscriber(&mut 0).is_none(),
-        "CONTROL: its call still runs"
+        "CONTROL: their calls still run"
     );
     assert!(tables.release_drained_queryable(&mut 0).is_none());
-    assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
-        .is_none());
     assert!(
         !ended::<CClosure<u32>>(calls.0),
         "a live row's call marks nothing"
@@ -425,13 +430,22 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
     assert!(ended::<CClosure<u32>>(calls.1));
     assert!(ended::<CClosure<u32>>(calls.2));
     assert!(ended::<CClosure<u32>>(calls.3));
+    // The subscribers and the liveliness subscribers are one table, walked once in its order.
     let mut cursor = 0;
-    assert!(tables.release_drained_subscriber(&mut cursor).is_some());
+    let first = tables
+        .release_drained_subscriber(&mut cursor)
+        .expect("the subscriber's drained row");
+    assert!(first.callback().samples().is_some());
+    let second = tables
+        .release_drained_subscriber(&mut cursor)
+        .expect("the liveliness subscriber's drained row, of the same table");
+    assert!(second.callback().tokens().is_some());
     assert!(
         tables.release_drained_subscriber(&mut cursor).is_none(),
         "each once"
     );
     assert!(!tables.subscribers().holds_slot(gone.handle));
+    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
     assert!(
         tables.subscribers().contains(kept.handle),
         "the live row is not taken"
@@ -440,20 +454,15 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
     assert!(tables.release_drained_queryable(&mut 0).is_some());
     assert!(!tables.queryables().holds_slot(qbl.handle));
     assert!(tables.release_drained_queryable(&mut 0).is_none());
-    assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
-        .is_some());
-    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
-    assert!(tables
-        .release_drained_liveliness_subscriber(&mut 0)
-        .is_none());
 }
 
 /// One walk over a table named as data takes out what that kind's own walk does and nothing of
-/// another table's: each drained row once, as its kind's variant. The CONTROL is the walk while
-/// the calls still run, which takes nothing. Turned red by an arm of `release_drained_row` that
-/// walks another kind's table or wraps another kind's variant, and by one that answers a table
-/// whose rows hold no callback with a row.
+/// another table's: each drained row once, as its kind's variant. The subscribers and the
+/// liveliness subscribers are rows of one table, so either name walks both kinds. The CONTROL is
+/// the walk while the calls still run, which takes nothing. Turned red by an arm of
+/// `release_drained_row` that walks another kind's table or wraps another kind's variant
+/// (`TakenRow::of_listener`), and by one that answers a table whose rows hold no callback with a
+/// row.
 #[test]
 fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
     let mut tables = latched_tables();
@@ -529,16 +538,19 @@ fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
         Some(TakenRow::Subscriber(_))
     ));
     assert!(
+        matches!(
+            tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut cursor),
+            Some(TakenRow::LivelinessSubscriber(_))
+        ),
+        "the same table's next drained row, as its kind's variant"
+    );
+    assert!(
         tables
             .release_drained_row(DeclaredTable::Subscribers, &mut cursor)
             .is_none(),
         "each once"
     );
     assert!(!tables.subscribers().holds_slot(sub.handle));
-    assert!(matches!(
-        tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut 0),
-        Some(TakenRow::LivelinessSubscriber(_))
-    ));
     assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
 }
 
@@ -1179,7 +1191,7 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
         tables
             .subscribers()
             .get(declared.handle)
-            .map(|row| *row.callback()),
+            .and_then(|row| row.callback().samples().copied()),
         Some(4)
     );
     assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
@@ -2327,6 +2339,69 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.taken.unwrap(), 1);
+}
+
+/// The subscribers and the liveliness subscribers are rows of one table, each kind held to its own
+/// bound there: lent two subscribers' rows and one liveliness subscriber's, the table refuses a
+/// third subscriber while a row stands free, and a second liveliness subscriber while a
+/// subscriber's row stands free. A sample reaches no liveliness subscriber's row. The CONTROL is
+/// each kind declared up to its bound. Turned red by `subscriber_kind_has_room` counting the other
+/// kind's rows or no kind's, by `subscriber_rows` lending the table one kind's rows alone, or by a
+/// walk of the samples that does not pass a liveliness subscriber's row by
+/// (`SubscriberRows::each_row_mut`).
+#[test]
+fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
+    use crate::pubsub::LocalSubscribers;
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    assert_eq!(
+        tables.subscribers().capacity(),
+        rows.subscribers + rows.liveliness_subscribers,
+        "one table is lent both kinds' rows"
+    );
+    for (n, key) in [(1, "a/b"), (2, "a/c")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), n)
+            .expect("CONTROL: under the subscribers' bound");
+    }
+    let refused = tables
+        .declare_subscriber("a/d", Locality::Any, KeyForm::default(), 3)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 3)
+    );
+    assert!(
+        tables.subscribers().len() < tables.subscribers().capacity(),
+        "refused by its kind's bound, a row standing free"
+    );
+    let live = tables
+        .declare_liveliness_subscriber("a/l", false, KeyForm::default(), 9)
+        .expect("CONTROL: under the liveliness subscribers' bound");
+    let mut heard = Vec::new();
+    let fired = tables.fire_matching("a/l", false, false, |_, row: RowAccess<'_, u32>| {
+        heard.push(*row.row())
+    });
+    assert_eq!(
+        (fired, heard),
+        (0, Vec::new()),
+        "a sample reaches no liveliness subscriber"
+    );
+    let first = tables
+        .subscribers_for("a/b", false)
+        .map(|(handle, _)| handle)
+        .next();
+    assert!(tables.undeclare_subscriber(first.unwrap()).is_some());
+    let refused = tables
+        .declare_liveliness_subscriber("a/m", false, KeyForm::default(), 8)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 8),
+        "past its kind's bound, a subscriber's row standing free"
+    );
+    assert!(tables.liveliness_subscribers().get(live.handle).is_some());
 }
 
 #[test]
@@ -3926,7 +4001,15 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
 
 /// How many samples the subscriber `handle` names was handed.
 fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
-    tables.subscribers().get(handle).unwrap().callback().0.get()
+    tables
+        .subscribers()
+        .get(handle)
+        .unwrap()
+        .callback()
+        .samples()
+        .unwrap()
+        .0
+        .get()
 }
 
 /// A pair reads each half under the storage policy that keeps it: the peer's aliases of the
@@ -4043,6 +4126,8 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
             .get(second.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         1
@@ -4080,7 +4165,7 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     assert!(ended::<Counted>(call));
     let row = tables.release_subscriber(sub.handle).unwrap();
     assert_eq!(
-        row.callback().0.get(),
+        row.callback().samples().unwrap().0.get(),
         1,
         "delivered to once, before it was undeclared"
     );
@@ -4136,6 +4221,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(peers.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         4
@@ -4146,6 +4233,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(own.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         0,
@@ -4203,11 +4292,25 @@ fn every_subscriber_is_told_a_plain_frame_ended() {
         .unwrap();
     tables.end_plain_frame(&mut ());
     assert_eq!(
-        tables.subscribers().get(any.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(any.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
     assert_eq!(
-        tables.subscribers().get(own.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(own.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
 }
@@ -4392,11 +4495,14 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
 /// The table set's liveliness subscribers are told a peer's tokens by the registry's rule: a live
 /// token reaches every subscriber on a key it intersects, a historical one only those that asked
 /// for history; a subscriber is found by its Interest's id, and the responder's end of its history
-/// marks it.
+/// marks it. A subscriber's row of the one table, on the token's key, is told nothing. Turned red
+/// by the liveliness subscribers' walk handing a subscriber's row (`fire_matching`'s kind check).
 #[test]
 fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule() {
     use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
     let mut tables = Tables::new();
+    // A subscriber's row of the same table, on the same key, is passed by every token.
+    subscribe(&mut tables, "l/a", Locality::Any, 7);
     tables
         .declare_liveliness_subscriber("l/a", false, KeyForm::default(), 1)
         .unwrap();
@@ -4408,7 +4514,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired = tables.liveliness_subscribers.fire_matching(
+        let fired = LivelinessSubscribers::of_mut(&mut tables.subscribers).fire_matching(
             "l/a",
             historical,
             |_, row: RowAccess<'_, u32>| told.push(*row.row()),
@@ -4425,10 +4531,9 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .unwrap()
             .id(),
     );
-    assert_eq!(tables.liveliness_subscribers.pattern_of(id), Some("l/a"));
+    assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        tables
-            .liveliness_subscribers
+        LivelinessSubscribers::of_mut(&mut tables.subscribers)
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -4441,7 +4546,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    tables.liveliness_subscribers.mark_history_complete(id);
+    LivelinessSubscribers::of_mut(&mut tables.subscribers).mark_history_complete(id);
     assert!(complete(&tables));
 }
 
@@ -4845,8 +4950,9 @@ fn a_variant_of_a_kind_not_kept_takes_no_room() {
 }
 
 /// Each table of declarations is read through its own slots, and a row of any of them named as
-/// data has the rank its table's walk gives it. Turned red by a table read through another
-/// kind's slots, each table holding a count of rows no other holds.
+/// data has the rank its table's walk gives it; the subscribers and the liveliness subscribers are
+/// rows of one table, read through its slots by either name. Turned red by a table read through
+/// another kind's slots, each other table holding a count of rows no other holds.
 #[test]
 fn each_table_of_declarations_is_read_through_its_own_slots() {
     let mut tables = Tables::new();
@@ -4894,7 +5000,7 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredTable::LivelinessSubscribers,
     ]
     .map(|table| tables.slots_of(table).len());
-    assert_eq!(lens, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(lens, [1, 8, 3, 4, 5, 8]);
     let last = [
         DeclaredRow::of(keyexpr.handle),
         DeclaredRow::of(subscribers[1].handle),
@@ -4903,10 +5009,12 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         DeclaredRow::of(tokens[4]),
         DeclaredRow::of(lives[5]),
     ];
-    for (declared, len) in last.into_iter().zip(lens) {
+    // The last liveliness subscriber is the eighth row of the subscribers' one table.
+    let ranks = [0, 1, 2, 3, 4, 7];
+    for (declared, rank) in last.into_iter().zip(ranks) {
         let slots = tables.slots_of(declared.table);
-        assert_eq!(slots.rank_of(declared.row), Some(len - 1));
-        assert_eq!(slots.nth_live(len - 1), Some(declared.row));
+        assert_eq!(slots.rank_of(declared.row), Some(rank));
+        assert_eq!(slots.nth_live(rank), Some(declared.row));
     }
     assert_eq!(
         DeclaredRow::of(subscribers[0].handle).table,
@@ -4915,10 +5023,11 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
 }
 
 /// A row's word names its table and its handle, and names that handle back only as a row of its
-/// own table: the first subscriber and the first liveliness subscriber hold the same handle's bits
-/// (the CONTROL), and each one's word names no row of the other's table. A word that names no
-/// table, or no handle, names no row. Turned red by a word that leaves out its table, or a
-/// handle read off a row of another table.
+/// own kind: a subscriber and a liveliness subscriber are two rows of one table (the CONTROL), and
+/// each one's word names no row of the other kind, nor does its slot read as one. A word that
+/// names no table, or no handle, names no row. Turned red by a word that leaves out its table, a
+/// handle read off a row of another kind, or a liveliness subscribers' read of a subscriber's row
+/// (`LivelinessSubscribers::get`, `undeclare_subscriber`'s kind check).
 #[test]
 fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     let mut tables = Tables::new();
@@ -4930,11 +5039,27 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
         .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
         .unwrap()
         .handle;
-    assert_eq!(
+    assert_ne!(
         DeclaredRow::of(subscriber).row,
         DeclaredRow::of(live).row,
-        "CONTROL: the two tables' first rows hold the same handle's bits"
+        "CONTROL: the two kinds' rows are two slots of one table"
     );
+    assert!(
+        tables
+            .liveliness_subscribers()
+            .get(crate::slot_map::Handle::from_bits(DeclaredRow::of(subscriber).row).unwrap())
+            .is_none(),
+        "a subscriber's slot reads as no liveliness subscriber"
+    );
+    assert!(
+        tables
+            .undeclare_subscriber(
+                crate::slot_map::Handle::from_bits(DeclaredRow::of(live).row).unwrap()
+            )
+            .is_none(),
+        "a liveliness subscriber's slot is undeclared as no subscriber"
+    );
+    assert!(tables.liveliness_subscribers().get(live).is_some());
     let word = DeclaredRow::of(subscriber).to_bits();
     assert_ne!(
         word,
@@ -6478,6 +6603,45 @@ fn facts_of(
     tables
         .entity_of(row)
         .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
+}
+
+/// A walk of the subscribers' one table by its slots, as a session's close walks it, names each row
+/// as a subscriber's, and each is undeclared as the kind its callback is: the liveliness
+/// subscriber's callback is handed back as its own, with no retraction. The CONTROL is the
+/// subscriber's row, the first slot. Turned red by `undeclare_row` refusing a liveliness
+/// subscriber's row named by the subscribers' table, which leaves a close walking it for good, or
+/// by its callback wrapped as a subscriber's.
+#[test]
+fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
+    let mut tables = Tables::new();
+    subscribe(&mut tables, "s", Locality::Any, 1);
+    tables
+        .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
+        .unwrap();
+    let mut taken = Vec::new();
+    while let Some(row) = tables.slots_of(DeclaredTable::Subscribers).nth_live(0) {
+        let undeclared = tables
+            .undeclare_row(DeclaredRow {
+                table: DeclaredTable::Subscribers,
+                row,
+            })
+            .expect("each row of the table is undeclared");
+        assert!(
+            undeclared.retraction.is_none(),
+            "each is retracted by its id"
+        );
+        taken.push(match undeclared.taken.unwrap() {
+            TakenRow::Subscriber(n) => (0, n),
+            TakenRow::LivelinessSubscriber(n) => (3, n),
+            _ => (9, 0),
+        });
+    }
+    assert_eq!(
+        taken,
+        [(0, 1), (3, 2)],
+        "CONTROL first: the subscriber's row"
+    );
+    assert!(tables.subscribers().is_empty());
 }
 
 /// One undeclaration serves every kind of entity, the kind read off the row's table: each row is

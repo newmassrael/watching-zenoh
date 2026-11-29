@@ -8,9 +8,10 @@
 //! session declares it again, under the ids it was declared with. The session keeps its
 //! declarations in lists by kind, so the sequence the cursor walks is the lists in one fixed order
 //! (`ORDER`): the key expressions first, since a subscriber or an Interest may name one, then the
-//! subscribers and the write filters' Interests (a filter's row is its Interest's place, and one
-//! that asks nothing holds its place with nothing to send), the queryables, the tokens and the
-//! liveliness subscribers' Interests. The place of an entry is its kind's offset in that order plus
+//! subscribers with the liveliness subscribers' Interests (both kinds rows of one table, each told
+//! as its row's kind says), the write filters' Interests (a filter's row is its Interest's place,
+//! and one that asks nothing holds its place with nothing to send), the queryables and the tokens.
+//! The place of an entry is its kind's offset in that order plus
 //! its index in the list, so a declaration or a retraction that is made while the replay goes on
 //! asks the cursor what to do about the peer, and every list's push and remove goes through it
 //! (`announce` and `retract_at`).
@@ -84,9 +85,16 @@ const ORDER: &[DeclaredTable] = &[
     DeclaredTable::Queryables,
     #[cfg(feature = "liveliness")]
     DeclaredTable::Tokens,
-    #[cfg(feature = "liveliness")]
-    DeclaredTable::LivelinessSubscribers,
 ];
+
+/// The table of [`ORDER`] whose slots hold the rows of `table`: the subscribers' for a liveliness
+/// subscriber, whose row is one of that table's, so its place is its rank among them.
+fn lap_of(table: DeclaredTable) -> DeclaredTable {
+    match table {
+        DeclaredTable::LivelinessSubscribers => DeclaredTable::Subscribers,
+        other => other,
+    }
+}
 
 /// What a live declaration the link refused leaves of the replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
-        held_before(super::tables(&self.session.registry), Some(table)).saturating_add(rank)
+        held_before(super::tables(&self.session.registry), Some(lap_of(table))).saturating_add(rank)
     }
 
     /// The place in the replay's order of the declaration `declared` names, the one past the last
@@ -285,7 +293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let tables = super::tables(&self.session.registry);
         let slots = tables.slots_of(declared.table);
         let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
-        held_before(tables, Some(declared.table)).saturating_add(rank)
+        held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
     }
 
     /// How many declarations the session holds, which is how many a replay owes.
@@ -712,8 +720,21 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
             return Some(Declared::Keyexpr(row.id(), row.key()));
         }
-        DeclaredTable::Subscribers => {
+        // One table holds both kinds of subscriber: a liveliness subscriber's row is told as its
+        // Interest, with the tokens alive now when it asked for them.
+        DeclaredTable::Subscribers | DeclaredTable::LivelinessSubscribers => {
             let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
+            #[cfg(feature = "liveliness")]
+            {
+                if let Some(row) = row.liveliness() {
+                    return Some(Declared::Ask {
+                        id: row.id(),
+                        key: row.key().as_str(),
+                        form: tables.wire_of(row.key()),
+                        history: row.history(),
+                    });
+                }
+            }
             (row.id(), row.key(), false)
         }
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
@@ -731,23 +752,11 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
             let row = tables.tokens().get(Handle::from_bits(bits)?)?;
             (row.id(), row.key(), false)
         }
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::LivelinessSubscribers => {
-            let row = tables
-                .liveliness_subscribers()
-                .get(Handle::from_bits(bits)?)?;
-            return Some(Declared::Ask {
-                id: row.id(),
-                key: row.key().as_str(),
-                form: tables.wire_of(row.key()),
-                history: row.history(),
-            });
-        }
         // A kind the build keeps no table of holds no row.
         #[cfg(not(feature = "queryable"))]
         DeclaredTable::Queryables => return None,
         #[cfg(not(feature = "liveliness"))]
-        DeclaredTable::Tokens | DeclaredTable::LivelinessSubscribers => return None,
+        DeclaredTable::Tokens => return None,
     };
     let kind = entity_kind(declared.table)?;
     Some(match tables.named(key) {
@@ -1024,6 +1033,89 @@ mod tests {
         assert!(
             declared_value(&tables, row).is_none(),
             "a row the tables hold no more names no declaration"
+        );
+    }
+
+    /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
+    /// this module never makes.
+    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    unsafe fn hears_no_token(
+        _context: *mut core::ffi::c_void,
+        _sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
+    ) {
+    }
+
+    /// A liveliness subscriber's row is a row of the subscribers' one table: read through a word
+    /// of either table it is its Interest, with its history, and the replay's order walks it once,
+    /// at its rank among the subscribers' slots, with no lap of its own. The CONTROL is the
+    /// subscriber declared before it, at the first place. Turned red by `declared_value` reading
+    /// the row as a subscriber's declaration, by `ORDER` walking the table's slots twice, or by a
+    /// place of the liveliness subscriber outside the subscribers' lap (`lap_of`).
+    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    #[test]
+    fn a_liveliness_subscribers_row_is_told_as_its_interest_in_the_subscribers_lap() {
+        use wz_capi_port::{LivelinessSink, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        let mut tables = super::super::CoopTables::new();
+        // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+        let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+        let subscriber = tables
+            .declare_subscriber(
+                "demo/a",
+                Locality::Any,
+                KeyForm::default(),
+                super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+            )
+            .map_err(|refused| refused.why)
+            .expect("the subscriber is declared");
+        // SAFETY: `hears_no_token` reads nothing, and no context or drop is given.
+        let sink = unsafe { LivelinessSink::raw(hears_no_token, core::ptr::null_mut(), None) };
+        let live = tables
+            .declare_liveliness_subscriber(
+                "demo/l",
+                true,
+                KeyForm::default(),
+                super::super::LivelinessRow::new(WireKey::literal().into_anchor(), sink),
+            )
+            .map_err(|refused| refused.why)
+            .expect("the liveliness subscriber is declared");
+        let bits = DeclaredRow::of(live.handle).row;
+        for table in [
+            DeclaredTable::LivelinessSubscribers,
+            DeclaredTable::Subscribers,
+        ] {
+            match declared_value(&tables, DeclaredRow { table, row: bits }) {
+                Some(Declared::Ask { id, history, .. }) => {
+                    assert_eq!(id, live.id, "the row's own id is told");
+                    assert!(history, "with the history it asked for");
+                }
+                _ => panic!("a liveliness subscriber's row is told as its Interest"),
+            }
+        }
+        assert_eq!(
+            declared_at(&tables, 0),
+            Some(DeclaredRow::of(subscriber.handle)),
+            "CONTROL: the subscriber holds the first place"
+        );
+        assert_eq!(
+            declared_at(&tables, 1),
+            Some(DeclaredRow {
+                table: DeclaredTable::Subscribers,
+                row: bits,
+            }),
+            "the liveliness subscriber is the next row of the same lap"
+        );
+        assert_eq!(
+            held_before(&tables, None),
+            2,
+            "each row holds one place: no table's slots are walked twice"
+        );
+        assert_eq!(
+            held_before(&tables, Some(lap_of(DeclaredTable::LivelinessSubscribers))),
+            0,
+            "a liveliness subscriber's place is counted from the subscribers' lap"
         );
     }
 

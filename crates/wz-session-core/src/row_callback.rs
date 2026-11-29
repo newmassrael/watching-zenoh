@@ -497,6 +497,38 @@ impl<S, L> Listener<S, L> {
             Self::Tokens(callback) => Some(callback),
         }
     }
+
+    /// The subscriber's callback, to change; `None` for a liveliness subscriber's.
+    pub fn samples_mut(&mut self) -> Option<&mut S> {
+        match self {
+            Self::Samples(callback) => Some(callback),
+            Self::Tokens(_) => None,
+        }
+    }
+
+    /// The liveliness subscriber's callback, to change; `None` for a subscriber's.
+    pub fn tokens_mut(&mut self) -> Option<&mut L> {
+        match self {
+            Self::Samples(_) => None,
+            Self::Tokens(callback) => Some(callback),
+        }
+    }
+
+    /// The subscriber's callback, the row let go of; `None` for a liveliness subscriber's.
+    pub fn into_samples(self) -> Option<S> {
+        match self {
+            Self::Samples(callback) => Some(callback),
+            Self::Tokens(_) => None,
+        }
+    }
+
+    /// The liveliness subscriber's callback, the row let go of; `None` for a subscriber's.
+    pub fn into_tokens(self) -> Option<L> {
+        match self {
+            Self::Samples(_) => None,
+            Self::Tokens(callback) => Some(callback),
+        }
+    }
 }
 
 /// A call begun on a row of the one table of subscribers ([`Listener`]), of the row's kind.

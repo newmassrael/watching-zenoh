@@ -1785,8 +1785,9 @@ pub enum RowCount {
     Queryables,
     /// `MAX_LOCAL_TOKENS`.
     Tokens,
-    /// `MAX_LIVELINESS_SUBSCRIPTIONS`.
-    LivelinessSubscribers,
+    /// `MAX_SUBSCRIPTIONS` and `MAX_LIVELINESS_SUBSCRIPTIONS` summed: the subscribers' one table of
+    /// tables that keep liveliness subscribers, whose rows are of either kind.
+    SubscribersWithLiveliness,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,
     /// `MAX_MATCHING_LISTENERS`.

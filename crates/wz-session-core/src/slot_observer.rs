@@ -1364,9 +1364,11 @@ impl<F: RowCallbacks, P: Storage>
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessOwnPolicy = P;
 
+    // The liveliness subscribers are rows of the subscribers' one table: tables that keep none
+    // hold no row of their kind, so a peer's token reaches none of them.
     #[cfg(feature = "liveliness-subscriber")]
     fn liveliness_subscribers(&self) -> Option<&Self::LivelinessSubscribers> {
-        SessionTables::kept_liveliness_subscribers(self)
+        Some(SessionTables::liveliness_subscribers(self))
     }
 
     #[cfg(feature = "liveliness-subscriber")]
@@ -1377,12 +1379,7 @@ impl<F: RowCallbacks, P: Storage>
         Option<&mut Self::LivelinessSubscribers>,
     ) {
         let (own, subscribers) = SessionTables::liveliness_mut(self);
-        (
-            Some(own),
-            <F::LivelinessPresence as crate::session_tables::Presence>::get_mut::<
-                crate::session_tables::LivelinessSubscribers<F, P>,
-            >(subscribers),
-        )
+        (Some(own), Some(subscribers))
     }
 }
 

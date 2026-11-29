@@ -95,7 +95,7 @@ impl LivelinessCall {
 
     /// End the call: `true` when it was the last call of an undeclared subscriber, whose row the
     /// session's walk of its tables then lets go of
-    /// (`SessionTables::release_drained_liveliness_subscriber`).
+    /// (`SessionTables::release_drained_subscriber`).
     pub(crate) fn end(self) -> bool {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held

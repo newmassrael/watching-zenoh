@@ -281,7 +281,16 @@ mod tests {
         let (app, sets) = unsafe { (&*addr_of!((*registry).app), &*addr_of!((*registry).sets)) };
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        assert_eq!(tables.subscribers().capacity(), rows.subscribers);
+        // The subscribers' one table holds the liveliness subscribers' rows too.
+        let liveliness = if cfg!(feature = "liveliness") {
+            rows.liveliness_subscribers
+        } else {
+            0
+        };
+        assert_eq!(
+            tables.subscribers().capacity(),
+            rows.subscribers + liveliness
+        );
         assert!(tables.subscribers().is_empty());
         assert_eq!(
             sets.len(),
