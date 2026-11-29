@@ -763,6 +763,8 @@ pub(super) struct GroupJoining {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
     pub(super) join: GroupJoin,
+    /// The config's row the group is stated in, which a refusal of it names.
+    pub(super) row: usize,
     /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
     /// The half of the transport that receives, held apart from the half that sends.
@@ -844,6 +846,9 @@ where
 pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     face: HeldFace,
     join: GroupJoin,
+    /// The config's row the group is stated in: a group is found by its face's place, and named
+    /// by this row where it is refused.
+    row: usize,
     /// The group's session; `None` once the session's end was read ([`Self::take_outcome`]).
     #[cfg(wz_round)]
     task: Option<CoopLocalJoinHandle<MulticastOutcome>>,
@@ -863,7 +868,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     link: Option<FaceLink>,
     /// What this join owes the group's read slot, the row of the group's place in the read
     /// slots' table, until the holder of that slot takes it and builds the session there
-    /// (`CoopEngine::step_groups`).
+    /// (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     seat: Option<GroupSeat<K, C>>,
     /// What a read may wait for in the group's receive itself while the session runs
@@ -1015,6 +1020,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let GroupJoining {
             face,
             join,
+            row,
             transport,
             receive,
             #[cfg(wz_round)]
@@ -1090,6 +1096,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let face = Self {
             face,
             join,
+            row,
             #[cfg(wz_round)]
             task: None,
             #[cfg(not(wz_round))]
@@ -1286,6 +1293,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         self.face.at()
     }
 
+    /// The config's row the group is stated in.
+    pub(super) fn row(&self) -> usize {
+        self.row
+    }
+
     /// What the session tells the group of its declarations.
     pub(super) fn declarations(&self) -> GroupDeclarations {
         self.join.declarations
@@ -1415,7 +1427,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::step_groups`).
+    /// builds the join's session in its row (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C>> {
         self.seat.take()
@@ -2308,7 +2320,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
 /// it with the session let go of while each record it read is handed out, and takes the session's
 /// lock for each record it dispatches. Its values are one thread's, shared with the group's face:
 /// where other threads reach the session (`threads`) the rest of a step is made under the
-/// session's lock (`CoopEngine::step_groups`), and so is its making and its leave; its receive
+/// session's lock (`CoopEngine::group_turn`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the holder builds it there from the seat the group's first join
