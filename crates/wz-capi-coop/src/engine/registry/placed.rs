@@ -281,21 +281,12 @@ mod tests {
         let (app, sets) = unsafe { (&*addr_of!((*registry).app), &*addr_of!((*registry).sets)) };
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        // The one table of entities holds the liveliness subscribers', the tokens' and the
-        // queryables' rows too.
-        let liveliness = if cfg!(feature = "liveliness") {
-            rows.liveliness_subscribers + rows.tokens
-        } else {
-            0
-        };
-        let queryables = if cfg!(feature = "queryable") {
-            rows.queryables
-        } else {
-            0
-        };
+        // A region lays the one table of entities out at the build's bound of every kind the
+        // session core's features lay out, each kind held to its own bound when the registry is
+        // bound: a region is sized as the build compiles, not as one session's limits read.
         assert_eq!(
             tables.subscribers().capacity(),
-            rows.subscribers + liveliness + queryables
+            wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
         assert_eq!(

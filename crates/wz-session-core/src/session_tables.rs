@@ -3138,18 +3138,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .with(RowCount::EntityRows, Self::subscriber_rows(rows))
     }
 
+    /// Whether the one table of entities holds rows of `kind` at all: a subscriber's always, each
+    /// other kind's where the tables keep it and the build lays its rows out. Read where a kind is
+    /// named as data, so a build that keeps none of a kind leaves every path of it out.
+    const fn keeps(kind: ListenerKind) -> bool {
+        match kind {
+            ListenerKind::Samples => true,
+            ListenerKind::Tokens => Self::LIVELINESS_ROWS,
+            ListenerKind::Token => Self::TOKEN_ROWS,
+            ListenerKind::Queries => Self::QUERYABLE_ROWS,
+        }
+    }
+
     /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
     /// its kind it holds are fewer than the bound the session's open gave, and, on a policy that
     /// enforces one, than the kind's build bound. Tables that keep no row of a kind besides the
     /// subscribers' hold subscribers alone, under the table's own rows.
     fn subscriber_kind_has_room(&self, kind: ListenerKind) -> bool {
-        let kept = match kind {
-            ListenerKind::Samples => true,
-            ListenerKind::Tokens => Self::LIVELINESS_ROWS,
-            ListenerKind::Token => Self::TOKEN_ROWS,
-            ListenerKind::Queries => Self::QUERYABLE_ROWS,
-        };
-        if !kept {
+        if !Self::keeps(kind) {
             return false;
         }
         if !Self::OTHER_ROWS {
@@ -3774,6 +3780,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             DeclaredTable::Queryables => ListenerKind::Queries,
             DeclaredTable::Keyexprs | DeclaredTable::Interests => return None,
         };
+        // A kind the tables keep no row of names none, read before the table is.
+        if !Self::keeps(kind) {
+            return None;
+        }
         self.subscribers
             .get(SubscriberHandle::from_bits(row.row)?)
             .filter(|found| found.callback.kind() == kind)
