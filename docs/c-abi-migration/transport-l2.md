@@ -216,10 +216,7 @@ The twin's lease row (L) is already under zenoh-pico's (2,229 against 2,457); th
    preset keeps is a behaviour on the wire, so it is the owner's (section 6.4).
 3. **The keep-alive tick** (`judge_keepalive`), already zenoh-pico's `_transmitted` rule.
 
-So TR4 is not built ahead of the ruling: built in the exact form it would be undone by the flag form, and
-built in the flag form it would change behaviour without one. Once ruled, TR4 is the lease as a delayed
-event of the merged chart (flag form) or the lease's due as a column the driver lane's one wait reads
-(exact form); both delete `ReadUnder` and the member's own sweep walk.
+Section 6.4 records the ruling that settles this: the exact form, re-armed lazily, for every preset.
 
 ## 6.3 TR2 read against the code: one outbound message, two transports
 
@@ -252,19 +249,43 @@ the link's dispatch (`dispatch_network_message_at` takes it) and by the group's 
 - TR2c: `MulticastTxItem` (the owned queue's item) and the tokio group loop's `multicast_tx_emit`, the
   last owned form.
 
-## 6.4 The ruling TR4 and TR6 need (one question for the owner)
+## 6.4 The ruling on the lease and the merged machine (owner-delegated, 2026-11-29)
 
-The owner ruled on 2026-11-25 that the link's machine merges into the session's with each waiting state
-owning its deadline as a delayed event and the opening state owning the open bound. The one transport
-machine then also needs: **should the lease and the keep-alive be delayed events of that one chart in
-zenoh-pico's flag form (a receipt sets a flag, a periodic `lease` event expires the link if the flag is
-clear and clears it otherwise, so a silent peer is expired between one and two leases after its last
-receipt; a keep-alive is sent each quarter lease the line was silent), for every preset, or only for the
-zenoh-pico preset with the zenoh presets keeping today's exact expiry one lease after the last receipt
-(kept outside the chart as a due column of the face) - and should a multicast member's lease and the
-group's JOIN beacon be the same events on the member's and the group's rows of that chart, so that one
-compiled transport machine serves a unicast link and a group alike?** The answer fixes TR4's form (section
-6.2) and whether TR6 compiles one transport machine or two.
+The question put: should the lease and the keep-alive be delayed events of the one merged chart in
+zenoh-pico's flag form, for every preset or only zenoh-pico's, and should a member's lease and the
+group's JOIN beacon be the same events on its rows. Decided:
+
+1. **One lease rule for every preset: exact expiry one lease after the last receipt** (the zenoh
+   protocol's semantics), as a delayed event of the one merged chart re-armed lazily. A receipt only
+   stores the instant the peer was heard (one word, no timer operation on the receive path: the same
+   receive cost as zenoh-pico's flag); the `lease` event fires at heard plus lease and, if heard moved,
+   re-arms for the time left, else expires the peer. The keep-alive is the same pattern on the transmit
+   side: an event at the start of a quarter lease that sends a KeepAlive only if nothing was sent since
+   (zenoh-pico's `_transmitted` rule, which `judge_keepalive` already is). No preset split, no second
+   form.
+2. **A member's lease and the group's JOIN beacon are the same events** on the member rows
+   (`PeerRx`) and the group row of that chart: a member's lease is a peer's lease, the JOIN beacon is
+   the group's keep-alive with its advertisement as payload. One compiled transport machine serves a
+   unicast link and a group (TR6 compiles one machine with rows of both kinds).
+
+Until SCE ADR 0168 stage 1 compiles the chart, the rule is a due column with the same lazy re-arm: the
+link's lease and keep-alive due is a word of the link the driver lane's one wait reads, written by
+whatever may bring a deadline earlier (a lease adopted, a stamp changed through its door, a duty armed
+or lowered, the declaration watch begun) and read anew at the due itself. TR4 is that column (section
+6.5).
+
+## 6.5 TR4 as built (link side)
+
+The link's lease and keep-alive due is a word of the link (`crates/wz-session-core/src/session_actions.rs`
+@ `due_ms: R::Word,`), the column the driver lane's one wait reads, re-armed lazily: a receipt or a frame
+stores its stamp and nothing else; a door that may bring a deadline earlier (a lease adopted, a stamp
+changed, a duty armed or lowered through `set_lease_armed`, `arm_keepalive`, `stop_keepalive`, the
+declaration watch begun) re-arms it to be read at the next step; at the due the timers read the
+deadlines, judge what has passed and hold what is left. `TransportTimers`' per-step comparison of what
+the deadlines were read under (the move count and the two armed flags) and the link's move count are
+deleted: a step before the due compares one word. A re-arm written while the timers read is kept by a
+reading mark the hold must find (`begin_due_read`, `hold_due`). The group's members and beacon are the
+group lane's, on `PeerRx` (section 7).
 
 ## 7. Seams
 

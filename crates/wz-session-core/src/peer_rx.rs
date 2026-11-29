@@ -57,11 +57,12 @@ impl<W: WordCell> PeerRx<W> {
     }
 
     /// Hold the peer `zid` of role `whatami`, heard at `now_ms` and held to `lease_ms`: what a
-    /// link's admitted Open and a member's first JOIN do. The gates are seeded apart, by the Open's
-    /// initial number or the JOIN's next numbers ([`Self::gates`]).
-    pub fn admit(&mut self, zid: SessionZid, whatami: WhatAmI, lease_ms: u64, now_ms: u64) {
+    /// link's admitted Open and a member's JOIN do. The gates are seeded apart, by the Open's
+    /// initial number or the JOIN's next numbers ([`Self::gates`]). A role the peer stated in a
+    /// code this build reads as none (a member's JOIN may) is held as unknown, `None`.
+    pub fn admit(&mut self, zid: SessionZid, whatami: Option<WhatAmI>, lease_ms: u64, now_ms: u64) {
         self.zid = Some(zid);
-        self.whatami = Some(whatami);
+        self.whatami = whatami;
         self.lease_ms.store(lease_ms, Ordering::Relaxed);
         self.heard(now_ms);
     }
@@ -152,7 +153,7 @@ mod tests {
 
     fn admitted(lease_ms: u64, now_ms: u64) -> PeerRx {
         let mut peer = row();
-        peer.admit([1, 2, 3, 4].into(), WhatAmI::Peer, lease_ms, now_ms);
+        peer.admit([1, 2, 3, 4].into(), Some(WhatAmI::Peer), lease_ms, now_ms);
         peer
     }
 

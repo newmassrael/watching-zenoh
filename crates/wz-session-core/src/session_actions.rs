@@ -1752,6 +1752,13 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
+/// [`LinkState`]'s due when it is to be read anew at the next step: re-armed, or never read.
+const DUE_READ_ANEW: u64 = 0;
+/// [`LinkState`]'s due while the timers read the deadlines ([`LinkState::begin_due_read`]). A
+/// deadline that came to this instant is read anew at each step, which costs a read and misses
+/// nothing.
+const DUE_READING: u64 = u64::MAX - 1;
+
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
 /// of the former flat `SessionLinkActions`: `tx` is the link's transmit half
@@ -1801,12 +1808,15 @@ pub struct LinkState<R: SessionRuntime> {
     /// at every step of the link. Reached through [`Self::stamps()`], the `fact_*` doors and
     /// the deadlines' read while their duty is armed.
     stamps: StampWords<R::Word>,
-    /// How many writes may have brought this link's lease or keep-alive deadline earlier: a stamp
-    /// changed through a door or cleared, a lease adopted, the watch of the peer's declarations
-    /// begun. The session's timers keep the deadlines they read and read them again only once one
-    /// falls due or this count moves (`TransportTimers::fire_due`), so what moves a deadline only
-    /// later (a receipt, a frame sent, a tick ended) costs a step no reading of them.
-    deadlines_moved: R::Word,
+    /// The link's lease and keep-alive due, the column a drive loop's one wait reads: the first
+    /// instant either is to be judged, as the session's timers last read it
+    /// (`TransportTimers::fire_due`), `u64::MAX` while neither duty is armed. A write that may
+    /// bring a deadline earlier (a stamp changed through a door or cleared, a lease adopted, a duty
+    /// armed or lowered, the watch of the peer's declarations begun) re-arms it to be read anew at
+    /// the next step ([`Self::rearm`]); what moves a deadline only later (a receipt, a frame sent,
+    /// a tick ended) writes nothing here and is found when the held due comes, which reads the
+    /// deadlines again: the lazy re-arm of a deferred timer, so a receipt costs one store.
+    due_ms: R::Word,
     /// The send limits this link was established with.
     #[cfg(any(
         feature = "codec-push",
@@ -2108,7 +2118,7 @@ macro_rules! link_stamp_doors {
                         answer
                     });
                     if changed {
-                        self.note_deadlines_moved();
+                        self.rearm();
                     }
                     answer
                 }
@@ -2169,26 +2179,72 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 }
 
 impl<R: SessionRuntime> LinkState<R> {
-    /// Count a write that may have brought a deadline of this link earlier, once it is written: a
-    /// reader that sees the count sees the write.
+    /// Have the link's due read anew at the next step, once a write that may have brought a
+    /// deadline earlier is written: a reader that sees the re-arm sees the write.
     #[inline]
-    pub(crate) fn note_deadlines_moved(&self) {
-        crate::runtime_cell::WordCell::fetch_add(
-            &self.deadlines_moved,
-            1,
-            core::sync::atomic::Ordering::AcqRel,
+    pub(crate) fn rearm(&self) {
+        crate::runtime_cell::WordCell::store(
+            &self.due_ms,
+            DUE_READ_ANEW,
+            core::sync::atomic::Ordering::Release,
         );
     }
 
-    /// The count of writes that may have brought a deadline of this link earlier: the timers read
-    /// the deadlines again when it is not the count they last read them under.
-    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    /// The link's due as the timers last read it (`u64::MAX`: no duty armed), `None` where it is
+    /// to be read anew: re-armed, or being read.
     #[inline]
-    pub(crate) fn deadlines_moved(&self) -> u64 {
-        crate::runtime_cell::WordCell::load(
-            &self.deadlines_moved,
+    pub(crate) fn held_due_ms(&self) -> Option<u64> {
+        let due = crate::runtime_cell::WordCell::load(
+            &self.due_ms,
             core::sync::atomic::Ordering::Acquire,
-        )
+        );
+        (due != DUE_READ_ANEW && due != DUE_READING).then_some(due)
+    }
+
+    /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
+    /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The mark is
+    /// taken whatever the word held, and the reads after it see every write a re-arm before it
+    /// covered.
+    pub(crate) fn begin_due_read(&self) {
+        use core::sync::atomic::Ordering;
+        let mut seen = crate::runtime_cell::WordCell::load(&self.due_ms, Ordering::Acquire);
+        while let Err(now) = crate::runtime_cell::WordCell::compare_exchange(
+            &self.due_ms,
+            seen,
+            DUE_READING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            seen = now;
+        }
+    }
+
+    /// Hold `due_ms` as the link's due, read since [`Self::begin_due_read`], unless a re-arm came
+    /// in between; `0` is a due to be read anew.
+    pub(crate) fn hold_due(&self, due_ms: u64) {
+        use core::sync::atomic::Ordering;
+        let _ = crate::runtime_cell::WordCell::compare_exchange(
+            &self.due_ms,
+            DUE_READING,
+            due_ms,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Arm or lower the link's lease monitor, and have the due read anew.
+    pub fn set_lease_armed(&self, armed: bool) {
+        self.lease_armed
+            .store(armed, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
+    }
+
+    /// Lower the link's keepalive worker, and have the due read anew.
+    #[cfg(feature = "transport-keepalive")]
+    pub fn stop_keepalive(&self) {
+        self.keepalive_armed
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
     }
 
     /// Stamp the receipt of a transport message at `now_ms`, with one store. A receipt moves the
@@ -2212,6 +2268,7 @@ impl<R: SessionRuntime> LinkState<R> {
             .store(false, core::sync::atomic::Ordering::Relaxed);
         self.keepalive_armed
             .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.rearm();
     }
 
     /// R2943 — the reliability class egress selection matches this link on:
@@ -3768,7 +3825,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "alloc")]
                 pending_batch: R::new_mutex(None::<crate::link::RxBytes>),
                 stamps: StampWords::new(),
-                deadlines_moved: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                due_ms: <R::Word as crate::runtime_cell::WordCell>::new(DUE_READ_ANEW),
                 #[cfg(any(
                     feature = "codec-push",
                     feature = "codec-request",
@@ -8895,7 +8952,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // is after the cookie is judged.
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
             // A shorter lease adopted brings both deadlines earlier.
-            self.link.note_deadlines_moved();
+            self.link.rearm();
         });
     }
 
@@ -9040,7 +9097,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // unicast/transport.c:193).
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
             // A shorter lease adopted brings both deadlines earlier.
-            self.link.note_deadlines_moved();
+            self.link.rearm();
             OpenAckAdmission::Taken
         })
     }
@@ -9493,9 +9550,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// them all off its keepalive service before it spends the time the closes take.
     pub fn stop_keepalives(&self) {
         #[cfg(feature = "transport-keepalive")]
-        self.link
-            .keepalive_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link.stop_keepalive();
     }
 
     /// Close this session because the node that holds it can no longer serve it: it is one of
@@ -15895,7 +15950,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the duties
             // that read them are lowered (`StampWords`).
             self.link.stamps.clear();
-            self.link.note_deadlines_moved();
+            self.link.rearm();
             // The replacement's handshake is written bare, and its establishment settles the
             // compression anew from what that handshake negotiates.
             #[cfg(feature = "transport-compression")]
@@ -16035,7 +16090,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .is_ok()
         };
         if begun {
-            self.link.note_deadlines_moved();
+            self.link.rearm();
         }
     }
 
@@ -17265,18 +17320,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             .note_action(|t| t.start_lease_monitor = t.start_lease_monitor.saturating_add(1));
         // The monitor is the drive loop's lease deadline; arming it is what
         // gives this link one (`drive::lease_wake_deadline`).
-        self.link()
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(true);
     }
 
     #[inline]
     fn stop_lease_monitor(&mut self) {
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
-        self.link()
-            .lease_armed
-            .store(false, core::sync::atomic::Ordering::SeqCst);
+        self.link().set_lease_armed(false);
     }
 
     #[inline]
@@ -17303,9 +17354,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             self.inner.note_action(|t| {
                 t.stop_keepalive_worker = t.stop_keepalive_worker.saturating_add(1)
             });
-            self.link()
-                .keepalive_armed
-                .store(false, core::sync::atomic::Ordering::SeqCst);
+            self.link().stop_keepalive();
         }
     }
 
