@@ -4315,11 +4315,12 @@ impl SharedSession {
     /// no one delivers, which measures as "1 slot fired" and reaches the
     /// application as silence.
     ///
-    /// Flushing the WHOLE observer is correct HERE, where it would not be on a
-    /// node with one shared observer: `face_up` builds a fresh
-    /// `ApplicationLayerObserver` per face, so this observer's remote tokens
-    /// all came from THIS face. That per-face scoping is what lets pico's
-    /// single-session "flush everything" transcribe without attribution.
+    /// The flush retracts the tokens of this face's peer and no other: a peer's
+    /// tokens are kept in the face's own peer tables, apart from the
+    /// application half that holds the liveliness subscribers, so pico's
+    /// single-session "flush everything" transcribes per face without
+    /// attribution, and stays per face when the faces share one application
+    /// half (`slot_observer`'s `a_link_loss_retracts_the_tokens_of_its_own_face_alone`).
     pub fn face_down(&self, id: u64) {
         // R3074 -- the node at the far end leaves the gossip graph with its face, so a node that
         // returns is told of as a new one. Upstream's gossip tells nobody that a link went.

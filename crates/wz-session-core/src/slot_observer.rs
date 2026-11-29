@@ -3463,6 +3463,58 @@ mod tests {
         );
     }
 
+    /// One application half dispatched with two faces' tables retracts, at one face's link loss,
+    /// the tokens that face's peer declared and no other: the other face's token is retracted at
+    /// its own loss. What a half shared by several faces relies on, since a face that goes may
+    /// flush only what came in on it. Red on a flush that retracts tokens the half holds for every
+    /// face, where the first flush would tell both `Delete`s and the second none.
+    #[cfg(all(feature = "liveliness-subscriber", feature = "alloc"))]
+    #[test]
+    fn a_link_loss_retracts_the_tokens_of_its_own_face_alone() {
+        use crate::declare::liveliness_sample::LivelinessSampleKind;
+        use crate::session_tables::KeyForm;
+        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
+        let mut requesters = Req::new();
+        let on_a = observer
+            .tables
+            .declare_liveliness_subscriber("t/a", false, KeyForm::default(), AskedRow)
+            .expect("a table of the build's bound has room");
+        let on_b = observer
+            .tables
+            .declare_liveliness_subscriber("t/b", false, KeyForm::default(), AskedRow)
+            .expect("a table of the build's bound has room");
+        let token = |id: u64, key: &str| {
+            frame(vec![NetworkMessage::Declare(Box::new(
+                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
+            ))])
+        };
+        let mut log = TokenLog::default();
+        crate::driver_loop::deliver_frame(&token(5, "t/a"), |event| {
+            observer.dispatch_event(&mut log, &mut first, &mut requesters, event);
+        });
+        crate::driver_loop::deliver_frame(&token(5, "t/b"), |event| {
+            observer.dispatch_event(&mut log, &mut second, &mut requesters, event);
+        });
+        log.0.clear();
+        assert_eq!(
+            observer.flush_liveliness_on_link_loss(&mut log, &mut first),
+            1
+        );
+        assert_eq!(log.0, vec![(on_a.handle, LivelinessSampleKind::Delete)]);
+        assert_eq!(
+            observer.flush_liveliness_on_link_loss(&mut log, &mut second),
+            1
+        );
+        assert_eq!(
+            log.0,
+            vec![
+                (on_a.handle, LivelinessSampleKind::Delete),
+                (on_b.handle, LivelinessSampleKind::Delete)
+            ]
+        );
+    }
+
     /// A caller that took each peer token itself (`TakenAhead::tokens`) leaves the tokens' plane
     /// only the mark a responder's `DeclFinal` sets: the token is neither told to a row nor bound
     /// in the peer's table, and the history subscriber's replay is marked ended all the same. The
