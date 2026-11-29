@@ -9700,9 +9700,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
-    /// Ask this session's link for the tokens `row` matches: an `Interest` under an interest id
-    /// of this session's own, naming the key as `(mapping_id, suffix)` (the row's pattern when
-    /// `mapping_id` is `0`), recorded for the reconnect replay and sent as one step, as
+    /// Ask this session's link for the tokens `row` matches: an `Interest` under the row's id
+    /// (the node issues it from the space its links take their interest ids from,
+    /// `SessionLinkActions::share_node_ids`), naming the key as `(mapping_id, suffix)` (the
+    /// row's pattern when `mapping_id` is `0`), recorded for the reconnect replay and sent as one step, as
     /// [`Self::declare_liveliness_subscriber`] asks. An aliased form is refused before anything
     /// is sent when the mapping is unknown (`UnknownMapping`) or the session is not established
     /// (`NotEstablished`), as [`Self::declare_liveliness_subscriber_aliased`] refuses; a refused
@@ -9731,11 +9732,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 }
                 suffix
             };
-            let interest_id = u64::from(
-                self.actions()
-                    .alloc_next_interest_id()
-                    .ok_or(LivelinessSubscriberAliasError::IdsExhausted)?,
-            );
+            // The row's id, which the node issued from the space this link's own interest ids
+            // come from: a link's `DeclFinal` then names the row, whose `history_complete` it
+            // marks, and the same id is asked on every link.
+            let interest_id = u64::from(row.id());
             let history = row.options().effective_history();
             self.actions()
                 .declare_subscriber_interest_recorded(

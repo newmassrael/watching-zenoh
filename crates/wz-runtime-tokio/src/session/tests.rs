@@ -10122,12 +10122,12 @@ fn a_token_row_is_refused_without_the_token_feature() {
     assert_eq!(driver.frame_count(), before, "and send nothing");
 }
 
-/// A liveliness subscriber's row is held under the id the caller issued, and what a link was
-/// asked for it under an interest id of that session's own: the announcement's drop ends the
-/// interest and leaves the row registered; the row's drop unregisters it and sends nothing. Red
-/// on an announcement asked under the row's id (`announce_liveliness_subscriber_row`'s
-/// `alloc_next_interest_id`), on an announcement whose drop unregisters, or on a row whose drop
-/// sends.
+/// A liveliness subscriber's row is held under the id the caller issued, and a link is asked for
+/// it under that same id, the session's own interest counter untouched: the announcement's drop
+/// ends the interest and leaves the row registered; the row's drop unregisters it and sends
+/// nothing. Red on an announcement asked under an id of the session's own
+/// (`announce_liveliness_subscriber_row`'s `u64::from(row.id())`), on an announcement whose drop
+/// unregisters, or on a row whose drop sends.
 #[cfg(feature = "liveliness-subscriber")]
 #[test]
 fn a_liveliness_subscriber_row_outlives_what_its_link_was_asked_of_it() {
@@ -10160,8 +10160,16 @@ fn a_liveliness_subscriber_row_outlives_what_its_link_was_asked_of_it() {
     assert_eq!(driver.frame_count(), 1, "one Interest for the row");
     assert_eq!(
         asked.interest_id(),
+        5,
+        "the link is asked under the row's id"
+    );
+    assert_eq!(
+        session
+            .actions()
+            .next_outbound_interest_id
+            .load(Ordering::Relaxed),
         40,
-        "the link is asked under the session's own interest id"
+        "the session's own interest counter is not taken from"
     );
     drop(asked);
     assert_eq!(

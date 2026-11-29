@@ -1330,8 +1330,8 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriber<R, T> {
 /// [`Session::register_liveliness_subscriber_row`], under the id the node issued it.
 ///
 /// A token's news reaches the row by its key, from whichever link it came; each link's
-/// `Interest` is under an id of that link's own, so the row's `history_complete` is not
-/// kept (a link's `DeclFinal` names the link's interest, not the row).
+/// `Interest` is under the row's id, so a link's `DeclFinal` names the row and marks its
+/// `history_complete`.
 ///
 /// Dropping the row kills its callback cell first, so a sample staged and not yet drained is
 /// suppressed, and then takes the row out of the table; it sends nothing. A holder drops the row
@@ -1397,8 +1397,8 @@ impl<R: SessionRuntime> Drop for LivelinessSubscriberRow<R> {
     }
 }
 
-/// What one link was asked for a [`LivelinessSubscriberRow`]: an `Interest` under an id of the
-/// link's own, whose drop sends the link its `Interest(Final)` and leaves the row registered. It
+/// What one link was asked for a [`LivelinessSubscriberRow`]: an `Interest` under the row's id,
+/// whose drop sends the link its `Interest(Final)` and leaves the row registered. It
 /// holds its session weakly: once the session is gone its peer has seen it close, which ended
 /// the interest, and nothing is sent. Made by [`Session::announce_liveliness_subscriber_row`].
 #[must_use = "a liveliness subscriber announcement ends its interest when it is dropped"]
