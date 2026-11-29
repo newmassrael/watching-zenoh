@@ -33,21 +33,131 @@
 //! allocator and no unwinding can do about a malformed reply: the drain skips it, as it
 //! skips a reply whose bounded field overflows on the heap profile.
 
-use sce_forge_runtime::codec::{Bounded, CodecError, SceSink};
-use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-use wz_codecs::ext_zbuf::ExtZbufParts;
-use wz_codecs::ext_zint::ExtZintParts;
-use wz_codecs::response::{ResponseParts, ResponsePartsBody, ResponseWire};
+use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::wire_const;
-use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
-use wz_codecs::wireexpr_local::WireexprLocalParts;
-use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF, EXT_FLAG_Z};
-use crate::lent_layout::{filled, IdentityBody, Layout, UNUSED_ENTRY};
+use crate::lent_control::with_z;
+use crate::lent_layout::Layout;
 use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use crate::sample::QosLevel;
+
+/// The bit the generated `Response::encode` derives from the key's `Local` arm.
+const LOCAL_KEY: u8 = 0x40;
+
+/// An encoding's bytes after its header: the packed id, and the schema's length and bytes when it
+/// carries one.
+fn write_encoding(out: &mut Layout<'_>, encoding: Option<crate::reply_stage::EncodingParts<'_>>) {
+    let Some(encoding) = encoding else {
+        return;
+    };
+    out.vle(u64::from(encoding.packed_id));
+    if let Some(schema) = encoding.schema {
+        out.vle(schema.len() as u64);
+        out.bytes(schema);
+    }
+}
+
+/// What a directly written reply writes besides its fixed parts (see
+/// `ResponseWriter::direct_view`).
+struct PartsView<'a> {
+    body: BodyView<'a>,
+    qos_extension: bool,
+}
+
+/// The body of a directly written reply.
+enum BodyView<'a> {
+    /// A Put: its payload, the encoding a build that emits one writes, and what else it carries.
+    Put {
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        extras: BodyExtras<'a>,
+    },
+    /// A Del, and what it carries.
+    Del { extras: BodyExtras<'a> },
+    /// An Err: its payload and encoding, the id packed as the owned builder packs it.
+    #[cfg(feature = "query-reply-err")]
+    Err {
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+    },
+}
+
+/// What a Put or a Del of a reply carries besides its payload and its encoding, as far as the
+/// build emits it: the timestamp, then the extension chain of the source info and the attachment.
+/// The codec's encoder writes the same parts (`write_reply`, the tests' reference): the timestamp
+/// after the body's header (and before a Put's encoding), the chain after the encoding.
+#[derive(Clone, Copy)]
+struct BodyExtras<'a> {
+    timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
+    /// The source info's identity body; empty when the reply names none.
+    source_info: &'a [u8],
+    /// The attachment's entry header, of the body it rides, and its bytes.
+    attachment: Option<(u8, &'a [u8])>,
+}
+
+/// A Put's and a Del's header flags: a timestamp follows (`T`), an extension chain follows (`Z`).
+const BODY_FLAG_T: u8 = 0x20;
+const BODY_FLAG_Z: u8 = 0x80;
+
+/// The longest clock identity a timestamp carries (the codec's bound on `Timestamp::zid`).
+const TIMESTAMP_ZID_MAX: usize = 16;
+
+impl BodyExtras<'_> {
+    /// Whether an extension chain follows the body's header.
+    fn chained(&self) -> bool {
+        !self.source_info.is_empty() || self.attachment.is_some()
+    }
+
+    /// The flags the extras set on the header of the body they ride.
+    fn flags(&self) -> u8 {
+        let stamped = if self.timestamp.is_some() {
+            BODY_FLAG_T
+        } else {
+            0
+        };
+        let chained = if self.chained() { BODY_FLAG_Z } else { 0 };
+        stamped | chained
+    }
+
+    /// The protocol bounds the codec's encoder holds the extras to: a timestamp's identity of at
+    /// most [`TIMESTAMP_ZID_MAX`] bytes, an attachment of at most a `u32` length.
+    fn bounds(&self) -> Result<(), CodecError> {
+        let zid = self.timestamp.map_or(0, |stamp| stamp.zid.len());
+        let attachment = self.attachment.map_or(0, |(_, bytes)| bytes.len());
+        if zid <= TIMESTAMP_ZID_MAX && attachment <= u32::MAX as usize {
+            Ok(())
+        } else {
+            Err(CodecError::LengthOutOfRange)
+        }
+    }
+
+    /// The timestamp into `out`, as the codec writes one: the time, then the identity's length
+    /// and bytes.
+    fn write_timestamp(&self, out: &mut Layout<'_>) {
+        if let Some(stamp) = self.timestamp {
+            out.vle(stamp.time);
+            out.vle(stamp.zid.len() as u64);
+            out.bytes(stamp.zid);
+        }
+    }
+
+    /// The extension chain into `out`: the source info, then the attachment, the chain flag on
+    /// each entry but the last.
+    fn write_chain(&self, out: &mut Layout<'_>) {
+        if !self.source_info.is_empty() {
+            out.zbuf_entry(
+                crate::ext_header::body_eid::SOURCE_INFO,
+                self.attachment.is_some(),
+                self.source_info,
+            );
+        }
+        if let Some((header, bytes)) = self.attachment {
+            out.zbuf_entry(header, false, bytes);
+        }
+    }
+}
 
 /// Whether a transmit buffer that hands out no window can be written: only the fragment window of
 /// `transport-fragmentation` is one. Elsewhere its branch folds away, and no reply is written
@@ -70,6 +180,11 @@ const DEL_HEADER: u8 = 0x02;
 /// `zextzbuf!(0x3, false)`, ENC_ZBUF with no `M` flag.
 const RESPONDER_EXT_HEADER: u8 = ext_identity(0x03, false, EXT_ENC_ZBUF);
 
+/// The bytes of an identity extension's body at its longest: the length nibble, a
+/// 16-byte zid, and two VLE `u32`s of five bytes (the responder carries only the
+/// first).
+const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
+
 /// How a reply names its key on the wire: an id, the rest of the key after it, and whether the id
 /// is of the sender's space (the envelope's `M` bit). The literal is the id 0 and the whole key.
 #[derive(Clone, Copy)]
@@ -90,8 +205,48 @@ pub enum ResponseRefusal {
     ResponderIdentity,
 }
 
+/// The body of an identity extension (`[(zid_len - 1) << 4 | zid | VLE(eid) |
+/// VLE(sn)?]`), laid out in an array on the writer. The bytes
+/// `encode_responder_ext_body` and `encode_source_info_ext_body` make in a `Vec`.
+#[derive(Clone)]
+struct IdentityBody {
+    bytes: [u8; IDENTITY_EXT_BODY_BYTES],
+    len: u8,
+}
+
+impl IdentityBody {
+    const NONE: Self = Self {
+        bytes: [0; IDENTITY_EXT_BODY_BYTES],
+        len: 0,
+    };
+
+    /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked
+    /// that `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would
+    /// be refused as `BufferOverflow`, not cut.
+    fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
+        let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
+        let mut out = Layout::window(&mut bytes);
+        out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
+        out.bytes(zid);
+        out.vle(u64::from(eid));
+        if let Some(sn) = sn {
+            out.vle(u64::from(sn));
+        }
+        let left = out.left().ok_or(CodecError::BufferOverflow)?;
+        // What is left is a part of the array, so the length laid out is at most its 27 bytes.
+        let len = u8::try_from(IDENTITY_EXT_BODY_BYTES.wrapping_sub(left))
+            .map_err(|_| CodecError::BufferOverflow)?;
+        Ok(Self { bytes, len })
+    }
+
+    /// The body's bytes, as the extension's value.
+    fn value(&self) -> &[u8] {
+        self.bytes.get(..usize::from(self.len)).unwrap_or_default()
+    }
+}
+
 /// An Err's own encoding, when it names one: the id, and the schema's bytes when it has one.
-#[cfg(feature = "query-reply-err")]
+#[cfg(all(test, feature = "alloc", feature = "query-reply-err"))]
 type ErrEncoding<'a> = Option<(u32, Option<&'a [u8]>)>;
 
 /// A staged reply, ready to encode: the description it borrows and the two extension
@@ -187,365 +342,610 @@ impl<'a> ResponseWriter<'a> {
             _ => IdentityBody::NONE,
         }
     }
-    /// Encode the `Response` into any sink, in turn: the bytes the codec's generated writer writes
-    /// for the reply's parts. A transmit sink is written through [`Self::encode_tx`], which stores a
-    /// reply in one window.
+    /// Encode the `Response` into any sink, written in turn by the direct layout: the bytes the
+    /// codec's own encoder writes for the same reply (`encode_generic`, the tests' reference). A
+    /// transmit sink is written through [`Self::encode_tx`], which stores a reply in one window.
     pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
+        self.direct_bounds()?;
+        self.write_through(sink)
+    }
+
+    /// The direct layout into `sink` in turn, the bounds already held.
+    fn write_through(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
         let mut out = Layout::in_turn(sink);
-        self.write_layout(&mut out)?;
+        self.write_layout(&mut out);
         out.finish()
     }
 
     /// [`Self::encode`] into a transmit sink, which can hand out a window: the reply's bytes are
-    /// stored where they go (`lent_layout::store_tx`), into the whole room of a slot with no count
-    /// of them first, or into a window of the counted length of a buffer without one. A buffer that
-    /// hands out no window, the fragment window, is written in turn.
+    /// stored where they go, in the order the generated encoders write them, into the whole room
+    /// of a buffer with an end (a slot) with no count of them first, or into a window of the
+    /// measured length of one without. A buffer that hands out no window, the fragment window, is
+    /// written in turn by the same layout.
+    ///
+    /// Building the codec's `Response` for the reply moves a record that holds a chain of eight
+    /// extension entries inline at every level, encodes it through the generic variant walk and
+    /// writes it a byte at a time through a trait object; the bytes of the window are the same
+    /// (`encode_generic` is the reference the tests hold this path to), and the time of the two
+    /// on the kit is in `docs/query-answer-path.md`.
     pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError> + ?Sized>(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {
+        self.direct_bounds()?;
         // Every buffer of a build without fragmentation hands out a window.
         crate::lent_layout::store_tx(
             sink,
             WINDOWLESS_REACHABLE,
-            &|out: &mut Layout<'_>| -> Result<(), CodecError> { self.write_layout(out) },
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> {
+                self.write_layout(out);
+                Ok(())
+            },
         )
     }
 
-    /// The bytes [`Self::encode_tx`] writes for this reply, its writer run into a count with
-    /// nothing written: the size a session asks its link to lend for it. A reply past a protocol
-    /// bound is refused with the error [`Self::encode_tx`] refuses it with.
+    /// The bytes [`Self::encode_tx`] writes for this reply, counted by the direct layout with
+    /// nothing written: the size a session asks its link to lend for it. No pass of an encoder
+    /// counts a reply, whatever it carries. A reply past a protocol bound is refused with the error
+    /// [`Self::encode_tx`] refuses it with.
     pub fn encoded_len(&self) -> Result<usize, CodecError> {
-        let mut out = Layout::count();
-        self.write_layout(&mut out)?;
-        Ok(out.counted())
+        self.direct_bounds()?;
+        Ok(self.direct_len())
     }
 
-    /// [`Self::encoded_len`] of a reply the tests know to be within its bounds.
-    #[cfg(all(test, feature = "alloc"))]
+    /// The protocol bounds the codec's encoder holds a reply to, held by the direct writer too, so
+    /// both refuse the same reply with the same `LengthOutOfRange`: the keyexpr's `u16` length,
+    /// the schema's `u8` length, the payload's and the attachment's `u32` length, and a
+    /// timestamp's identity of at most [`TIMESTAMP_ZID_MAX`] bytes.
+    fn direct_bounds(&self) -> Result<(), CodecError> {
+        let within = |len: usize, max: usize| {
+            if len <= max {
+                Ok(())
+            } else {
+                Err(CodecError::LengthOutOfRange)
+            }
+        };
+        within(self.parts.keyexpr.len(), usize::from(u16::MAX))?;
+        let (payload, encoding) = match self.direct_view().body {
+            BodyView::Put {
+                payload,
+                encoding,
+                extras,
+            } => {
+                extras.bounds()?;
+                (payload, encoding)
+            }
+            BodyView::Del { extras } => return extras.bounds(),
+            #[cfg(feature = "query-reply-err")]
+            BodyView::Err { payload, encoding } => (payload, encoding),
+        };
+        if let Some(schema) = encoding.and_then(|encoding| encoding.schema) {
+            within(schema.len(), usize::from(u8::MAX))?;
+        }
+        within(payload.len(), u32::MAX as usize)
+    }
+
+    /// The bytes [`Self::write_layout`] writes, counted: the same layout, laid out into nothing.
     fn direct_len(&self) -> usize {
-        self.encoded_len().unwrap_or(0)
+        let mut out = Layout::count();
+        self.write_layout(&mut out);
+        out.counted()
     }
 
-    /// The reply's bytes into `out`: its parts ([`Self::with_parts`]) written by the codec's
-    /// generated writer of a `Response`, which derives each header's flags from what the parts
-    /// hold. `LengthOutOfRange`, with nothing laid out, for a field past its protocol bound.
+    /// The reply's bytes into `out`, in the order the generated encoders write them: the
+    /// envelope's header (the `N` bit when a suffix follows the key's id, the `M` bit when the id
+    /// is of the sender's space, which the literal's is, and the chain flag when an extension
+    /// follows), the request id, the key's id and its suffix, the QoS extension and the
+    /// responder's if there are any (the chain flag on each but the last), then the body: the
+    /// Reply's header and a Put's (its header, timestamp, encoding, extension chain and payload)
+    /// or a Del's (its header, timestamp and extension chain), or an Err's (its header, encoding
+    /// and payload).
     ///
     /// The one body of the reply's bytes, for its count, its window and its sink alike: out of
-    /// line, so no caller holds a copy of it, and the generated writer is compiled once, over the
-    /// layout, whoever sends the reply.
+    /// line, so no caller holds a copy of it.
     #[inline(never)]
-    fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
-        self.with_parts(|response| {
-            let Ok(()) = ResponseWire::write_source(response, out);
-        })
-    }
-}
-
-/// The `Response` envelope header of a reply that names its keyexpr inline:
-/// `N_MID_RESPONSE | N` (a suffix follows the id). The `M` flag derives from the
-/// `Local` arm at encode time, and `Z` is added when the envelope carries
-/// extensions.
-const RESPONSE_HEADER: u8 = wire_const::N_MID_RESPONSE | wire_const::FLAG_N_N;
-
-/// The entries the envelope's extension chain holds at most: the QoS and the responder.
-const ENVELOPE_ENTRIES: usize = 2;
-
-/// The entries a Put's or a Del's extension chain holds at most: the source info and the
-/// attachment.
-const BODY_ENTRIES: usize = 2;
-
-/// An integer-valued extension entry.
-const fn zint_entry<'a>(header: u8, body: &'a ExtZintParts) -> ExtEntryParts<'a> {
-    ExtEntryParts {
-        header,
-        body: ExtEntryPartsBody::CodecZenohExtZint(body),
-    }
-}
-
-/// Set the chain-continuation `Z` bit on every entry but the last, which ends the
-/// chain: [`crate::ext_nodeid::apply_chain_z_bits`] over the codec's parts entries.
-fn link_chain(chain: &mut [ExtEntryParts<'_>]) {
-    let Some(last) = chain.len().checked_sub(1) else {
-        return;
-    };
-    for (index, entry) in chain.iter_mut().enumerate() {
-        entry.header = if index == last {
-            entry.header & !EXT_FLAG_Z
-        } else {
-            entry.header | EXT_FLAG_Z
+    fn write_layout(&self, out: &mut Layout<'_>) {
+        let parts = &self.parts;
+        let PartsView {
+            body,
+            qos_extension,
+        } = self.direct_view();
+        let identity = self.responder.value();
+        let responder = !identity.is_empty();
+        let name = self.key_name();
+        let mut header = wire_const::N_MID_RESPONSE;
+        if name.suffix.is_some() {
+            header |= wire_const::FLAG_N_N;
+        }
+        if name.sender_mapping {
+            header |= LOCAL_KEY;
+        }
+        if qos_extension || responder {
+            header = with_z(header);
+        }
+        out.byte(header);
+        out.vle(u64::from(parts.rid));
+        out.vle(u64::from(name.id));
+        if let Some(suffix) = name.suffix {
+            out.vle(suffix.len() as u64);
+            out.bytes(suffix.as_bytes());
+        }
+        if qos_extension {
+            let entry = QOS_EXT_HEADER & !EXT_FLAG_Z;
+            out.byte(if responder { entry | EXT_FLAG_Z } else { entry });
+            out.vle(u64::from(parts.qos.raw));
+        }
+        if responder {
+            out.zbuf_entry(RESPONDER_EXT_HEADER, false, identity);
+        }
+        // A Put and an Err end alike, in their payload: written once for both.
+        let carried = match body {
+            BodyView::Put {
+                payload,
+                encoding,
+                extras,
+            } => {
+                out.byte(REPLY_HEADER);
+                let mut header = PUT_HEADER | extras.flags();
+                if encoding.is_some() {
+                    header |= wire_const::FLAG_Z_PUT_E;
+                }
+                out.byte(header);
+                extras.write_timestamp(out);
+                write_encoding(out, encoding);
+                extras.write_chain(out);
+                Some(payload)
+            }
+            BodyView::Del { extras } => {
+                out.byte(REPLY_HEADER);
+                out.byte(DEL_HEADER | extras.flags());
+                extras.write_timestamp(out);
+                extras.write_chain(out);
+                None
+            }
+            #[cfg(feature = "query-reply-err")]
+            BodyView::Err { payload, encoding } => {
+                let mut header = ERR_HEADER;
+                if encoding.is_some() {
+                    header |= wire_const::FLAG_Z_ERR_E;
+                }
+                out.byte(header);
+                write_encoding(out, encoding);
+                Some(payload)
+            }
         };
+        if let Some(payload) = carried {
+            out.vle(payload.len() as u64);
+            out.bytes(payload);
+        }
     }
-}
 
-/// A staged encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
-/// length: `LengthOutOfRange` past it, so a reply with such a schema is refused and not sent
-/// with another encoding.
-#[cfg(any(feature = "pubsub-encoding", feature = "query-reply-err"))]
-fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bounded<&[u8], MAX>, CodecError> {
-    crate::codec_owned::sent(schema)
-}
-
-impl<'a> ResponseWriter<'a> {
-    /// The reply as the codec's parts form of a `Response`, handed to `write`: the one description
-    /// of its bytes, which the codec's generated writer (`ResponseWire::write_source`) writes.
-    /// `LengthOutOfRange`, before `write` is called, for a field past its protocol bound: the
-    /// keyexpr's `u16` length, a schema's `u8`, a payload's and an attachment's `u32`, a
-    /// timestamp's identity of more than 16 bytes.
-    ///
-    /// The message is described in the codec's PARTS form (references, a slice of at most two
-    /// extension entries, a few words), which the codec's own wire writer reads
-    /// (`ResponseWire::encode_source`), as the request side does (`lent_request`). The lent form
-    /// of the same codecs holds their lists inline at the capacity the deployment gives them: a
-    /// `Response` built to be encoded was a frame of 1.5 KB under the drain of the reply
-    /// stage, on the worst path of a node's stack, for chains of a few entries.
-    fn with_parts<R>(&self, write: impl FnOnce(&ResponseParts<'_>) -> R) -> Result<R, CodecError> {
-        match &self.parts.kind {
+    /// What a directly written reply writes besides its fixed parts, read by the bounds and by each
+    /// layout: the body (a Put's payload and the encoding a build that emits it
+    /// writes, a Del, or an Err's payload and encoding, a Put and a Del with what else they carry),
+    /// and whether the envelope carries the QoS.
+    fn direct_view(&self) -> PartsView<'_> {
+        let parts = &self.parts;
+        let body = match &parts.kind {
             PartsKind::Reply {
                 body,
                 encoding,
                 timestamp,
                 attachment,
-                source_info: _,
-            } => self.with_reply_parts(body, *encoding, *timestamp, *attachment, write),
+                ..
+            } => {
+                let payload: Option<&[u8]> = match body {
+                    PartsBody::Put(bytes) => Some(bytes),
+                    PartsBody::Del => None,
+                    #[cfg(feature = "transport-shm")]
+                    PartsBody::Shared(handle) => Some(handle.bytes()),
+                };
+                #[cfg(feature = "pubsub-encoding")]
+                let encoding = if payload.is_some() { *encoding } else { None };
+                #[cfg(not(feature = "pubsub-encoding"))]
+                let encoding: Option<crate::reply_stage::EncodingParts<'a>> = {
+                    let _ = encoding;
+                    None
+                };
+                let extras = self.body_extras(payload.is_some(), *timestamp, *attachment);
+                match payload {
+                    Some(payload) => BodyView::Put {
+                        payload,
+                        encoding,
+                        extras,
+                    },
+                    None => BodyView::Del { extras },
+                }
+            }
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => self.with_err_parts(*encoding, payload, write),
+            PartsKind::Err { encoding, payload } => BodyView::Err {
+                payload,
+                encoding: encoding.map(|(id, schema)| crate::reply_stage::EncodingParts {
+                    packed_id: id.wrapping_shl(1) | u32::from(schema.is_some()),
+                    schema,
+                }),
+            },
+        };
+        PartsView {
+            body,
+            qos_extension: parts.qos != QosLevel::DEFAULT,
         }
     }
 
-    /// The `Response` envelope around `body`, handed to `write`: the key as the reply names it,
-    /// and the envelope's extensions, the QoS unless it is the default, then the responder.
-    fn with_envelope<R>(
+    /// What the reply's Put (`put`) or Del carries besides its payload and its encoding, each part
+    /// only in the build whose feature puts it on the wire: the timestamp (`pubsub-timestamp`), the
+    /// source info (`reply-source-info`, a source that names a zid) and the attachment
+    /// (`pubsub-attachment`, under the id of the body it rides).
+    fn body_extras(
         &self,
-        body: ResponsePartsBody<'_>,
-        write: impl FnOnce(&ResponseParts<'_>) -> R,
-    ) -> Result<R, CodecError> {
-        let parts = &self.parts;
-        let qos = ExtZintParts {
-            value: u64::from(parts.qos.raw),
-        };
-        let responder = ExtZbufParts {
-            value: crate::codec_owned::sent(self.responder.value())?,
-        };
-        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
-        let chain = filled(
-            &mut chain,
-            [
-                (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, &qos)),
-                parts.responder.is_some().then_some(ExtEntryParts {
-                    header: RESPONDER_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(&responder),
-                }),
-            ],
-        );
-        link_chain(chain);
-        let name = self.key_name();
-        let suffix = name
-            .suffix
-            .map(crate::codec_owned::sent_suffix)
-            .transpose()?;
-        let local;
-        let nonlocal;
-        let keyexpr = WireexprParts {
-            body: if name.sender_mapping {
-                local = WireexprLocalParts {
-                    id: name.id,
-                    suffix,
-                };
-                WireexprPartsBody::WireexprLocal(&local)
-            } else {
-                nonlocal = WireexprNonlocalParts {
-                    id: name.id,
-                    suffix,
-                };
-                WireexprPartsBody::WireexprNonlocal(&nonlocal)
-            },
-        };
-        let response = ResponseParts {
-            // The codec sets the `Z` flag from the chain and the `M` flag from the key's arm.
-            header: RESPONSE_HEADER,
-            request_id: parts.rid,
-            keyexpr: &keyexpr,
-            // A chain of no entry is none: the bounds of a chain hold one entry or more.
-            extensions: Bounded::new(&*chain),
-            body,
-        };
-        Ok(write(&response))
-    }
-
-    /// The Reply body: a Put or a Del, with the value's timestamp and encoding (each
-    /// behind the feature the owned builder gates it on) and the source-info and
-    /// attachment extensions, in that order, with the attachment under the id of the
-    /// arm it rides. `LengthOutOfRange` for a field past its protocol bound.
-    fn with_reply_parts<R>(
-        &self,
-        body: &PartsBody<'a>,
-        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        put: bool,
         timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
         attachment: Option<&'a [u8]>,
-        write: impl FnOnce(&ResponseParts<'_>) -> R,
-    ) -> Result<R, CodecError> {
-        use wz_codecs::msg_del::MsgDelParts;
-        use wz_codecs::msg_put::{MsgPutExtensionsHas0x12, MsgPutParts};
-        use wz_codecs::reply::{ReplyParts as CodecReplyParts, ReplyPartsBody};
-        let payload: Option<&[u8]> = match body {
-            PartsBody::Put(bytes) => Some(bytes),
-            PartsBody::Del => None,
-            // The descriptor is the heap profile's to take: a reply of this build goes
-            // out as the buffer's bytes, which is what a face that cannot map the
-            // segment is owed.
-            #[cfg(feature = "transport-shm")]
-            PartsBody::Shared(handle) => Some(handle.bytes()),
-        };
-        // Only the encoding (a Put's) and the attachment's extension id read it.
-        #[cfg(any(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
-        let is_put = payload.is_some();
+    ) -> BodyExtras<'_> {
         #[cfg(not(feature = "pubsub-timestamp"))]
-        let _ = timestamp;
-        #[cfg(not(feature = "pubsub-attachment"))]
-        let _ = attachment;
-        #[cfg(not(feature = "pubsub-encoding"))]
-        let _ = encoding;
-
-        #[cfg(feature = "pubsub-timestamp")]
-        let timestamp = timestamp
-            .map(|ts| {
-                Ok::<_, CodecError>(wz_codecs::timestamp::TimestampParts {
-                    time: ts.time,
-                    zid: crate::codec_owned::sent(ts.zid)?,
-                })
-            })
-            .transpose()?;
-        #[cfg(not(feature = "pubsub-timestamp"))]
-        let timestamp: Option<wz_codecs::timestamp::TimestampParts<'_>> = None;
-
-        // An encoding is a Put's only: a Del has no slot for it.
-        #[cfg(feature = "pubsub-encoding")]
-        let encoding = encoding
-            .filter(|_| is_put)
-            .map(|e| {
-                Ok::<_, CodecError>(wz_codecs::encoding::EncodingParts {
-                    packed_id: e.packed_id,
-                    schema: e.schema.map(schema_bytes).transpose()?,
-                })
-            })
-            .transpose()?;
-        #[cfg(not(feature = "pubsub-encoding"))]
-        let encoding: Option<wz_codecs::encoding::EncodingParts<'_>> = None;
-
-        // The body's extension chain: the source info, then the attachment.
-        #[cfg(feature = "reply-source-info")]
-        let source_info = ExtZbufParts {
-            value: crate::codec_owned::sent(self.source_info.value())?,
+        let timestamp = {
+            let _ = timestamp;
+            None
         };
         #[cfg(feature = "pubsub-attachment")]
-        let attachment = attachment
-            .map(|bytes| {
-                Ok::<_, CodecError>(ExtZbufParts {
-                    value: crate::codec_owned::sent(bytes)?,
-                })
-            })
-            .transpose()?;
-        // The entries a build carries: the source info, then the attachment.
-        #[cfg(feature = "reply-source-info")]
-        let source_info_entry = (!self.source_info.value().is_empty()).then_some(ExtEntryParts {
-            header: crate::ext_header::body_eid::SOURCE_INFO,
-            body: ExtEntryPartsBody::CodecZenohExtZbuf(&source_info),
-        });
-        #[cfg(not(feature = "reply-source-info"))]
-        let source_info_entry = None;
-        #[cfg(feature = "pubsub-attachment")]
-        let attachment_entry = attachment.as_ref().map(|attachment| ExtEntryParts {
-            header: if is_put {
+        let attachment = attachment.map(|bytes| {
+            let header = if put {
                 crate::ext_header::body_eid::PUT_ATTACHMENT
             } else {
                 crate::ext_header::body_eid::DEL_ATTACHMENT
-            },
-            body: ExtEntryPartsBody::CodecZenohExtZbuf(attachment),
+            };
+            (header, bytes)
         });
         #[cfg(not(feature = "pubsub-attachment"))]
-        let attachment_entry = None;
-        let mut chain = [UNUSED_ENTRY; BODY_ENTRIES];
-        let chain = filled(&mut chain, [source_info_entry, attachment_entry]);
-        link_chain(chain);
-        // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
-        // the value holds, and a chain of no entry is none.
-        let put;
-        let del;
-        let inner = match payload {
-            Some(bytes) => {
-                put = MsgPutParts {
-                    header: PUT_HEADER,
-                    timestamp: timestamp.as_ref(),
-                    encoding: encoding.as_ref(),
-                    // The reply's chain holds the source info and the attachment, never the
-                    // shared-memory marker, so the Put is inline.
-                    extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
-                        // `None` for a chain of no entry; the entries here are never the
-                        // marker's kind, so a chain of one or more is always held.
-                        extensions: sce_forge_runtime::codec::Chain::new(&*chain),
-                        payload: crate::codec_owned::sent(bytes)?,
-                    },
-                };
-                ReplyPartsBody::CodecZenohMsgPut(&put)
-            }
-            None => {
-                del = MsgDelParts {
-                    header: DEL_HEADER,
-                    timestamp: timestamp.as_ref(),
-                    extensions: Bounded::new(&*chain),
-                };
-                ReplyPartsBody::CodecZenohMsgDel(&del)
-            }
+        let attachment = {
+            let _ = (put, attachment);
+            None
         };
-        let reply = CodecReplyParts {
-            header: REPLY_HEADER,
-            consolidation: None,
-            extensions: None,
-            body: inner,
-        };
-        self.with_envelope(ResponsePartsBody::CodecZenohReply(&reply), write)
-    }
-
-    /// The Err body: the payload, and the error's own encoding when it names one, its id
-    /// packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
-    ///
-    /// The codec derives the `E` and `Z` flags of the header from what the value holds.
-    #[cfg(feature = "query-reply-err")]
-    fn with_err_parts<R>(
-        &self,
-        encoding: ErrEncoding<'_>,
-        payload: &[u8],
-        write: impl FnOnce(&ResponseParts<'_>) -> R,
-    ) -> Result<R, CodecError> {
-        let encoding = encoding
-            .map(|(id, schema)| {
-                Ok::<_, CodecError>(wz_codecs::encoding::EncodingParts {
-                    packed_id: id.wrapping_shl(1) | u32::from(schema.is_some()),
-                    schema: schema.map(schema_bytes).transpose()?,
-                })
-            })
-            .transpose()?;
-        let err = wz_codecs::err::ErrParts {
-            header: ERR_HEADER,
-            encoding: encoding.as_ref(),
-            extensions: None,
-            payload: crate::codec_owned::sent(payload)?,
-        };
-        self.with_envelope(ResponsePartsBody::CodecZenohErr(&err), write)
+        #[cfg(feature = "reply-source-info")]
+        let source_info = self.source_info.value();
+        #[cfg(not(feature = "reply-source-info"))]
+        let source_info: &[u8] = &[];
+        BodyExtras {
+            timestamp,
+            source_info,
+            attachment,
+        }
     }
 }
 
-/// The codec's generated writer of a reply into any sink of the codec: the tests' reading of the
-/// same parts through another output than the layout.
+/// The codec's own encoder of a reply: the reference the tests hold the direct layout to, byte for
+/// byte, and nothing a build sends with.
 #[cfg(all(test, feature = "alloc"))]
-impl ResponseWriter<'_> {
-    pub(crate) fn encode_generic<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
-        self.with_parts(|response| ResponseWire::encode_source(response, sink))?
-            .map_err(CodecError::from)
+mod reference {
+    use super::*;
+    use sce_forge_runtime::codec::Bounded;
+    use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+    use wz_codecs::ext_zbuf::ExtZbufParts;
+    use wz_codecs::ext_zint::ExtZintParts;
+    use wz_codecs::response::{ResponseParts, ResponsePartsBody, ResponseWire};
+    use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
+    use wz_codecs::wireexpr_local::WireexprLocalParts;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
+
+    /// The `Response` envelope header of a reply that names its keyexpr inline:
+    /// `N_MID_RESPONSE | N` (a suffix follows the id). The `M` flag derives from the
+    /// `Local` arm at encode time, and `Z` is added when the envelope carries
+    /// extensions.
+    const RESPONSE_HEADER: u8 = wire_const::N_MID_RESPONSE | wire_const::FLAG_N_N;
+
+    /// The entries the envelope's extension chain holds at most: the QoS and the responder.
+    const ENVELOPE_ENTRIES: usize = 2;
+
+    /// The entries a Put's or a Del's extension chain holds at most: the source info and the
+    /// attachment.
+    const BODY_ENTRIES: usize = 2;
+
+    /// The body of an entry no extension fills: a slot of a chain that is never written.
+    static UNUSED_ENTRY_BODY: ExtZintParts = ExtZintParts { value: 0 };
+
+    /// An integer-valued extension entry.
+    const fn zint_entry<'a>(header: u8, body: &'a ExtZintParts) -> ExtEntryParts<'a> {
+        ExtEntryParts {
+            header,
+            body: ExtEntryPartsBody::CodecZenohExtZint(body),
+        }
+    }
+
+    /// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of
+    /// `chain` they fill. The two arrays are of one length, so every wanted entry has its slot.
+    fn filled<'c, 'e, const N: usize>(
+        chain: &'c mut [ExtEntryParts<'e>; N],
+        wanted: [Option<ExtEntryParts<'e>>; N],
+    ) -> &'c mut [ExtEntryParts<'e>] {
+        let mut count = 0usize;
+        for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
+            *slot = entry;
+            count = count.saturating_add(1);
+        }
+        chain.get_mut(..count).unwrap_or_default()
+    }
+
+    /// Set the chain-continuation `Z` bit on every entry but the last, which ends the
+    /// chain: [`crate::ext_nodeid::apply_chain_z_bits`] over the codec's parts entries.
+    fn link_chain(chain: &mut [ExtEntryParts<'_>]) {
+        let Some(last) = chain.len().checked_sub(1) else {
+            return;
+        };
+        for (index, entry) in chain.iter_mut().enumerate() {
+            entry.header = if index == last {
+                entry.header & !EXT_FLAG_Z
+            } else {
+                entry.header | EXT_FLAG_Z
+            };
+        }
+    }
+
+    /// A staged encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
+    /// length: `LengthOutOfRange` past it, so a reply with such a schema is refused and not sent
+    /// with another encoding.
+    #[cfg(any(feature = "pubsub-encoding", feature = "query-reply-err"))]
+    fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bounded<&[u8], MAX>, CodecError> {
+        crate::codec_owned::sent(schema)
+    }
+
+    impl<'a> ResponseWriter<'a> {
+        /// The `Response` through the codec's own encoder: the reference the tests hold the direct
+        /// layout (`write_layout`) to.
+        ///
+        /// The message is described in the codec's PARTS form (references, a slice of at most two
+        /// extension entries, a few words), which the codec's own wire writer reads
+        /// (`ResponseWire::encode_source`), as the request side does (`lent_request`). The lent form
+        /// of the same codecs holds their lists inline at the capacity the deployment gives them: a
+        /// `Response` built to be encoded was a frame of 1.5 KB under the drain of the reply
+        /// stage, on the worst path of a node's stack, for chains of a few entries.
+        pub(crate) fn encode_generic<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
+        where
+            CodecError: From<S::Error>,
+        {
+            match &self.parts.kind {
+                PartsKind::Reply {
+                    body,
+                    encoding,
+                    timestamp,
+                    attachment,
+                    source_info: _,
+                } => self.write_reply(sink, body, *encoding, *timestamp, *attachment),
+                #[cfg(feature = "query-reply-err")]
+                PartsKind::Err { encoding, payload } => self.write_err(sink, *encoding, payload),
+            }
+        }
+
+        /// The `Response` envelope around `body`, written into `sink`: the key as a literal, and the
+        /// envelope's extensions, the QoS unless it is the default, then the responder.
+        fn write_response<S: SceSink>(
+            &self,
+            sink: &mut S,
+            body: ResponsePartsBody<'_>,
+        ) -> Result<(), CodecError>
+        where
+            CodecError: From<S::Error>,
+        {
+            let parts = &self.parts;
+            let qos = ExtZintParts {
+                value: u64::from(parts.qos.raw),
+            };
+            let responder = ExtZbufParts {
+                value: crate::codec_owned::sent(self.responder.value())?,
+            };
+            let mut chain = [zint_entry(0, &UNUSED_ENTRY_BODY); ENVELOPE_ENTRIES];
+            let chain = filled(
+                &mut chain,
+                [
+                    (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, &qos)),
+                    parts.responder.is_some().then_some(ExtEntryParts {
+                        header: RESPONDER_EXT_HEADER,
+                        body: ExtEntryPartsBody::CodecZenohExtZbuf(&responder),
+                    }),
+                ],
+            );
+            link_chain(chain);
+            let name = self.key_name();
+            let suffix = name
+                .suffix
+                .map(crate::codec_owned::sent_suffix)
+                .transpose()?;
+            let local;
+            let nonlocal;
+            let keyexpr = WireexprParts {
+                body: if name.sender_mapping {
+                    local = WireexprLocalParts {
+                        id: name.id,
+                        suffix,
+                    };
+                    WireexprPartsBody::WireexprLocal(&local)
+                } else {
+                    nonlocal = WireexprNonlocalParts {
+                        id: name.id,
+                        suffix,
+                    };
+                    WireexprPartsBody::WireexprNonlocal(&nonlocal)
+                },
+            };
+            let response = ResponseParts {
+                // The codec sets the `Z` flag from the chain and the `M` flag from the key's arm.
+                header: RESPONSE_HEADER,
+                request_id: parts.rid,
+                keyexpr: &keyexpr,
+                // A chain of no entry is none: the bounds of a chain hold one entry or more.
+                extensions: Bounded::new(&*chain),
+                body,
+            };
+            ResponseWire::encode_source(&response, sink).map_err(CodecError::from)
+        }
+
+        /// The Reply body: a Put or a Del, with the value's timestamp and encoding (each
+        /// behind the feature the owned builder gates it on) and the source-info and
+        /// attachment extensions, in that order, with the attachment under the id of the
+        /// arm it rides. `LengthOutOfRange` for a field past its protocol bound.
+        fn write_reply<S: SceSink>(
+            &self,
+            sink: &mut S,
+            body: &PartsBody<'a>,
+            encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+            timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
+            attachment: Option<&'a [u8]>,
+        ) -> Result<(), CodecError>
+        where
+            CodecError: From<S::Error>,
+        {
+            use wz_codecs::msg_del::MsgDelParts;
+            use wz_codecs::msg_put::{MsgPutExtensionsHas0x12, MsgPutParts};
+            use wz_codecs::reply::{ReplyParts as CodecReplyParts, ReplyPartsBody};
+            let payload: Option<&[u8]> = match body {
+                PartsBody::Put(bytes) => Some(bytes),
+                PartsBody::Del => None,
+                // The descriptor is the heap profile's to take: a reply of this build goes
+                // out as the buffer's bytes, which is what a face that cannot map the
+                // segment is owed.
+                #[cfg(feature = "transport-shm")]
+                PartsBody::Shared(handle) => Some(handle.bytes()),
+            };
+            // Only the encoding (a Put's) and the attachment's extension id read it.
+            #[cfg(any(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
+            let is_put = payload.is_some();
+            #[cfg(not(feature = "pubsub-timestamp"))]
+            let _ = timestamp;
+            #[cfg(not(feature = "pubsub-attachment"))]
+            let _ = attachment;
+            #[cfg(not(feature = "pubsub-encoding"))]
+            let _ = encoding;
+
+            #[cfg(feature = "pubsub-timestamp")]
+            let timestamp = timestamp
+                .map(|ts| {
+                    Ok::<_, CodecError>(wz_codecs::timestamp::TimestampParts {
+                        time: ts.time,
+                        zid: crate::codec_owned::sent(ts.zid)?,
+                    })
+                })
+                .transpose()?;
+            #[cfg(not(feature = "pubsub-timestamp"))]
+            let timestamp: Option<wz_codecs::timestamp::TimestampParts<'_>> = None;
+
+            // An encoding is a Put's only: a Del has no slot for it.
+            #[cfg(feature = "pubsub-encoding")]
+            let encoding = encoding
+                .filter(|_| is_put)
+                .map(|e| {
+                    Ok::<_, CodecError>(wz_codecs::encoding::EncodingParts {
+                        packed_id: e.packed_id,
+                        schema: e.schema.map(schema_bytes).transpose()?,
+                    })
+                })
+                .transpose()?;
+            #[cfg(not(feature = "pubsub-encoding"))]
+            let encoding: Option<wz_codecs::encoding::EncodingParts<'_>> = None;
+
+            // The body's extension chain: the source info, then the attachment.
+            #[cfg(feature = "reply-source-info")]
+            let source_info = ExtZbufParts {
+                value: crate::codec_owned::sent(self.source_info.value())?,
+            };
+            #[cfg(feature = "pubsub-attachment")]
+            let attachment = attachment
+                .map(|bytes| {
+                    Ok::<_, CodecError>(ExtZbufParts {
+                        value: crate::codec_owned::sent(bytes)?,
+                    })
+                })
+                .transpose()?;
+            // The entries a build carries: the source info, then the attachment.
+            #[cfg(feature = "reply-source-info")]
+            let source_info_entry =
+                (!self.source_info.value().is_empty()).then_some(ExtEntryParts {
+                    header: crate::ext_header::body_eid::SOURCE_INFO,
+                    body: ExtEntryPartsBody::CodecZenohExtZbuf(&source_info),
+                });
+            #[cfg(not(feature = "reply-source-info"))]
+            let source_info_entry = None;
+            #[cfg(feature = "pubsub-attachment")]
+            let attachment_entry = attachment.as_ref().map(|attachment| ExtEntryParts {
+                header: if is_put {
+                    crate::ext_header::body_eid::PUT_ATTACHMENT
+                } else {
+                    crate::ext_header::body_eid::DEL_ATTACHMENT
+                },
+                body: ExtEntryPartsBody::CodecZenohExtZbuf(attachment),
+            });
+            #[cfg(not(feature = "pubsub-attachment"))]
+            let attachment_entry = None;
+            let mut chain = [zint_entry(0, &UNUSED_ENTRY_BODY); BODY_ENTRIES];
+            let chain = filled(&mut chain, [source_info_entry, attachment_entry]);
+            link_chain(chain);
+            // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
+            // the value holds, and a chain of no entry is none.
+            let put;
+            let del;
+            let inner = match payload {
+                Some(bytes) => {
+                    put = MsgPutParts {
+                        header: PUT_HEADER,
+                        timestamp: timestamp.as_ref(),
+                        encoding: encoding.as_ref(),
+                        // The reply's chain holds the source info and the attachment, never the
+                        // shared-memory marker, so the Put is inline.
+                        extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
+                            // `None` for a chain of no entry; the entries here are never the
+                            // marker's kind, so a chain of one or more is always held.
+                            extensions: sce_forge_runtime::codec::Chain::new(&*chain),
+                            payload: crate::codec_owned::sent(bytes)?,
+                        },
+                    };
+                    ReplyPartsBody::CodecZenohMsgPut(&put)
+                }
+                None => {
+                    del = MsgDelParts {
+                        header: DEL_HEADER,
+                        timestamp: timestamp.as_ref(),
+                        extensions: Bounded::new(&*chain),
+                    };
+                    ReplyPartsBody::CodecZenohMsgDel(&del)
+                }
+            };
+            let reply = CodecReplyParts {
+                header: REPLY_HEADER,
+                consolidation: None,
+                extensions: None,
+                body: inner,
+            };
+            self.write_response(sink, ResponsePartsBody::CodecZenohReply(&reply))
+        }
+
+        /// The Err body: the payload, and the error's own encoding when it names one, its id
+        /// packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
+        ///
+        /// The codec derives the `E` and `Z` flags of the header from what the value holds.
+        #[cfg(feature = "query-reply-err")]
+        fn write_err<S: SceSink>(
+            &self,
+            sink: &mut S,
+            encoding: ErrEncoding<'_>,
+            payload: &[u8],
+        ) -> Result<(), CodecError>
+        where
+            CodecError: From<S::Error>,
+        {
+            let encoding = encoding
+                .map(|(id, schema)| {
+                    Ok::<_, CodecError>(wz_codecs::encoding::EncodingParts {
+                        packed_id: id.wrapping_shl(1) | u32::from(schema.is_some()),
+                        schema: schema.map(schema_bytes).transpose()?,
+                    })
+                })
+                .transpose()?;
+            let err = wz_codecs::err::ErrParts {
+                header: ERR_HEADER,
+                encoding: encoding.as_ref(),
+                extensions: None,
+                payload: crate::codec_owned::sent(payload)?,
+            };
+            self.write_response(sink, ResponsePartsBody::CodecZenohErr(&err))
+        }
     }
 }
 
@@ -958,10 +1358,11 @@ mod tests {
 
     /// A reply that carries a timestamp, an attachment or a source info is written by the direct
     /// layout too, through a window and through a sink in turn, as the codec's encoder writes it,
-    /// and counted alike, for a Put with and without an encoding and for a Del. Turned red by parts
-    /// that put an extra out of the owned builder's order (`with_reply_parts`: the source info
-    /// before the attachment), leave one out of the chain (`filled`), keep the chain flag on the
-    /// last entry (`link_chain`), or put an attachment under the other body's id.
+    /// and counted alike, for a Put with and without an encoding and for a Del. Turned red by an
+    /// extra written out of the codec's order (`write_layout`: the timestamp before a Put's
+    /// encoding, the chain after it), by a measure that leaves one out (`BodyExtras::len`), by a
+    /// header without its `T` or `Z` flag (`BodyExtras::flags`), or by an attachment under the
+    /// other body's id (`body_extras`).
     #[test]
     fn a_reply_with_its_extras_is_written_directly_and_as_the_codec_writes_it() {
         let source = SourceInfo::new(&[7u8; 4], 3, 9);

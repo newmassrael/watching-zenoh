@@ -195,145 +195,24 @@ B2's owner, or after B2 has landed.
   laid.is_ok())`), if the `None if windowless` arm loses its guard, or if the counted window is
   not filled to `Some(0)`); `lent_response::tests` and `lent_request::tests` as before hold the two
   writers' places.
-- **F2.** The reply is written by the codec's generated writer: `ResponseWriter::write_layout` is
-  `ResponseWire::write_source` over the reply's parts (`with_parts`, the codec's `ResponseParts`,
-  `ReplyParts`, `MsgPutParts`, `MsgDelParts`, `ErrParts` over the stage's borrowed fields) into
-  `Layout`, out of line, so the generated envelope, Reply, Put, Del and Err writers are one copy
-  over one sink for the count, the slot and the sink in turn. The hand layout (`BodyView`,
-  `BodyExtras`, `write_encoding`, `direct_view`, `direct_bounds`, the header flag constants) is
-  gone; a field past its bound is refused by the parts' own construction (`codec_owned::sent`,
-  `sent_suffix`), `LengthOutOfRange` before a byte is laid out, which `store_tx` keeps nothing of.
-  The parts' construction was the tests' reference; the tests' `encode_generic` is now the same
-  parts through the codec's `encode_source` into a vector, and the independent reference is the
-  owned path (`QueryReply::into_response`). Tests as before: `a_reply_is_written_as_the_owned_path_writes_it`
-  and `an_err_is_written_as_the_owned_path_writes_it` (red if `with_reply_parts` drops the
-  timestamp, the encoding or an entry, or `with_envelope` names the key or the QoS otherwise than
-  the owned reply), `a_reply_past_a_protocol_bound_is_refused_by_both_paths` (red if a bound's
-  `sent` is taken out), `a_reply_that_does_not_fit_is_refused_whole` and
-  `a_buffer_that_hands_out_no_window_is_written_in_turn` (the layout's places). Expected: codec
-  -800 to +600 B in the `queryable` step and the full case (section 4), `pico-client-coop-nostd`
-  byte for byte (no `codec-response`), receive Ir unchanged; the reply's send Ir is to be read by
-  `opprofile` (the generated walk reads its parts through the source trait where the hand layout
-  stored bytes directly).
-- **F3.** Every declaration is laid out by the codec's generated `DeclareWire` writer into
-  `Layout`: `LentDeclaration::encoded_len` is its one composition run into a count
-  (`LayDeclaration` over `Layout::count`), and `write_wire` is `store_tx` of the same composition
-  (in turn for a buffer with no window, which a count of a transmit buffer and the fragment window
-  are). `CountDeclaration` (each kind's encoder a second time under `DeclareWire::measure`, the
-  count of a build with no heap) and `WriteDeclaration` (each kind over `TxSink`, a call through the
-  buffer's table per byte) are gone, so each kind's encoder is one copy, over the layout, in every
-  build. `Layout`'s `SceSink` writes a generated writer's VLE by the layout's one VLE
-  (`write_vle_inner`), and `lent_layout` is compiled wherever `LentDeclaration` is. Tests:
-  `lent_control::tests::the_one_writer_of_a_declaration_writes_its_kind_alone` (now also: the
-  declaration stored into the whole room of a slot keeps it alone, a slot it does not fit keeps
-  nothing, a refused declaration leaves the vector empty; red if `encoded_len` counts another
-  composition than `write_wire` stores, or `store_tx` keeps a refused one);
-  `lent_layout::tests::a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it` (new: the
-  16-, 32- and 64-bit VLE of a generated writer through the layout against `SliceSink`, in each of
-  the three places; red if `write_vle_inner` lays out another value or a short one). Expected:
-  codec -600 to -1,400 B in the twin (the measure's copies where the build counts by it, the per-byte
-  calls of 4,091 B), -300 to -700 B in the client (its four kinds: keyexpr, final, undeclarations of
-  a keyexpr and a subscriber), the declare's send Ir lower or equal (stores into a window where each
-  byte was a call), receive Ir unchanged.
-- **F2, the entry it left.** `Layout::zbuf_entry` laid out a reply's ZBuf extension entries for
-  the hand layout F2 retired; with the reply on the generated writer nothing called it, and a build
-  with `codec-response` refused it as dead code. It and its test are gone; every other item of
-  `lent_layout` is reached from `store_tx` or the layout's `SceSink` impl, which every caller
-  (`lent_response`, `lent_request`, `LentDeclaration::write_wire`) calls under the module's own
-  cfg. Expected: no bytes (a dead item), `lent_layout::` 7 tests in every build.
 
-- **F4, read: taken by F3.** The `DeclKexprWire`, `DeclTokenWire` and `DeclSubscriberWire`
-  bodies over `TxSink` of section 1.1 are `write_source::<DeclXIn<Lent>, TxSink>`: the body
-  writers `DeclareWire::encode_source` calls for a `DeclarationOf<DeclX>`, whose body is the
-  kind's lent value. Their one caller in a build with no heap was `WriteDeclaration` over
-  `TxSink`, which F3 replaced by `LayDeclaration` over `Layout`; a grep of the session crates
-  and the C ABI engines finds no other writer of a `Declare` in such a build (the owned
-  `DeclareOwned` items of `multicast_tx` and `frame_encode` are `alloc`'s, measured and written
-  by the owned form). So F4 has no code of its own. Expected in the next explain run: no
-  `write_source::<_, TxSink>` of a declaration kind, and `write_source::<_, Layout>` once per
-  kind the build declares, in both cases; if one is still there, its caller is the finding.
-
-- **F5, the push.** A Put or a Del from its parts is laid out by the codec's generated
-  `PushWire::write_source` over the codec's `PushParts` (`lent_push::lay_push`, out of line),
-  into `Layout`, and stored by `store_tx` (in turn for a buffer with no window):
-  `write_plain_put` and `write_publication` take the transmit sink (`&mut TxSink<'_>`, their
-  callers' one sink) and are no longer generic. The hand writer (`write_push`, the `Head`
-  staging list and its `SceSink`, `BodyParts::refused`) is gone: a field past its bound is
-  refused by the parts' construction (`codec_owned::sent`), nothing laid out. `PutHead::new`
-  lays out the Put with no payload and keeps all but its last byte (the zero length), so the
-  head is the same writer's. The identity body (`IdentityBody`), the chain compaction
-  (`filled`) and the unused entry (`UNUSED_ENTRY`) move from `lent_response` to
-  `lent_layout`, shared by the reply and the push; `lent_layout` is compiled for
-  `codec-push` with `alloc`. Kept: `plain_put_len` / `publication_len` (the arithmetic length
-  of a plain Put, the send's size hint on the publish path, held equal to the stored bytes by
-  the tests), and `PutHead::write` (a copy of the head, no codec writer). A publication that
-  starts a timestamp stack (`pubsub-ts-stack`) encodes the stack's body into a vector to hand it
-  as the extension's bytes, as the owned builder does, until SCE R1. Tests:
-  `lent_push::tests` as before against the owned builders (`a_publication_written_from_its_parts_is_the_owned_builders_bytes`,
-  red if `lay_push` drops a field, orders the chain otherwise, or names the attachment's id of
-  the other arm; `the_direct_writer_is_the_codecs_bytes`, red if the key's arm or the QoS entry
-  differs; `a_put_written_from_its_head_is_the_direct_writers_bytes`, red if `PutHead::new`
-  keeps a byte more or less than the head); new
-  `a_plain_publication_is_stored_whole_into_a_slot_or_not_at_all` (red if `store_push` keeps the
-  room of a slot past the Put or the part of one that does not fit) and
-  `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers` (expected bytes);
-  the two tests of `Head` are gone with it. Expected: codec -700 to -1,200 B in the twin and the
-  client where they publish (`write_push::<TxSink>` 1,767 B and `Head`'s writes against one
-  generated Push writer over `Layout`); receive Ir unchanged. To be read: the publish's send Ir
-  in a heap build whose buffer is a vector (no lending), where a Put is now counted by the
-  layout and then stored into a window, where `write_push` appended once; and `Layout::count`'s
-  per-byte cold call (`past`), which a count reaches for every byte.
-
-- **F5, the interest and the final.** An Interest written from its parts is written by one body,
-  `lent_control::InterestOf` (`WireWrite`, out of line), which stores the lent Interest's
-  generated writer over `Layout` by `store_tx`; the link's lend-only send
-  (`dispatch_interest_lent`) and the group's (`multicast_tx_interest`) hand it, where each
-  wrote `interest.encode` over `TxSink` in a closure of its own. `ResponseFinalOf` stores the
-  final over `Layout` the same way, and `response_final_len` counts it by `Layout::count` in
-  place of `ResponseFinalWire::measure` (the count's own copy of the writer over `CountSink`).
-  So `lent_layout` is compiled in every build with the storage profile (`lib.rs`: its cfg is
-  `storage-profile` alone). `Retract::tell` (C ABI engine) is a dispatch over the link's senders,
-  whose declaration and Interest writers are now these bodies; it has no writer of its own to
-  move. Tests: `lent_control::tests::the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes`
-  (new; red if `InterestOf` lays out another message than its own, or its count differs from its
-  store) and `the_one_writer_of_a_final_writes_the_borrowed_finals_bytes` (now also
-  `response_final_len` against the stored bytes; red if the count's composition differs).
-  Expected: codec -150 to -500 B in the twin (the Interest writer over `TxSink`, 694 B, and the
-  final's over `TxSink` and `CountSink`, against one copy each over `Layout`), the client alike
-  where it asks an Interest; receive Ir unchanged.
-
-- **Measured (main, against the base 182,670 client / 658,075 API twin).** F1 `5691748f3d`:
-  client 0, twin -3,907 (kept). F2 with F3 (`a676156928`): client +1,820, twin +2,794 on F1.
-  F5 (`59f1beb635`): client +3,051, twin +1,183. RD1 `601e153d19`: client 0, twin +469. RD2
-  `7f4ec4f9ed`: client +469, twin -299. The rule is that no case grows.
-- **The readers, reverted.** RD1 and RD2 read a final and an Oam as views with a chain hook. A
-  hook is a type parameter of every read under the view (`ExtEntryView::read_with`, the unit,
-  z64 and ZBuf entry reads, `walk_chain` per chain), so the first reader with a new hook type
-  adds that whole tree beside the unhooked one every build keeps: RD1 paid it in the twin (+469),
-  RD2 in the client (+469), and RD2's twin -299 is what a reader saves once the tree is there.
-  RD5 (`f0e3e4034e`, never measured) added a second hook type, and the transport views it read
-  keep their unhooked reads (`parse_init`, `decode_keep_alive`, `control_extent`), so it would
-  copy those as well. All three are reverted (`2be4d57db5`, `614cff2b61`, `6e483cadc1`); the
-  readers plan (4.1) waits for a hook that does not multiply the readers (one hook type for the
-  crate, or the generator's R4), and RD3 is not started.
-- **The writers, attributed.** Each generated writer these steps use is instantiated once per
-  build, over `Layout` (`ResponseWire::write_source` in `lent_response`, `PushWire` in
-  `lent_push`, `DeclareWire` in `LayDeclaration`, `InterestOf`, `ResponseFinalOf`); the
-  count pass is the same body run into `Layout::count` (`store_tx` takes the layout as
-  `&dyn Fn`), so neither a second sink type nor the count copies a writer. What grew: (a)
-  `Layout::byte` and `Layout::bytes` were inlined at every store of every generated writer,
-  where the declaration and push writers they replace stored through `TxSink`, one call per
-  store; (b) a generated writer stores at every field of every arm its message has, where the
-  hand writer stored what the build sends; (c) F5 brought `Layout`, `store_tx` and the parts
-  helpers into the client, which had none. W1 takes (a) out; (b) is the generator's (printing the
-  arms a build uses), and if W1 does not bring F2, F3 and F5 under the hand writers, those steps
-  are reverted (`d43dca23e4`, `b1cc48e344` with `59f1beb635`, `7694f95022`,
-  `f705ccf74a` with `a676156928`), F1 kept.
-- **W1.** `Layout::byte` and `Layout::bytes` out of line: every store of a laid-out message is
-  one call. Expected: twin -1,500 to -4,000 B, client -800 to -2,500 B (about 15 to 35 B a store
-  site, over the generated writers' sites and F1's reply); send Ir up by a call a store (a Put
-  stores 6 to 12 times, a reply once at each of its fields). Behaviour is unchanged, so no test
-  is new: `lent_layout::tests` (each place a layout stores into) and every writer's tests hold it.
+- **F2 to F5, W1: reverted, to return on the per-arm writers.** Main measured, against the base
+  182,670 client / 658,075 API twin: F1 `5691748f3d` client 0, twin -3,907 (kept, in main's
+  integration); F2 with F3 (`a676156928`) client +1,820, twin +2,794 on F1; F5 (`59f1beb635`)
+  client +3,051, twin +1,183; W1 (`ec99fd0d74`, `Layout`'s stores out of line) took 1,485 off
+  F5's client, leaving client 186,056 (+3,386) and twin 655,385 (-2,690, F1's gain less the
+  rest). Each generated writer was instantiated once, over `Layout`, and the count pass reused
+  its body; what grew is that a whole-message generated writer stores at every field of every arm
+  its message has, where the hand writer stored what the build sends, and that F5 brought the
+  layout into the client. F2 (`f705ccf74a`, `a676156928`), F3 (`7694f95022`, with F4's
+  reading of it), F5 (`b1cc48e344`, `59f1beb635`, `d43dca23e4`) and W1 are reverted, with
+  the tests that held the generated writers; the hand writers and their tests are back as at F1.
+  They return when SCE's codec ADR lands with an entry point per arm of a message
+  (`write_<message>_<arm>(sink, fields)`, the request answered as R6): a sender that knows its
+  arm calls that one and the linker drops the arms nobody calls, the whole-message writer staying
+  for code that holds a message value. With it come R1, R2, R4 and R5 (section 3), and the
+  readers' steps (4.1), whose hook adds the entry readers once per hook type (RD1 +469 B in the
+  twin, RD2 +469 B in the client, both reverted).
 
 ## 6. Verification (the main session's)
 
@@ -344,39 +223,3 @@ Listed per step with the commit, in section 5.
   and `... --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
   (as twin-query section 5 counts them); clippy of `wz-session-core` with `--features codec-response --all-targets`
   and `--no-default-features --features alloc,codec-request --all-targets`.
-- F2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response,transport-fragmentation lent_response::`
-  (8), `... --features codec-response,pubsub-timestamp,pubsub-attachment,reply-source-info,pubsub-encoding,query-reply-err,transport-fragmentation lent_response::`
-  (10), `... --features shared-key-ids,codec-response lent_response::` (9); clippy of `wz-session-core`
-  with `--features codec-response --all-targets`, with `--no-default-features --features alloc,codec-response --all-targets`
-  and with `--no-default-features --features codec-response,transport-shm` (the parts' shared-memory arm);
-  the group's reply: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
-- F3: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final,declare-subscriber,tx-lend-only,transport-tx-lend lent_control::`
-  and `... --features codec-declare,declare-final,codec-response-final,declare-subscriber,session-multicast,liveliness-token lent_control::`;
-  `... --features codec-response lent_layout::` (8 tests then, 7 after the F2 entry fix); clippy of `wz-session-core` with
-  `--no-default-features --features codec-declare,declare-subscriber --all-targets` (no heap, the
-  layout compiled for the declaration alone), `--no-default-features --features alloc,codec-declare --all-targets`
-  (no `LentDeclaration`, no layout) and `--features codec-declare,session-multicast --all-targets`;
-  the group's declarations: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::`.
-- F2 entry fix: clippy of `wz-session-core` with `--features codec-response,transport-fragmentation --all-targets`
-  and of `wz-capi-coop` with `--features group,app-transport --all-targets` (the two builds that
-  refused `zbuf_entry`); `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
-  (7 tests).
-- F5 push: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-push,pubsub-qos lent_push::`,
-  `... --features codec-push,pubsub-qos,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment,transport-tx-lend lent_push::`,
-  `... --features codec-push,pubsub-ts-stack lent_push::` and `... --features codec-push,pubsub-source-info lent_layout::`;
-  `... --features codec-response,transport-fragmentation lent_response::` (the moved identity
-  body); clippy of `wz-session-core` with `--features codec-push --all-targets`,
-  `--features codec-push,pubsub-source-info,pubsub-ts-stack --all-targets`,
-  `--no-default-features --features alloc,codec-push --all-targets` and
-  `--features codec-response --all-targets`; the senders: `wz-capi-coop` with
-  `--features group,app-transport` (`multicast_tx_publication`).
-- F5 interest and final: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final,declare-subscriber,tx-lend-only,transport-tx-lend lent_control::`
-  and `... --features codec-declare,declare-final,codec-response-final lent_control::`; clippy of
-  `wz-session-core` with `--no-default-features --features storage-profile --all-targets` (the
-  layout with the Interest writer alone), `--features declare-interest,tx-lend-only,transport-tx-lend --all-targets`
-  and `--features codec-push,codec-response-final --all-targets`; the group's: `wz-capi-coop`
-  with `--features group,app-transport --all-targets`.
-- W1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
-  (7 tests) and `... --features codec-push,pubsub-qos lent_push::`; clippy of `wz-session-core`
-  with `--features codec-response --all-targets` and `--no-default-features --features storage-profile --all-targets`;
-  main measures the client and the API twin at this SHA against `59f1beb635`.
