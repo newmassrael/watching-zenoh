@@ -1261,16 +1261,36 @@ fn declare_subscriber_on(
         .announce_subscriber_row(&row, mapping_id, suffix)
         .ok()?;
     Some(FaceSub {
-        _row: row,
+        _row: Some(row),
         _announced: announced,
     })
 }
 
-/// One face's hold of a C subscription: its row in the application half the face reaches, and
-/// what the face's link was told of it. The row is the first field so that it is dropped first
-/// (`SubscriberRow`): no drive loop announces the subscription after its retraction.
+/// What `session`'s link is told of `row`, a subscription the registry's entry holds, in
+/// `wire`'s form: the plane's hold, whose row is the entry's.
+fn announce_subscriber_on(
+    session: &TokioSession,
+    row: &SubscriberRow<TokioRuntime>,
+    keyexpr: &str,
+    wire: &WireKey,
+) -> Option<FaceSub> {
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let announced = session
+        .announce_subscriber_row(row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceSub {
+        _row: None,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C subscription: its row in the application half the face reaches, unless
+/// the registry's entry holds it (the plane's), and what the face's link was told of it. The row is
+/// the first field so that it is dropped first (`SubscriberRow`): no drive loop announces the
+/// subscription after its retraction.
 struct FaceSub {
-    _row: SubscriberRow<TokioRuntime>,
+    _row: Option<SubscriberRow<TokioRuntime>>,
     _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -1802,6 +1822,9 @@ struct SubEntry {
     /// retract it the way the first face does.
     retraction: Option<RetractionKey>,
     sink: SubscriberSink,
+    /// The subscription's row in the plane's half, which the plane's link is told of
+    /// (`announce_subscriber_on`); `None` when the plane refused it.
+    row: Option<SubscriberRow<TokioRuntime>>,
 }
 
 /// A C-declared queryable — the responder-side SSOT, replayed onto every face
@@ -7072,16 +7095,18 @@ impl SharedSession {
         // R2580 — and it is in the walk rather than in a second block after it.
         // The second block is what the other six planes did not have.
         let watch = reception_watch(self.zid);
-        for face in guard.declaration_targets_on(links) {
+        let options = SubscribeOptions::default()
+            .with_allowed_origin(allowed_origin)
+            .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)));
+        for (face_id, face) in &mut guard.faces {
+            if !links.allows(link_slot_of_face(*face_id)) {
+                continue;
+            }
             if let Some(sub) = declare_subscriber_on(
                 &face.session,
                 &keyexpr,
                 &wire,
-                SubscribeOptions::default()
-                    .with_allowed_origin(allowed_origin)
-                    .with_retraction_naming(
-                        retraction.map(|key| RetractionName::of(key, &keyexpr)),
-                    ),
+                options.clone(),
                 links,
                 Arc::clone(&watch),
                 sink(),
@@ -7089,6 +7114,22 @@ impl SharedSession {
                 face.subs.insert(id, sub);
             }
         }
+        // The plane's row is the entry's, registered once; the plane's link is told of it as a
+        // face's is, and a refusal there takes the row with it.
+        let row = guard.local_face.as_mut().and_then(|plane| {
+            let row = plane
+                .session
+                .register_subscriber_row_watched(
+                    &keyexpr,
+                    options.with_links(RowLinks::of(links)),
+                    sink(),
+                    Arc::clone(&watch),
+                )
+                .ok()?;
+            let sub = announce_subscriber_on(&plane.session, &row, &keyexpr, &wire)?;
+            plane.subs.insert(id, sub);
+            Some(row)
+        });
         // Every listener that counts the session's own entities reads it again, whatever origin
         // this one accepts: a listener of upstream's rule counts it either way.
         let local_key = Some(keyexpr.clone());
@@ -7101,6 +7142,7 @@ impl SharedSession {
             wire,
             retraction,
             sink,
+            row,
         };
         // Open-debt item 913 — and on every group the session joined, by the literal.
         #[cfg(feature = "multicast-transport")]
@@ -7904,6 +7946,8 @@ impl SharedSession {
         // that re-enters the session would deadlock the non-reentrant mutex).
         // A subscriber the session's own traffic reached is a match no more.
         let local_key = dropped_entry.as_ref().map(|entry| entry.keyexpr.clone());
+        // The entry's row before any link's announcement, as a face's hold drops its own row first.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         #[cfg(feature = "multicast-transport")]
         drop(dropped_groups);
@@ -13167,6 +13211,35 @@ mod plane_half_tests {
         )
         .expect("test host entropy");
         assert!(shared.local_session().shares_application_half());
+    }
+
+    /// A C subscription is one row of the plane's half, the registry entry's, and its
+    /// undeclaration takes it out. Red when the walk registers the plane's row through
+    /// `declare_subscriber_on` beside the entry's (two rows), or when `undeclare_subscriber`
+    /// leaves the entry's row in.
+    #[tokio::test]
+    async fn a_subscription_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.subscribers.len())
+        };
+        let before = rows();
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let id = shared
+            .declare_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one subscription");
+        shared.undeclare_subscriber(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }
 
