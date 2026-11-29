@@ -338,6 +338,64 @@ group lane's, on `PeerRx` (section 7).
   (`LinkStamps::last_inbound_at`): a session that aggregates links keeps a lease per link, which one
   instant on the peer's row would merge.
 
+## 6.8 TR6: the merged chart (`sources/session/proposed/transport.scxml`)
+
+SCE answered that the merged chart is wz's document to write and SCE's to review and compile (ADR 0168
+stage 2). The document is one machine for every row of the one transport: a unicast link with its
+session, a multicast group, a member of a group. It sits one directory below the documents the C11 lane
+and the code generation read (`scripts/c11-lane.sh` @ `mapfile -t SOURCES < <(LC_ALL=C ls sources/*/*.scxml)`),
+so no lane generates it before SCE takes a delay computed from host-written words; it moves up beside the
+machines it replaces, and those four are deleted, at the SCE pin move that generates it.
+
+### What each hand-written path becomes
+
+| today (hand code or machine) | in the chart |
+|---|---|
+| `unicast_link.scxml` `Idle`, `Dialing`, `Handshaking`, `Up`, `Backoff`, `Held`, `Departing`, `Closed` | `Idle`, `Dialing`, `Opening` or `Accepting`, `Established`, `Backoff`, `Held`, `Departing`, `Closed`; a link that ended passes `Released`, where the host classifies (next endpoint, wait, end, face gone) as it does today |
+| `session_fsm_unicast.scxml` `Init`, `LinkOpening`, `Opening{SentInitSyn,GotInitAck}`, `Accepting{AwaitingInitSyn,SentInitAck}`, `Established`, `Closing`, `Closed` | `Idle`, `Dialing`, `Opening{SentInitSyn,GotInitAck}`, `Accepting{AwaitingInitSyn,SentInitAck}`, `Established`, `Closing`, `Released` |
+| `link_life::UnicastLink`'s dial deadline (`open_timeout_ms`) and `wake_at` | `Dialing`'s `dial.timeout` (`dial_ms`), then `give_up_dial` and the host's classification |
+| `link_life::UnicastLink`'s handshake deadline (the dial's, carried) | `Opening`'s `open.timeout` (`open_bound_ms`), the composite's bound |
+| `link_life::UnicastLink`'s backoff end (`redial_ms`) | `Backoff`'s `backoff.over` (`backoff_ms`) |
+| `session_timeouts::HandshakeDeadlineTracker` (one deadline per handshake state, armed when the timers first see the state), raised by `TransportTimers::fire_due` | each waiting state's own delayed send, cancelled on its exit: `init_ack.timeout`, `open_ack.timeout`, the accept's two steps; the composites' bounds `open.timeout` and `accepting.inactivity_timeout`; `Closing`'s `closing.timeout` |
+| `drive::lease_deadlines`, `drive::judge_lease`, `transport_timers::check_link_deadlines`'s lease half, `start_lease_monitor`/`stop_lease_monitor` | `Established`'s `lease.check` armed on entry and cancelled on exit, re-armed by the guard `heard_ms !== armed_heard_ms` for `heard_ms - armed_heard_ms` |
+| `drive::keepalive_deadlines`, `drive::judge_keepalive`, `LinkState::end_keepalive_tick`, `LinkStamps::keepalive_tick_at`, `start_keepalive_worker`/`stop_keepalive_worker` | `Established`'s `keepalive.tick`, re-armed by `sent_ms !== armed_sent_ms`, else `send_keep_alive` and a whole interval |
+| `LinkState`'s due word (`DueWord`) written by `TransportTimers` | the compiled machine's earliest pending delayed send, which the host stores in the same word (SCE's due seam), and SCE's timer entry the host calls when it passes |
+| `session_fsm_multicast.scxml` `Idle`, `LinkOpening`, `Running`, `Stopped` | `Idle` (`group.create`), `GroupOpening`, `GroupRunning`, `GroupStopped` |
+| the group's JOIN beacon due (the group's run in `crates/wz-capi-coop/src/engine/group.rs`, its stage's `write_join`) | `GroupRunning`'s `join.tick` (`join_interval_ms`), `send_join` |
+| `multicast_peer.scxml` `Free`, `Discovered`, `Active`, `Expired` | `Idle` (`member.discovered`), `MemberActive`, `MemberExpired`; `member.recycle` back to `Idle` |
+| `MulticastDispatcher::sweep_with` (a walk of every member row for a lapsed lease) | each member row's `lease.check`, the same rule as a link's peer (`PeerRx::lapse_due_ms` is the instant it fires) |
+
+### The hand code the compiled form deletes
+
+- `crates/wz-session-core/src/session_timeouts.rs`: `HandshakeDeadlineTracker` (the per-state deadline
+  table); `SessionTimeouts` stays as the bounds the host states, written into the chart's data.
+- `crates/wz-session-core/src/transport_timers.rs`: `TransportTimers` (`next_due_ms`, `fire_due`,
+  `check_link_deadlines`, `read_link_due`); what remains is the host's store of the machine's due in the
+  due word and its call of the timer entry.
+- `crates/wz-session-core/src/drive.rs`: `lease_deadlines`, `LeaseDeadlines`, `judge_lease`,
+  `check_lease_deadline`, `lease_wake_deadline`, `keepalive_deadlines`, `KeepaliveDeadlines`,
+  `judge_keepalive`, `check_keepalive_deadline`, `keepalive_wake_deadline`.
+- `crates/wz-session-core/src/session_actions.rs`: `LinkState::end_keepalive_tick`,
+  `LinkStamps::keepalive_tick_at`, the `lease_armed` and `keepalive_armed` flags (the states are the
+  duties), the due's `rearm` on arming and lowering a duty (a state's entry and exit arm and cancel).
+- `crates/wz-session-core/src/link_life.rs`: `UnicastLink`'s deadline fields (`LinkTimes`), `wake_at`,
+  and the input that turns a passed deadline into an event; the value becomes the host of one row of
+  the one machine.
+- `crates/wz-session-core/src/multicast_dispatch.rs`: `sweep_with` and the per-member engine instance
+  of `multicast_peer` (group lane's file; its member rows become rows of this machine).
+- The four documents `sources/session/unicast_link.scxml`, `session_fsm_unicast.scxml`,
+  `session_fsm_multicast.scxml`, `multicast_peer.scxml` and their generated forms under `out/`, and with
+  them the table-engine instance each runs (row M of section 2, the monomorph copies of section 3 item 6).
+
+### Questions the document puts to SCE's review
+
+1. How a field the host writes without an event (`heard_ms`, `sent_ms`) is bound: a receipt must store
+   one word and touch no timer.
+2. `sce:requires` on a `<send>` and a `<cancel>` (the keep-alive's, absent without
+   `transport-keepalive`), or the form SCE prefers for a delayed send a feature removes.
+3. The due seam's shape: the earliest pending delayed send as one value of the session's clock, and the
+   entry that fires what has passed.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
