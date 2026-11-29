@@ -2505,6 +2505,16 @@ mod tests {
     /// batch.
     #[cfg(feature = "codec-push")]
     async fn pushes_handed<H: RecordIntake>(intake: H) -> (usize, usize) {
+        pushes_handed_on(intake, |_, wire| wire).await
+    }
+
+    /// [`pushes_handed`], the session and the frame's wire made by `prepare` first: the wire
+    /// the link returns is what `prepare` answers for the established session and the frame.
+    #[cfg(feature = "codec-push")]
+    async fn pushes_handed_on<H: RecordIntake>(
+        intake: H,
+        prepare: impl FnOnce(&Arc<SessionLinkActions>, Vec<u8>) -> Vec<u8>,
+    ) -> (usize, usize) {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
             Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
@@ -2531,6 +2541,7 @@ mod tests {
         .encode_to_vec();
         let mut wire = vec![0x25, 0x01];
         wire.extend(push);
+        let wire = prepare(&actions, wire);
         let mut link = OneFrame(Some(wire));
         let (mut lent, mut owned) = (0usize, 0usize);
         let _ = drive_session_until_terminal_with_extra_deadline(
@@ -2561,6 +2572,24 @@ mod tests {
         )
         .await;
         (lent, owned)
+    }
+
+    /// A session that compresses its batches reads a frame out of the batch inflated where the
+    /// inflate put it: its Push is lent as an uncompressed frame's is, and no owned batch carries
+    /// it. Red on a receive that reads a compressed batch through the copying path, which hands
+    /// the Push owned.
+    #[cfg(all(feature = "codec-push", feature = "session-extcompression"))]
+    #[tokio::test]
+    async fn a_compressed_batch_is_read_where_it_is_inflated() {
+        let handed = pushes_handed_on((), |actions, wire| {
+            actions.set_compression_offer(true);
+            actions.negotiate_compression_against_peer(true);
+            actions.enter_established();
+            assert!(actions.compresses_batches(), "CONTROL: the link compresses");
+            wz_session_core::compression::compress_batch(&wire)
+        })
+        .await;
+        assert_eq!(handed, (1, 0), "the Push is lent out of the inflated batch");
     }
 
     /// The drive loop reads a frame where the link returned it: its Push is lent to the observer
