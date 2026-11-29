@@ -103,11 +103,11 @@ use crate::retry_period::RetryPeriod;
 use crate::retry_period::RetryPolicy;
 use crate::runtime_impl::TokioTime;
 use crate::session_glue::{
-    drive_session_dyn, drive_session_dyn_send, DriveClosures, DriverOutcome, HostStage,
+    drive_session_dyn, drive_session_dyn_send, DriveClosures, DriverOutcome, HostSink, HostStage,
     IterationEvent, RecordIntake, SendHostStage, SessionInitParams, SessionLinkActions,
     SessionTimeouts,
 };
-use wz_session_core::driver_loop::Admission;
+use wz_session_core::driver_loop::{Admission, EventSink};
 use wz_session_core::judged::JudgedFacts;
 // R311y296 — the plain (no-extra-deadline) drive is reached only by this module's
 // own tests: every drive of the node runs through the type-erased loop. `drive_face`
@@ -1128,6 +1128,19 @@ pub trait FaceForwarder {
         Admission::Deliver
     }
 
+    /// One read of face `id`'s link: `read` is handed, once, the sink every event of the unit goes
+    /// to. The default is `host`, the drive's own (the face's hooks joined with its intake); a
+    /// forwarder whose routing keeps state over a frame's records (the router's one run of the
+    /// tables for a frame) hands a sink of its own around `host`, made for the read.
+    fn read_unit(
+        &self,
+        _id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(host);
+    }
+
     /// Whether the forwarder reads its faces' records as the owned messages they decode to
     /// (`Poll(FramePayload)`), rather than lent where their frames lie: the router's tables
     /// route owned messages. The default (no) has each record lent.
@@ -2122,6 +2135,15 @@ impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
 
     fn owns_records(&self) -> bool {
         self.forwarder.owns_records()
+    }
+
+    fn read_unit(
+        &mut self,
+        on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        let (forwarder, id) = (self.forwarder, self.id);
+        forwarder.read_unit(id, &mut HostSink::new(on_event, self), read);
     }
 }
 

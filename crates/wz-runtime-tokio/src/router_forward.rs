@@ -372,6 +372,7 @@ use wz_session_core::declare_routing_context::{read_declare_source, set_declare_
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::driver_loop::MulticastPeerId;
+use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
@@ -15250,230 +15251,361 @@ impl RouterForwarder {
         let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
             messages,
             reliable,
+            sn,
             priority,
             ..
         }) = event
         else {
             return;
         };
-        // Whatever a destination can take now goes first, so that what an earlier frame left
-        // held is ahead of what this one adds; and the destinations this frame fills gate THIS
-        // face, which is what `source` records until the guard drops.
-        let on = self.on_tables_for_a_frame();
+        let mut run = FrameRun::begin(self, id, *reliable, *sn, *priority);
+        for message in messages {
+            run.route(message);
+        }
+    }
+}
+
+/// The routing of one frame of a face, from its first message to its end: the tables taken for a
+/// run of its messages ([`TABLE_WRITES_PER_GUARD`], [`ReadRun`]), what the frame's span marks on
+/// the thread, and the face the frame is routed as. A frame whose records the receive hands one at
+/// a time ([`FaceRead`]) is routed under one run as a frame handed whole is
+/// ([`RouterForwarder::forward_frame`]), so a record costs the tables what a message of a whole
+/// frame does. The fields drop in their order: a write still held when the frame ends is published
+/// while the frame's marks stand.
+struct FrameRun<'a> {
+    fwd: &'a RouterForwarder,
+    /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
+    /// `None` for a face that is not registered, whose messages are dropped.
+    face: Option<(FaceId, Region, WhatAmI)>,
+    reliable: bool,
+    sn: u64,
+    priority: Priority,
+    writing: Option<OnTables<'a, WrittenTables<'a>>>,
+    writes_held: usize,
+    reading: Option<ReadRun<'a>>,
+    _routing: egress::Routing,
+    _arrival: ReceivingLink,
+}
+
+impl<'a> FrameRun<'a> {
+    /// The run of a frame of face `id` on the `reliable` channel at `sn` and `priority`.
+    /// Whatever a destination can take now goes first, so that what an earlier frame left held is
+    /// ahead of what this one adds; and the destinations this frame fills gate THIS face, which is
+    /// what the credit stage records until the run drops.
+    ///
+    /// A frame that arrived on a JOINED aggregated link is routed as its session's primary face's,
+    /// against the one face table (keyexpr aliases, graph link, ACL subject): the aggregate is ONE
+    /// logical face, as in zenoh. The joined link's own session is kept for the span of the frame,
+    /// so that a shared-memory slice that arrives on it is acknowledged to its peer. Merging both
+    /// links' inbound into the primary's one `keyexpr_table` cannot collide because a faithful peer
+    /// mints keyexpr ids per SESSION, not per link.
+    fn begin(
+        fwd: &'a RouterForwarder,
+        id: FaceId,
+        reliable: bool,
+        sn: u64,
+        priority: Priority,
+    ) -> Self {
+        let on = fwd.on_tables_for_a_frame();
         on.drain_egress();
-        // A frame that arrived on a JOINED aggregated link is routed as its session's primary
-        // face's, against the one face table (keyexpr aliases, graph link, ACL subject): the
-        // aggregate is ONE logical face, as in zenoh, and no Put or Declare on a secondary link
-        // is dropped at the `faces.get` gate below. The joined link's own session is kept for the
-        // span of the frame, so that a shared-memory slice that arrives on it is acknowledged to
-        // its peer. A primary or a single-link face resolves to itself and marks nothing.
-        // Merging both links' inbound into the primary's one `keyexpr_table` cannot collide
-        // because a faithful peer mints keyexpr ids per SESSION, not per link; literal keyexprs
-        // (id 0) are table-independent regardless.
         let (id, arrived_on) = on.resolve_joined(id);
-        let _arrival = ReceivingLink::enter(arrived_on);
-        let _routing = self.credit.routing_from(id);
-        // The inbound face's tier selects which net topology ingests into and
-        // which faces a re-flood reaches; with the remote's mode it also
-        // decides which way the interest protocol may flow ([`InterestFlow`]).
-        // Read once, under the guard the drain above took.
-        let (tier, whatami) = match on.tables.faces.get(&id) {
-            Some(s) => (s.tier, peer_whatami_routing(&s.runtime.actions)),
-            None => {
-                log::debug!(
-                    "router forward: DROP {} inbound message(s) from unregistered face {id:?}",
-                    messages.len()
-                );
+        let arrival = ReceivingLink::enter(arrived_on);
+        let routing = fwd.credit.routing_from(id);
+        // The inbound face's tier selects which net topology ingests into and which faces a
+        // re-flood reaches; with the remote's mode it also decides which way the interest
+        // protocol may flow ([`InterestFlow`]). Read once, under the guard the drain above took.
+        let face = on
+            .tables
+            .faces
+            .get(&id)
+            .map(|s| (id, s.tier, peer_whatami_routing(&s.runtime.actions)));
+        if face.is_none() {
+            log::debug!("router forward: DROP inbound message(s) from unregistered face {id:?}");
+        }
+        drop(on);
+        Self {
+            fwd,
+            face,
+            reliable,
+            sn,
+            priority,
+            writing: None,
+            writes_held: 0,
+            reading: None,
+            _routing: routing,
+            _arrival: arrival,
+        }
+    }
+
+    /// Whether this is the run of the frame on the `reliable` channel at `sn` and `priority`.
+    fn is_of(&self, reliable: bool, sn: u64, priority: Priority) -> bool {
+        (self.reliable, self.sn, self.priority) == (reliable, sn, priority)
+    }
+
+    /// One message of the frame, under the tables taken for the kind of work it is
+    /// (`docs/router-task-per-face.md`, phase 3e): the data and query planes read them, so that
+    /// frames of different faces route at once, and a declaration, a topology message or an
+    /// interest writes them, alone.
+    ///
+    /// Consecutive writing messages share one write, up to [`TABLE_WRITES_PER_GUARD`] of them, and
+    /// so one publication: each is applied to the tables as the ones before it left them, in the
+    /// frame's order. A message that reads ends the write first, so that it is routed by every
+    /// declaration the frame carried before it. Consecutive reading messages share one read, up to
+    /// [`TABLE_READS_PER_GUARD`] of them ([`ReadRun`]); a message that writes ends the read
+    /// first, and so does a message whose route owes the node's own session a call, which is made
+    /// before the next message is routed.
+    fn route(&mut self, message: &NetworkMessage) {
+        let fwd = self.fwd;
+        let Some((id, tier, whatami)) = self.face else {
+            return;
+        };
+        let (reliable, priority) = (self.reliable, self.priority);
+        // What upstream routes is the message its decoder made, which holds exactly the
+        // extensions the message's kind declares, a repeated one once as its last entry: the
+        // received message is made that one before anything reads it, so every way it leaves
+        // (a mesh face, a client's carrier, a group) sends what upstream sends
+        // (`wz_session_core::network_message::as_routed`). Nearly every message is routed
+        // as it came.
+        let decoded = wz_session_core::network_message::as_routed(message);
+        let message = decoded.as_ref().unwrap_or(message);
+        // A topology message, a declaration and an interest write the tables; every other
+        // kind reads them.
+        let writes = matches!(
+            message,
+            NetworkMessage::Oam(_) | NetworkMessage::Declare(_) | NetworkMessage::Interest(_)
+        );
+        // A writer may not take the tables while this thread reads them, and the calls the
+        // reads owe are made before the write.
+        if writes {
+            self.reading = None;
+        }
+        // A reader may not take the tables while this thread holds them for writing, and is
+        // owed the writes before it published; a full run lets the other faces in.
+        if !writes || self.writes_held == TABLE_WRITES_PER_GUARD {
+            self.writing = None;
+            self.writes_held = 0;
+        }
+        // One message of a face, as upstream's `DeMux::handle_message` opens it.
+        let _demux = routing_spans::demux(fwd.own_zid, id);
+        log::debug!(
+            "router forward: face {id:?} tier {tier:?} inbound {}",
+            match message {
+                NetworkMessage::Oam(_) => "Oam".to_string(),
+                NetworkMessage::Push(_) => "Push".to_string(),
+                NetworkMessage::Declare(d) => match &d.body {
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => "Declare(Sub)",
+                    DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => "Undeclare(Sub)",
+                    DeclareOwnedVariant::CodecZenohDeclKexpr(_) => "Declare(Kexpr)",
+                    DeclareOwnedVariant::CodecZenohUndeclKexpr(_) => "Undeclare(Kexpr)",
+                    DeclareOwnedVariant::CodecZenohDeclQueryable(_) => "Declare(Qabl)",
+                    DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => "Undeclare(Qabl)",
+                    _ => "Declare(other)",
+                }
+                .to_string(),
+                NetworkMessage::Request(_) => "Request".to_string(),
+                NetworkMessage::Response(_) => "Response".to_string(),
+                NetworkMessage::ResponseFinal(_) => "ResponseFinal".to_string(),
+                NetworkMessage::Interest(_) => "Interest".to_string(),
+                NetworkMessage::Unknown { mid, body } =>
+                    format!("Unknown{{mid=0x{mid:02x}, len={}}}", body.len()),
+                #[allow(unreachable_patterns)]
+                _ => "other".to_string(),
+            }
+        );
+        // The ingress check runs under the guard of the message's kind.
+        if writes {
+            let on = self.writing.get_or_insert_with(|| fwd.on_tables_mut());
+            self.writes_held += 1;
+            if !on.admits_ingress(id, message, reliable) {
                 return;
             }
-        };
-        drop(on);
-        // Declared after the frame's other guards, so that a write still held when the frame ends
-        // is published while they stand, as one ended inside the loop is.
-        let mut writing: Option<OnTables<'_, WrittenTables<'_>>> = None;
-        let mut writes_held = 0usize;
-        let mut reading: Option<ReadRun<'_>> = None;
-        for message in messages {
-            // What upstream routes is the message its decoder made, which holds exactly the
-            // extensions the message's kind declares, a repeated one once as its last entry: the
-            // received message is made that one before anything reads it, so every way it leaves
-            // (a mesh face, a client's carrier, a group) sends what upstream sends
-            // (`wz_session_core::network_message::as_routed`). Nearly every message is routed
-            // as it came.
-            let decoded = wz_session_core::network_message::as_routed(message);
-            let message = decoded.as_ref().unwrap_or(message);
-            // A topology message, a declaration and an interest write the tables; every other
-            // kind reads them.
-            let writes = matches!(
-                message,
-                NetworkMessage::Oam(_) | NetworkMessage::Declare(_) | NetworkMessage::Interest(_)
-            );
-            // A writer may not take the tables while this thread reads them, and the calls the
-            // reads owe are made before the write.
-            if writes {
-                reading = None;
-            }
-            // A reader may not take the tables while this thread holds them for writing, and is
-            // owed the writes before it published; a full run lets the other faces in.
-            if !writes || writes_held == TABLE_WRITES_PER_GUARD {
-                writing = None;
-                writes_held = 0;
-            }
-            // One message of a face, as upstream's `DeMux::handle_message` opens it.
-            let _demux = routing_spans::demux(self.own_zid, id);
-            log::debug!(
-                "router forward: face {id:?} tier {tier:?} inbound {}",
-                match message {
-                    NetworkMessage::Oam(_) => "Oam".to_string(),
-                    NetworkMessage::Push(_) => "Push".to_string(),
-                    NetworkMessage::Declare(d) => match &d.body {
-                        DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => "Declare(Sub)",
-                        DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => "Undeclare(Sub)",
-                        DeclareOwnedVariant::CodecZenohDeclKexpr(_) => "Declare(Kexpr)",
-                        DeclareOwnedVariant::CodecZenohUndeclKexpr(_) => "Undeclare(Kexpr)",
-                        DeclareOwnedVariant::CodecZenohDeclQueryable(_) => "Declare(Qabl)",
-                        DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => "Undeclare(Qabl)",
-                        _ => "Declare(other)",
-                    }
-                    .to_string(),
-                    NetworkMessage::Request(_) => "Request".to_string(),
-                    NetworkMessage::Response(_) => "Response".to_string(),
-                    NetworkMessage::ResponseFinal(_) => "ResponseFinal".to_string(),
-                    NetworkMessage::Interest(_) => "Interest".to_string(),
-                    NetworkMessage::Unknown { mid, body } =>
-                        format!("Unknown{{mid=0x{mid:02x}, len={}}}", body.len()),
-                    #[allow(unreachable_patterns)]
-                    _ => "other".to_string(),
+            match message {
+                // A topology link-state: ingest into the INBOUND tier's net,
+                // re-flood the changed nodes onward to the SAME tier, purge the
+                // interest of any detached node, and coalesce that net's
+                // recompute. A Client face has no net, so it carries no topology.
+                NetworkMessage::Oam(oam) => {
+                    on.ingest_topology(id, tier, oam);
+                    // What a node is found to be, and where it sits in the tree, are inputs of the
+                    // rule that decides what is advertised of the tokens.
+                    #[cfg(feature = "routing-token-tables")]
+                    on.reconcile_token_advertisements();
                 }
-            );
-            // The ingress check runs under the guard of the message's kind.
-            if writes {
-                let on = writing.get_or_insert_with(|| self.on_tables_mut());
-                writes_held += 1;
-                if !on.admits_ingress(id, message, *reliable) {
-                    continue;
-                }
-                match message {
-                    // A topology link-state: ingest into the INBOUND tier's net,
-                    // re-flood the changed nodes onward to the SAME tier, purge the
-                    // interest of any detached node, and coalesce that net's
-                    // recompute. A Client face has no net, so it carries no topology.
-                    NetworkMessage::Oam(oam) => {
-                        on.ingest_topology(id, tier, oam);
-                        // What a node is found to be, and where it sits in the tree, are inputs of the
-                        // rule that decides what is advertised of the tokens.
+                // A declaration: one owner call per plane, whichever hat owns the
+                // face (R2876, step 3e) — the pin's dispatcher registers in
+                // `hats[face.region]` and propagates, and never asks what kind
+                // of hat that is. A keyexpr-alias declaration records the
+                // link-local alias for resolution; the Request/Response query
+                // plane is the COMPUTE slice.
+                NetworkMessage::Declare(declare) => {
+                    // A solicited answer on a gateway face, to an interest THIS node
+                    // brokered, belongs to the client that is waiting: consumed here, and
+                    // not a topology change for the ordinary ingest.
+                    #[cfg(feature = "routing-interest-pending-gc")]
+                    {
                         #[cfg(feature = "routing-token-tables")]
-                        on.reconcile_token_advertisements();
-                    }
-                    // A declaration: one owner call per plane, whichever hat owns the
-                    // face (R2876, step 3e) — the pin's dispatcher registers in
-                    // `hats[face.region]` and propagates, and never asks what kind
-                    // of hat that is. A keyexpr-alias declaration records the
-                    // link-local alias for resolution; the Request/Response query
-                    // plane is the COMPUTE slice.
-                    NetworkMessage::Declare(declare) => {
-                        // A solicited answer on a gateway face, to an interest THIS node
-                        // brokered, belongs to the client that is waiting: consumed here, and
-                        // not a topology change for the ordinary ingest.
-                        #[cfg(feature = "routing-interest-pending-gc")]
-                        {
+                        let hold = on.holds_brokered_token_answer(id, declare);
+                        if on.absorb_brokered_declare(id, declare) {
                             #[cfg(feature = "routing-token-tables")]
-                            let hold = on.holds_brokered_token_answer(id, declare);
-                            if on.absorb_brokered_declare(id, declare) {
-                                #[cfg(feature = "routing-token-tables")]
-                                if hold {
-                                    on.hold_answered_token(id, tier, *reliable, declare);
-                                }
-                                continue;
+                            if hold {
+                                on.hold_answered_token(id, tier, reliable, declare);
                             }
-                        }
-                        on.route_declaration(id, tier, whatami, *reliable, declare);
-                    }
-                    // An Interest solicitation (the zenoh-1.x interest-declaration
-                    // handshake). Reply with the matching CURRENT declarations wz
-                    // holds + a DeclareFinal so the soliciting peer's write-filter (a
-                    // pico publisher/querier drops its own data LOCALLY until it learns
-                    // a matching remote declaration) deactivates. Previously dropped
-                    // (`_ => {}`), which black-holed the reverse-data path.
-                    // R2882 — only from below, and never from a router
-                    // ([`InterestFlow`]).
-                    NetworkMessage::Interest(interest) => {
-                        if InterestFlow::Solicitation.admits(tier, whatami) {
-                            on.respond_to_interest(id, interest);
-                        } else {
-                            log::debug!(
-                                "router forward: DROP an interest from {whatami:?} face {id:?} in {tier}"
-                            );
+                            return;
                         }
                     }
-                    _ => {}
+                    on.route_declaration(id, tier, whatami, reliable, declare);
                 }
-            } else {
-                // The subscribers and the queryables of the node's own session are the program's
-                // callbacks, which may use the session and so write the tables: they are handed
-                // what a message brings once the read is let go, and a message that owes them a
-                // call ends the run below, so that the next message is routed by what the call
-                // changed. A full run lets the writers in.
-                if reading
-                    .as_ref()
-                    .is_some_and(|run| run.held == TABLE_READS_PER_GUARD)
-                {
-                    reading = None;
-                }
-                let run = reading.get_or_insert_with(|| ReadRun::begin(self));
-                run.held += 1;
-                let (on, deliveries) = (&run.on, &run.deliveries);
-                if !on.admits_ingress(id, message, *reliable) {
-                    continue;
-                }
-                // The QoS overwrite of the ingress chain: what is routed from here on is the
-                // message with the QoS the rules give it, at the band that QoS names.
-                #[cfg(feature = "access-qos-overwrite")]
-                let Some((rewritten, band)) =
-                    on.overwritten_ingress(id, message, *reliable, *priority)
-                else {
-                    continue;
-                };
-                #[cfg(feature = "access-qos-overwrite")]
-                let (message, priority) = (rewritten.as_ref().unwrap_or(message), &band);
-                match message {
-                    // A data Push: count the reception (the data-plane witness), then
-                    // route it through [`route_push`](Self::route_push), the router's
-                    // full zenoh `compute_data_route` (pubsub.rs:1215) — within-tier
-                    // transit (C1) + the master-gated cross-mesh federation bridge (C4)
-                    // + local client delivery (C3a) + the client->mesh re-injection
-                    // (C3b). The keyexpr resolution + master election run ONCE at the
-                    // head; single-router topologies elect self, so every master gate is
-                    // a no-op and the behavior is the pre-C4 route.
-                    NetworkMessage::Push(push) => {
-                        self.data_seen.bump();
-                        on.route_push(id, tier, *reliable, *priority, push, None);
+                // An Interest solicitation (the zenoh-1.x interest-declaration
+                // handshake). Reply with the matching CURRENT declarations wz
+                // holds + a DeclareFinal so the soliciting peer's write-filter (a
+                // pico publisher/querier drops its own data LOCALLY until it learns
+                // a matching remote declaration) deactivates. Previously dropped
+                // (`_ => {}`), which black-holed the reverse-data path.
+                // R2882 — only from below, and never from a router
+                // ([`InterestFlow`]).
+                NetworkMessage::Interest(interest) => {
+                    if InterestFlow::Solicitation.admits(tier, whatami) {
+                        on.respond_to_interest(id, interest);
+                    } else {
+                        log::debug!(
+                            "router forward: DROP an interest from {whatami:?} face {id:?} in {tier}"
+                        );
                     }
-                    // A Query Request: count the reception (the query-plane witness),
-                    // then route it through [`route_request`](Self::route_request) — the
-                    // router's full zenoh compute_query_route (3-block master-gated +
-                    // BestMatching region by region, C5b).
-                    NetworkMessage::Request(request) => {
-                        self.queries_seen.bump();
-                        on.route_request(id, tier, *reliable, request, None, deliveries);
-                    }
-                    // A queryable's reply: route it BACK toward the querier via the
-                    // pending table (C5c) — peek on a Response (more replies may
-                    // follow); take on the ResponseFinal frees that BRANCH, and the
-                    // final propagates upstream only from the fan's LAST branch.
-                    NetworkMessage::Response(response) => {
-                        on.forward_response(id, *reliable, response);
-                    }
-                    NetworkMessage::ResponseFinal(response_final) => {
-                        on.forward_response_final(id, *reliable, response_final);
-                    }
-                    _ => {}
                 }
-                if deliveries.owes() {
-                    reading = None;
+                _ => {}
+            }
+        } else {
+            // The subscribers and the queryables of the node's own session are the program's
+            // callbacks, which may use the session and so write the tables: they are handed
+            // what a message brings once the read is let go, and a message that owes them a
+            // call ends the run below, so that the next message is routed by what the call
+            // changed. A full run lets the writers in.
+            if self
+                .reading
+                .as_ref()
+                .is_some_and(|run| run.held == TABLE_READS_PER_GUARD)
+            {
+                self.reading = None;
+            }
+            let run = self.reading.get_or_insert_with(|| ReadRun::begin(fwd));
+            run.held += 1;
+            let (on, deliveries) = (&run.on, &run.deliveries);
+            if !on.admits_ingress(id, message, reliable) {
+                return;
+            }
+            // The QoS overwrite of the ingress chain: what is routed from here on is the
+            // message with the QoS the rules give it, at the band that QoS names.
+            #[cfg(feature = "access-qos-overwrite")]
+            let Some((rewritten, band)) = on.overwritten_ingress(id, message, reliable, priority) else {
+                return;
+            };
+            #[cfg(feature = "access-qos-overwrite")]
+            let (message, priority) = (rewritten.as_ref().unwrap_or(message), band);
+            match message {
+                // A data Push: count the reception (the data-plane witness), then
+                // route it through [`route_push`](Self::route_push), the router's
+                // full zenoh `compute_data_route` (pubsub.rs:1215) — within-tier
+                // transit (C1) + the master-gated cross-mesh federation bridge (C4)
+                // + local client delivery (C3a) + the client->mesh re-injection
+                // (C3b). The keyexpr resolution + master election run ONCE at the
+                // head; single-router topologies elect self, so every master gate is
+                // a no-op and the behavior is the pre-C4 route.
+                NetworkMessage::Push(push) => {
+                    fwd.data_seen.bump();
+                    on.route_push(id, tier, reliable, priority, push, None);
                 }
+                // A Query Request: count the reception (the query-plane witness),
+                // then route it through [`route_request`](Self::route_request) — the
+                // router's full zenoh compute_query_route (3-block master-gated +
+                // BestMatching region by region, C5b).
+                NetworkMessage::Request(request) => {
+                    fwd.queries_seen.bump();
+                    on.route_request(id, tier, reliable, request, None, deliveries);
+                }
+                // A queryable's reply: route it BACK toward the querier via the
+                // pending table (C5c) — peek on a Response (more replies may
+                // follow); take on the ResponseFinal frees that BRANCH, and the
+                // final propagates upstream only from the fan's LAST branch.
+                NetworkMessage::Response(response) => {
+                    on.forward_response(id, reliable, response);
+                }
+                NetworkMessage::ResponseFinal(response_final) => {
+                    on.forward_response_final(id, reliable, response_final);
+                }
+                _ => {}
+            }
+            if deliveries.owes() {
+                self.reading = None;
             }
         }
+    }
+}
+
+/// The sink of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
+/// frame, each record as it is read or a batch handed whole, routed under one run of the frame
+/// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
+struct FaceRead<'a, 'h> {
+    fwd: &'a RouterForwarder,
+    id: FaceId,
+    host: &'h mut dyn EventSink,
+    run: Option<FrameRun<'a>>,
+}
+
+impl EventSink for FaceRead<'_, '_> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        match event {
+            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
+                messages,
+                reliable,
+                sn,
+                priority,
+                ..
+            }) => {
+                // The owned records of one frame come one batch each: they join the frame's run.
+                if !self
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.is_of(*reliable, *sn, *priority))
+                {
+                    // The run of the last frame ends before the next one takes the tables.
+                    self.run = None;
+                    self.run = Some(FrameRun::begin(
+                        self.fwd, self.id, *reliable, *sn, *priority,
+                    ));
+                }
+                if let Some(run) = &mut self.run {
+                    for message in messages {
+                        run.route(message);
+                    }
+                }
+            }
+            other => {
+                self.run = None;
+                self.host.event(other);
+            }
+        }
+    }
+
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        self.run = None;
+        self.host.record(record);
+    }
+
+    fn end_records(&mut self) {
+        self.run = None;
+        self.host.end_records();
+    }
+
+    fn judges(&self) -> bool {
+        self.host.judges()
+    }
+
+    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
+        self.host.admit(facts)
+    }
+
+    fn owns_records(&self) -> bool {
+        self.host.owns_records()
     }
 }
 
@@ -15680,6 +15812,22 @@ impl FaceForwarder for RouterForwarder {
     /// record of a face is read owned.
     fn owns_records(&self) -> bool {
         true
+    }
+
+    /// A read of face `id`'s link goes through [`FaceRead`], so that the records of a frame are
+    /// routed under one run of the tables, as a frame handed whole is.
+    fn read_unit(
+        &self,
+        id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(&mut FaceRead {
+            fwd: self,
+            id,
+            host,
+            run: None,
+        });
     }
 }
 

@@ -1450,6 +1450,50 @@ pub trait RecordIntake {
     fn owns_records(&self) -> bool {
         false
     }
+
+    /// One read of the link: `read` is handed, once, the sink every event of the unit goes to. The
+    /// default is the observer `on_event` with this intake's answers ([`HostSink`]); a host whose
+    /// consumer keeps state over a frame's records (a router's one run of its tables for a frame)
+    /// hands a sink of its own, made for the read, which lives no longer than the read.
+    fn read_unit(
+        &mut self,
+        on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(&mut HostSink::new(on_event, self));
+    }
+}
+
+/// The sink of one read made of a host's observer and its intake ([`RecordIntake::read_unit`]):
+/// each event to the observer, the intake answering for the records.
+pub struct HostSink<'a, I: ?Sized> {
+    on_event: &'a mut dyn FnMut(IterationEvent<'_, '_>),
+    intake: &'a mut I,
+}
+
+impl<'a, I: RecordIntake + ?Sized> HostSink<'a, I> {
+    /// The observer `on_event` with the answers of `intake`.
+    pub fn new(on_event: &'a mut dyn FnMut(IterationEvent<'_, '_>), intake: &'a mut I) -> Self {
+        Self { on_event, intake }
+    }
+}
+
+impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        (self.on_event)(event);
+    }
+
+    fn judges(&self) -> bool {
+        self.intake.judges()
+    }
+
+    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
+        self.intake.admit(facts)
+    }
+
+    fn owns_records(&self) -> bool {
+        self.intake.owns_records()
+    }
 }
 
 /// The host that states nothing of the records it is handed.
@@ -1465,17 +1509,17 @@ impl RecordIntake for OwnedRecords {
     }
 }
 
-/// The sink of one read of the drive loop: each event handed to the caller's observer, the
-/// caller's intake answering for the records ([`RecordIntake`]), and the records handed
+/// The sink of one read of the drive loop: each event and record handed to the host's sink of the
+/// read ([`RecordIntake::read_unit`]), which answers for the records, and the records handed
 /// counted, which is the work the read cost the loop's turn ([`TURN_UNIT_BUDGET`]).
-struct DriveSink<'s, 'h> {
-    hooks: &'s mut DriveHooks<'h>,
+struct DriveSink<'s> {
+    host: &'s mut dyn EventSink,
     records: usize,
 }
 
-impl<'s, 'h> DriveSink<'s, 'h> {
-    fn new(hooks: &'s mut DriveHooks<'h>) -> Self {
-        Self { hooks, records: 0 }
+impl<'s> DriveSink<'s> {
+    fn new(host: &'s mut dyn EventSink) -> Self {
+        Self { host, records: 0 }
     }
 
     /// The work the read cost, in the units of [`TURN_UNIT_BUDGET`]: the records it handed, and
@@ -1500,22 +1544,31 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
     }
 }
 
-impl EventSink for DriveSink<'_, '_> {
+impl EventSink for DriveSink<'_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.records = self.records.saturating_add(records_of(&event));
-        (self.hooks.on_event)(event);
+        self.host.event(event);
+    }
+
+    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+        self.records = self.records.saturating_add(1);
+        self.host.record(record);
+    }
+
+    fn end_records(&mut self) {
+        self.host.end_records();
     }
 
     fn judges(&self) -> bool {
-        self.hooks.intake.judges()
+        self.host.judges()
     }
 
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
-        self.hooks.intake.admit(facts)
+        self.host.admit(facts)
     }
 
     fn owns_records(&self) -> bool {
-        self.hooks.intake.owns_records()
+        self.host.owns_records()
     }
 }
 
@@ -1775,17 +1828,24 @@ impl SessionDrive {
         now_ms: u64,
         hooks: &mut DriveHooks<'_>,
     ) -> u32 {
-        let mut sink = DriveSink::new(hooks);
-        match input {
-            Some(event) => self
-                .rx
-                .dispatch_event(event, actions, engine, now_ms, &mut sink),
-            None => {
-                self.rx
-                    .dispatch_parked_in_place(actions, engine, now_ms, &mut sink);
+        let rx = &mut self.rx;
+        let mut input = Some(input);
+        let mut units = 1;
+        let DriveHooks {
+            on_event, intake, ..
+        } = hooks;
+        intake.read_unit(&mut **on_event, &mut |host: &mut dyn EventSink| {
+            let mut sink = DriveSink::new(host);
+            match input.take() {
+                Some(Some(event)) => rx.dispatch_event(event, actions, engine, now_ms, &mut sink),
+                Some(None) => {
+                    rx.dispatch_parked_in_place(actions, engine, now_ms, &mut sink);
+                }
+                None => {}
             }
-        }
-        sink.units()
+            units = sink.units();
+        });
+        units
     }
 
     /// The armed wake fired. A handshake deadline raises the event its arming state declared
@@ -2180,7 +2240,7 @@ impl Turn {
 
 #[cfg(test)]
 mod turn_tests {
-    use super::{DriveHooks, DriveSink, Turn, TURN_UNIT_BUDGET};
+    use super::{DriveSink, Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
     use std::sync::Arc;
     use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
@@ -2248,15 +2308,8 @@ mod turn_tests {
 
     /// The units a read hands its events to a sink: the sink charges the records they carry.
     fn charged(events: &[DriverLoopOutcome]) -> u32 {
-        let mut on_event = |_: IterationEvent<'_, '_>| {};
-        let mut next_extra_deadline = || -> Option<u64> { None };
-        let mut intake = ();
-        let mut hooks = DriveHooks {
-            on_event: &mut on_event,
-            next_extra_deadline: &mut next_extra_deadline,
-            intake: &mut intake,
-        };
-        let mut sink = DriveSink::new(&mut hooks);
+        let mut host = |_: IterationEvent<'_, '_>| {};
+        let mut sink = DriveSink::new(&mut host);
         for outcome in events {
             sink.event(IterationEvent::Poll(outcome));
         }

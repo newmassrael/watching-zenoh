@@ -91,6 +91,27 @@ fn bring_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage
     fwd.forward(face, IterationEvent::Poll(&outcome));
 }
 
+/// `messages` brought by `face` as its receive reads one frame: each record handed as it is read
+/// (an owned batch of its one message), then the frame's end, through the read the router makes of
+/// the face's link (`FaceForwarder::read_unit`).
+fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
+    let mut host = |_: IterationEvent<'_, '_>| {};
+    fwd.read_unit(face, &mut host, &mut |sink: &mut dyn EventSink| {
+        for message in &messages {
+            let outcome = DriverLoopOutcome::FramePayload {
+                priority: Priority::DEFAULT,
+                reliable: true,
+                sn: 0,
+                messages: vec![message.clone()],
+                has_ext: false,
+                extensions: Vec::new(),
+            };
+            sink.event(IterationEvent::Poll(&outcome));
+        }
+        sink.end_records();
+    });
+}
+
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
         build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
@@ -1277,6 +1298,27 @@ fn the_puts_of_one_frame_are_routed_under_one_read_of_the_tables() {
         fwd.frame_table_reads() - reads,
         1,
         "the frame's five Puts share one read"
+    );
+    assert_eq!(
+        fwd.data_sent() - sent,
+        5,
+        "every Put reached the subscriber"
+    );
+}
+
+/// The Puts of one frame its receive hands a record at a time are routed under one read of the
+/// tables, as a frame handed whole is, and each reaches the subscriber. Turned red by a run of the
+/// tables that ends with each record and not with the frame (`FaceRead`).
+#[test]
+fn the_puts_of_one_frame_read_a_record_at_a_time_share_one_read_of_the_tables() {
+    let (fwd, _sink, _faces) = subscriber_and_publisher();
+    bring(&fwd, SUBSCRIBER, declare_sub("demo/a"));
+    let (reads, sent) = (fwd.frame_table_reads(), fwd.data_sent());
+    bring_records(&fwd, PUBLISHER, (0..5).map(|_| put_of("demo/a")).collect());
+    assert_eq!(
+        fwd.frame_table_reads() - reads,
+        1,
+        "the frame's five Puts, read one at a time, share one read"
     );
     assert_eq!(
         fwd.data_sent() - sent,
