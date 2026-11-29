@@ -130,12 +130,14 @@ use wz_session_core::multicast_join::JOIN_MAX_BYTES;
 use wz_session_core::multicast_params::MulticastDriveConfig;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::multicast_params::MulticastParams;
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz_session_core::multicast_tx::multicast_put_literal;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
-use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
-#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::network_message::NetworkMessage;
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz_session_core::owned_send::OwnedSend;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::policy::SessionPolicy;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
@@ -341,7 +343,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
 
     // One queued Put on the reliable channel; the pull-seam yields it once,
     // then None (the loop keeps serving RX + the JOIN beacon).
-    let mut pending: Option<MulticastTxItem> = multicast_put_literal(KEYEXPR, &payload).ok();
+    let mut pending: Option<OwnedSend> = multicast_put_literal(KEYEXPR, &payload).ok();
 
     let mut saw_push = false;
     let mut saw_drop = false;

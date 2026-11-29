@@ -35,7 +35,7 @@
 //!   framed Push, `spawn_router_mcast_egress`, `multicast_glue.rs:473`) is
 //!   wire-admitted and byte-decoded by a foreign zenoh-pico multicast peer,
 //!   driven by the router's `route_push` composition (not a bare
-//!   `MulticastTxItem::Push` — that half is the wz<->wz loopback e2e
+//!   owned publication — that half is the wz<->wz loopback e2e
 //!   `router_egress_helper_reaches_group_subscriber`).
 //! - PROVES the y189 reliteralization (`broadcast_to_mcast_groups` re-literalizes
 //!   the routed push against the resolved keyexpr, `router_forward.rs:2361-2368`):
