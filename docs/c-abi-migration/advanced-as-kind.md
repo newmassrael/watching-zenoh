@@ -673,3 +673,13 @@ place's one hold, so making the place's count the lodge's moves a few hundred by
 changes the lodge every ABI shares; it waits for main's per-body explain at this batch's tip
 before it is written. U4a, U4c, U4e and U4f are read on that explain too, and B8c (the heap
 placement, which moves neither nostd image) comes after them.
+
+### 10.8 Rulings on this section (main, 2026-11-30)
+
+- **S5 keeps P11**: no callback is called under the session's lock. S5 is written as the delivery
+  turn per subscriber row of 10.3, on U1 S1's `RecordHand`, once S1 lands (U1's K1c to S3 are
+  another lane's), and it is kept only if the twin measures it at or below zero net, the
+  subscriber's own lock it deletes counted in. Until then the machine keeps its one lock.
+- **B8**: two spans over one record form, as 10.2 reads it, is accepted.
+- The integration head this lane merged (`8db9b04200`) is an interim one; the lane merges the
+  final tip when it is given.
