@@ -172,16 +172,18 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         ..client_config()
     });
     let into = heard.clone();
-    good.declare_subscriber_on_wire(
+    good.declare_entity_on_wire(
         "demo/pool/**",
         WireKey::literal(),
-        Locality::Any,
         None,
-        SubscriberSink::shared(move |sample: &dyn SampleView| {
-            if sample.payload().len() < PAYLOAD {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            }
-        }),
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                if sample.payload().len() < PAYLOAD {
+                    into.lock().unwrap().push(sample.payload().to_vec());
+                }
+            }),
+        },
     )
     .expect("the good peer declares its subscriber");
     eventually("the good peer's face", || publisher.faces_up() == 1);
@@ -411,16 +413,18 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     let into = heard.clone();
     good.call(move |engine| {
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/pool/**",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    if sample.payload().len() < PAYLOAD {
-                        into.lock().unwrap().push(sample.payload().to_vec());
-                    }
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        if sample.payload().len() < PAYLOAD {
+                            into.lock().unwrap().push(sample.payload().to_vec());
+                        }
+                    }),
+                },
             )
             .expect("the good peer declares its subscriber");
     });

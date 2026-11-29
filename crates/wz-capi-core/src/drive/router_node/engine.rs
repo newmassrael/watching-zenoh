@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
-    BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId, HeldSlab,
-    LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryableSink, Refusal,
-    ReplyCallback, SessionEngine, StatementNotHonoured, SubId, SubscriberSink, Tick, TickerId,
-    TokenId, WireKey,
+    BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
+    HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId,
+    QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
+    SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -98,7 +98,7 @@ enum Held {
 }
 
 /// A subscription of the program's: what the node holds for it, and the key it was declared on,
-/// which the program is lent back ([`SessionEngine::declare_subscriber_on_wire`]). The key is a buffer of
+/// which the program is lent back ([`SessionEngine::declare_entity_on_wire`]). The key is a buffer of
 /// its own, so it stays where it is when the map moves the entry.
 struct Subscribed {
     held: Held,
@@ -106,7 +106,7 @@ struct Subscribed {
 }
 
 /// A queryable of the program's: the id the node's data plane holds it under, and the key it was
-/// declared on, which the program is lent back ([`SessionEngine::declare_queryable_on_wire`]). The key is
+/// declared on, which the program is lent back ([`SessionEngine::declare_entity_on_wire`]). The key is
 /// a buffer of its own, so it stays where it is when the map moves the entry.
 struct Hosted {
     host: u64,
@@ -413,48 +413,36 @@ impl SessionEngine for RouterState {
             .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
-    fn declare_subscriber_on_wire(
+    // A node names every key whole, so neither the key's wire name nor its retraction is read.
+    fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         _wire: WireKey,
-        allowed_origin: Locality,
         _retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: EntityOrder,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        // The id first, so a session with none left hosts nothing.
-        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        let deliveries = self.engine.deliveries;
-        let (sink, release) = Released::new(sink, deliveries);
-        // One callback for the node's one data plane, where a registry mints one for each face.
-        let host = self.forwarder.host_subscriber_from(
-            keyexpr,
-            allowed_origin,
-            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
-                deliveries.within(|| sink.call(sample));
-            }),
-        );
-        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
-        // that stays where it is when the map moves the entry.
-        let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
-        self.engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                Subscribed {
-                    held: Held::Plain(host, release),
-                    key,
-                },
-            );
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+        match order {
+            EntityOrder::Subscriber {
+                allowed_origin,
+                sink,
+            } => self.declare_subscription(keyexpr, allowed_origin, sink),
+            EntityOrder::Queryable {
+                complete,
+                allowed_origin,
+                sink,
+            } => self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink),
+            EntityOrder::Token => self.declare_hosted_token(keyexpr),
+            EntityOrder::LivelinessSubscriber { history, sink } => {
+                self.declare_liveliness_subscription(keyexpr, history, sink)
+            }
+        }
     }
 
-    // Returns once the callback has been let go of after its last call, unless this thread
-    // delivers for the node now (`SinkRelease::wait`). The node names its entities by their ids,
-    // which the rows it answers are.
-    fn undeclare_subscriber(&self, row: EntityRow) {
+    // Returns once a subscriber's callback has been let go of after its last call, unless this
+    // thread delivers for the node now (`SinkRelease::wait`). The node names its entities by their
+    // ids, which the rows it answers are, and hands every kind its id from one count
+    // (`entity_id`), so the id is in one map alone.
+    fn undeclare_entity(&self, row: EntityRow) {
         let Some(id) = row.as_id() else {
             return;
         };
@@ -464,21 +452,42 @@ impl SessionEngine for RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        let Some(Subscribed { held, key }) = gone else {
+        if let Some(Subscribed { held, key }) = gone {
+            match held {
+                Held::Plain(host, release) => {
+                    self.forwarder.unhost_subscriber(host);
+                    release.wait();
+                }
+                Held::Liveliness(face, release) => {
+                    self.liveliness.unsubscribe(face);
+                    release.wait();
+                }
+            }
+            // The key the program was lent goes once the subscription is let go of.
+            drop(key);
             return;
-        };
-        match held {
-            Held::Plain(host, release) => {
-                self.forwarder.unhost_subscriber(host);
-                release.wait();
-            }
-            Held::Liveliness(face, release) => {
-                self.liveliness.unsubscribe(face);
-                release.wait();
-            }
         }
-        // The key the program was lent goes once the subscription is let go of.
-        drop(key);
+        let hosted = self
+            .engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(Hosted { host, key }) = hosted {
+            self.forwarder.unhost_queryable(host);
+            // The key the program was lent goes once the queryable is let go of.
+            drop(key);
+            return;
+        }
+        let token = self
+            .engine
+            .tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(host) = token {
+            self.undeclare_token(host);
+        }
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -616,60 +625,6 @@ impl SessionEngine for RouterState {
         0
     }
 
-    fn declare_queryable_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        _retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        // The id first, so a session with none left hosts nothing.
-        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        // The node's queries are held through the node itself, which the one sink is called with.
-        let holder = self.query_holder();
-        let deliveries = self.engine.deliveries;
-        let host = self.forwarder.host_queryable_from(
-            keyexpr,
-            complete,
-            allowed_origin,
-            Box::new(
-                move |query: &dyn wz_session_core::query_sink::QueryView,
-                      out: &mut dyn wz_session_core::query_sink::ReplyOut| {
-                    deliveries.within(|| sink.call(query, out, &*holder));
-                },
-            ),
-        );
-        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
-        // that stays where it is when the map moves the entry.
-        let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
-        self.engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Hosted { host, key });
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
-    }
-
-    fn undeclare_queryable(&self, row: EntityRow) {
-        let Some(id) = row.as_id() else {
-            return;
-        };
-        let hosted = self
-            .engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if let Some(Hosted { host, key }) = hosted {
-            self.forwarder.unhost_queryable(host);
-            // The key the program was lent goes once the queryable is let go of.
-            drop(key);
-        }
-    }
-
     // A reply holds the keep's value while it runs, so a release from another thread meanwhile
     // sends the final once the reply has gone out. The forwarder's hold answers under the key it
     // keeps itself, so the caller's is not read.
@@ -689,75 +644,6 @@ impl SessionEngine for RouterState {
 
     fn release_held(&self, id: HeldQueryId) {
         self.engine.kept.release(id);
-    }
-    fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        _retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        // The id first, so a session with none left declares nothing.
-        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        let host = self.declare_token(keyexpr);
-        self.engine
-            .tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, host);
-        Ok(EntityRow::by_id(id))
-    }
-
-    fn undeclare_liveliness_token(&self, row: EntityRow) {
-        let Some(id) = row.as_id() else {
-            return;
-        };
-        let host = self
-            .engine
-            .tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if let Some(host) = host {
-            self.undeclare_token(host);
-        }
-    }
-
-    fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: WireKey,
-        history: bool,
-        sink: LivelinessSink,
-    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        // The id first, so a session with none left subscribes nothing.
-        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        let deliveries = self.engine.deliveries;
-        let (sink, release) = Released::new(sink, deliveries);
-        let face = self.liveliness.subscribe(
-            keyexpr,
-            history,
-            Box::new(
-                move |sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>| {
-                    deliveries.within(|| sink.call(sample));
-                },
-            ),
-        );
-        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
-        // that stays where it is when the map moves the entry.
-        let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
-        self.engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                Subscribed {
-                    held: Held::Liveliness(face, release),
-                    key,
-                },
-            );
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
     }
 
     fn get_on_wire(
@@ -895,6 +781,141 @@ impl SessionEngine for RouterState {
         *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(callback);
         face.get_tokens(id, keyexpr, on_key, on_final);
         Ok(1)
+    }
+}
+
+/// The program's entities on the node, one body for each kind, which the port's one declaration
+/// ([`SessionEngine::declare_entity_on_wire`]) picks by the kind its order names.
+impl RouterState {
+    /// A subscriber of the program's, hosted on the node's one data plane.
+    fn declare_subscription(
+        &self,
+        keyexpr: &str,
+        allowed_origin: Locality,
+        sink: SubscriberSink,
+    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
+        // The id first, so a session with none left hosts nothing.
+        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
+        let deliveries = self.engine.deliveries;
+        let (sink, release) = Released::new(sink, deliveries);
+        // One callback for the node's one data plane, where a registry mints one for each face.
+        let host = self.forwarder.host_subscriber_from(
+            keyexpr,
+            allowed_origin,
+            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+                deliveries.within(|| sink.call(sample));
+            }),
+        );
+        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
+        // that stays where it is when the map moves the entry.
+        let key: Box<str> = keyexpr.into();
+        let lent = wz_capi_port::KeyView::literal(&key);
+        self.engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id,
+                Subscribed {
+                    held: Held::Plain(host, release),
+                    key,
+                },
+            );
+        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+    }
+
+    /// A queryable of the program's, hosted on the node's one data plane.
+    fn declare_hosted_queryable(
+        &self,
+        keyexpr: &str,
+        complete: bool,
+        allowed_origin: Locality,
+        sink: QueryableSink,
+    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
+        // The id first, so a session with none left hosts nothing.
+        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
+        // The node's queries are held through the node itself, which the one sink is called with.
+        let holder = self.query_holder();
+        let deliveries = self.engine.deliveries;
+        let host = self.forwarder.host_queryable_from(
+            keyexpr,
+            complete,
+            allowed_origin,
+            Box::new(
+                move |query: &dyn wz_session_core::query_sink::QueryView,
+                      out: &mut dyn wz_session_core::query_sink::ReplyOut| {
+                    deliveries.within(|| sink.call(query, out, &*holder));
+                },
+            ),
+        );
+        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
+        // that stays where it is when the map moves the entry.
+        let key: Box<str> = keyexpr.into();
+        let lent = wz_capi_port::KeyView::literal(&key);
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Hosted { host, key });
+        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+    }
+
+    /// A liveliness token of the program's, declared by the node's own face. No door lends a
+    /// token's key.
+    fn declare_hosted_token(
+        &self,
+        keyexpr: &str,
+    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
+        // The id first, so a session with none left declares nothing.
+        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
+        let host = self.declare_token(keyexpr);
+        self.engine
+            .tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, host);
+        Ok(wz_capi_port::Declared {
+            id: EntityRow::by_id(id),
+            key: wz_capi_port::KeyView::ABSENT,
+        })
+    }
+
+    /// A liveliness subscriber of the program's, of the node's own face.
+    fn declare_liveliness_subscription(
+        &self,
+        keyexpr: &str,
+        history: bool,
+        sink: LivelinessSink,
+    ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
+        // The id first, so a session with none left subscribes nothing.
+        let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
+        let deliveries = self.engine.deliveries;
+        let (sink, release) = Released::new(sink, deliveries);
+        let face = self.liveliness.subscribe(
+            keyexpr,
+            history,
+            Box::new(
+                move |sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>| {
+                    deliveries.within(|| sink.call(sample));
+                },
+            ),
+        );
+        // Named whole, as the node names every key: the text its record keeps, a buffer of its own
+        // that stays where it is when the map moves the entry.
+        let key: Box<str> = keyexpr.into();
+        let lent = wz_capi_port::KeyView::literal(&key);
+        self.engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id,
+                Subscribed {
+                    held: Held::Liveliness(face, release),
+                    key,
+                },
+            );
+        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
     }
 }
 

@@ -2776,6 +2776,28 @@ where
     encode_body
 }
 
+/// The kind of an entity the session declares on a link, as data: the one send of every
+/// entity's declaration and retraction reads it ([`SessionLinkActions::send_declare_entity`],
+/// [`SessionLinkActions::send_undeclare_entity`]), so an engine that tells a declaration from a
+/// row of its tables names the kind and writes no send per kind.
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredKind {
+    /// A subscriber.
+    #[cfg(feature = "declare-subscriber")]
+    Subscriber,
+    /// A queryable.
+    #[cfg(feature = "declare-queryable")]
+    Queryable,
+    /// A liveliness token.
+    #[cfg(feature = "declare-token")]
+    Token,
+}
+
 /// R2952 — the runtime's hand-off: run a [`BlockFirstJob`] off the sending
 /// thread (tokio: `spawn_blocking`, upstream's own seam). `Send + Sync` because
 /// the session it lives in is shared across the runtime's threads.
@@ -12995,6 +13017,156 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Declare the entity `id` of `kind` on `key` over the link, a queryable answering for the
+    /// whole of its key when `complete`: the one send of every entity's declaration. A lend-only
+    /// or heapless session writes it from its parts into the lent slot, after the outbound key
+    /// gate, and records it for the reconnect replay where the build keeps one; any other sends
+    /// its kind's owned declaration. `Err(FeatureDisabled)` is its kind's send's.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    pub fn send_declare_entity(
+        &self,
+        kind: DeclaredKind,
+        id: crate::wire_id::EntityId,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+    ) -> Result<(), SendDeclareError> {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
+        {
+            key.check_outbound()?;
+            let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
+            let what = match kind {
+                #[cfg(feature = "declare-subscriber")]
+                DeclaredKind::Subscriber => LentDeclaration::Subscriber {
+                    id: u64::from(id),
+                    mapping_id,
+                    suffix,
+                },
+                #[cfg(feature = "declare-queryable")]
+                DeclaredKind::Queryable => LentDeclaration::Queryable {
+                    id: u64::from(id),
+                    mapping_id,
+                    suffix,
+                    complete,
+                },
+                #[cfg(feature = "declare-token")]
+                DeclaredKind::Token => LentDeclaration::Token {
+                    id: u64::from(id),
+                    mapping_id,
+                    suffix,
+                },
+            };
+            #[cfg(feature = "alloc")]
+            {
+                let send = || {
+                    self.dispatch_declare_lent(&what)
+                        .map_err(SendDeclareError::from)
+                };
+                match kind {
+                    #[cfg(feature = "declare-subscriber")]
+                    DeclaredKind::Subscriber => {
+                        self.declare_subscriber_recorded(id, mapping_id, suffix, send)
+                    }
+                    #[cfg(feature = "declare-queryable")]
+                    DeclaredKind::Queryable => {
+                        self.declare_queryable_recorded(id, mapping_id, suffix, complete, send)
+                    }
+                    #[cfg(feature = "declare-token")]
+                    DeclaredKind::Token => {
+                        self.declare_token_recorded(id, mapping_id, suffix, send)
+                    }
+                }
+            }
+            #[cfg(not(feature = "alloc"))]
+            {
+                self.dispatch_declare_lent(&what)
+                    .map_err(SendDeclareError::from)
+            }
+        }
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        {
+            match kind {
+                #[cfg(feature = "declare-subscriber")]
+                DeclaredKind::Subscriber => self.send_declare_subscriber(id, key),
+                #[cfg(feature = "declare-queryable")]
+                DeclaredKind::Queryable => self.send_declare_queryable(id, key, complete),
+                #[cfg(feature = "declare-token")]
+                DeclaredKind::Token => self.send_declare_token(id, key),
+            }
+        }
+    }
+
+    /// Retract the entity `id` of `kind` over the link, naming its key as `names` says (the
+    /// declaration's id and the rest of the key) when its declaration asked to: the one send of
+    /// every entity's retraction. The reconnect replay's entry is dropped with it, and a
+    /// retraction of an entry a paced replay had not told is not sent. A lend-only session writes
+    /// it from its parts; any other sends its kind's owned retraction. No error channel: a
+    /// transport-down refusal drops it as the dead link would.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    pub fn send_undeclare_entity(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        names: Option<(crate::wire_id::ExprId, &str)>,
+    ) {
+        #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
+        {
+            let emit = || {
+                let body = self.named_key_body(names);
+                let key = body.as_ref();
+                let what = match kind {
+                    #[cfg(feature = "declare-subscriber")]
+                    DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
+                    #[cfg(feature = "declare-queryable")]
+                    DeclaredKind::Queryable => LentDeclaration::UndeclareQueryable { id, key },
+                    #[cfg(feature = "declare-token")]
+                    DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
+                };
+                let _ = self.dispatch_declare_lent(&what);
+            };
+            let _ = match kind {
+                #[cfg(feature = "declare-subscriber")]
+                DeclaredKind::Subscriber => self.retract_subscriber_recorded(id, emit),
+                #[cfg(feature = "declare-queryable")]
+                DeclaredKind::Queryable => self.retract_queryable_recorded(id, emit),
+                #[cfg(feature = "declare-token")]
+                DeclaredKind::Token => self.retract_token_recorded(id, emit),
+            };
+        }
+        #[cfg(not(all(feature = "tx-lend-only", feature = "declare-undeclare")))]
+        {
+            match (kind, names) {
+                #[cfg(feature = "declare-subscriber")]
+                (DeclaredKind::Subscriber, Some((mapping, suffix))) => {
+                    self.send_undeclare_subscriber_naming(id, mapping, suffix)
+                }
+                #[cfg(feature = "declare-subscriber")]
+                (DeclaredKind::Subscriber, None) => self.send_undeclare_subscriber(id),
+                #[cfg(feature = "declare-queryable")]
+                (DeclaredKind::Queryable, Some((mapping, suffix))) => {
+                    self.send_undeclare_queryable_naming(id, mapping, suffix)
+                }
+                #[cfg(feature = "declare-queryable")]
+                (DeclaredKind::Queryable, None) => self.send_undeclare_queryable(id),
+                #[cfg(feature = "declare-token")]
+                (DeclaredKind::Token, Some((mapping, suffix))) => {
+                    self.send_undeclare_token_naming(id, mapping, suffix)
+                }
+                #[cfg(feature = "declare-token")]
+                (DeclaredKind::Token, None) => self.send_undeclare_token(id),
+            }
+        }
+    }
+
     /// R121i — encode + dispatch a `Declare(DeclSubscriber)` on the
     /// outbound link, registering a subscription on the peer for the
     /// keyexpr resolved by `(keyexpr_mapping_id, keyexpr_suffix)`. The
@@ -13024,44 +13196,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<(), SendDeclareError> {
-        let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-        // With no allocator the declaration is written from the caller's own text
-        // through the borrowed writer of `lent_control`, straight into the lent slot:
-        // the owned `DeclareOwned` below is a heap object whose only job is to be
-        // encoded and dropped, and the reconnect cache that would copy the keyexpr
-        // does not exist in this profile.
-        #[cfg(all(feature = "declare-subscriber", not(feature = "alloc")))]
-        {
-            key.check_outbound()?;
-            self.dispatch_declare_lent(&LentDeclaration::Subscriber {
-                id: u64::from(subscriber_id),
-                mapping_id: keyexpr_mapping_id,
-                suffix: keyexpr_suffix,
-            })
-            .map_err(SendDeclareError::from)
-        }
-        // A lend-only session writes it from its parts too, after the gate
-        // `prepare_declare_subscriber` runs, and records it as the owned send does.
+        // A lend-only or heapless session writes every entity's declaration in one body, from the
+        // caller's own text straight into the lent slot: no owned `DeclareOwned` is built.
         #[cfg(all(
             feature = "declare-subscriber",
-            feature = "alloc",
-            feature = "tx-lend-only"
+            any(not(feature = "alloc"), feature = "tx-lend-only")
         ))]
         {
-            key.check_outbound()?;
-            self.declare_subscriber_recorded(
-                subscriber_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || {
-                    self.dispatch_declare_lent(&LentDeclaration::Subscriber {
-                        id: u64::from(subscriber_id),
-                        mapping_id: keyexpr_mapping_id,
-                        suffix: keyexpr_suffix,
-                    })
-                    .map_err(SendDeclareError::from)
-                },
-            )
+            self.send_declare_entity(DeclaredKind::Subscriber, subscriber_id, key, false)
         }
         #[cfg(all(
             feature = "declare-subscriber",
@@ -13069,6 +13211,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
+            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
             // R311ou — build half (R300 pico-safety gate + envelope) is the
             // shared `prepare_declare_subscriber` SSOT, also called by the
             // seam-routed `Session::declare_subscriber`; this wrapper keeps the
@@ -13089,7 +13232,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "declare-subscriber"))]
         {
-            let _ = (subscriber_id, keyexpr_mapping_id, keyexpr_suffix);
+            let _ = (subscriber_id, key);
             Err(SendDeclareError::FeatureDisabled)
         }
     }
@@ -13122,43 +13265,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<(), SendDeclareError> {
-        let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-        // See `send_declare_subscriber`: no allocator, so the borrowed writer, with the
-        // local `QueryableInfo` the owned form stamps (omitted when it is the default).
-        #[cfg(all(feature = "declare-queryable", not(feature = "alloc")))]
-        {
-            key.check_outbound()?;
-            self.dispatch_declare_lent(&LentDeclaration::Queryable {
-                id: u64::from(queryable_id),
-                mapping_id: keyexpr_mapping_id,
-                suffix: keyexpr_suffix,
-                complete,
-            })
-            .map_err(SendDeclareError::from)
-        }
-        // A lend-only session: see `send_declare_subscriber`.
+        // See `send_declare_subscriber`: the one body writes the local `QueryableInfo` the
+        // owned form stamps (omitted when it is the default).
         #[cfg(all(
             feature = "declare-queryable",
-            feature = "alloc",
-            feature = "tx-lend-only"
+            any(not(feature = "alloc"), feature = "tx-lend-only")
         ))]
         {
-            key.check_outbound()?;
-            self.declare_queryable_recorded(
-                queryable_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                complete,
-                || {
-                    self.dispatch_declare_lent(&LentDeclaration::Queryable {
-                        id: u64::from(queryable_id),
-                        mapping_id: keyexpr_mapping_id,
-                        suffix: keyexpr_suffix,
-                        complete,
-                    })
-                    .map_err(SendDeclareError::from)
-                },
-            )
+            self.send_declare_entity(DeclaredKind::Queryable, queryable_id, key, complete)
         }
         #[cfg(all(
             feature = "declare-queryable",
@@ -13166,6 +13280,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
+            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
             // R311ow — build half (R300 pico-safety gate + envelope) is the
             // shared `prepare_declare_queryable` SSOT, also called by the
             // seam-routed `Session::declare_queryable`; this wrapper keeps the
@@ -13189,7 +13304,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "declare-queryable"))]
         {
-            let _ = (queryable_id, keyexpr_mapping_id, keyexpr_suffix, complete);
+            let _ = (queryable_id, key, complete);
             Err(SendDeclareError::FeatureDisabled)
         }
     }
@@ -13226,32 +13341,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         token_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<(), SendDeclareError> {
-        let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-        // See `send_declare_subscriber`: with no allocator the declaration is written from the
-        // caller's own text through the borrowed writer of `lent_control`, straight into the
-        // lent slot, and there is no reconnect cache to copy the keyexpr into.
-        #[cfg(all(feature = "declare-token", not(feature = "alloc")))]
+        // See `send_declare_subscriber`: the one body, with no reconnect cache to copy the
+        // keyexpr into in a heapless session.
+        #[cfg(all(
+            feature = "declare-token",
+            any(not(feature = "alloc"), feature = "tx-lend-only")
+        ))]
         {
-            key.check_outbound()?;
-            self.dispatch_declare_lent(&LentDeclaration::Token {
-                id: u64::from(token_id),
-                mapping_id: keyexpr_mapping_id,
-                suffix: keyexpr_suffix,
-            })
-            .map_err(SendDeclareError::from)
-        }
-        // A lend-only session: see `send_declare_subscriber`.
-        #[cfg(all(feature = "declare-token", feature = "alloc", feature = "tx-lend-only"))]
-        {
-            key.check_outbound()?;
-            self.declare_token_recorded(token_id, keyexpr_mapping_id, keyexpr_suffix, || {
-                self.dispatch_declare_lent(&LentDeclaration::Token {
-                    id: u64::from(token_id),
-                    mapping_id: keyexpr_mapping_id,
-                    suffix: keyexpr_suffix,
-                })
-                .map_err(SendDeclareError::from)
-            })
+            self.send_declare_entity(DeclaredKind::Token, token_id, key, false)
         }
         #[cfg(all(
             feature = "declare-token",
@@ -13259,6 +13356,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
+            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
             let declare = self.prepare_declare_token(token_id, key)?;
             // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
             // `_Z_RES_OK`) and send, as one step.
@@ -13269,7 +13367,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "declare-token"))]
         {
-            let _ = (token_id, keyexpr_mapping_id, keyexpr_suffix);
+            let _ = (token_id, key);
             Err(SendDeclareError::FeatureDisabled)
         }
     }
@@ -14096,23 +14194,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// peer retracts by as well; the replay cache is pruned either way.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
     fn retract_subscriber(&self, subscriber_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+        // A lend-only session retracts every entity in one body.
+        #[cfg(feature = "tx-lend-only")]
+        self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key);
         // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter on
         // `_id`) and send the retraction, as one step: one for an entry a paced replay had not
         // reached is not sent, the peer never having heard of it.
         // F2 — this surface has no error channel; a transport-down
         // reject drops the emit exactly as the dead link would.
-        let _ = self.retract_subscriber_recorded(subscriber_id, || {
-            // A lend-only session writes the retraction from its parts.
-            #[cfg(feature = "tx-lend-only")]
-            {
-                let body = self.named_key_body(key);
-                let _ = self.dispatch_declare_lent(&LentDeclaration::UndeclareSubscriber {
-                    id: subscriber_id,
-                    key: body.as_ref(),
-                });
-            }
-            #[cfg(not(feature = "tx-lend-only"))]
-            {
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let _ = self.retract_subscriber_recorded(subscriber_id, || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => {
                         build_undeclare_subscriber_on_wire(subscriber_id, mapping_id, suffix)
@@ -14121,8 +14213,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None => build_undeclare_subscriber(subscriber_id),
                 };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            }
-        });
+            });
+        }
     }
 
     /// The `ext_keyexpr` body a retraction written from its parts names `key` by, made on the
@@ -14186,21 +14278,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// shares — see [`Self::retract_subscriber`].
     #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
     fn retract_queryable(&self, queryable_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+        // A lend-only session retracts every entity in one body.
+        #[cfg(feature = "tx-lend-only")]
+        self.send_undeclare_entity(DeclaredKind::Queryable, queryable_id, key);
         // A4 — drop the matching replay entry and send the retraction, as one step: see
         // [`Self::retract_subscriber`], whose key rule this follows.
         // F2 — this surface has no error channel; a transport-down
         // reject drops the emit exactly as the dead link would.
-        let _ = self.retract_queryable_recorded(queryable_id, || {
-            #[cfg(feature = "tx-lend-only")]
-            {
-                let body = self.named_key_body(key);
-                let _ = self.dispatch_declare_lent(&LentDeclaration::UndeclareQueryable {
-                    id: queryable_id,
-                    key: body.as_ref(),
-                });
-            }
-            #[cfg(not(feature = "tx-lend-only"))]
-            {
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let _ = self.retract_queryable_recorded(queryable_id, || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => {
                         build_undeclare_queryable_on_wire(queryable_id, mapping_id, suffix)
@@ -14209,8 +14296,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None => build_undeclare_queryable(queryable_id),
                 };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            }
-        });
+            });
+        }
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclToken)` on the
@@ -14251,23 +14338,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// — see [`Self::retract_subscriber`].
     #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
     fn retract_token(&self, token_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+        // A lend-only session retracts every entity in one body.
+        #[cfg(feature = "tx-lend-only")]
+        self.send_undeclare_entity(DeclaredKind::Token, token_id, key);
         // A4 — drop the matching replay entry (first-match, pico `_z_prune_declaration` filter
         // semantics) and send the retraction, as one step: see [`Self::retract_subscriber`]. The
         // seam-routed teardown of a `LivelinessToken` goes through
         // [`Self::retract_token_recorded`] too, so the rule is authored once.
         // F2 — this surface has no error channel; a transport-down
         // reject drops the emit exactly as the dead link would.
-        let _ = self.retract_token_recorded(token_id, || {
-            #[cfg(feature = "tx-lend-only")]
-            {
-                let body = self.named_key_body(key);
-                let _ = self.dispatch_declare_lent(&LentDeclaration::UndeclareToken {
-                    id: token_id,
-                    key: body.as_ref(),
-                });
-            }
-            #[cfg(not(feature = "tx-lend-only"))]
-            {
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let _ = self.retract_token_recorded(token_id, || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => {
                         build_undeclare_token_on_wire(token_id, mapping_id, suffix)
@@ -14276,8 +14358,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None => build_undeclare_token(token_id),
                 };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            }
-        });
+            });
+        }
     }
 
     // R121i-c added `send_declare_final` here: encode + dispatch a bare

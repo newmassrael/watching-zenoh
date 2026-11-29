@@ -446,7 +446,7 @@ pub struct PeerPoolRows {
 #[cfg(feature = "peer-row-pools")]
 type KeyKind = Keyed<crate::key_arena::KeyRef>;
 
-/// The kind of row of the peer's subscribers and of its queryables.
+/// The kind of row of the peer's subscribers, of its queryables and of its tokens.
 #[cfg(feature = "peer-row-pools")]
 type DeclarationKind = Keyed<crate::id_map::PeerDeclaration<Lent>>;
 
@@ -486,7 +486,7 @@ impl PeerPoolRows {
             sum_spans(&[
                 RowSpace::<DeclarationKind>::pool_bytes(rows),
                 RowSpace::<DeclarationKind>::pool_bytes(rows),
-                RowSpace::<KeyKind>::pool_bytes(rows),
+                RowSpace::<DeclarationKind>::pool_bytes(rows),
                 repeats,
             ])
         }
@@ -634,7 +634,7 @@ pub fn lend_peer_pools(
     let aliases = SlotSpace::of(RowPool::<KeyKind>::lent(arena, rows.aliases)?);
     let subscribers = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
     let queryables = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    let tokens = SlotSpace::of(RowPool::<KeyKind>::lent(arena, decls)?);
+    let tokens = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
     #[cfg(feature = "alloc")]
     let (sub_repeats, queryable_repeats) = (
         SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?),

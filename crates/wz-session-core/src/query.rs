@@ -2515,6 +2515,22 @@ impl<X, Id> QueryDelivered<X, Id> for () {
     }
 }
 
+/// The queryable's callback of a build that keeps none, a type of no value: no row holds one, so
+/// none is asked. Neither is it a [`ResponderSink`], so this names no pair the answering rows'
+/// own do.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+impl<X, Id> QueryDelivered<X, Id> for core::convert::Infallible {
+    fn ask(
+        _cx: &mut X,
+        _id: Id,
+        row: crate::sink::RowAccess<'_, core::convert::Infallible>,
+        _query: &crate::query_sink::ProvenQuery<'_>,
+        _responder: &mut QueryResponder<'_>,
+    ) {
+        match *row.row() {}
+    }
+}
+
 /// One staged element of the interest-response chain a peer's QUERYABLE
 /// `Interest` is owed (see [`QueryableRegistry::respond_to_queryable_interest`]).
 /// Owned, unlike the id-only liveliness items, because an AGGREGATE reply names

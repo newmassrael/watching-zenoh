@@ -128,13 +128,15 @@ impl CPlane {
         // give.
         let id = self
             .engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 keyexpr,
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                sink,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink,
+                },
             )
             .map_err(|_| Self::refusal("cache queryable"))?
             .id;
@@ -148,7 +150,13 @@ impl CPlane {
     fn declare_token(&self, keyexpr: &str) -> Result<Token, AdvancedPublisherError> {
         let id = self
             .engine
-            .declare_liveliness_token_on_wire(keyexpr, WireKey::literal(), None)
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .map(|declared| declared.id)
             .map_err(|_| Self::refusal("liveliness token"))?;
         Ok(Token {
             engine: Arc::clone(&self.engine),
@@ -218,7 +226,7 @@ pub(crate) struct CacheQueryable {
 
 impl Drop for CacheQueryable {
     fn drop(&mut self) {
-        self.engine.undeclare_queryable(self.id);
+        self.engine.undeclare_entity(self.id);
     }
 }
 
@@ -230,7 +238,7 @@ pub(crate) struct Token {
 
 impl Drop for Token {
     fn drop(&mut self) {
-        self.engine.undeclare_liveliness_token(self.id);
+        self.engine.undeclare_entity(self.id);
     }
 }
 

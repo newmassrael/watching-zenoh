@@ -31,7 +31,12 @@ fn subscribe(engine: &Engine, keyexpr: &str, history: bool) -> (EntityRow, Heard
             .push((sample.kind, sample.keyexpr.to_owned()));
     });
     let id = engine
-        .declare_liveliness_subscriber_on_wire(keyexpr, WireKey::literal(), history, sink)
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+        )
         .expect("the engine has liveliness")
         .id;
     (id, heard)
@@ -58,14 +63,22 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let named = engine
-        .declare_liveliness_token_on_wire(
+        .declare_entity_on_wire(
             "demo/alive/a",
             WireKey::literal(),
             Some(RetractionKey::literal()),
+            wz_capi_port::EntityOrder::Token,
         )
+        .map(|declared| declared.id)
         .expect("the engine has liveliness");
     let bare = engine
-        .declare_liveliness_token_on_wire("demo/alive/b", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "demo/alive/b",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("the engine has liveliness");
     // The session hands out its entity ids in a u32 space; the router reads a declared id at
     // wire width, so the comparison widens what the session handed out.
@@ -79,16 +92,16 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
         })
     });
 
-    engine.undeclare_liveliness_token(named);
+    engine.undeclare_entity(named);
     until(&engine, "the named retraction to reach the router", || {
         router.seen(|s| s.tokens == [(bare_on_wire, "demo/alive/b".to_owned())])
     });
-    engine.undeclare_liveliness_token(bare);
+    engine.undeclare_entity(bare);
     until(&engine, "the bare retraction to reach the router", || {
         router.seen(|s| s.tokens.is_empty())
     });
     // Retracting one already retracted does nothing.
-    engine.undeclare_liveliness_token(bare);
+    engine.undeclare_entity(bare);
 }
 
 /// A token's row keeps its key's form in the session's tables (the declaration it is named by,
@@ -114,7 +127,13 @@ fn a_tokens_kept_name_is_let_go_of_by_its_declaration_with_no_lock_held() {
     let dropped = Arc::new(Mutex::new(None));
     let wire = WireKey::literal().keeping(Kept::shared(Arc::new(Probe(dropped.clone()))));
     let token = engine
-        .declare_liveliness_token_on_wire("demo/alive/kept", wire, None)
+        .declare_entity_on_wire(
+            "demo/alive/kept",
+            wire,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("the engine has liveliness");
     assert_eq!(
         *dropped.lock().unwrap(),
@@ -156,11 +175,13 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
     let held = engine.acquire_keyexpr("demo/alive").expect("a row is free");
     let prefix = held.mapping_id();
     let token = engine
-        .declare_liveliness_token_on_wire(
+        .declare_entity_on_wire(
             "demo/alive/x",
             WireKey::aliased(prefix, Some("/x".to_owned())),
             Some(RetractionKey::declared(prefix, "/x")),
+            wz_capi_port::EntityOrder::Token,
         )
+        .map(|declared| declared.id)
         .expect("the engine has liveliness");
     let id = on_wire(&engine, token);
     until(&engine, "the router to hold the token", || {
@@ -172,7 +193,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
         ["demo/alive".to_owned()],
         "the token holds the declaration"
     );
-    engine.undeclare_liveliness_token(token);
+    engine.undeclare_entity(token);
     assert!(
         declared(&engine).is_empty(),
         "and lets go of it with itself"
@@ -204,7 +225,7 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
         *heard.lock().unwrap() == [put("demo/t"), delete("demo/t")]
     });
 
-    engine.undeclare_subscriber(id);
+    engine.undeclare_entity(id);
     router.send(Command::DeclareToken(2, "demo/u"));
     // The CONTROL's key never matches, so once this token has been dispatched, the retracted
     // subscriber's silence is not that nothing arrived: the session holds it as a peer token.
@@ -295,11 +316,19 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
                 .liveliness_subscriber_numbered(me)
                 .expect("the subscriber stands while its history is handed");
             *undeclared.lock().unwrap() = Some(row);
-            undeclaring.undeclare_subscriber(row);
+            undeclaring.undeclare_entity(row);
         })
     };
     let id = engine
-        .declare_liveliness_subscriber_on_wire("demo/**", WireKey::literal(), true, sink)
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: true,
+                sink,
+            },
+        )
         .expect("the engine has liveliness")
         .id;
     assert_eq!(
@@ -333,7 +362,13 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
     });
     let (_, heard) = subscribe(&engine, "demo/**", false);
     let token = engine
-        .declare_liveliness_token_on_wire("demo/mine", WireKey::literal(), None)
+        .declare_entity_on_wire(
+            "demo/mine",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| declared.id)
         .expect("the engine has liveliness");
     let token = on_wire(&engine, token);
     router.send(Command::DeclareToken(6, "demo/theirs"));
@@ -366,4 +401,61 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
         heard.lock().unwrap().last() == Some(&put("demo/again"))
     });
     SessionDrive::close(&*engine);
+}
+
+/// A token that answers a pending snapshot is the snapshot's alone, and a token announced after it
+/// is the liveliness subscribers': the read lends a declaration once, asking the snapshots first,
+/// and the subscribers' table binds only a token no pending snapshot names. The CONTROL is the
+/// announced token, which the subscriber hears. Turned red by a lend that tells a claimed token
+/// to the subscribers too, or that claims a token no snapshot asked for.
+#[cfg(all(feature = "liveliness-get", not(wz_round)))]
+#[test]
+fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscribers() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    router.send(Command::HoldToken(6, "demo/ls/held"));
+    until(&engine, "the router to hold its token", || {
+        router.seen(|s| s.held == 1)
+    });
+    let (_, heard) = subscribe(&engine, "demo/ls/**", false);
+    until(
+        &engine,
+        "the router to see the subscriber's Interest",
+        || router.seen(|s| s.interests >= 1),
+    );
+    let answered: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = answered.clone();
+    let issued = engine.liveliness_get_on_wire(
+        wz_capi_port::LivelinessGetAsk {
+            keyexpr: "demo/ls/**",
+            wire: &WireKey::literal(),
+            timeout_ms: 0,
+            told: DeadlineTold::Reply,
+        },
+        None,
+        ReplyCallback::shared(move |view: &dyn ReplyView| {
+            into.lock().unwrap().push(view.keyexpr().to_owned());
+        }),
+    );
+    assert_eq!(issued, Ok(1), "one leg: the link's peer");
+    until(&engine, "the snapshot's answer", || {
+        !answered.lock().unwrap().is_empty()
+    });
+    router.send(Command::DeclareToken(7, "demo/ls/new"));
+    until(&engine, "the announced token to be heard", || {
+        !heard.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [put("demo/ls/new")],
+        "the snapshot's answer is told to no subscriber"
+    );
+    assert_eq!(
+        *answered.lock().unwrap(),
+        ["demo/ls/held"],
+        "the announced token answers no snapshot"
+    );
 }

@@ -48,13 +48,10 @@ use crate::prelude::*;
 
 use wz_capi_port::os::{self, ThreadId};
 use wz_capi_port::sync::Lock;
-use wz_capi_port::{HeldQueryId, QblId, QueryHolder, QueryableSink, Refusal};
+use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
 
 use super::CoopLinks;
-use super::DynSink;
-use super::LinkActions;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::named_key::NamedKey;
 use wz_session_core::query::QueryResponder;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query_options::QueryOptionsOf;
@@ -68,7 +65,7 @@ use wz_session_core::sample::{EncodingHint, SourceInfo};
 
 use crate::calls::CoopCalls;
 
-use super::{key_on_link, CoopEngine};
+use super::CoopEngine;
 
 /// One of the session's own queryables, as a row of the session's tables holds it: the row keeps
 /// the key the queryable answers for, whether it answers for the whole of it, the declaration its
@@ -89,35 +86,6 @@ impl QueryableRow {
             return;
         }
         self.sink.call(query, responder, holder);
-    }
-
-    /// Declare queryable `id`, the id its row in the tables holds, on `key`, answering for the
-    /// whole of it when `complete`, over `actions`: whether the link took it.
-    pub(super) fn declare<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: QblId,
-        key: NamedKey<'_>,
-        complete: bool,
-        actions: &LinkActions<C, D>,
-    ) -> bool {
-        actions
-            .send_declare_queryable(id, key_on_link(actions, key), complete)
-            .is_ok()
-    }
-
-    /// Retract queryable `id` over `actions`, naming its key as `names` says (the declaration's
-    /// id and the rest of the key) when its declaration asked to. Read off the row before it is
-    /// undeclared, as a subscriber's is.
-    pub(super) fn retract<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: QblId,
-        names: Option<(wz_session_core::wire_id::ExprId, &str)>,
-        actions: &LinkActions<C, D>,
-    ) {
-        match names {
-            Some((mapping, suffix)) => {
-                actions.send_undeclare_queryable_naming(u64::from(id), mapping, suffix)
-            }
-            None => actions.send_undeclare_queryable(u64::from(id)),
-        }
     }
 }
 
@@ -169,7 +137,7 @@ impl QueryableCall {
     }
 
     /// End the call: `true` when it was the last call of an undeclared queryable, whose row the
-    /// session's walk of its tables then lets go of (`SessionTables::release_drained_queryable`).
+    /// session's walk of its tables then lets go of (`SessionTables::release_drained_row`).
     pub(crate) fn end(self) -> bool {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held

@@ -31,7 +31,8 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::{CoopConfig, CoopEngine};
 use wz_capi_port::{
-    PeerLists, QueryHolder, QueryableSink, SessionDrive, SessionEngine, SubscriberSink, WireKey,
+    EntityOrder, PeerLists, QueryHolder, QueryableSink, SessionDrive, SessionEngine,
+    SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -208,24 +209,28 @@ fuzz_target!(|data: &[u8]| {
         !engine.peer_identities().is_empty(),
         "the open engine holds the far end as its peer"
     );
-    let _ = engine.declare_subscriber_on_wire(
+    let _ = engine.declare_entity_on_wire(
         "**",
         WireKey::literal(),
-        Locality::Any,
         None,
-        SubscriberSink::shared(|sample: &dyn SampleView| {
-            assert!(!sample.keyexpr().is_empty(), "a sample names its key");
-        }),
+        EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(|sample: &dyn SampleView| {
+                assert!(!sample.keyexpr().is_empty(), "a sample names its key");
+            }),
+        },
     );
-    let _ = engine.declare_queryable_on_wire(
+    let _ = engine.declare_entity_on_wire(
         "**",
         WireKey::literal(),
-        false,
-        Locality::Any,
         None,
-        QueryableSink::shared(
-            |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
-        ),
+        EntityOrder::Queryable {
+            complete: false,
+            allowed_origin: Locality::Any,
+            sink: QueryableSink::shared(
+                |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
+            ),
+        },
     );
 
     let window = Window::open();

@@ -140,7 +140,7 @@ use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink, PeerIdentity,
     PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine,
-    StatementNotHonoured, StepRefused, SubId, SubscriberSink, WireKey,
+    StatementNotHonoured, StepRefused, SubscriberSink, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
@@ -3276,12 +3276,16 @@ impl RowCallbacks for CoopRows {
     type Subscriber = SubscriberRow;
     #[cfg(feature = "queryable")]
     type Queryable = QueryableRow;
+    // A row of the one table of entities is no queryable's: the kind takes no room and no arm of
+    // it is compiled.
     #[cfg(not(feature = "queryable"))]
-    type Queryable = ();
+    type Queryable = core::convert::Infallible;
     #[cfg(feature = "liveliness")]
     type LivelinessSubscriber = LivelinessRow;
+    // A row of the subscribers' one table is a subscriber's alone: the other kind takes no room
+    // and no arm of it is compiled.
     #[cfg(not(feature = "liveliness"))]
-    type LivelinessSubscriber = ();
+    type LivelinessSubscriber = core::convert::Infallible;
     type Matching = MatchingCall;
     #[cfg(feature = "query")]
     type Reply = ReplyRow;
@@ -3373,15 +3377,10 @@ fn retraction_of(
     id: EntityId,
     names: Option<(ExprId, &str)>,
 ) -> Option<Retract<'_>> {
-    match table {
-        DeclaredTable::Subscribers => Some(Retract::Subscriber { id, names }),
-        #[cfg(feature = "queryable")]
-        DeclaredTable::Queryables => Some(Retract::Queryable { id, names }),
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::Tokens => Some(Retract::Token { id, names }),
-        DeclaredTable::LivelinessSubscribers => Some(Retract::Interest(u64::from(id))),
-        _ => None,
+    if table == DeclaredTable::LivelinessSubscribers {
+        return Some(Retract::Interest(u64::from(id)));
     }
+    replay::entity_kind(table).map(|kind| Retract::Entity { kind, id, names })
 }
 
 /// Whether an entity of `table` is one a matching listener may count as the session's own: a
@@ -3393,9 +3392,9 @@ fn counted_locally(table: DeclaredTable) -> bool {
 }
 
 /// What the program hands a declaration of an entity besides its key: its kind, its key as the
-/// wire names it, and what the kind's row keeps ([`CoopEngine::declare_entity_on_wire`]). An
+/// wire names it, and what the kind's row keeps ([`CoopEngine::declare_row`]). An
 /// entity's row keeps what its key keeps alive; a write filter's key stays the program's.
-enum EntityOrder<'w> {
+enum RowOrder<'w> {
     /// A subscriber taking what `origin` admits.
     Subscriber {
         wire: WireKey,
@@ -3431,7 +3430,7 @@ enum EntityOrder<'w> {
     },
 }
 
-impl EntityOrder<'_> {
+impl RowOrder<'_> {
     /// The table the row of the entity is kept in.
     fn table(&self) -> DeclaredTable {
         match self {
@@ -4464,34 +4463,6 @@ impl SubscriberRow {
     fn hand(&self, sample: &SampleRef<'_>) {
         self.sink.call_ref(sample, self.shown);
     }
-
-    /// Declare subscriber `id`, the id its row in the tables holds, on `key`, over `actions`:
-    /// whether the link took it.
-    fn declare<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: SubId,
-        key: NamedKey<'_>,
-        actions: &LinkActions<C, D>,
-    ) -> bool {
-        actions
-            .send_declare_subscriber(id, key_on_link(actions, key))
-            .is_ok()
-    }
-
-    /// Retract subscriber `id` over `actions`, naming its key as `names` says (the declaration's
-    /// id and the rest of the key) when its declaration asked to. Read off the row before it is
-    /// undeclared: a row a call of which runs is kept out of every lookup until the call ends.
-    fn retract<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        id: SubId,
-        names: Option<(ExprId, &str)>,
-        actions: &LinkActions<C, D>,
-    ) {
-        match names {
-            Some((mapping, suffix)) => {
-                actions.send_undeclare_subscriber_naming(u64::from(id), mapping, suffix)
-            }
-            None => actions.send_undeclare_subscriber(u64::from(id)),
-        }
-    }
 }
 
 // A call reads its row where it lies, so the rows lie apart from the tables, where no table moves
@@ -4981,15 +4952,9 @@ fn filter_rank(tables: &CoopTables, handle: WriteFilterHandle) -> Option<usize> 
     filters.rank_of(handle)
 }
 
-/// The session's tables whose rows hold a program's callback, which its close lets go of: those
-/// the build keeps alone, so a build without a kind walks no table of it at its close.
-const CALLED_TABLES: &[DeclaredTable] = &[
-    DeclaredTable::Subscribers,
-    #[cfg(feature = "queryable")]
-    DeclaredTable::Queryables,
-    #[cfg(feature = "liveliness")]
-    DeclaredTable::LivelinessSubscribers,
-];
+/// The session's tables whose rows hold a program's callback, which its close lets go of. The one
+/// table of entities holds every kind of them, so one walk of its slots lets go of each.
+const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
 
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
 /// listener: only for one that asked them to, and in a build that delivers to them locally.
@@ -11890,29 +11855,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         #[cfg(test)]
         self.takes.walks.fetch_add(1, Ordering::Relaxed);
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_subscriber(cursor)
-                .map(|row| row.into_callback())
-        });
-        #[cfg(feature = "liveliness")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_liveliness_subscriber(cursor)
-                .map(|row| row.into_callback())
-        });
-        #[cfg(feature = "queryable")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_queryable(cursor)
-                .map(|row| row.into_callback())
-        });
+        for &table in CALLED_TABLES {
+            self.let_go_of_drained_rows(table);
+        }
         #[cfg(feature = "query")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_get(cursor)
-                .map(|row| row.into_callback())
-        });
+        self.let_go_of_drained_gets();
     }
 
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
@@ -11930,11 +11877,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "query")]
     fn end_get_call(&self, call: GetCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_get(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_gets();
         }
     }
 
@@ -11972,14 +11915,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Undeclare the entity `row` names when its table is one of `tables`, the kinds the port's
-    /// call retracts; a row of another table, or a word no row writes, is let be.
-    fn undeclare_of(&self, row: EntityRow, tables: &[DeclaredTable]) {
-        if let Some(row) =
-            DeclaredRow::from_bits(row.bits()).filter(|row| tables.contains(&row.table))
-        {
-            self.undeclare_row(row);
-        }
+    /// Let go of the rows of `table` whose last call ended ([`Self::let_go_of_drained`]): one
+    /// walk for every kind whose rows hold a callback, the kind read off the table.
+    // Out of line in the round form, whose delivery walks every such table and where the end of a
+    // call of each kind walks its own: one body for all of them, where a walk written per kind is
+    // compiled again at each place. A form that does not keep the round walks one table at one
+    // place, which keeps it inlined there.
+    #[cfg_attr(wz_round, inline(never))]
+    fn let_go_of_drained_rows(&self, table: DeclaredTable) {
+        self.let_go_of_drained(|tables, cursor| tables.release_drained_row(table, cursor));
+    }
+
+    /// Let go of the gets whose last call ended ([`Self::let_go_of_drained`]).
+    // Out of line in the round form, as the rows' walk is: the delivery's walk and the end of a
+    // get's call share it.
+    #[cfg(feature = "query")]
+    #[cfg_attr(wz_round, inline(never))]
+    fn let_go_of_drained_gets(&self) {
+        self.let_go_of_drained(|tables, cursor| {
+            tables
+                .release_drained_get(cursor)
+                .map(|row| row.into_callback())
+        });
     }
 
     /// Undeclare the write filter or the matching listener `what` names, by one body: its row
@@ -12034,7 +11991,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the order, `Some` as each kind's call hands it; `None` declares nothing.
     // Out of line: the port's declarations of every kind are this one call.
     #[inline(never)]
-    fn declare_entity_on_wire(
+    fn declare_row(
         &self,
         keyexpr: &str,
         retraction: Retraction,
@@ -12042,7 +11999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // rather than copy it into one of its own: what it does not take into a row, and what the
         // tables refuse, is let go of after the lock, as is a token's key, which its row does not
         // keep.
-        mut unmade: Option<EntityOrder<'_>>,
+        mut unmade: Option<RowOrder<'_>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
@@ -12050,8 +12007,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .is_some_and(|order| counted_locally(order.table()));
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         let mut refused = None;
-        // A token's key, kept nowhere, carried out of the lock and let go of with this frame, as
-        // every key is let go of outside it.
+        // A token's key the ABI named it by, which the token's row does not keep: held to the end
+        // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
         let declared = self.live_on_link(|core, tx| {
@@ -12059,10 +12016,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Err(Declined::NoEntityId);
             };
             let wire = pending.wire();
-            let form = core
-                .session
-                .key_form(wire.declared(), retraction)
-                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
+            let form = core.session.key_form(wire.declared(), retraction).owning(
+                tables(&core.session.registry).own_at(wire.own_declared(), wire.hands_own()),
+            );
             // What a write filter asks the groups, read off its order before the order is taken
             // apart.
             #[cfg(feature = "group")]
@@ -12070,17 +12026,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "liveliness")]
             let asks_now = matches!(
                 pending,
-                EntityOrder::LivelinessSubscriber { history: false, .. }
+                RowOrder::LivelinessSubscriber { history: false, .. }
             );
             // A subscriber is admitted before its row is made of what the program handed: a
             // refusal leaves its order in `unmade`, let go of after the lock, and no row is made
             // to be handed back.
-            let declared = if let EntityOrder::Subscriber { origin, .. } = *pending {
+            let declared = if let RowOrder::Subscriber { origin, .. } = *pending {
                 let place = tables_mut(&mut core.session.registry)
                     .admit_subscriber(keyexpr, origin, form)
                     .map_err(Declined::from)?;
                 // Taken once: the declaration runs once.
-                let Some(EntityOrder::Subscriber { wire, sink, .. }) = unmade.take() else {
+                let Some(RowOrder::Subscriber { wire, sink, .. }) = unmade.take() else {
                     return Err(Declined::NoEntityId);
                 };
                 // The declaration states no choice about the timestamp, so a subscriber takes the
@@ -12103,9 +12059,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 let ask = match order {
                     // Admitted above.
-                    EntityOrder::Subscriber { .. } => return Err(Declined::NoEntityId),
+                    RowOrder::Subscriber { .. } => return Err(Declined::NoEntityId),
                     #[cfg(feature = "queryable")]
-                    EntityOrder::Queryable {
+                    RowOrder::Queryable {
                         wire,
                         origin,
                         complete,
@@ -12118,12 +12074,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // The token's row holds the declaration its key is named by, so the key the ABI
                     // named it by is not kept.
                     #[cfg(feature = "liveliness")]
-                    EntityOrder::Token { wire } => {
+                    RowOrder::Token { wire } => {
                         unkept = Some(wire);
                         EntityAsk::Token
                     }
                     #[cfg(feature = "liveliness")]
-                    EntityOrder::LivelinessSubscriber {
+                    RowOrder::LivelinessSubscriber {
                         wire,
                         history,
                         sink,
@@ -12137,7 +12093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // with nothing held, asked or numbered. Its row holds the declaration its key
                     // is named by, so the entity keeps no hold of its key and lends it from the
                     // row.
-                    EntityOrder::WriteFilter {
+                    RowOrder::WriteFilter {
                         wire,
                         plane,
                         ask,
@@ -13298,11 +13254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "liveliness", not(wz_round)))]
     fn end_liveliness_call(&self, call: LivelinessCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_liveliness_subscriber(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_rows(DeclaredTable::LivelinessSubscribers);
         }
     }
 
@@ -13659,11 +13611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "local-queryable", not(wz_round)))]
     fn end_own_call(&self, call: QueryableCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_queryable(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_rows(DeclaredTable::Queryables);
         }
     }
 
@@ -13784,6 +13732,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             task.thread.join();
         }
         Ok(())
+    }
+
+    /// Declare a liveliness subscriber on `keyexpr`, asking for the tokens as `wire` names them:
+    /// the port's declaration of the kind ([`SessionEngine::declare_entity_on_wire`]), which
+    /// hands it the tokens the session knows first with `history`.
+    #[cfg(feature = "liveliness")]
+    fn declare_liveliness_subscriber(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        history: bool,
+        sink: LivelinessSink,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        // Its Interest names no key when it ends: its id alone does.
+        let declared = self.declare_row(
+            keyexpr,
+            Retraction::ById,
+            Some(RowOrder::LivelinessSubscriber {
+                wire,
+                history,
+                sink,
+            }),
+        )?;
+        // The row is a liveliness subscriber's, named by its handle's bits.
+        let handle: LivelinessSubscriberHandle =
+            row_of(row_id_of(declared.id)).ok_or(Declined::Closed)?;
+        // With `history`, the subscriber is handed the tokens the session already knows before
+        // the peers are asked for the rest, as zenoh-pico's is
+        // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
+        // on this thread, one at a time, with the session let go of while each is handed. A token
+        // a peer's answer repeats is not handed again: the first declaration of an id wins.
+        if history {
+            self.hand_history(handle);
+            self.live_on_link(|core, tx| core.ask_liveliness_subscriber(handle, tx))
+                .ok_or(Declined::Closed)?;
+        }
+        // A subscriber its own history's callback undeclared names no key, there being no record
+        // left to lend one from, so the door binds no loan, as for a subscriber already gone. One
+        // that stands is lent the row's text, which does not move while the row stands.
+        let lent = self.live().and_then(|guard| {
+            let tables = tables(&guard.0.session.registry);
+            tables
+                .liveliness_subscribers()
+                .get(handle)
+                .map(|row| lent_key(tables, row.key().lent()))
+        });
+        self.deliver();
+        Ok(Declared {
+            id: declared.id,
+            key: lent.unwrap_or(KeyView::ABSENT),
+        })
     }
 }
 
@@ -14177,36 +14176,79 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    // Left to inline into its door: the order is then made in the door's frame, and the one body
-    // it calls is the out-of-line one.
-    fn declare_subscriber_on_wire(
+    // Left to inline into the key step's one body (`SessionEngine::declare_entity`), whose own
+    // match on the door's kind then reaches one arm here: each hands the one out-of-line
+    // declaration its order.
+    #[inline]
+    fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         wire: WireKey,
-        allowed_origin: Locality,
         retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: wz_capi_port::EntityOrder,
     ) -> Result<Declared<EntityRow>, Declined> {
-        self.declare_entity_on_wire(
-            keyexpr,
-            retraction.map_or(Retraction::ById, Retraction::Named),
-            Some(EntityOrder::Subscriber {
-                wire,
-                origin: allowed_origin,
+        use wz_capi_port::EntityOrder as Order;
+        match order {
+            Order::Subscriber {
+                allowed_origin,
                 sink,
-            }),
-        )
+            } => self.declare_row(
+                keyexpr,
+                retraction.map_or(Retraction::ById, Retraction::Named),
+                Some(RowOrder::Subscriber {
+                    wire,
+                    origin: allowed_origin,
+                    sink,
+                }),
+            ),
+            #[cfg(feature = "queryable")]
+            Order::Queryable {
+                complete,
+                allowed_origin,
+                sink,
+            } => self.declare_row(
+                keyexpr,
+                retraction.map_or(Retraction::ById, Retraction::Named),
+                Some(RowOrder::Queryable {
+                    wire,
+                    origin: allowed_origin,
+                    complete,
+                    sink,
+                }),
+            ),
+            // zenoh-pico's token takes the session's next entity id
+            // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+            // A token's retraction names its key as its announcement does, and no door lends its
+            // key.
+            #[cfg(feature = "liveliness")]
+            Order::Token => {
+                let named = if retraction.is_some() {
+                    Retraction::AsAnnounced
+                } else {
+                    Retraction::ById
+                };
+                self.declare_row(keyexpr, named, Some(RowOrder::Token { wire }))
+                    .map(|declared| Declared {
+                        id: declared.id,
+                        key: KeyView::ABSENT,
+                    })
+            }
+            #[cfg(feature = "liveliness")]
+            Order::LivelinessSubscriber { history, sink } => {
+                self.declare_liveliness_subscriber(keyexpr, wire, history, sink)
+            }
+            // A kind this build keeps no row of: what the order handed goes with the refusal.
+            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            _ => Err(Declined::NotBuilt),
+        }
     }
 
-    fn undeclare_subscriber(&self, row: EntityRow) {
-        // The port retracts a liveliness subscriber as a subscriber: either row names its table.
-        self.undeclare_of(
-            row,
-            &[
-                DeclaredTable::Subscribers,
-                DeclaredTable::LivelinessSubscribers,
-            ],
-        );
+    fn undeclare_entity(&self, row: EntityRow) {
+        // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
+        // the row: a write filter's row, or a word no row writes, is let be.
+        if let Some(row) = DeclaredRow::from_bits(row.bits()) {
+            self.undeclare_row(row);
+        }
     }
 
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
@@ -14214,26 +14256,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // answers its entities' ids with the null id.
         let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
-        let tables = tables(&guard.0.session.registry);
-        match declared.table {
-            DeclaredTable::Subscribers => tables
-                .subscribers()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            #[cfg(feature = "queryable")]
-            DeclaredTable::Queryables => tables
-                .queryables()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            #[cfg(feature = "liveliness")]
-            DeclaredTable::Tokens => tables.tokens().get(declared.handle()?).map(|row| row.id()),
-            #[cfg(feature = "liveliness")]
-            DeclaredTable::LivelinessSubscribers => tables
-                .liveliness_subscribers()
-                .get(declared.handle()?)
-                .map(|row| row.id()),
-            _ => None,
-        }
+        // Every kind is a row of the one table of entities, read by one lookup.
+        tables(&guard.0.session.registry)
+            .entity_of(declared)
+            .map(|(id, _)| id)
     }
 
     #[inline(never)]
@@ -14369,7 +14395,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    // Left to inline into its door, as `declare_subscriber_on_wire` is.
+    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
+    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -14384,10 +14411,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return Err(Declined::NotBuilt);
         }
         // Its Interest's end names no key: its id alone does.
-        let declared = self.declare_entity_on_wire(
+        let declared = self.declare_row(
             keyexpr,
             Retraction::ById,
-            Some(EntityOrder::WriteFilter {
+            Some(RowOrder::WriteFilter {
                 wire,
                 plane,
                 ask,
@@ -14546,28 +14573,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    #[cfg(feature = "queryable")]
-    fn declare_queryable_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        self.declare_entity_on_wire(
-            keyexpr,
-            retraction.map_or(Retraction::ById, Retraction::Named),
-            Some(EntityOrder::Queryable {
-                wire,
-                origin: allowed_origin,
-                complete,
-                sink,
-            }),
-        )
-    }
-
     #[cfg(feature = "query")]
     fn get_on_wire(
         &self,
@@ -14611,82 +14616,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "queryable")]
     fn release_held(&self, id: wz_capi_port::HeldQueryId) {
         self.answer(id.generation, id.rid, query::Release::Kept, false);
-    }
-    #[cfg(feature = "queryable")]
-    fn undeclare_queryable(&self, row: EntityRow) {
-        self.undeclare_of(row, &[DeclaredTable::Queryables]);
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Declined> {
-        // zenoh-pico's token takes the session's next entity id
-        // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-        // A token's retraction names its key as its announcement does.
-        let named = if retraction.is_some() {
-            Retraction::AsAnnounced
-        } else {
-            Retraction::ById
-        };
-        self.declare_entity_on_wire(keyexpr, named, Some(EntityOrder::Token { wire }))
-            .map(|declared| declared.id)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn undeclare_liveliness_token(&self, row: EntityRow) {
-        self.undeclare_of(row, &[DeclaredTable::Tokens]);
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        history: bool,
-        sink: LivelinessSink,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        // Its Interest names no key when it ends: its id alone does.
-        let declared = self.declare_entity_on_wire(
-            keyexpr,
-            Retraction::ById,
-            Some(EntityOrder::LivelinessSubscriber {
-                wire,
-                history,
-                sink,
-            }),
-        )?;
-        // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle =
-            row_of(row_id_of(declared.id)).ok_or(Declined::Closed)?;
-        // With `history`, the subscriber is handed the tokens the session already knows before
-        // the peers are asked for the rest, as zenoh-pico's is
-        // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
-        // on this thread, one at a time, with the session let go of while each is handed. A token
-        // a peer's answer repeats is not handed again: the first declaration of an id wins.
-        if history {
-            self.hand_history(handle);
-            self.live_on_link(|core, tx| core.ask_liveliness_subscriber(handle, tx))
-                .ok_or(Declined::Closed)?;
-        }
-        // A subscriber its own history's callback undeclared names no key, there being no record
-        // left to lend one from, so the door binds no loan, as for a subscriber already gone. One
-        // that stands is lent the row's text, which does not move while the row stands.
-        let lent = self.live().and_then(|guard| {
-            let tables = tables(&guard.0.session.registry);
-            tables
-                .liveliness_subscribers()
-                .get(handle)
-                .map(|row| lent_key(tables, row.key().lent()))
-        });
-        self.deliver();
-        Ok(Declared {
-            id: declared.id,
-            key: lent.unwrap_or(KeyView::ABSENT),
-        })
     }
 }
 

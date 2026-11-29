@@ -109,14 +109,16 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     heard
@@ -170,14 +172,16 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = heard.clone();
     session
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().push(sample.payload().to_vec());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     heard
@@ -276,20 +280,22 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
             (&first, "demo/g/first", &b"a-first"[..]),
             (&second, "demo/g/second", &b"a-second"[..]),
         ] {
-            peer.declare_queryable_on_wire(
+            peer.declare_entity_on_wire(
                 "demo/g/**",
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                QueryableSink::shared(
-                    move |_query: &dyn QueryView,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        out.reply_keyed(key, text)
-                            .expect("a reply on a key under the query's");
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(
+                        move |_query: &dyn QueryView,
+                              out: &mut dyn ReplyOut,
+                              _holder: &dyn QueryHolder| {
+                            out.reply_keyed(key, text)
+                                .expect("a reply on a key under the query's");
+                        },
+                    ),
+                },
             )
             .expect("the engine has queryables in this build");
         }
@@ -1157,14 +1163,16 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         let heard = Arc::new(Mutex::new(Vec::<String>::new()));
         let into = heard.clone();
         listener
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "**",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.keyexpr().to_owned());
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.keyexpr().to_owned());
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
         let peer = world_client(&sim, &endpoint, 3, 0xc1);
@@ -1253,17 +1261,19 @@ fn beside_a_keeping_client(
         )
     });
     client
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "demo/held/**",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            QueryableSink::shared(
-                |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                    let _kept = holder.keep_query(query).expect("room to keep the query");
-                },
-            ),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                        let _kept = holder.keep_query(query).expect("room to keep the query");
+                    },
+                ),
+            },
         )
         .expect("the engine has queryables in this build");
     let handed = sim.hand(client.clone());

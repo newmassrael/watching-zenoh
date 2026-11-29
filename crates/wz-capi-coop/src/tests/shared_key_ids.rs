@@ -146,12 +146,20 @@ fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String
     let heard = Arc::new(Mutex::new(Vec::new()));
     let into = heard.clone();
     engine
-        .declare_subscriber_on_wire(pattern, wire, Locality::Any, None, {
-            let into = into.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.keyexpr().to_owned());
-            })
-        })
+        .declare_entity_on_wire(
+            pattern,
+            wire,
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let into = into.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.keyexpr().to_owned());
+                    })
+                },
+            },
+        )
         .expect("a session with ids left declares");
     heard
 }
@@ -288,21 +296,23 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let into = asked.clone();
         client
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 "lab/q/**",
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                QueryableSink::shared(
-                    move |query: &dyn QueryView,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        into.lock().unwrap().push(query.keyexpr().to_owned());
-                        out.reply_keyed(query.keyexpr(), b"answer")
-                            .expect("a reply on the query's own key");
-                    },
-                ),
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(
+                        move |query: &dyn QueryView,
+                              out: &mut dyn ReplyOut,
+                              _holder: &dyn QueryHolder| {
+                            into.lock().unwrap().push(query.keyexpr().to_owned());
+                            out.reply_keyed(query.keyexpr(), b"answer")
+                                .expect("a reply on the query's own key");
+                        },
+                    ),
+                },
             )
             .expect("the engine has queryables in this build");
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
@@ -640,18 +650,22 @@ fn reply_key_under(
     let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
         .expect("the session opens");
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "lab/q/**",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            QueryableSink::shared(
-                move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.reply_keyed(query.keyexpr(), b"answer")
-                        .expect("a reply on the query's own key");
-                },
-            ),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        out.reply_keyed(query.keyexpr(), b"answer")
+                            .expect("a reply on the query's own key");
+                    },
+                ),
+            },
         )
         .expect("the engine has queryables in this build");
     router.send(Command::QueryById(9, 43, "/x"));
@@ -852,7 +866,15 @@ fn tokens_by(engine: &IpEngine, declared: ExprId) {
 
     let sink = wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {});
     engine
-        .declare_liveliness_subscriber_on_wire(ASKED, WireKey::aliased(declared, None), false, sink)
+        .declare_entity_on_wire(
+            ASKED,
+            WireKey::aliased(declared, None),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink,
+            },
+        )
         .expect("the engine has liveliness");
 }
 

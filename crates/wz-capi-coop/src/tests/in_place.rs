@@ -24,14 +24,22 @@ fn a_push_read_in_place_reaches_the_subscriber() {
     let got = Arc::new(Mutex::new(Vec::new()));
     let into = got.clone();
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-            let into = into.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock()
-                    .unwrap()
-                    .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
-            })
-        })
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let into = into.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
+                    })
+                },
+            },
+        )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
@@ -75,7 +83,15 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     };
     let _ = watched.set(EngineHold::downgrade(&engine));
     engine
-        .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, sink)
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
+        )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
@@ -116,15 +132,17 @@ fn a_batch_of_more_samples_than_the_round_holds_reaches_the_subscriber_in_order(
     let into = got.clone();
     let session = EngineHold::downgrade(&engine);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                let free = session.upgrade().map(|engine| engine.session_is_free());
-                into.lock().unwrap().push((sample.payload().to_vec(), free));
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    let free = session.upgrade().map(|engine| engine.session_is_free());
+                    into.lock().unwrap().push((sample.payload().to_vec(), free));
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {

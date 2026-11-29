@@ -4,7 +4,7 @@
 //! What "inside a callback" means to an engine: the thread asking delivers for that engine now.
 //!
 //! An undeclaration that waits for the callback it retracts to be let go of
-//! ([`crate::SessionEngine::undeclare_subscriber`]) must not wait where the call it waits for may
+//! ([`crate::SessionEngine::undeclare_entity`]) must not wait where the call it waits for may
 //! be below it on its own stack, or may itself be waiting for this thread: that is a thread inside
 //! a delivery of the same engine, and only there can the wait close a cycle. A callback of another
 //! engine is no delivery of this one, so an undeclaration made from inside it waits; skipping the

@@ -66,7 +66,8 @@ use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{
-    declared_of, joined_wire_key_of, keyexpr_str, wire_key_of, DeclaredKeyexpr, EntityKey,
+    declared_of, joined_wire_key_of, keyexpr_str, retraction_names_key, wire_key_of,
+    DeclaredKeyexpr,
 };
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
@@ -1149,7 +1150,7 @@ impl PlainEntities {
 
     /// A subscription on `keyexpr` announced in `announced`, its own key's non-wild prefix
     /// declared first and named by its retraction, as `crate::pubsub`'s subscriber door declares
-    /// one: the session's record holds both declarations from then on, and the door's hold goes.
+    /// one: one request to the engine, whose record holds both declarations from then on.
     fn prefixed_subscription(
         &self,
         engine: &EngineHold,
@@ -1158,20 +1159,23 @@ impl PlainEntities {
         origin: Locality,
         sink: SubscriberSink,
     ) -> Result<EntityRow, HostError> {
-        let key =
-            EntityKey::non_wild_prefix(engine, keyexpr, self.existing()).map_err(entity_refused)?;
-        let declared = engine
-            .declare_subscriber_on_wire(
-                keyexpr,
-                announced.with_own(key.declaration()),
-                origin,
-                key.retraction_naming_in(self.mode),
+        let request = wz_capi_port::DeclareRequest {
+            keyexpr,
+            own: wz_capi_port::OwnPrefix::NonWild,
+            held: self
+                .existing()
+                .and_then(|existing| existing.held_on(engine)),
+            announced_on: Some(announced),
+            retracts_naming_key: retraction_names_key(self.mode),
+            order: wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: origin,
                 sink,
-            )
+            },
+        };
+        engine
+            .declare_entity(request)
             .map(|declared| declared.id)
-            .map_err(HostError::of("the engine has no subscribers"));
-        drop(key);
-        declared
+            .map_err(|refused| declare_refused(refused, "the engine has no subscribers"))
     }
 }
 
@@ -1207,14 +1211,25 @@ impl Declarer<EngineHold> for PlainEntities {
         keyexpr: &str,
         sink: LivelinessSink,
     ) -> Result<EntityRow, HostError> {
-        // As `crate::liveliness`'s subscriber door: the whole key declared and announced on.
-        let key = EntityKey::whole(engine, keyexpr, self.existing()).map_err(entity_refused)?;
-        let declared = engine
-            .declare_liveliness_subscriber_on_wire(keyexpr, key.wire(), true, sink)
+        // As `crate::liveliness`'s subscriber door: the whole key declared and announced on, its
+        // Interest ended by its id alone.
+        let request = wz_capi_port::DeclareRequest {
+            keyexpr,
+            own: wz_capi_port::OwnPrefix::Whole,
+            held: self
+                .existing()
+                .and_then(|existing| existing.held_on(engine)),
+            announced_on: None,
+            retracts_naming_key: false,
+            order: wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: true,
+                sink,
+            },
+        };
+        engine
+            .declare_entity(request)
             .map(|declared| declared.id)
-            .map_err(HostError::of("the engine has no liveliness plane"));
-        drop(key);
-        declared
+            .map_err(|refused| declare_refused(refused, "the engine has no liveliness plane"))
     }
 
     fn token(&self, engine: &EngineHold, keyexpr: &str) -> Result<EntityRow, HostError> {
@@ -1234,6 +1249,19 @@ impl Declarer<EngineHold> for PlainEntities {
 /// subscriber refused as a whole, as zenoh-pico's is when a plain declaration it is made of fails.
 fn entity_refused(_code: ZResult) -> HostError {
     HostError::Refused("the session refused a declaration the subscriber is made of")
+}
+
+/// What the subscriber's declaration answers when the engine refused one of its entities by one
+/// request: a refused key as a refused plain door, the entity as the engine refused it, `what`
+/// naming the plane an engine that builds none lacks.
+fn declare_refused(refused: wz_capi_port::DeclareRefusal, what: &'static str) -> HostError {
+    match refused {
+        wz_capi_port::DeclareRefusal::Key(_) => {
+            HostError::Refused("the session refused a declaration the subscriber is made of")
+        }
+        wz_capi_port::DeclareRefusal::Entity(why) => HostError::of(what)(why),
+        wz_capi_port::DeclareRefusal::Id => HostError::IdsExhausted,
+    }
 }
 
 /// The owner lets go of an advanced subscriber's state, its subscriber dropped or run in the
@@ -2595,21 +2623,21 @@ mod tests {
             "the subscription and the heartbeat subscription share the prefix; the other two \
              declare their whole keys"
         );
-        engine.undeclare_subscriber(subscription);
+        engine.undeclare_entity(subscription);
         assert_eq!(
             declared().len(),
             3,
             "the prefix outlives the subscription: the heartbeat subscription still holds it"
         );
-        engine.undeclare_subscriber(late);
+        engine.undeclare_entity(late);
         assert_eq!(declared(), vec!["demo/kd/asub", DETECTION]);
-        engine.undeclare_subscriber(heartbeat);
+        engine.undeclare_entity(heartbeat);
         assert_eq!(
             declared(),
             vec![DETECTION],
             "the prefix goes with its last holder"
         );
-        engine.undeclare_liveliness_token(token);
+        engine.undeclare_entity(token);
         assert!(declared().is_empty(), "nothing is held past the entities");
     }
 

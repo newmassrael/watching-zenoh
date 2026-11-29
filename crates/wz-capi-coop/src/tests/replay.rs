@@ -23,12 +23,14 @@ use crate::CoopConfig;
 /// Declare a subscriber on `key` that hears nothing, for the declaration it makes.
 fn subscribe(engine: &Engine, key: &str) -> EntityRow {
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("a session with ids left declares")
         .id
@@ -179,12 +181,12 @@ fn a_retraction_during_the_replay_is_sent_only_if_the_peer_was_told() {
     let (router, engine, ids) = reconnected(&["c/1", "c/2", "c/3", "c/4"], pace);
     assert_eq!(told(&router), 1, "only c/1 was told");
     // The one the peer was told of: its retraction goes out at once.
-    engine.undeclare_subscriber(ids[0]);
+    engine.undeclare_entity(ids[0]);
     until(&engine, "the retraction of the told subscriber", || {
         told(&router) == 2
     });
     // The one the replay has not reached: nothing is sent, now or later.
-    engine.undeclare_subscriber(ids[3]);
+    engine.undeclare_entity(ids[3]);
     until(&engine, "the replay to finish", || {
         engine.declarations_synced()
     });

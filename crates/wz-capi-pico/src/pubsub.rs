@@ -54,13 +54,13 @@ use crate::result::{
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
+use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
-use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
@@ -1879,7 +1879,8 @@ impl z_owned_publisher_t {
 
 // --- subscriber ------------------------------------------------------------
 
-/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's: the C
+/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's, and behind a
+/// `z_owned_queryable_t` a queryable's: the C
 /// subscription's id in the session's SSOT. Letting go of it retracts the subscription — removing
 /// it from the SSOT (so no future face replays it) and dropping every live face's wz subscriber,
 /// which emits each wire undeclare and lets the row's callback go (→ the C `drop(context)`). The
@@ -1971,6 +1972,18 @@ impl SubscriberState {
     /// The subscription's row, once declared.
     pub(crate) fn row(&self) -> Option<EntityRow> {
         self.declared.as_ref().map(|declared| declared.row)
+    }
+
+    /// The declaration the key was lent with ([`crate::keyexpr::RecordKey::own`]), once declared:
+    /// what a queryable's test reads where its state keeps it.
+    #[cfg(all(
+        test,
+        feature = "queryable",
+        feature = "peer",
+        not(feature = "engine-tokio")
+    ))]
+    pub(crate) fn lent_own(&self) -> Option<Option<wz_capi_port::OwnKey>> {
+        self.declared.as_ref().map(|declared| declared.record.own())
     }
 }
 
@@ -2069,15 +2082,15 @@ unsafe fn free_publisher(h: *mut c_void) {
 /// Let go of a subscriber: its subscription is retracted, which returns once its row's callback
 /// has been let go of after its last call (pico's `_z_sync_group_wait`), unless it is made from
 /// inside a callback of this session, as the engine keeps the port's contract
-/// ([`wz_capi_port::SessionEngine::undeclare_subscriber`]); the key goes after, and the place
+/// ([`wz_capi_port::SessionEngine::undeclare_entity`]); the key goes after, and the place
 /// with it, as the closure lies in the row.
 ///
 /// # Safety
 /// `h` must be a live `SubscriberState` handle, let go of once.
-unsafe fn free_subscriber(h: *mut c_void) {
+pub(crate) unsafe fn free_subscriber(h: *mut c_void) {
     let state = h as *mut SubscriberState;
     if let Some(row) = (*state).row() {
-        crate::object_slot::entity_engine(state).undeclare_subscriber(row);
+        crate::object_slot::entity_engine(state).undeclare_entity(row);
     }
     crate::object_slot::release_entity(state);
 }
@@ -3794,23 +3807,6 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sam
 
 // --- subscriber exports ----------------------------------------------------
 
-/// The wire form a subscriber on `keyexpr` is announced in: the CALLER's key
-/// (see the declare site for why it is not the subscription's own), stating
-/// the declaration of the subscription's own `key`, which its retraction
-/// names. The session's record of the subscriber holds both in the engine's
-/// own count, the one holder a background subscriber has; the wire key holds
-/// nothing, and nothing is placed on the heap for it.
-///
-/// # Safety
-/// `keyexpr` must be null or a live loaned keyexpr.
-unsafe fn subscriber_wire(
-    keyexpr: *const z_loaned_keyexpr_t,
-    shared: &Engine,
-    key: &crate::keyexpr::EntityKey<'_>,
-) -> WireKey {
-    wire_key_of(keyexpr, shared).with_own(key.declaration())
-}
-
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
 /// `local-subscriber`, `Z_LOCALITY_ANY` for NULL options there (what
 /// `z_subscriber_options_default` writes), and remote only without the switch.
@@ -3957,9 +3953,9 @@ unsafe fn declare_subscriber_row(
     settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
 }
 
-/// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: the
-/// subscription's own key declared, then the subscription recorded and announced. A refusal
-/// answers pico's code for its cause, `sink` dropped with it.
+/// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: one request to
+/// the engine, which declares the subscription's own key and then records and announces the
+/// subscription. A refusal answers pico's code for its cause, `sink` dropped with it.
 ///
 /// # Safety
 /// `keyexpr` is a live loan whose key is `ke`; `options` null or valid.
@@ -3976,23 +3972,30 @@ unsafe fn declare_subscriber_in(
     // (`vendor/zenoh-pico/src/net/primitives.c` @
     // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr),`);
     // the `DeclSubscriber` is then announced on the CALLER's key, a literal for a view
-    // (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on).
-    let key = crate::keyexpr::EntityKey::non_wild_prefix(engine, ke, declared_of(keyexpr))?;
-    let wire = subscriber_wire(keyexpr, crate::session::EngineHold::as_ref(engine), &key);
-    // A peer or router-hat session retracts the subscription naming ITS key
-    // (`_z_undeclare_subscriber`), which is the prefix declaration above and not the caller's key
-    // the announce went out on. A background subscriber's record holds that declaration
-    // (`WireKey::with_own`), so the id it names stays declared as long as it can retract.
-    let retraction = key.retraction_naming_in(crate::write_filter::session_mode(handle));
-    // A refused subscriber answers pico's code for its cause; the engine dropped the sink, so
-    // the closure's drop has run.
-    let declared = engine
-        .declare_subscriber_on_wire(ke, wire, subscriber_origin(options), retraction, sink)
-        .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
-    // The session's record holds the subscription's own declaration from here on
-    // (`WireKey::with_own`): the door's hold goes, and the key is lent from the record.
-    drop(key);
-    Ok(declared)
+    // (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on). A peer or router-hat
+    // session retracts the subscription naming ITS key (`_z_undeclare_subscriber`), the prefix's
+    // declaration and not the caller's key, which the record holds as long as it can retract.
+    let request = wz_capi_port::DeclareRequest {
+        keyexpr: ke,
+        own: wz_capi_port::OwnPrefix::NonWild,
+        held: declared_of(keyexpr).and_then(|existing| existing.held_on(engine)),
+        announced_on: Some(wire_key_of(
+            keyexpr,
+            crate::session::EngineHold::as_ref(engine),
+        )),
+        retracts_naming_key: crate::keyexpr::retraction_names_key(
+            crate::write_filter::session_mode(handle),
+        ),
+        order: wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: subscriber_origin(options),
+            sink,
+        },
+    };
+    // A refused subscriber answers pico's code for the step that refused it; the engine dropped
+    // the sink, so the closure's drop has run.
+    engine.declare_entity(request).map_err(|refused| {
+        crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity)
+    })
 }
 
 /// Undeclare a subscriber (pico `z_undeclare_subscriber`): drops the wz
@@ -4586,7 +4589,7 @@ mod tests {
     /// their own: each declaration adds its place's one count, and each undeclaration gives it
     /// back. Turned red by a state or a write filter that holds the engine again
     /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`,
-    /// `QueryableState`), or an undeclaration that leaves its place standing.
+    /// `SubscriberState`), or an undeclaration that leaves its place standing.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",

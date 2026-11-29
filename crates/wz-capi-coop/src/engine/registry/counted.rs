@@ -239,7 +239,22 @@ mod tests {
         .expect("the build's limits admit the build's watches");
         let tables = &registry.app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
-        assert_eq!(tables.subscribers().capacity(), rows.subscribers);
+        // The one table of entities holds the liveliness subscribers', the tokens' and the
+        // queryables' rows too.
+        let liveliness = if cfg!(feature = "liveliness") {
+            rows.liveliness_subscribers + rows.tokens
+        } else {
+            0
+        };
+        let queryables = if cfg!(feature = "queryable") {
+            rows.queryables
+        } else {
+            0
+        };
+        assert_eq!(
+            tables.subscribers().capacity(),
+            rows.subscribers + liveliness + queryables
+        );
         assert!(
             !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
             "no table of the application's took a row"
