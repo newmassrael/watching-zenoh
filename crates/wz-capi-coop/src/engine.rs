@@ -348,13 +348,15 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 mod state_places;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use registry::set_get_bytes;
+#[cfg(wz_round)]
+use registry::Registered;
 #[cfg(wz_lent)]
 use registry::RegistryRows;
 #[cfg(feature = "local-queryable")]
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
-pub(crate) use registry::{held_rows, registry_bytes, registry_row_bytes, set_peer_bytes};
-use registry::{FaceId, HeldFace, Registry, DIAL_FACE};
+pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
+use registry::{FaceId, FaceSet, FaceSets, FaceTables, HeldFace, OtherSets, Registry, DIAL_FACE};
 #[cfg(all(feature = "queryable", not(wz_lent)))]
 use state_places::PlacedTables;
 #[cfg(not(wz_lent))]
@@ -3494,12 +3496,13 @@ unsafe fn reply_past_the_read<'r, 'f>(
 #[cfg(feature = "query")]
 fn cancel_next_get(
     registry: &mut Registry,
+    faces: &mut dyn FaceSets,
     cursor: &mut usize,
     picks: impl Fn(&ReplyRow) -> bool,
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(registry).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    registry.forget_get(handle);
+    registry.forget_get(faces, handle);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -3519,7 +3522,7 @@ fn tables_mut(registry: &mut Registry) -> &mut CoopTables {
 /// length of each pass of the session's tasks ([`Core::run_tasks`], and a group's wait for room in
 /// a publish), and the session state's own value between, read and written by `&` and `&mut`.
 #[cfg(wz_round)]
-type RegistryLend = StepLend<Registry, PlacedRef<LendCell<Registry>>>;
+type RegistryLend = StepLend<Registered, PlacedRef<LendCell<Registered>>>;
 
 /// Whose chains a reassembly Router of the session holds. Where the read steps each face's pump
 /// itself (no `wz_round`), each face has a Router of its own, lent to that face's pump alone
@@ -3573,7 +3576,7 @@ type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 
 /// The bytes of the place the session lends its registry in ([`RegistryLend`]).
 #[cfg(all(wz_lent, wz_round))]
-pub(crate) const REGISTRY_LEND_BYTES: usize = core::mem::size_of::<LendCell<Registry>>();
+pub(crate) const REGISTRY_LEND_BYTES: usize = core::mem::size_of::<LendCell<Registered>>();
 
 /// The bytes of the place the session lends its reassembly Router in ([`RouterPlace`]).
 #[cfg(wz_lent)]
@@ -3585,7 +3588,7 @@ pub(crate) const ROUTER_LEND_BYTES: usize = core::mem::size_of::<LendCell<Sessio
 /// after every holder of a handle of them.
 struct StepPlaces {
     #[cfg(wz_round)]
-    registry: Placed<LendCell<Registry>>,
+    registry: Placed<LendCell<Registered>>,
     router: Placed<LendCell<SessionReassembly>>,
 }
 
@@ -3932,9 +3935,85 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// the session's order of its faces' changes (`told`).
     #[cfg(feature = "connectivity")]
     untold: Untold<FaceLinkRow>,
+    /// What the face's peer declared and what the session asked of it: a column of the face's
+    /// record, built where the record lies as the face is made and gone with it
+    /// (`registry::FaceSet`), handed to the registry's dispatch through the face table
+    /// ([`FaceSets`]).
+    set: FaceSet,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
+    /// Whether the record is face `id`'s and holds its set for it: a face whose place is kept for
+    /// its departure untold holds none.
+    fn holds(&self, id: FaceId) -> bool {
+        #[cfg(feature = "connectivity")]
+        if self.departed {
+            return false;
+        }
+        self.id == id
+    }
+
+    /// Build the face numbered `id` that holds `link`, its life of `role` over `endpoints`
+    /// endpoints counted in `times` and its set made by `make_set` where each lies, in `place`,
+    /// which is overwritten without dropping what it held, and lend it: the life, the machine whose
+    /// engine is the largest part of a face, and the set, which can be many kilobytes, are built
+    /// where they lie, so no frame holds either and the face is not moved into its place. A face
+    /// that listeners are told of starts with nothing told.
+    ///
+    /// # Safety
+    /// `make_set` writes a whole set into the place it is handed.
+    unsafe fn build_in(
+        place: &mut core::mem::MaybeUninit<Self>,
+        id: FaceId,
+        link: Link<FaceLink<C, L>, L::Dial>,
+        life: (LinkTimes, LinkRole, usize),
+        make_set: impl FnOnce(&mut core::mem::MaybeUninit<FaceSet>),
+    ) -> &mut Self {
+        let (times, role, endpoints) = life;
+        let at = place.as_mut_ptr();
+        // A field added to the face and not written below would be read uninitialised. This names
+        // every field with no `..`, so adding one without naming it here (and so without writing
+        // it below) does not compile.
+        let _every_field_is_written = |face: &Self| {
+            let Self {
+                id: _,
+                link: _,
+                life: _,
+                replay: _,
+                facts: _,
+                #[cfg(feature = "connectivity")]
+                    departed: _,
+                #[cfg(feature = "connectivity")]
+                    untold: _,
+                set: _,
+            } = face;
+        };
+        // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
+        // pointer to it, the life by `init_in` and the set by `make_set`, which write each whole (a
+        // `MaybeUninit<T>` has the layout of `T`; `make_set` by the caller's contract). The list above names every field, so the face is
+        // whole when it is lent, for as long as `place` is.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).id).write(id);
+            core::ptr::addr_of_mut!((*at).link).write(link);
+            UnicastLink::init_in(
+                &mut *core::ptr::addr_of_mut!((*at).life)
+                    .cast::<core::mem::MaybeUninit<UnicastLink>>(),
+                times,
+                role,
+                endpoints,
+            );
+            core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
+            core::ptr::addr_of_mut!((*at).facts).write(None);
+            #[cfg(feature = "connectivity")]
+            core::ptr::addr_of_mut!((*at).departed).write(false);
+            #[cfg(feature = "connectivity")]
+            core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
+            make_set(
+                &mut *core::ptr::addr_of_mut!((*at).set).cast::<core::mem::MaybeUninit<FaceSet>>(),
+            );
+            &mut *at
+        }
+    }
     /// What the face's link said of its peer when it came up, while the link is up and its
     /// session stands: what is read of a face that stands. The record holds the link's session
     /// here, under the session's lock with the reader, so whether it stands is read off it as it
@@ -4097,24 +4176,103 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     }
 }
 
+/// The face table as the registry's dispatch reaches it ([`FaceSets`]): each face's set is a
+/// column of the face's record (`Face::set`), found at the face's place where the record there is
+/// that face's and holds its set; a record kept for a departure untold holds none. A reach of a set
+/// counts no move of the faces' links (`LinkSupervisor::record_mut`).
+impl<C, L, P> FaceSets for LinkSupervisor<L, Face<C, L>, P, LinkCount>
+where
+    C: ClockSource + 'static,
+    L: CoopLinks + 'static,
+    P: wz_runtime_coop::faces::FacePlaces<Face<C, L>, Dial = L::Dial>,
+{
+    fn set(&self, face: HeldFace) -> Option<&FaceTables> {
+        self.face(face.at())
+            .filter(|record| record.holds(face.id()))
+            .map(|record| &*record.set)
+    }
+
+    fn set_mut(&mut self, face: HeldFace) -> Option<&mut FaceTables> {
+        self.record_mut(face.at())
+            .filter(|record| record.holds(face.id()))
+            .map(|record| &mut *record.set)
+    }
+
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: &mut dyn FnMut(&mut FaceTables, &dyn OtherSets),
+    ) -> bool {
+        let Some((record, beside)) = self.split_record(face.at()) else {
+            return false;
+        };
+        if !record.holds(face.id()) {
+            return false;
+        }
+        with(&mut *record.set, &BesideSets(beside));
+        true
+    }
+
+    fn held(&self, id: FaceId) -> HeldFace {
+        let at = self
+            .placed()
+            .find(|(_, record)| record.holds(id))
+            .map(|(at, _)| at);
+        HeldFace::new(at.unwrap_or(usize::MAX), id)
+    }
+
+    fn each(&self, each: &mut dyn FnMut(FaceId, &FaceTables)) {
+        for record in self.faces() {
+            if record.holds(record.id) {
+                each(record.id, &*record.set);
+            }
+        }
+    }
+
+    fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {
+        for (_, record) in self.records_mut() {
+            if record.holds(record.id) && !each(record.id, &mut *record.set) {
+                return;
+            }
+        }
+    }
+}
+
+/// The records a face table holds beside a split one, as the registry's verdicts read their sets.
+struct BesideSets<I>(I);
+
+impl<'a, C, L, I> OtherSets for BesideSets<I>
+where
+    C: ClockSource + 'static,
+    L: CoopLinks + 'static,
+    I: Iterator<Item = &'a Face<C, L>> + Clone,
+{
+    fn any(&self, holds: &mut dyn FnMut(&FaceTables) -> bool) -> bool {
+        self.0
+            .clone()
+            .filter(|record| record.holds(record.id))
+            .any(|record| holds(&*record.set))
+    }
+}
+
 #[cfg(feature = "group")]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
-    /// The row at the place of the group whose face is numbered `id`: no link of the faces' and a
-    /// life of a taken face over no endpoint, `Idle` for as long as the row stands, since no step
-    /// gives it an input (`TransportState::face_step`); `times` are the session's. The group is
-    /// held apart from the row, at its place (`TransportState::hold_group`).
-    fn of_group(id: FaceId, times: LinkTimes) -> Self {
-        Self {
-            id,
-            link: Link::Idle,
-            life: UnicastLink::new(times, LinkRole::Taken, 0),
-            replay: Replay::idle(),
-            facts: None,
-            #[cfg(feature = "connectivity")]
-            departed: false,
-            #[cfg(feature = "connectivity")]
-            untold: Untold::new(),
-        }
+    /// Build in `place` the row of the group whose face is numbered `id`, its set made there by
+    /// `make_set`: no link of the faces' and a life of a taken face over no endpoint, `Idle` for as
+    /// long as the row stands, since no step gives it an input (`TransportState::face_step`);
+    /// `times` are the session's. The group is held apart from the row, at its place
+    /// (`TransportState::hold_group`).
+    ///
+    /// # Safety
+    /// `make_set` writes a whole set into the place it is handed.
+    unsafe fn group_in(
+        place: &mut core::mem::MaybeUninit<Self>,
+        id: FaceId,
+        times: LinkTimes,
+        make_set: impl FnOnce(&mut core::mem::MaybeUninit<FaceSet>),
+    ) -> &mut Self {
+        // SAFETY: the caller's contract.
+        unsafe { Self::build_in(place, id, Link::Idle, (times, LinkRole::Taken, 0), make_set) }
     }
 }
 
@@ -4123,58 +4281,22 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
 impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
     /// Build the face numbered `id` that holds `link`, its life of `role` over `endpoints`
     /// endpoints counted in `times`, in `place`, the free place of the faces' table it keeps
-    /// ([`VacantPlace::fill`]), and lend it: its life, the machine whose engine is the largest
-    /// part of a face, is built where it lies, so no frame of the caller holds it and the face is
-    /// not moved into its place. A face that listeners are told of starts with nothing told.
+    /// ([`VacantPlace::fill`]), its set made there by `make_set`, and lend it, as
+    /// `Self::build_in` builds a face.
+    ///
+    /// # Safety
+    /// `make_set` writes a whole set into the place it is handed.
     ///
     /// [`VacantPlace::fill`]: wz_runtime_coop::faces::VacantPlace::fill
-    fn make_in(
+    unsafe fn make_in(
         place: &mut core::mem::MaybeUninit<Self>,
         id: FaceId,
         link: Link<FaceLink<C, L>, L::Dial>,
-        times: LinkTimes,
-        role: LinkRole,
-        endpoints: usize,
+        life: (LinkTimes, LinkRole, usize),
+        make_set: impl FnOnce(&mut core::mem::MaybeUninit<FaceSet>),
     ) -> &mut Self {
-        let at = place.as_mut_ptr();
-        // A field added to the face and not written below would be read uninitialised. This names
-        // every field with no `..`, so adding one without naming it here (and so without writing
-        // it below) does not compile.
-        let _every_field_is_written = |face: &Self| {
-            let Self {
-                id: _,
-                link: _,
-                life: _,
-                replay: _,
-                facts: _,
-                #[cfg(feature = "connectivity")]
-                    departed: _,
-                #[cfg(feature = "connectivity")]
-                    untold: _,
-            } = face;
-        };
-        // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
-        // pointer to it, the life by `init_in`, which writes it whole (a `MaybeUninit<T>` has the
-        // layout of `T`). The list above names every field, so the face is whole when it is lent,
-        // for as long as `place` is.
-        unsafe {
-            core::ptr::addr_of_mut!((*at).id).write(id);
-            core::ptr::addr_of_mut!((*at).link).write(link);
-            UnicastLink::init_in(
-                &mut *core::ptr::addr_of_mut!((*at).life)
-                    .cast::<core::mem::MaybeUninit<UnicastLink>>(),
-                times,
-                role,
-                endpoints,
-            );
-            core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
-            core::ptr::addr_of_mut!((*at).facts).write(None);
-            #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).departed).write(false);
-            #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
-            &mut *at
-        }
+        // SAFETY: the caller's contract.
+        unsafe { Self::build_in(place, id, link, life, make_set) }
     }
 }
 
@@ -5051,12 +5173,17 @@ impl LegRid {
 /// A leg held on face `face` whose request did not go out: it goes from the face's table, and its
 /// count on the row of `get` with it; the asker's own leg keeps the get standing.
 #[cfg(feature = "query")]
-fn forget_unsent_leg(registry: &mut Registry, face: FaceId, get: Option<PendingGetHandle>) {
+fn forget_unsent_leg(
+    registry: &mut Registry,
+    faces: &mut dyn FaceSets,
+    face: FaceId,
+    get: Option<PendingGetHandle>,
+) {
     let Some(get) = get else {
         return;
     };
     let forgot = registry
-        .gets_mut(face)
+        .gets_mut(faces, face)
         .is_some_and(|gets| gets.legs.forget(get) > 0);
     if forgot {
         let _ = tables_mut(registry).end_leg(get);
@@ -5342,9 +5469,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
-            let dispatched = self
-                .registry
-                .with(|registry| registry.dispatch_push(face, event));
+            let dispatched = self.registry.with(|lent| {
+                let (registry, faces) = lent.parts();
+                registry.dispatch_push(faces, face, event);
+            });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
             return;
@@ -5356,9 +5484,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
-            let dispatched = self
-                .registry
-                .with(|registry| registry.dispatch_reply(face, record));
+            let dispatched = self.registry.with(|lent| {
+                let (registry, faces) = lent.parts();
+                registry.dispatch_reply(faces, face, record);
+            });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             return;
         }
@@ -5367,7 +5496,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if self.after_pushes {
             let _ = self
                 .registry
-                .with(|registry| registry.count_drain_within_frame());
+                .with(|lent| lent.parts().0.count_drain_within_frame());
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -5375,7 +5504,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let actions = &*self.actions;
         let plane = &self.plane;
         let generation = self.generation;
-        let dispatched = self.registry.with(|registry| {
+        let dispatched = self.registry.with(|lent| {
+            let (registry, faces) = lent.parts();
             // The queries this frame carries arrive on this face's link, whichever was
             // dialled last.
             plane.set_arriving(generation);
@@ -5389,9 +5519,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             registry.hear_decl_link(|| actions.peer_session_zid());
-            registry.dispatch_event(face, event);
-            registry.flush_pending_replies(face, actions);
-            for (rid, qos) in registry.take_pending_final_rids(face) {
+            registry.dispatch_event(faces, face, event);
+            registry.flush_pending_replies(faces, face, actions);
+            for (rid, qos) in registry.take_pending_final_rids(faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
                 }
@@ -5413,9 +5543,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
-            let dispatched = self
-                .registry
-                .with(|registry| registry.dispatch_push(face, event));
+            let dispatched = self.registry.with(|lent| {
+                let (registry, faces) = lent.parts();
+                registry.dispatch_push(faces, face, event);
+            });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
             return;
@@ -5427,9 +5558,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
-            let dispatched = self
-                .registry
-                .with(|registry| registry.dispatch_reply(face, record));
+            let dispatched = self.registry.with(|lent| {
+                let (registry, faces) = lent.parts();
+                registry.dispatch_reply(faces, face, record);
+            });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             return;
         }
@@ -5438,20 +5570,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if self.after_pushes {
             let _ = self
                 .registry
-                .with(|registry| registry.count_drain_within_frame());
+                .with(|lent| lent.parts().0.count_drain_within_frame());
         }
         self.end_records();
         #[cfg(debug_assertions)]
         let _gated = Gated::over(&self.lane);
         let actions = &*self.actions;
-        let dispatched = self.registry.with(|registry| {
+        let dispatched = self.registry.with(|lent| {
+            let (registry, faces) = lent.parts();
             // What the declaration watches are told of this frame is this link's peer's.
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
             registry.hear_decl_link(|| actions.peer_session_zid());
-            registry.dispatch(face, event, actions);
+            registry.dispatch(faces, face, event, actions);
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
@@ -5473,9 +5606,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         }
         let face = self.face;
         let actions = &*self.actions;
-        let dispatched = self
-            .registry
-            .with(|registry| registry.settle(face, actions));
+        let dispatched = self.registry.with(|lent| {
+            let (registry, faces) = lent.parts();
+            registry.settle(faces, face, actions);
+        });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
 
@@ -5933,6 +6067,14 @@ impl RuntimeTables {
 /// to.
 struct LinkMaking<'a> {
     session: &'a mut SessionState,
+    /// The face whose link is made, by its place and id: what the link's records are dispatched
+    /// to, its set found in its record by the face table.
+    face: HeldFace,
+    /// Whether the link was handed the key ids every node shares, which the face's tables are to
+    /// read too: the maker's caller tells the face's set so once the link is made
+    /// (`Core::link_tables`).
+    #[cfg(feature = "shared-key-ids")]
+    reads_key_ids: bool,
     /// Where the registry is lent to each link's dispatch (`Core::registry_lend`).
     #[cfg(wz_round)]
     registry_lend: &'a RegistryLend,
@@ -5964,19 +6106,16 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 
     fn link_made(
         &mut self,
-        face: FaceId,
+        _face: FaceId,
         actions: &LinkHandle<C, D>,
         key_form: Option<KeyWireForm>,
     ) {
         // The session keeps its declarations in its one table set and names each key it sends
         // itself, so the link keeps none and reads none; what the peer sends by the session's
-        // ids is read from the same tables, which the dispatch of every face reads.
+        // ids is read from the same tables, which the dispatch of every face reads. What the
+        // face's own set is told of the link (the answer to a query its tables cannot resolve, the
+        // shared key ids) its maker's caller tells it, in the face's record (`Core::link_tables`).
         actions.keep_no_keyexprs();
-        // The answer the face's session gives a query of its peer whose key it cannot resolve:
-        // the session's policy, stated for each link the face is opened over.
-        self.session
-            .registry
-            .set_unanswerable_final(face, actions.params.policy.query_unanswerable_final());
         // The key ids every node shares, on both sides of the link before it carries anything:
         // the link's actions, with the key-wire form stated for the endpoint it was dialled to or
         // taken on, so what is sent over it names its keys in that form, and the face's tables,
@@ -5988,11 +6127,7 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
                 key_form,
                 self.limits.link_noted_requests(),
             ));
-            if let Some(ids) = &self.session.key_ids {
-                self.session
-                    .registry
-                    .install_shared_key_ids(face, ids.clone());
-            }
+            self.reads_key_ids = self.session.key_ids.is_some();
         }
         #[cfg(not(feature = "shared-key-ids"))]
         let _ = key_form;
@@ -6051,7 +6186,7 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 
     fn wire_parts(
         &self,
-        face: FaceId,
+        _face: FaceId,
         actions: LinkHandle<C, D>,
         gate: &Self::Gate,
     ) -> (Self::Dispatch, LinkSession<C, D>) {
@@ -6063,8 +6198,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         #[cfg(wz_round)]
         let dispatch = FaceDispatch {
             registry: self.registry_lend.clone(),
-            // The registry holds the face before its link is made (`Registry::add_face`).
-            face: self.session.registry.held(face),
+            // The face's record holds its set before its link is made.
+            face: self.face,
             actions: actions.clone(),
             // SAFETY: as the round's handle below: the dispatch is held by the link's session,
             // dropped before the session's state, which owns the plane.
@@ -6091,8 +6226,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         };
         #[cfg(not(wz_round))]
         let dispatch = direct::FaceRecords {
-            // The registry holds the face before its link is made (`Registry::add_face`).
-            face: self.session.registry.held(face),
+            // The face's record holds its set before its link is made.
+            face: self.face,
             actions: actions.clone(),
             // SAFETY: the records are held beside the link's session in the engine's face, which
             // lets them go before the session's state, which owns the plane.
@@ -6264,7 +6399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(wz_round)]
     fn open_wire(
         &mut self,
-        face: FaceId,
+        face: HeldFace,
         opened: OpenedLink<L::Pump, LinkCount>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
@@ -6284,7 +6419,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[inline(never)]
     fn start_wire(
         &mut self,
-        face: FaceId,
+        face: HeldFace,
         opened: OpenedLink<L::Pump, LinkCount>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
@@ -6294,12 +6429,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // link, its gates and what its task hands its reads to are the session's (`LinkMaking`).
         let mut calls = LinkMaking {
             session: &mut self.session,
+            face,
+            #[cfg(feature = "shared-key-ids")]
+            reads_key_ids: false,
             registry_lend: &self.registry_lend,
             limits: resolve_limits(&self.config),
         };
-        self.transport.make_wire(
+        let made = self.transport.make_wire(
             &mut calls,
-            face,
+            face.id(),
             opened,
             role,
             endpoint,
@@ -6310,7 +6448,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 clock: &self.session_time,
                 timeouts: self.config.timeouts,
             },
-        )
+        );
+        #[cfg(feature = "shared-key-ids")]
+        let reads_key_ids = calls.reads_key_ids;
+        #[cfg(not(feature = "shared-key-ids"))]
+        let reads_key_ids = false;
+        if made.is_ok() {
+            self.link_tables(face, reads_key_ids);
+        }
+        made
+    }
+
+    /// Tell the set of face `face`, in its record, what each link it is opened over states: the
+    /// answer its session gives a query of its peer whose key its tables cannot resolve, the
+    /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
+    /// node shares, which its tables read from then on. Before the link carries anything.
+    fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
+        let answer = self.policy.query_unanswerable_final();
+        if let Some(set) = self.transport.links.set_mut(face) {
+            set.answer_unresolved_with(answer);
+            #[cfg(feature = "shared-key-ids")]
+            if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
+                set.read_shared_key_ids(ids.clone());
+            }
+        }
+        // What the peers declared is read again under the ids the face's tables read now.
+        if reads_key_ids {
+            self.session.registry.face_came();
+        }
     }
 
     /// The parameters a link's session is opened with, with a cookie key of its own.
@@ -6414,7 +6579,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .dialled(endpoint.as_ref(), answered)
             .and_then(|opened| {
-                self.open_wire(id, opened, SessionRole::Initiator, endpoint.as_ref())
+                self.open_wire(
+                    HeldFace::new(at, id),
+                    opened,
+                    SessionRole::Initiator,
+                    endpoint.as_ref(),
+                )
             });
         match opened {
             Ok(wire) => {
@@ -6820,7 +6990,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // sink is handed as the one type the read answers a face's records through, so the drain
         // is one body for links and groups.
         #[cfg(feature = "group")]
-        for group in self.transport.groups().filter(|group| !group.has_ended()) {
+        for (_, group) in self
+            .transport
+            .groups
+            .iter()
+            .filter(|(_, group)| !group.has_ended())
+        {
             #[cfg(not(wz_round))]
             let replies =
                 &wz_session_core::response_sink::FaceSink::<&LinkActions<C, SinkOf<L>>, _>::Group(
@@ -6828,9 +7003,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 );
             #[cfg(wz_round)]
             let replies = group.replies();
-            self.session
-                .registry
-                .settle(HeldFace::new(group.at(), group.id()), replies);
+            self.session.registry.settle(
+                &mut self.transport.links,
+                HeldFace::new(group.at(), group.id()),
+                replies,
+            );
         }
     }
 
@@ -6842,16 +7019,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(wz_round)]
         let _ = tx;
         for at in 0..self.transport.links.places() {
-            let Some(face) = self.transport.links.face(at) else {
+            let Some(record) = self.transport.links.record_mut(at) else {
                 continue;
             };
-            let Some(wire) = face.up() else {
+            // The face's link, read while its set is written: two parts of its record.
+            let Face {
+                link, life, set, ..
+            } = record;
+            if life.phase() != wz_session_core::link_life::LinkPhase::Up {
+                continue;
+            }
+            let Some(wire) = link.wire() else {
                 continue;
             };
-            let carried = OnThisThread((HeldFace::new(at, face.id), &mut self.session.registry));
+            let carried = OnThisThread((&mut **set, &mut self.session.registry));
             let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
-                let (held, registry) = carried.get();
-                registry.settle(held, actions);
+                let (set, registry) = carried.get();
+                registry.settle_set(set, actions);
             };
             // The face whose place the caller holds is settled through the wire it holds.
             #[cfg(not(wz_round))]
@@ -6958,46 +7142,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
             let id = self.transport.links.next_face_id();
-            // The tables first: the group's task dispatches to them from its first step. They are
-            // the face's for as long as the session holds the group, across its joins, and answer
-            // a query whose key they cannot resolve by the session's policy.
-            let Ok(held) = self.session.registry.add_face(id) else {
+            // A face whose tokens would find no row to be owed in as it goes is refused before
+            // anything is built for it, as one past the session's faces is.
+            #[cfg(feature = "liveliness")]
+            if !self.session.registry.admits_face(&self.transport.links) {
+                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+            }
+            // The group's place is the face table's first free one (the registry's places size
+            // the table).
+            let Some(at_place) = self.transport.links.free_place() else {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
             // The group's row of the reads is made before its place takes the group's record.
-            if let Err(refused) = make_row(self, held.at()) {
-                self.session.registry.remove_face(held);
-                return Err(refused);
+            make_row(self, at_place)?;
+            // The group's record first, its set made where it lies: the group's task dispatches to
+            // its tables from its first step. They are the face's for as long as the session holds
+            // the group, across its joins, and answer a query whose key they cannot resolve by the
+            // session's policy.
+            {
+                let times = link_times(&self.config);
+                let Core {
+                    transport,
+                    session,
+                    policy,
+                    ..
+                } = &mut *self;
+                let made = transport.links.vacant_place(at_place).and_then(|place| {
+                    // SAFETY: the registry's maker writes the set whole into the place it is
+                    // handed.
+                    place.fill(|place| unsafe {
+                        Face::group_in(place, id, times, |set| {
+                            session.registry.make_set(at_place, set)
+                        })
+                    })
+                });
+                let Some(record) = made else {
+                    return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+                };
+                let set = &mut *record.set;
+                set.answer_unresolved_with(policy.query_unanswerable_final());
+                // Each member's keyexprs are its own, and the face holds them all.
+                #[cfg(feature = "multicast-declarations")]
+                set.hold_member_aliases();
+                // An id of the key ids every node shares is read on the group as on a link.
+                #[cfg(feature = "shared-key-ids")]
+                if let Some(ids) = &session.key_ids {
+                    set.read_shared_key_ids(ids.clone());
+                }
+                session.registry.face_came();
             }
-            self.session
-                .registry
-                .set_unanswerable_final(id, self.policy.query_unanswerable_final());
-            // Each member's keyexprs are its own, and the face holds them all.
-            #[cfg(feature = "multicast-declarations")]
-            self.session.registry.hold_member_aliases(held);
-            // An id of the key ids every node shares is read on the group as on a link.
-            #[cfg(feature = "shared-key-ids")]
-            if let Some(ids) = &self.session.key_ids {
-                self.session
-                    .registry
-                    .install_shared_key_ids(id, ids.clone());
-            }
+            let held = HeldFace::new(at_place, id);
             let group = match self.join_group(held, at, join) {
                 Ok(group) => group,
                 Err(refused) => {
-                    self.session.registry.remove_face(held);
+                    self.session
+                        .registry
+                        .remove_face(&mut self.transport.links, held);
+                    self.transport.links.drop_face(at_place);
                     return Err(refused);
                 }
             };
-            // The group's row is the face table's at its tables' place, which the table holds free
-            // for it (the registry's places size the table), and the group is held apart from the
-            // row, at that place.
-            let row = Face::of_group(group.id(), link_times(&self.config));
-            if self.transport.links.place_face(held.at(), row).is_err() {
-                self.session.registry.remove_face(held);
-                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-            }
-            self.transport.hold_group(held.at(), group);
+            // The group is held apart from its row, at the row's place.
+            self.transport.hold_group(at_place, group);
             self.transport.links.advance_face_id();
         }
         #[cfg(not(feature = "group"))]
@@ -7414,20 +7620,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.keep_departed(at) {
             return;
         }
-        // The face's tables go before the face, which is dropped where it lies.
+        // What the face's tables owe is kept apart first; the tables go with the face's record,
+        // which is dropped where it lies.
         if let Some(id) = self.transport.links.face(at).map(|face| face.id) {
-            self.session.registry.remove_face(HeldFace::new(at, id));
+            self.session
+                .registry
+                .remove_face(&mut self.transport.links, HeldFace::new(at, id));
             self.transport.links.drop_face(at);
         }
     }
 
-    /// What a lost link of face `id` takes with it: what the session holds of it
-    /// (`SessionState::lose_face`). What the peer was told is the caller's, which holds the face's
+    /// What a lost link of face `id` takes with it: what its set in its record holds
+    /// (`Registry::lose_face`). What the peer was told is the caller's, which holds the face's
     /// place: a group keeps no replay.
     /// Out of line: a lost face and a group that ended each take what the peer declared.
     #[inline(never)]
     fn lose_link(&mut self, id: FaceId) {
-        self.session.lose_face(id);
+        self.session
+            .registry
+            .lose_face(&mut self.transport.links, id);
         // A read that steps its one link itself hands the tokens owed after it lets go of the
         // session (`tokens`).
         #[cfg(all(feature = "liveliness", wz_round))]
@@ -7435,8 +7646,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Retract the tokens the peers of lost links declared, as many as the round of deliveries
-    /// takes now (`SessionState::retract_owed`). Each `Delete` is a record of a token for every
-    /// liveliness subscriber the session's limits admit.
+    /// takes now, each a record of it, and tell the round whether any is still owed: while one is,
+    /// no link is read, so a token's `Delete` comes before anything a link brings after its loss,
+    /// and none is dropped. Each `Delete` is a record of a token for every liveliness subscriber
+    /// the session's limits admit.
     #[cfg(all(feature = "liveliness", wz_round))]
     fn retract_owed(&mut self) {
         // A token's record owes a callback to each liveliness subscriber the session admits.
@@ -7444,11 +7657,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             resolve_limits(&self.config),
         )
         .max(1);
+        let room = crate::round::ReadRoom { callbacks };
+        let Self {
+            transport, session, ..
+        } = self;
+        let round = &session.lane;
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
-        unsafe {
-            self.session
-                .retract_owed(crate::round::ReadRoom { callbacks })
-        };
+        let mut has_room = || unsafe { round.has_room(room) };
+        let done = session
+            .registry
+            .retract_owed(&mut transport.links, &mut has_room);
+        round.owe(wz_session_core::round::Owing::Retractions, !done);
     }
 
     /// Hold in the round what the declaration watches are owed, as far as it has room
@@ -7475,7 +7694,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((registry.tables_of(face.id)?, peer))
+                Some((&*face.set, peer))
             })
         };
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
@@ -7507,7 +7726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((registry.tables_of(face.id)?, peer))
+                Some((&*face.set, peer))
             })
         };
         registry.decl_watches.next_call(faces, told)
@@ -7585,7 +7804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             || self.ledger.counts_moved(self.seen())
             || self.transport.links.ports_to_ask();
         #[cfg(feature = "liveliness")]
-        let owed = owed || self.session.registry.retracting();
+        let owed = owed || self.session.registry.retracting(&self.transport.links);
         if owed {
             return DUE_READ_ANEW;
         }
@@ -7743,12 +7962,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn run_tasks_at(&mut self, due_at: Option<u64>) {
         let Self {
             local,
-            transport: TransportState { router, lend, .. },
+            transport:
+                TransportState {
+                    router,
+                    lend,
+                    links,
+                    ..
+                },
             session,
             registry_lend,
             ..
         } = self;
-        registry_lend.lend_for(&mut session.registry, || {
+        // SAFETY: both borrows stand across the lend below, and nothing else reaches either
+        // meanwhile: the tasks reach them through the lend alone.
+        let mut registered = unsafe { Registered::over(&mut session.registry, links) };
+        registry_lend.lend_for(&mut registered, || {
             lend.lend_for(router, || local.run_ready(due_at))
         });
     }
@@ -7779,7 +8007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
-        self.session.registry.remove_accepted_faces();
+        self.session.registry.faces_ended();
         // Each link's task sees its end. The one link a read steps itself is no task: its session
         // goes with the face that holds it (`direct`).
         #[cfg(wz_round)]
@@ -8410,28 +8638,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe {
             rooms_at.fill(|at| LinkRooms::init_at(NonNull::new_unchecked(at), waits, room_places))
         };
-        // A place for each face the registry lent a set for, each face with its dial, the room
-        // reserved above gathering the waits of every read: none grows after.
-        let supervised = LinkSupervisor::with_room(
-            links,
-            Face {
-                id: DIAL_FACE,
-                link: Link::Idle,
-                life: UnicastLink::new(
-                    link_times(&config),
-                    LinkRole::Dial,
-                    lent.transport.endpoints.dials(),
-                ),
-                replay: Replay::idle(),
-                facts: None,
-                #[cfg(feature = "connectivity")]
-                departed: false,
-                #[cfg(feature = "connectivity")]
-                untold: Untold::new(),
-            },
-            places,
-            room,
+        // The dial role's face's life, over the endpoints it dials. Its record is built where its
+        // place lies, with the face table, inside the engine's state below.
+        let dial_life = (
+            link_times(&config),
+            LinkRole::Dial,
+            lent.transport.endpoints.dials(),
         );
+        // The one face's set a region of the build's shape lays out, which the dial role's face's
+        // record holds from here on.
+        // SAFETY: the region was written and placed by the lend (`StateRegion::place`), and the
+        // block is held after the engine's state, which the record lies in.
+        #[cfg(not(any(wz_lent, wz_on_use)))]
+        let dial_set =
+            unsafe { RegistryRegion::dial_set(StateRegion::registry_at(lent.state.as_ptr())) };
         // Nothing of the open is refused from here. The engine's place is made now: the place the
         // open lent it in the arena, or the allocation it claimed where the tables take their
         // memory on use. Its state is written below where it stays, behind its lock, each field
@@ -8475,7 +8695,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let transport = addr_of_mut!((*at).transport);
             #[cfg(feature = "listen")]
             addr_of_mut!((*transport).tx_pool_short).write(lent.tx_pool_short);
-            addr_of_mut!((*transport).links).write(supervised);
+            // A place for each face the registry's places count, each face with its dial, the room
+            // reserved above gathering the waits of every read: none grows after. The dial role's
+            // face is built where its place lies, its set made there: lent its rows from the first
+            // place's span, counted, or the region's one set.
+            LinkSupervisor::init_at(
+                addr_of_mut!((*transport).links),
+                links,
+                places,
+                room,
+                |dial| {
+                    // SAFETY: the set is written whole into the place it is handed, by the
+                    // registry's maker or, in a region, as the region's own set.
+                    Face::build_in(dial, DIAL_FACE, Link::Idle, dial_life, |set| {
+                        #[cfg(any(wz_lent, wz_on_use))]
+                        lent.registry.make_set(0, set);
+                        // SAFETY: the region's set is whole, reached by this record alone from
+                        // here, and neither moves nor goes back before the record is dropped
+                        // (the block is the engine's state's last holder).
+                        #[cfg(not(any(wz_lent, wz_on_use)))]
+                        set.write(FaceSet::placed(dial_set));
+                    });
+                },
+            );
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*transport).groups).write(Vec::new());
@@ -9184,7 +9426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub fn in_place_fallbacks(&self) -> wz_session_core::pubsub::InPlaceFallbacks {
         self.live().map_or_else(Default::default, |core| {
             let registry = &core.0.session.registry;
-            registry.in_place_fallbacks()
+            registry.in_place_fallbacks(&core.0.transport.links)
         })
     }
 
@@ -10034,7 +10276,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.unreleased() else {
                 break;
             };
-            let registry = &mut core.0.session.registry;
+            let Core {
+                session, transport, ..
+            } = &mut core.0;
+            let registry = &mut session.registry;
             let tables = tables_mut(registry);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
             let Some((handle, end)) = found else {
@@ -10067,7 +10312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let retired = tables
                 .retire_get(handle)
                 .map(|removal| removal.map(CoopGet::into_callback));
-            registry.forget_get(handle);
+            registry.forget_get(&mut transport.links, handle);
             drop(core);
             current = None;
             if let Some((reply, call)) = timeout {
@@ -10376,7 +10621,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         if first
             && !Self::filters_left_unasked(core)
-            && row.is_some_and(|row| !tables(registry).write_filter_row_open(row, registry))
+            && row.is_some_and(|row| {
+                !tables(registry).write_filter_row_open(row, &registry.peers(&core.transport.links))
+            })
         {
             return PutGoes::Unsent(Answer::HeldBack);
         }
@@ -11196,18 +11443,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let _ = tx;
             let mut outcome = Ok(0);
-            for group in core.transport.groups() {
+            // The groups are read by their field, apart from the face table lent beside the registry.
+            let Core {
+                transport,
+                session,
+                registry_lend,
+                ..
+            } = core;
+            for (_, group) in transport.groups.iter() {
                 if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
                     continue;
                 }
                 let _sending =
                     SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(group.at())));
                 // A group whose queue is full runs the session's tasks while it waits for room
-                // (`group::SessionPace`): what they dispatch reaches the registry lent for that
-                // wait.
-                let sent = core
-                    .registry_lend
-                    .lend_for(&mut core.session.registry, || group.publish(put));
+                // (`group::SessionPace`): what they dispatch reaches the registry and the face
+                // table lent for that wait.
+                // SAFETY: both borrows stand across the lend below, and nothing else reaches
+                // either meanwhile.
+                let mut registered =
+                    unsafe { Registered::over(&mut session.registry, &mut transport.links) };
+                let sent = registry_lend.lend_for(&mut registered, || group.publish(put));
                 if sent.is_err() {
                     outcome = sent;
                 }
@@ -12297,6 +12553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // answer names.
                 let rid = match self.hold_leg(
                     &mut core.session.registry,
+                    &mut core.transport.links,
                     &mut core.ledger,
                     &mut ask,
                     LegEntry {
@@ -12342,7 +12599,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if !sent {
                     // Nothing went out: the entry and the leg go, and the leg is over. The get is
                     // told why when no other leg goes out, not ended as one that reached nobody.
-                    forget_unsent_leg(&mut core.session.registry, face, *ask.get);
+                    forget_unsent_leg(
+                        &mut core.session.registry,
+                        &mut core.transport.links,
+                        face,
+                        *ask.get,
+                    );
                     unsent = Some(unsent_refusal(refused.get()));
                     return LegTurn::Skipped;
                 }
@@ -12401,7 +12663,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             };
             asked = Some(face);
-            let Some(group) = core.transport.groups().find(|group| group.id() == face) else {
+            // The groups are read by their field, apart from the face table the leg is held in.
+            let Some(group) = core
+                .transport
+                .groups
+                .iter()
+                .map(|(_, group)| group)
+                .find(|group| group.id() == face)
+            else {
                 continue;
             };
             let finals = opts.remote_finals(group.member_count());
@@ -12413,6 +12682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // get's own request id, which a member's answer names.
             let rid = match self.hold_leg(
                 &mut core.session.registry,
+                &mut core.transport.links,
                 &mut core.ledger,
                 &mut ask,
                 LegEntry {
@@ -12435,7 +12705,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             if !group.ask(rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
-                forget_unsent_leg(&mut core.session.registry, face, *ask.get);
+                forget_unsent_leg(
+                    &mut core.session.registry,
+                    &mut core.transport.links,
+                    face,
+                    *ask.get,
+                );
                 continue;
             }
             drop(guard);
@@ -12454,6 +12729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let rid = own.rid();
             let asked = match self.hold_leg(
                 &mut core.session.registry,
+                &mut core.transport.links,
                 &mut core.ledger,
                 &mut ask,
                 LegEntry {
@@ -12564,9 +12840,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let interest_id = u64::from(interest_id);
                 let leg_id = registry::snapshot_leg(interest_id);
                 let registry = &mut core.session.registry;
+                let links = &mut core.transport.links;
                 // A face with no row for one more snapshot is not asked.
                 if !registry
-                    .gets_mut(face)
+                    .gets_mut(links, face)
                     .is_some_and(|gets| gets.snapshots.has_room())
                 {
                     return LegTurn::Skipped;
@@ -12616,7 +12893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // One DeclFinal: the face's peer's. Held before the Interest goes out, so no
                 // answer can arrive before its leg.
                 let held = registry
-                    .gets_mut(face)
+                    .gets_mut(links, face)
                     .is_some_and(|gets| gets.snapshots.hold(leg_id, snapshot));
                 if !held {
                     let _ = tables_mut(registry).end_leg(snapshot);
@@ -12638,7 +12915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // Nothing went out: the leg goes, and with it its count on the snapshot's row.
                     let registry = &mut core.session.registry;
                     let forgot = registry
-                        .gets_mut(face)
+                        .gets_mut(&mut core.transport.links, face)
                         .is_some_and(|gets| gets.snapshots.forget(snapshot) > 0);
                     if forgot {
                         let _ = tables_mut(registry).end_leg(snapshot);
@@ -12689,13 +12966,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn hold_leg(
         &self,
         registry: &mut Registry,
+        faces: &mut dyn FaceSets,
         ledger: &mut Ledger,
         ask: &mut LegAsk<'_>,
         entry: LegEntry,
     ) -> LegHeld {
         let LegEntry { face, rid, finals } = entry;
         // A leg no row of its face holds is refused before the get's row is begun.
-        let Some(gets) = registry.gets_mut(face) else {
+        let Some(gets) = registry.gets_mut(faces, face) else {
             return LegHeld::Gone;
         };
         if !gets.legs.has_room() {
@@ -12743,7 +13021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let rid = rid.of(get);
         let held = registry
-            .gets_mut(face)
+            .gets_mut(faces, face)
             .is_some_and(|gets| gets.legs.hold_owing(rid, get, finals));
         if !held {
             // The leg counted on the row goes with it; the asker's leg keeps the get standing.
@@ -12953,13 +13231,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 };
                 let registry = &core.0.session.registry;
-                let found = registry.next_history_token(u64::from(id), cursor).and_then(
-                    |(at, token, text)| {
+                let found = registry
+                    .next_history_token(&core.0.transport.links, u64::from(id), cursor)
+                    .and_then(|(at, token, text)| {
                         let bytes = text.as_bytes();
                         key.get_mut(..bytes.len())?.copy_from_slice(bytes);
                         Some((at, token, bytes.len()))
-                    },
-                );
+                    });
                 found
             };
             let Some((at, token_id, len)) = next else {
@@ -13257,12 +13535,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn read_matching(&self, core: &Core<L, C>) {
         // The registry itself, not its holder: the tables' walk reads it as what the peers declare.
         let registry: &Registry = &core.session.registry;
+        let peers = registry.peers(&core.transport.links);
         core.session.matching.read_at(registry.faces_written());
         let mut cursor = 0;
         while registry
             .app
             .tables
-            .next_matching_change(&mut cursor, registry)
+            .next_matching_change(&mut cursor, &peers)
             .is_some()
         {
             self.matching_owed.store(true, Ordering::Release);
@@ -13365,7 +13644,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The registry itself, not its holder: the filter reads it as what the peers declare.
         let registry: &Registry = &core.session.registry;
         // What the peers answered is kept by the filter's row until a face's tables are written.
-        let open = registry.app.tables.write_filter_open(handle, registry);
+        let open = registry
+            .app
+            .tables
+            .write_filter_open(handle, &registry.peers(&core.transport.links));
         open.is_some_and(|open| !open)
     }
 
@@ -14529,7 +14811,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
             loop {
                 let cancelled = {
                     let mut guard = self.core.lock();
-                    cancel_next_get(&mut guard.0.session.registry, &mut cursor, |_| true)
+                    let core = &mut guard.0;
+                    cancel_next_get(
+                        &mut core.session.registry,
+                        &mut core.transport.links,
+                        &mut cursor,
+                        |_| true,
+                    )
                 };
                 let Some((_, retired)) = cancelled else {
                     break;
@@ -14638,10 +14926,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FanCanceller for 
         // Each get the fan names, found in one walk of the tables carried across the holds of the
         // session, ended one at a time.
         let mut cursor = 0;
-        while let Some((handle, retired)) = self.live().and_then(|mut core| {
-            cancel_next_get(&mut core.0.session.registry, &mut cursor, |row| {
-                row.in_fan(key)
-            })
+        while let Some((handle, retired)) = self.live().and_then(|mut guard| {
+            let core = &mut guard.0;
+            cancel_next_get(
+                &mut core.session.registry,
+                &mut core.transport.links,
+                &mut cursor,
+                |row| row.in_fan(key),
+            )
         }) {
             match retired {
                 Removal::Taken(callback) => drop(callback),

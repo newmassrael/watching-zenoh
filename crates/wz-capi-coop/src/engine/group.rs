@@ -2504,11 +2504,12 @@ pub(super) fn dispatch<K: ?Sized + DynSink, C: ClockSource + 'static>(
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C>) + 'static {
     use wz_session_core::response_sink::ResponseSink;
     move |event, replies| {
-        let dispatched = registry.with(|registry| {
+        let dispatched = registry.with(|lent| {
+            let (registry, faces) = lent.parts();
             plane.set_arriving(generation);
-            registry.dispatch_event(face, event);
-            registry.flush_pending_replies(face, replies);
-            for (rid, qos) in registry.take_pending_final_rids(face) {
+            registry.dispatch_event(faces, face, event);
+            registry.flush_pending_replies(faces, face, replies);
+            for (rid, qos) in registry.take_pending_final_rids(faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     replies.send_response_final(rid, qos);
                 }
@@ -2526,7 +2527,10 @@ pub(super) fn dispatch<K: ?Sized + DynSink, C: ClockSource + 'static>(
     face: HeldFace,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C>) + 'static {
     move |event, replies| {
-        let dispatched = registry.with(|registry| registry.dispatch(face, event, replies));
+        let dispatched = registry.with(|lent| {
+            let (registry, faces) = lent.parts();
+            registry.dispatch(faces, face, event, replies);
+        });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }
 }

@@ -577,23 +577,16 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
             "{asked} groups asked"
         );
         assert!(plan.peers().tables <= MAX_FACE_SETS);
-        // A build of the region's form holds its one face's set in its region.
-        #[cfg(wz_lent)]
-        assert_eq!(row(&plan, "face tables").count, plan.peers().sets());
-        #[cfg(not(wz_lent))]
+        // Each face's set is a column of its record in the face table: no row of sets is laid out
+        // apart, whatever the form.
         assert!(plan.rows().all(|laid| laid.part() != "face tables"));
         #[cfg(wz_lent)]
         assert_eq!(row(&plan, "room places").count, plan.peers().sets());
         #[cfg(not(wz_lent))]
         assert!(plan.rows().all(|laid| laid.part() != "room places"));
-        // The marks of the places are a row of a build that takes faces beside the dial role's
-        // and lends its tables, a mark for each place past the dial role's, whose place is its
-        // face's for the table's life; one whose tables take their memory on use counts them.
-        if crate::arena::TAKES_FACES && cfg!(wz_lent) {
-            assert_eq!(row(&plan, "held faces").count, plan.peers().sets() - 1);
-        } else {
-            assert!(plan.rows().all(|laid| laid.part() != "held faces"));
-        }
+        // Which face holds each place is the face table's own record of it: no row of marks is
+        // laid out apart.
+        assert!(plan.rows().all(|laid| laid.part() != "held faces"));
     }
 }
 
@@ -2491,16 +2484,12 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         // The key arena's row and the advanced cache's ring are one area of the limit's bytes, a
         // pool's one area of the rows its faces share, the watchers' one row of the spans of their
         // lists, and the session's table set one area of its tables, not a row of each. The udp ports' slots and their queue are a listening
-        // session's, which the preset's client is not: it holds none whatever the limit. The marks
-        // of the places past the dial role's are one for each face the config opens past it, which
-        // its basis bounds and the client has none of: their count is the faces' test's
-        // (`the_faces_a_config_opens_with_fit_the_sets_the_arena_lends`).
+        // session's, which the preset's client is not: it holds none whatever the limit.
         if row.basis() == "KEY_ARENA_BYTES"
             || row.basis() == "ADVANCED_CACHE_BYTES"
             || row.basis() == "UDP_PORT_SLOTS"
             || row.basis() == "MAX_DECL_OBSERVERS"
             || row.part() == "session tables"
-            || row.part() == "held faces"
             || POOL_PARTS.contains(&row.part())
         {
             continue;
@@ -2951,14 +2940,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "peer tables" {
             ours.count * faces
-        } else if ["face tables", "room places"].contains(&theirs.part()) {
-            // Its dial role's face holds a set of no rows all the same, first, beside the faces'.
+        } else if theirs.part() == "room places" {
+            // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)
-        } else if theirs.part() == "held faces" {
-            // The dial role's place is its face's for the table's life and has no mark of its own:
-            // a mark for each face past it, of which the client's one face has none.
-            assert_eq!(ours.count, 0, "the client's one place is the dial role's");
-            faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)
