@@ -2578,26 +2578,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         }
     }
 
-    /// The §5.16 INGRESS answer for one record the receive lent where its frame lies: handed as it
-    /// was read, handed with the QoS the chain gives it, or handed nowhere. The admission the one
-    /// receive walk asks of a host ([`wz_session_core::driver_loop::EventSink::admit`]); a session
-    /// with no ingress policy answers at the first test.
-    #[cfg(feature = "access-acl")]
-    pub fn admit_ingress_record(
-        &self,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) -> wz_session_core::driver_loop::Admission {
-        if R::with_mutex_mut(&self.interceptors_ingress, |chain| chain.is_empty()) {
-            return wz_session_core::driver_loop::Admission::Deliver;
-        }
-        self.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_record(record))
-    }
-
-    /// [`Self::admit_ingress_record`] for a message held whole, on a frame of the given
-    /// reliability: `false` drops it, and the QoS the chain gives it is written into it, which
-    /// drops a message whose chain has no room for it. The ingress over a record the receive
-    /// decoded into its owned form, and over each message of an owned batch
-    /// ([`Self::apply_acl_ingress`]).
+    /// [`Self::admit_ingress_facts`] for a message of an owned batch ([`Self::apply_acl_ingress`]),
+    /// on a frame of the given reliability: `false` drops it, and the QoS the chain gives it is
+    /// written into it, which drops a message whose chain has no room for it.
     #[cfg(feature = "access-acl")]
     pub fn admit_ingress_message(
         &self,
@@ -2630,7 +2613,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     }
 
     /// The ingress chain's answer for the message of `facts`: refused by an interceptor, handed
-    /// with the QoS the chain gives it, or handed as it is.
+    /// with the QoS the chain gives it, or handed as it is. The admission the one receive walk asks
+    /// of a host that judges ([`wz_session_core::driver_loop::EventSink::admit`]).
     #[cfg(feature = "access-acl")]
     pub fn admit_ingress_facts(
         &self,

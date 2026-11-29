@@ -3288,46 +3288,21 @@ impl SharedSession {
     }
 
     /// The node's INGRESS answer for one record the receive of the face whose session the caller
-    /// holds lent where its frame lies: handed, handed with the QoS a rule gives it, or handed
-    /// nowhere. A node with no policy hands every record at the first test.
+    /// holds read, by its facts: handed, handed with the QoS a rule gives it, or handed nowhere.
+    /// Asked only of a node that states a policy (`FaceHandle::judges`).
     fn admit_on(
         &self,
         session: &TokioSession,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
     ) -> wz_session_core::driver_loop::Admission {
-        if !self.has_policy() {
-            return wz_session_core::driver_loop::Admission::Deliver;
-        }
         #[cfg(feature = "interceptors")]
         {
-            session.admit_ingress_record(record)
+            session.admit_ingress_facts(facts)
         }
         #[cfg(not(feature = "interceptors"))]
         {
-            let _ = (session, record);
+            let _ = (session, facts);
             wz_session_core::driver_loop::Admission::Deliver
-        }
-    }
-
-    /// [`Self::admit_on`] for a record that receive decoded into its owned form, on a frame of the
-    /// given reliability: `false` drops it, and the QoS a rule gives it is written into it.
-    fn admit_owned_on(
-        &self,
-        session: &TokioSession,
-        message: &mut wz_session_core::network_message::NetworkMessage,
-        reliable: bool,
-    ) -> bool {
-        if !self.has_policy() {
-            return true;
-        }
-        #[cfg(feature = "interceptors")]
-        {
-            session.admit_ingress_message(message, reliable)
-        }
-        #[cfg(not(feature = "interceptors"))]
-        {
-            let _ = (session, message, reliable);
-            true
         }
     }
 
@@ -7857,24 +7832,20 @@ impl FaceHandle {
         self.shared.ingress_on(&self.session, outcome);
     }
 
-    /// The node's ingress answer for one record this face's receive lent where its frame lies:
-    /// the admission of the one receive walk ([`wz_session_core::driver_loop::EventSink::admit`]).
-    pub fn admit(
-        &self,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) -> wz_session_core::driver_loop::Admission {
-        self.shared.admit_on(&self.session, record)
+    /// Whether the node judges the records this face's receive reads: it states a policy
+    /// ([`wz_session_core::driver_loop::EventSink::judges`]).
+    pub fn judges(&self) -> bool {
+        self.shared.has_policy()
     }
 
-    /// The node's ingress over one record this face's receive decoded into its owned form, on a
-    /// frame of the given reliability: `false` drops it
-    /// ([`wz_session_core::driver_loop::EventSink::admit_owned`]).
-    pub fn admit_owned(
+    /// The node's ingress answer for one record this face's receive read, lent or owned, by its
+    /// facts: the admission of the one receive walk
+    /// ([`wz_session_core::driver_loop::EventSink::admit`]).
+    pub fn admit(
         &self,
-        message: &mut wz_session_core::network_message::NetworkMessage,
-        reliable: bool,
-    ) -> bool {
-        self.shared.admit_owned_on(&self.session, message, reliable)
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_on(&self.session, facts)
     }
 }
 

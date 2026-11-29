@@ -2194,9 +2194,9 @@ impl std::task::Wake for PumpWake {
 }
 
 /// The sink a pumped face's receive reports to: each event to the face's session
-/// (`FaceHandle::dispatch`), and each record it walks asked of the node's ingress first, lent
-/// (`FaceHandle::admit`) or owned (`FaceHandle::admit_owned`), as the drive loop asks it of an
-/// owned batch. A face the registry no longer holds is handed nothing.
+/// (`FaceHandle::dispatch`), and each record its walk reads, lent or owned, asked of the node's
+/// ingress first (`FaceHandle::admit`) when the node states a policy (`FaceHandle::judges`). A
+/// face the registry no longer holds is handed nothing.
 #[cfg(unix)]
 struct PumpedSink<'a> {
     held: Option<&'a crate::faces::FaceHandle>,
@@ -2210,23 +2210,18 @@ impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
         }
     }
 
+    fn judges(&self) -> bool {
+        self.held.is_some_and(|held| held.judges())
+    }
+
     fn admit(
         &mut self,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
     ) -> wz_session_core::driver_loop::Admission {
         self.held
             .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
-                held.admit(record)
+                held.admit(facts)
             })
-    }
-
-    fn admit_owned(
-        &mut self,
-        message: &mut wz_session_core::network_message::NetworkMessage,
-        reliable: bool,
-    ) -> bool {
-        self.held
-            .is_none_or(|held| held.admit_owned(message, reliable))
     }
 }
 

@@ -3080,6 +3080,28 @@ impl UnitStep {
     }
 }
 
+/// Write `qos` into the QoS extension of an owned Push or Request, the kinds whose QoS a host's
+/// ingress may set; any other message is left as it was. An `Err` is a chain a fixed profile
+/// could not hold with the entry, and the message is not handed.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+))]
+fn set_message_qos(
+    message: &mut crate::network_message::NetworkMessage,
+    qos: crate::sample::QosLevel,
+) -> Result<(), sce_forge_runtime::codec::CodecError> {
+    use crate::network_message::NetworkMessage;
+    match message {
+        #[cfg(feature = "codec-push")]
+        NetworkMessage::Push(push) => crate::declare_ext_qos::set_push_qos(push, qos),
+        #[cfg(feature = "codec-request")]
+        NetworkMessage::Request(request) => crate::declare_ext_qos::set_request_qos(request, qos),
+        _ => Ok(()),
+    }
+}
+
 /// What every event of a record walk reports of the message the records came
 /// in: a `Frame`'s own SN, reliability and priority, and whether it carried an
 /// extension chain, or those of the fragment that completed a reassembled one;
@@ -3382,13 +3404,26 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
             ))]
             match one {
                 WalkedRecord::Owned(one) => 'owned: {
-                    // The host's ingress over a record it is handed owned; one it refuses is
-                    // handed nowhere, as a lent one it refuses is not (`report_lent_record`).
-                    if !one
-                        .first_mut()
-                        .is_none_or(|message| on_event.admit_owned(message, reliable))
-                    {
-                        break 'owned;
+                    // The host's ingress, asked of an owned record here as of a lent one in
+                    // `report_lent_record`: one it refuses is handed nowhere. The QoS it gives an
+                    // owned record is written into it, until no record is decoded owned.
+                    let admission = match one.first() {
+                        Some(message) => crate::driver_loop::admission_of(&mut *on_event, || {
+                            crate::judged::JudgedFacts::of_message(message, reliable)
+                        }),
+                        None => crate::driver_loop::Admission::Deliver,
+                    };
+                    match admission {
+                        crate::driver_loop::Admission::Deliver => {}
+                        crate::driver_loop::Admission::DeliverWith(qos) => {
+                            if one
+                                .first_mut()
+                                .is_some_and(|message| set_message_qos(message, qos).is_err())
+                            {
+                                break 'owned;
+                            }
+                        }
+                        crate::driver_loop::Admission::Drop => break 'owned,
                     }
                     let outcome = match &mut outcome {
                         Some(outcome) => outcome,
@@ -5092,5 +5127,135 @@ mod mandatory_extension_seam_tests {
             parse_frame_payload_out_of_line(&mandatory).unwrap_err(),
             InboundParseError::UnknownMandatoryExt { eid: 0x13 }
         );
+    }
+}
+
+/// The walk of a frame asks its host's ingress of every record it reads, lent or owned, before it
+/// hands one: the one admission of the receive.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "codec-declare"
+))]
+mod walk_admission_tests {
+    use crate::driver_loop::{
+        Admission, DriverLoopOutcome, EventSink, InPlaceRecord, IterationEvent,
+    };
+
+    /// A host that judges (`judges`) and admits (`admits`) or refuses every record, counting
+    /// what it is asked and what reaches it, lent or in an owned outcome.
+    struct Judge {
+        judges: bool,
+        admits: bool,
+        asked: usize,
+        handed: usize,
+    }
+
+    impl EventSink for Judge {
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+                self.handed += messages.len();
+            }
+        }
+
+        fn judges(&self) -> bool {
+            self.judges
+        }
+
+        fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> Admission {
+            self.asked += 1;
+            if self.admits {
+                Admission::Deliver
+            } else {
+                Admission::Drop
+            }
+        }
+
+        fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+            self.handed += 1;
+        }
+    }
+
+    /// A frame of one record of each kind a session reads: a Push, a Request, a Response, a
+    /// ResponseFinal, a Declare and an Interest, as a peer writes them one after another.
+    fn every_kind() -> alloc::vec::Vec<u8> {
+        use crate::wire_key::WireKey;
+        let key = || WireKey::literal("demo/q").expect("a literal key");
+        let mut payload = alloc::vec::Vec::new();
+        let push = crate::push_build::build_push_literal("demo/a", b"x").expect("push");
+        payload.extend(push.try_as_borrowed().expect("a view").encode_to_vec());
+        let request = crate::request_build::build_request_query(1, key()).expect("request");
+        payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        let response =
+            crate::response_build::build_response_reply(1, key(), b"abc").expect("response");
+        payload.extend(response.try_as_borrowed().expect("a view").encode_to_vec());
+        let done =
+            crate::response_final_build::build_response_final(1, crate::sample::QosLevel::DEFAULT);
+        payload.extend(done.try_as_borrowed().expect("a view").encode_to_vec());
+        let declare = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+            .expect("declare");
+        payload.extend(declare.try_as_borrowed().expect("a view").encode_to_vec());
+        let interest = crate::interest_build::build_interest_final(7);
+        payload.extend(interest.try_as_borrowed().expect("a view").encode_to_vec());
+        payload
+    }
+
+    /// The records of [`every_kind`].
+    const KINDS: usize = 6;
+
+    /// The frame of [`every_kind`] walked into `host` in the form this build reads a frame in.
+    fn walk(host: &mut Judge) {
+        let payload = every_kind();
+        let mut record = crate::network_message::new_record_buf();
+        let carrier = super::RecordCarrier {
+            reliable: true,
+            sn: 0,
+            priority: crate::qos::Priority::DEFAULT,
+            has_ext: false,
+            form: super::RECORD_FORM,
+            may_stop: false,
+        };
+        super::walk_records_in_place(
+            &payload,
+            carrier,
+            &mut || Ok(alloc::vec::Vec::new()),
+            &mut |_outcome: &mut DriverLoopOutcome| {},
+            #[cfg(feature = "transport-stats")]
+            &mut |_record: &crate::network_message::RecordClass<'_>| {},
+            &mut record,
+            host,
+        )
+        .expect("the frame walks");
+    }
+
+    /// A host that refuses every record is asked of each kind and handed none; one that admits
+    /// them is handed each; one that does not judge is asked nothing and handed each. Red on any
+    /// kind that reaches the host without the admission, lent (`report_lent_record`) or owned
+    /// (`walk_records_in_place`'s owned arm): it is handed although refused.
+    #[test]
+    fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
+        for (judges, admits, asked, handed) in [
+            (true, false, KINDS, 0),
+            (true, true, KINDS, KINDS),
+            (false, false, 0, KINDS),
+        ] {
+            let mut host = Judge {
+                judges,
+                admits,
+                asked: 0,
+                handed: 0,
+            };
+            walk(&mut host);
+            assert_eq!(
+                (host.asked, host.handed),
+                (asked, handed),
+                "judges {judges}, admits {admits}"
+            );
+        }
     }
 }

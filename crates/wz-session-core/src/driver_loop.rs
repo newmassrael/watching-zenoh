@@ -1832,25 +1832,21 @@ pub trait EventSink {
     /// One event of the session's drive loop.
     fn event(&mut self, event: IterationEvent<'_, '_>);
 
-    /// Whether `record`, read by the one receive walk, is handed at all ([`Self::record`]): a
-    /// host whose ingress refuses it answers [`Admission::Drop`], and the walk goes on to the
-    /// next record. Asked once for each record, before it is handed. Defaults to delivering every
-    /// record, which is the whole of the question for a host that states no ingress.
-    fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
-        Admission::Deliver
+    /// Whether this host judges the records it is handed ([`Self::admit`]): a host that states
+    /// an ingress answers `true`, and the walk reads the facts of each record for it. Defaults to
+    /// `false`, so a host with no policy has no record's facts read.
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        false
     }
 
-    /// Whether `message`, a record the one receive walk decoded into its owned form (a kind it
-    /// does not lend), is handed at all, on a frame of the given reliability: the host's ingress
-    /// over it, which may write the QoS a rule gives it into it. Asked once for each such record,
-    /// before it is handed. Defaults to handing every one.
+    /// Whether the record whose facts are `facts`, read by the one receive walk, lent or owned,
+    /// is handed at all: as it was read, with the QoS the host's ingress gives it, or nowhere.
+    /// Asked once for each record, before it is handed, and only of a host that judges
+    /// ([`Self::judges`]).
     #[cfg(feature = "alloc")]
-    fn admit_owned(
-        &mut self,
-        _message: &mut crate::network_message::NetworkMessage,
-        _reliable: bool,
-    ) -> bool {
-        true
+    fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> Admission {
+        Admission::Deliver
     }
 
     /// One record of an inbound frame, lent for the call. Defaults to the event that
@@ -2009,17 +2005,14 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         self.sink.event(event)
     }
 
-    fn admit(&mut self, record: &InPlaceRecord<'_, '_>) -> Admission {
-        self.sink.admit(record)
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        self.sink.judges()
     }
 
     #[cfg(feature = "alloc")]
-    fn admit_owned(
-        &mut self,
-        message: &mut crate::network_message::NetworkMessage,
-        reliable: bool,
-    ) -> bool {
-        self.sink.admit_owned(message, reliable)
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> Admission {
+        self.sink.admit(facts)
     }
 
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
@@ -2169,13 +2162,31 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             Some(member) => scope_lent_record(record, member, &mut scoped),
             None => record,
         };
-        match sink.admit(&record) {
+        #[cfg(feature = "alloc")]
+        match admission_of(sink, || crate::judged::JudgedFacts::of_record(&record)) {
             Admission::Deliver => sink.record(record),
-            #[cfg(feature = "alloc")]
             Admission::DeliverWith(qos) => sink.record(record.with_effective_qos(qos)),
             Admission::Drop => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        sink.record(record);
     }
+}
+
+/// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
+/// that judges ([`EventSink::judges`]): the one question every record a walk reads is asked
+/// before it is handed, a lent one by [`report_lent_record`] and an owned one by the walk of a
+/// frame (`drive::walk_records_in_place`), the two places a walk hands a record.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
+    sink: &mut S,
+    facts: impl FnOnce() -> crate::judged::JudgedFacts<'f>,
+) -> Admission {
+    if !sink.judges() {
+        return Admission::Deliver;
+    }
+    sink.admit(&facts())
 }
 
 /// What a host answers of one record before it is handed ([`EventSink::admit`]).
@@ -3503,7 +3514,11 @@ mod admission_tests {
     impl EventSink for Host {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
+        fn judges(&self) -> bool {
+            true
+        }
+
+        fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> Admission {
             if self.refuses {
                 Admission::Drop
             } else {
@@ -3567,7 +3582,11 @@ mod admission_tests {
     impl EventSink for Gives {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
+        fn judges(&self) -> bool {
+            true
+        }
+
+        fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> Admission {
             Admission::DeliverWith(self.gives)
         }
 
