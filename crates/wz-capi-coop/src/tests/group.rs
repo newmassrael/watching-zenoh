@@ -1293,28 +1293,27 @@ mod mapped {
         network.cut(2);
         // What the second sends from here on is its new join's: the old one's link is closed.
         let from = network.datagrams.lock().unwrap().len();
+        // The first answers the first join's ask behind a JOIN of its own, which may leave after
+        // the cut: only a datagram carrying the key after the new join's first one answers it.
+        let new_join_and_answer = |sent: &[(u8, Vec<u8>)]| {
+            let opened = sent.iter().position(|(member, _)| *member == 2)?;
+            let answer = sent[opened..]
+                .iter()
+                .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))?;
+            Some((opened, opened + answer))
+        };
         eventually(
             "the first to answer the ask of the second's new join",
-            || {
-                network.datagrams.lock().unwrap()[from..]
-                    .iter()
-                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
-            },
+            || new_join_and_answer(&network.datagrams.lock().unwrap()[from..]).is_some(),
         );
         assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
         let sent = network.datagrams.lock().unwrap()[from..].to_vec();
-        let opened = sent
-            .iter()
-            .position(|(member, _)| *member == 2)
-            .expect("the second sent on its new join");
+        let (opened, answer) =
+            new_join_and_answer(sent.as_slice()).expect("the first answered the new join");
         assert!(
             is_join(sent[opened].1.as_slice()),
             "the new join's first datagram is its JOIN"
         );
-        let answer = sent
-            .iter()
-            .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
-            .expect("the first answered");
         assert!(opened < answer, "CONTROL: the answer follows the new join");
         held.release(&*first);
         SessionDrive::close(&*second);
