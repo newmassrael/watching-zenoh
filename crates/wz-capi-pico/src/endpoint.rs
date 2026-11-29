@@ -91,7 +91,7 @@ impl<'a> PicoEndpoint<'a> {
         self.malformed
     }
 
-    /// Hands `put` the text pico keeps of the endpoint, piece by piece: the locator, then, when
+    /// Hands `sink` the text pico keeps of the endpoint, piece by piece: the locator, then, when
     /// a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the keys,
     /// joined by `;`.
     ///
@@ -100,17 +100,17 @@ impl<'a> PicoEndpoint<'a> {
     /// pair of its own, the compiler writes the loop out once per key the longest link has and
     /// its first pair apart from the rest.
     #[inline(never)]
-    fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
-        put(self.locator);
+    fn write_text(&self, separator: &str, sink: &mut TextSink<'_>) {
+        sink.put(self.locator);
         let mut before = separator;
         for (at, &key) in self.keys.iter().enumerate() {
             let Some(&Some(value)) = self.values.get(at) else {
                 continue;
             };
-            put(before);
-            put(key);
-            put("=");
-            put(value);
+            sink.put(before);
+            sink.put(key);
+            sink.put("=");
+            sink.put(value);
             before = ";";
         }
     }
@@ -119,7 +119,7 @@ impl<'a> PicoEndpoint<'a> {
     #[cfg(any(test, feature = "connectivity"))]
     pub(crate) fn text_len(&self, separator: &str) -> usize {
         let mut len = 0usize;
-        self.write_text(separator, |piece| len = len.saturating_add(piece.len()));
+        self.write_text(separator, &mut TextSink::Len(&mut len));
         len
     }
 
@@ -128,8 +128,38 @@ impl<'a> PicoEndpoint<'a> {
     #[cfg(feature = "connectivity")]
     pub(crate) fn text(&self, separator: &str) -> alloc::string::String {
         let mut text = alloc::string::String::with_capacity(self.text_len(separator));
-        self.write_text(separator, |piece| text.push_str(piece));
+        self.write_text(separator, &mut TextSink::Text(&mut text));
         text
+    }
+}
+
+/// Where the text of an endpoint is written, piece by piece ([`PicoEndpoint::write_text`]): its
+/// length, a string of it, or a locator text of the caller's, judged for room. Data, so the one
+/// loop over the link's keys is one body for every reader; a build with one reader has the one
+/// arm.
+enum TextSink<'a> {
+    #[cfg(any(test, feature = "connectivity"))]
+    Len(&'a mut usize),
+    #[cfg(feature = "connectivity")]
+    Text(&'a mut alloc::string::String),
+    #[cfg(not(feature = "engine-tokio"))]
+    Kept {
+        kept: &'a mut wz_session_core::locator_directory::LocatorText,
+        fits: &'a mut bool,
+    },
+}
+
+impl TextSink<'_> {
+    /// Write `piece` where the sink says.
+    fn put(&mut self, piece: &str) {
+        match self {
+            #[cfg(any(test, feature = "connectivity"))]
+            Self::Len(len) => **len = len.saturating_add(piece.len()),
+            #[cfg(feature = "connectivity")]
+            Self::Text(text) => text.push_str(piece),
+            #[cfg(not(feature = "engine-tokio"))]
+            Self::Kept { kept, fits } => **fits = **fits && keep_piece(kept, piece),
+        }
     }
 }
 
@@ -237,7 +267,13 @@ fn kept_text<'a>(
         };
     }
     let mut fits = true;
-    read.write_text("#", |piece| fits = fits && keep_piece(kept, piece));
+    read.write_text(
+        "#",
+        &mut TextSink::Kept {
+            kept: &mut *kept,
+            fits: &mut fits,
+        },
+    );
     if fits {
         Ok(kept.as_str())
     } else {
