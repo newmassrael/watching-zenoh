@@ -2029,15 +2029,14 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// every chain a session before it left, and a session's end ends its own, which gives their
     /// buffers back to the session's chains at once. Each step bounds a message by the group's
     /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, E>(
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         turn: GroupTurn<'_, C>,
         reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
-        events: &mut E,
+        events: &mut dyn EventSink,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
-        E: EventSink + ?Sized,
     {
         let Some(run) = self.run.as_mut() else {
             return Some(MulticastOutcome::Stopped);
@@ -2091,16 +2090,15 @@ impl<T: GroupTransport> GroupRun<T> {
     /// everything the group sends leaves through the stage on the thread that sends it, so no pull
     /// seam is read and nothing is written here but the frame the socket refused, the beacon and
     /// the Close.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, E>(
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         dispatcher: &mut GroupDispatcher,
         reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
         turn: &GroupTurn<'_, C>,
-        events: &mut E,
+        events: &mut dyn EventSink,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
-        E: EventSink + ?Sized,
     {
         if core::mem::take(&mut self.lost_at_open) {
             return Some(MulticastOutcome::LinkLost(LostCause::OsError));
@@ -2280,9 +2278,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
     /// none. Whether the session ended at this step, its end left for the session to read. The
     /// members' chains are staged in `reasm`, the Router of the group's face.
-    pub(super) fn run<E: EventSink + ?Sized>(
+    pub(super) fn run(
         self,
-        events: &mut E,
+        events: &mut dyn EventSink,
         reasm: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,

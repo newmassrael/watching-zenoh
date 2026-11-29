@@ -2006,6 +2006,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         &mut record,
         RecordForm::LentControl,
         |one| {
+            // One place makes the record, whichever column it goes on with.
             #[cfg(all(
                 feature = "alloc",
                 feature = "codec-declare",
@@ -2016,11 +2017,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
             ))]
-            match member.as_deref_mut() {
-                Some(member) => {
-                    scope_lent_record(one, reliable, sn, priority, member, &mut *on_event)
+            if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+                match member.as_deref_mut() {
+                    Some(member) => scope_lent_record(record, member, &mut *on_event),
+                    None => on_event.record(record),
                 }
-                None => report_lent_record(one, reliable, sn, priority, &mut *on_event),
             }
             #[cfg(not(all(
                 feature = "alloc",
@@ -2083,17 +2084,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     feature = "storage-profile"
 ))]
 fn scope_lent_record<S: EventSink + ?Sized>(
-    one: crate::network_message::WalkedRecord<'_, '_>,
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
+    record: InPlaceRecord<'_, '_>,
     member: &mut crate::multicast_member_scope::MemberDeclarations,
     sink: &mut S,
 ) {
     use crate::multicast_member_scope::PastBound;
-    let Some(record) = lent_in_place(one, reliable, sn, priority) else {
-        return;
-    };
     let tag = member.tag();
     let record = match record.declare().map(|declare| member.scope_lent(declare)) {
         Some(Ok(Some(scoped))) => {

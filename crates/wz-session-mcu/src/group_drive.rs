@@ -1442,7 +1442,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         should_stop: Option<&mut (dyn FnMut() -> bool + 's)>,
     ) -> Option<MulticastOutcome>
     where
-        F: EventSink + ?Sized,
+        F: EventSink,
         G: FnMut() -> Option<MulticastTxOffer<'g>>,
     {
         let now_us = self.runtime.clock().now_us();
@@ -1476,7 +1476,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         now_us: u64,
     ) -> Option<MulticastOutcome>
     where
-        F: EventSink + ?Sized,
+        F: EventSink,
         G: FnMut() -> Option<MulticastTxOffer<'g>>,
     {
         if core::mem::take(&mut self.lost_at_open) {

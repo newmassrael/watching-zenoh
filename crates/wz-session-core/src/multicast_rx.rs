@@ -1512,7 +1512,6 @@ pub fn dispatch_multicast_inbound_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
-    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1522,12 +1521,11 @@ pub fn dispatch_multicast_inbound_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut F,
+    on_event: &mut dyn crate::driver_loop::EventSink,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1619,7 +1617,6 @@ fn walk_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
-    F,
     R,
     Grow,
     W: crate::runtime_cell::WordCell,
@@ -1629,12 +1626,11 @@ fn walk_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut F,
+    on_event: &mut dyn crate::driver_loop::EventSink,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
