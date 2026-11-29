@@ -131,6 +131,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables,
 };
@@ -2531,7 +2532,7 @@ struct Inner {
     transports: Arc<TransportsCell>,
     subs: Vec<SubEntry>,
     /// The session's one table set (`docs/c-abi-l3-tables.md`): its key expression declarations,
-    /// replayed onto every face that comes up, and its entity ids.
+    /// replayed onto every face that comes up.
     ///
     /// A key expression's mapping id is allocated ONCE per declaration and reused on every face,
     /// which is pico's model rather than a shortcut: `_z_get_resource_id` is a session-global
@@ -2543,8 +2544,13 @@ struct Inner {
     /// [`SharedSession::release_keyexpr`] lets go of the last hold, which is zenoh-pico's resource
     /// table (`_refcount` in `vendor/zenoh-pico/src/session/resource.c`).
     ///
-    /// The session-scope ENTITY ids come from the same set: the `eid` of every entity the session
-    /// declares, the one the C ABIs' `z_*_id` accessors report.
+    tables: SessionTables<CoreRows, Heap>,
+    /// The node's one id space ([`NodeIds`]): the `eid` of every entity the session declares, the
+    /// one the C ABIs' `z_*_id` accessors report, and every token, interest and entity id the
+    /// link of a face or of the plane takes, each bundle handed it as it is made
+    /// (`SessionLinkActions::share_node_ids`): a row of the half the faces share and what each
+    /// link is asked or told of it are named alike on every link, and no id one link hands out is
+    /// handed out by another.
     ///
     /// Open-debt item 913 — ONE counter for every kind, from 1, and the registry's own keys
     /// (`SubId`, `QblId`, `TokenId`) are drawn from it. Both upstreams number every entity of a
@@ -2561,7 +2567,7 @@ struct Inner {
     ///
     /// The ids are `u32`, upstream's `EntityId`, and the space refuses once spent rather than
     /// wrap as both upstream counters do ([`Inner::take_entity_id`]).
-    tables: SessionTables<CoreRows, Heap>,
+    node_ids: Arc<NodeIds>,
     qbls: Vec<QblEntry>,
     tokens: Vec<TokenEntry>,
     live_subs: Vec<LiveSubEntry>,
@@ -2593,11 +2599,11 @@ impl Inner {
         WatchesUpTo(self.next_face_watcher_id)
     }
 
-    /// The next session-scope entity id ([`Inner::tables`]), or `None` once every `u32` one has
-    /// been handed out: a declaration is retracted by its id, and an id handed out twice would
+    /// The next session-scope entity id ([`Inner::node_ids`]), or `None` once every `u32` one
+    /// has been handed out: a declaration is retracted by its id, and an id handed out twice would
     /// retract a live one.
-    fn take_entity_id(&mut self) -> Option<EntityId> {
-        self.tables.take_entity_id()
+    fn take_entity_id(&self) -> Option<EntityId> {
+        self.node_ids.take()
     }
 
     /// Rebuild [`Self::face_set`] from `faces`. Call it right after `faces` changes, with the
@@ -2826,6 +2832,9 @@ pub struct SharedSession {
     /// timestamping reached none of them: the key was read by the config reader and ignored by
     /// the node.
     node_hlc: NodeHlc,
+    /// The node's one id space, the registry's own (`Inner::node_ids`), held here as well so a
+    /// face's bundle is handed it before the registry is locked for the face.
+    node_ids: Arc<NodeIds>,
     /// R3065 -- the shared-memory reader this node was opened over, installed on the plane and on
     /// every face session for the same reason the clock is one: a descriptor arrives on whichever
     /// session the peer's face is, and each must read it through the node's own clients.
@@ -3314,6 +3323,9 @@ impl SharedSession {
         // Nothing establishes the plane, whose link no handshake runs over: its sends (the
         // declarations of its own registrations) are let through from the start.
         actions.open_without_handshake();
+        // The plane numbers what it declares and asks from the node's space, as every face does.
+        let node_ids = Arc::new(NodeIds::new());
+        actions.share_node_ids(node_ids.clone());
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::with_limits(
             &session_limits,
         )));
@@ -3370,7 +3382,7 @@ impl SharedSession {
                 peer_zid: None,
                 dialled: false,
             }),
-            // Both upstreams number a session's first entity 1, as the table set does.
+            node_ids: node_ids.clone(),
             ..Default::default()
         };
         Ok(Self {
@@ -3390,6 +3402,7 @@ impl SharedSession {
             local,
             local_wake,
             node_hlc,
+            node_ids,
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
@@ -3906,6 +3919,9 @@ impl SharedSession {
         // plane's entities on it), so the limits are the plane's to hold, once, where the
         // program declares; a mirror held to them again could refuse what the node admitted.
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
+        // Before the face's session exists, so nothing it declares or asks is numbered by the
+        // link's own counters.
+        actions.share_node_ids(self.node_ids.clone());
         // R311y554 — THE hand-off that makes `allowed_destination` honourable.
         //
         // A FACE session's drain is `DriveTask` for both ABIs, and it is a
@@ -8394,7 +8410,7 @@ mod matching_aggregate_tests {
             declare(&shared).is_ok(),
             "CONTROL: an open session with ids left declares"
         );
-        shared.lock().tables.entity_ids_from(None);
+        shared.lock().node_ids.hand_out_from(None);
         assert_eq!(declare(&shared), Err(Refusal::NoEntityId));
         shared
             .closed_latch()
@@ -8424,7 +8440,7 @@ mod matching_aggregate_tests {
             declare(&shared).is_ok(),
             "CONTROL: an open session with ids left declares"
         );
-        shared.lock().tables.entity_ids_from(None);
+        shared.lock().node_ids.hand_out_from(None);
         assert_eq!(declare(&shared), Err(Refusal::NoEntityId));
         shared
             .closed_latch()
@@ -8579,7 +8595,7 @@ mod matching_aggregate_tests {
                 wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
             )
         };
-        let next = shared.lock().tables.next_entity_id();
+        let next = shared.lock().node_ids.next();
         assert_eq!(declare(&shared), Err(Refusal::KeyHoldsFull));
         // The registry's door, the declaration named by the retraction alone.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
@@ -8595,7 +8611,7 @@ mod matching_aggregate_tests {
             Err(Refusal::KeyHoldsFull)
         );
         assert_eq!(
-            shared.lock().tables.next_entity_id(),
+            shared.lock().node_ids.next(),
             next,
             "no entity id was taken"
         );
@@ -8677,7 +8693,7 @@ mod matching_aggregate_tests {
     fn a_session_hands_out_its_last_entity_id_and_then_refuses() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
-        shared.lock().tables.entity_ids_from(Some(u32::MAX));
+        shared.lock().node_ids.hand_out_from(Some(u32::MAX));
         let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
 
         let last = shared
@@ -8725,11 +8741,7 @@ mod matching_aggregate_tests {
         assert_eq!(guard.subs.len(), 1, "only the last id's subscriber is held");
         assert!(guard.qbls.is_empty() && guard.tokens.is_empty());
         assert!(guard.live_subs.is_empty() && guard.filters.is_empty());
-        assert_eq!(
-            guard.tables.next_entity_id(),
-            None,
-            "a spent space stays spent"
-        );
+        assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
     }
 
     /// zenoh-pico with its local subscriber switch on: a write filter and a matching
@@ -12927,6 +12939,34 @@ mod token_id_tests {
             None,
             "no token is held under an id of the face's own"
         );
+    }
+
+    /// A face's link and the plane take their interest, token and entity ids from the node's one
+    /// space, the one the registry numbers the C entities by, so no id one link hands out is
+    /// handed out by another. Red when `face_up_announced` makes the face's session without
+    /// `actions.share_node_ids(..)`, or `new_with_resources` hands the plane's bundle no ids.
+    #[tokio::test]
+    async fn a_face_and_the_plane_number_from_the_node_space() {
+        let pair = establish_capability_pair_between(0x0b, 0x0c, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let first = shared.next_entity_id().expect("the id space has room");
+        assert_eq!(
+            pair.resp_actions.alloc_next_interest_id(),
+            first.checked_add(1),
+            "the face's link asks under the node's next id"
+        );
+        assert_eq!(
+            shared.local_session().actions().alloc_next_token_id(),
+            first.checked_add(2),
+            "the plane's link declares under the node's next id"
+        );
+        assert_eq!(shared.next_entity_id(), first.checked_add(3));
     }
 
     /// A face holds a C liveliness subscription under the id the session issued it, whether the
