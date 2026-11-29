@@ -6297,3 +6297,70 @@ fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
     assert!(tables.release_queryable(qbl.handle).is_some());
     assert!(!tables.holds_row(row));
 }
+
+/// What a peer is told of an entity is read off its row by one call for every kind: a
+/// subscriber's and a queryable's origin, a queryable's completeness, a token's origin as any.
+///
+/// # Control
+///
+/// A liveliness subscriber (told as its Interest), a key expression, and a row undeclared since
+/// answer nothing. An arm of `SessionTables::declaration_of` that read another kind's table, or
+/// dropped a queryable's completeness, reds the `told` line.
+#[test]
+fn every_declared_kind_is_told_as_its_row_states_it() {
+    use crate::declare_form::GroupDeclaration;
+    use std::string::String;
+    let mut tables = Tables::new();
+    let sub = tables
+        .declare_subscriber("t/s", Locality::Remote, KeyForm::default(), 1)
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("t/q", Locality::SessionLocal, true, KeyForm::default(), 2)
+        .unwrap();
+    let token = tables.declare_token("t/t", KeyForm::default()).unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("t/l", false, KeyForm::default(), 3)
+        .unwrap();
+    let keyexpr = tables.declare_keyexpr("t").unwrap();
+    let told = |tables: &Tables, row: DeclaredRow| {
+        tables.declaration_of(row).map(|declaration| {
+            (
+                declaration.id,
+                String::from(declaration.key.as_str()),
+                declaration.origin,
+                declaration.what,
+            )
+        })
+    };
+    assert_eq!(
+        [
+            told(&tables, DeclaredRow::of(sub.handle)),
+            told(&tables, DeclaredRow::of(qbl.handle)),
+            told(&tables, DeclaredRow::of(token.handle)),
+        ],
+        [
+            Some((
+                sub.id,
+                String::from("t/s"),
+                Locality::Remote,
+                GroupDeclaration::Subscriber
+            )),
+            Some((
+                qbl.id,
+                String::from("t/q"),
+                Locality::SessionLocal,
+                GroupDeclaration::Queryable { complete: true }
+            )),
+            Some((
+                token.id,
+                String::from("t/t"),
+                Locality::Any,
+                GroupDeclaration::Token
+            )),
+        ]
+    );
+    assert!(told(&tables, DeclaredRow::of(live.handle)).is_none());
+    assert!(told(&tables, DeclaredRow::of(keyexpr.handle)).is_none());
+    assert!(tables.undeclare_token(token.handle).is_some());
+    assert!(told(&tables, DeclaredRow::of(token.handle)).is_none());
+}

@@ -18,8 +18,6 @@
 //! held; the tokens alive when the subscriber asked for its history are handed on the declaring
 //! thread.
 
-#[cfg(feature = "group")]
-use super::CoopLinks;
 use super::DynSink;
 use super::LinkActions;
 use wz_capi_port::{LivelinessSink, SubId, TokenId, WireKey};
@@ -46,34 +44,6 @@ pub(super) fn declare_token<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions
         .send_declare_token(id, super::key_on_link(actions, key))
         .is_ok()
-}
-
-#[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Core<L, C> {
-    /// Tell each group the session joined of the token `handle` names, as its row in the
-    /// session's tables states it (`group`).
-    // Out of line, as a subscriber's is (`Core::announce_subscriber_to_groups`).
-    #[inline(never)]
-    pub(super) fn announce_token_to_groups(
-        &self,
-        handle: wz_session_core::session_tables::TokenHandle,
-    ) {
-        let tables = super::tables(&self.session.registry);
-        let Some(row) = tables.tokens().get(handle) else {
-            return;
-        };
-        let wire = super::group::wire_key_of(tables.wire_of(row.key()));
-        let retraction = tables.retraction_of(row.key());
-        self.transport
-            .announce_to_groups(super::group::GroupEntity {
-                what: wz_session_core::declare_form::GroupDeclaration::Token,
-                entity: row.id(),
-                keyexpr: row.key().as_str(),
-                wire: &wire,
-                retraction: retraction.as_ref(),
-                allowed_origin: wz_session_core::locality::Locality::Any,
-            });
-    }
 }
 
 /// Retract the token `id` over `actions`, naming its key as `names` says (the declaration's id

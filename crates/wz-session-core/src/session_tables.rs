@@ -1872,6 +1872,21 @@ pub enum TakenRow<F: RowCallbacks> {
     LivelinessSubscriber(F::LivelinessSubscriber),
 }
 
+/// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
+/// its id, its key as the row keeps it, the origin of the traffic it takes, and what it is
+/// declared as. One value for every kind that is declared to a peer, so the one body that tells
+/// it reads the kind as data.
+pub struct EntityDeclaration<'a, Key> {
+    /// The entity's id.
+    pub id: EntityId,
+    /// Its key, as its row keeps it.
+    pub key: &'a EntityKey<Key>,
+    /// The origin of the traffic it takes: a token takes none of its own, so any.
+    pub origin: Locality,
+    /// What it is declared as.
+    pub what: crate::declare_form::GroupDeclaration,
+}
+
 /// The id and the declarations held ([`EntityKey::holds`]) of the entity row `row` names in
 /// `table`, where the tables keep the table and the row stands.
 fn entity_facts<K: DeclaredKind, R: Entity, P: Storage, const N: usize>(
@@ -3228,6 +3243,49 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 })
             }
             DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
+    /// queryable's (with its completeness) or a token's declaration. `None` for a row that stands
+    /// no more, a table the tables do not keep, and a row told otherwise or not at all (a
+    /// liveliness subscriber is told as its Interest; a key expression and a write filter are not
+    /// entities).
+    pub fn declaration_of(&self, row: DeclaredRow) -> Option<EntityDeclaration<'_, P::Key>> {
+        use crate::declare_form::GroupDeclaration;
+        match row.table {
+            DeclaredTable::Subscribers => {
+                let found = self.subscribers.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: found.origin,
+                    what: GroupDeclaration::Subscriber,
+                })
+            }
+            DeclaredTable::Queryables => {
+                let found = self.kept_queryables()?.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: found.origin,
+                    what: GroupDeclaration::Queryable {
+                        complete: found.complete,
+                    },
+                })
+            }
+            DeclaredTable::Tokens => {
+                let found = self.kept_tokens()?.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: Locality::Any,
+                    what: GroupDeclaration::Token,
+                })
+            }
+            DeclaredTable::Keyexprs
+            | DeclaredTable::Interests
+            | DeclaredTable::LivelinessSubscribers => None,
         }
     }
 

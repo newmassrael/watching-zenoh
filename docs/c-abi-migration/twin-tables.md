@@ -160,6 +160,18 @@ T1 and T3 change the engine's `SessionEngine` impl in `engine.rs`; T5 changes `d
   `a_liveliness_subscribers_row_reaches_its_own_table_alone`, `closure_drops`, `held_keys`,
   `liveliness` and `replay` tests, which every undeclaration now runs through.
 
+### 4.2 T3a: one announcement to the groups
+
+The first part of T3. `announce_subscriber_to_groups` (623), `announce_queryable_to_groups` (620)
+and `announce_token_to_groups` (544) become `Core::announce_row_to_groups(DeclaredRow)`, which
+reads what the peer is told off the row through `SessionTables::declaration_of` (id, key, origin,
+`GroupDeclaration`). Expected: twin sessions -900 to -1,200 (1,787 to about 650); the client
+links no group and moves 0; receive Ir 0.
+
+- Tests: `session_tables::tests::every_declared_kind_is_told_as_its_row_states_it` (red: an arm of
+  `declaration_of` that reads another table or drops a queryable's completeness); the standing
+  `tests::group` legs, which tell a group every declared kind through the one body.
+
 ## 5. What this lane does not change
 
 The tokio engine's half (`c-abi-l3-tables.md` section 7, E6b of the plan), the peer's own rows

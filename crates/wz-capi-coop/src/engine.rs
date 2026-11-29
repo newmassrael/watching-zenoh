@@ -287,7 +287,6 @@ mod group;
 use {
     group::{GroupEntity, GroupFace, GroupJoining, GroupPut},
     wz_capi_port::group::GroupJoin,
-    wz_session_core::declare_form::GroupDeclaration,
 };
 
 mod deliveries;
@@ -6836,67 +6835,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
-    /// Tell each group the session joined of the subscriber `handle` names, declared as `id`
-    /// with its traffic from `allowed_origin`, from its row as the links are told it. A session
-    /// that joined no group reads nothing.
+    /// Tell each group the session joined of the entity `row` names, as its row states it: what it
+    /// is declared as, its key as the links are told it, and the origin of the traffic it takes. A
+    /// session that joined no group reads nothing; a row told otherwise (a liveliness subscriber,
+    /// told as its Interest) is told nothing here.
     // Out of line: a declaration's body, inlined into the operation the faces' holds run, holds
-    // none of a group's announcement, nor its frame the announcement's key.
+    // none of a group's announcement, nor its frame the announcement's key. One body for every
+    // kind: the kind is read off the row.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn announce_subscriber_to_groups(
-        &self,
-        handle: SubscriberHandle,
-        id: EntityId,
-        allowed_origin: Locality,
-    ) {
+    fn announce_row_to_groups(&self, row: DeclaredRow) {
         if self.transport.groups.is_empty() {
             return;
         }
         let tables = tables(&self.session.registry);
-        let Some(row) = tables.subscribers().get(handle) else {
+        let Some(declaration) = tables.declaration_of(row) else {
             return;
         };
-        let wire = group::wire_key_of(tables.wire_of(row.key()));
-        let retraction = tables.retraction_of(row.key());
+        let wire = group::wire_key_of(tables.wire_of(declaration.key));
+        let retraction = tables.retraction_of(declaration.key);
         self.transport.announce_to_groups(GroupEntity {
-            what: GroupDeclaration::Subscriber,
-            entity: id,
-            keyexpr: row.key().as_str(),
+            what: declaration.what,
+            entity: declaration.id,
+            keyexpr: declaration.key.as_str(),
             wire: &wire,
             retraction: retraction.as_ref(),
-            allowed_origin,
-        });
-    }
-
-    /// Tell each group the session joined of the queryable `handle` names, as
-    /// [`Self::announce_subscriber_to_groups`] tells a subscriber.
-    // Out of line, for the reason the subscriber's is.
-    #[cfg(all(feature = "group", feature = "queryable"))]
-    #[inline(never)]
-    fn announce_queryable_to_groups(
-        &self,
-        handle: QueryableHandle,
-        id: EntityId,
-        allowed_origin: Locality,
-    ) {
-        if self.transport.groups.is_empty() {
-            return;
-        }
-        let tables = tables(&self.session.registry);
-        let Some(row) = tables.queryables().get(handle) else {
-            return;
-        };
-        let wire = group::wire_key_of(tables.wire_of(row.key()));
-        let retraction = tables.retraction_of(row.key());
-        self.transport.announce_to_groups(GroupEntity {
-            what: GroupDeclaration::Queryable {
-                complete: row.complete(),
-            },
-            entity: id,
-            keyexpr: row.key().as_str(),
-            wire: &wire,
-            retraction: retraction.as_ref(),
-            allowed_origin,
+            allowed_origin: declaration.origin,
         });
     }
 
@@ -13023,7 +12987,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             core.announce(DeclaredRow::of(declared.handle), tx);
             // So is each group, from the same row, when the session joined one.
             #[cfg(feature = "group")]
-            core.announce_subscriber_to_groups(declared.handle, declared.id, allowed_origin);
+            core.announce_row_to_groups(DeclaredRow::of(declared.handle));
             // What it owes the Interests the peers asked goes now, after the declaration itself.
             #[cfg(wz_interest_answer)]
             core.settle_faces(tx);
@@ -13520,7 +13484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             core.announce(DeclaredRow::of(declared.handle), tx);
             // So is each group, from the same row, when the session joined one.
             #[cfg(feature = "group")]
-            core.announce_queryable_to_groups(declared.handle, declared.id, allowed_origin);
+            core.announce_row_to_groups(DeclaredRow::of(declared.handle));
             // A matching listener that counts the session's own queryables may now match: it is
             // told, outside the lock.
             #[cfg(feature = "local-queryable")]
@@ -13627,7 +13591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             // member's Interest are answered from), so a member that asks right after it hears
             // the announcement finds it held: the tokio engine's group holds it the same way.
             #[cfg(feature = "group")]
-            core.announce_token_to_groups(declared.handle);
+            core.announce_row_to_groups(DeclaredRow::of(declared.handle));
             Ok(entity_row(declared.handle))
         })
         .unwrap_or(Err(Declined::Closed))
