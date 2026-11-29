@@ -301,17 +301,14 @@ pub struct z_moved_link_event_t {
     pub(crate) _this: z_owned_link_event_t,
 }
 
-/// What every one of the four values can do, which is what pico's
-/// `_Z_OWNED_FUNCTIONS_VALUE_IMPL` asks of each: be null, say whether it holds a
-/// peer, copy itself, and release what it owns. The exports are written once
-/// over this.
+/// What this module asks of every one of the four values: be null, say whether it holds a peer,
+/// and release what it owns. The exports read the same facts as data instead (`ValueFacts`),
+/// and `every_value_null_is_all_zero_bits` holds the two to one null.
 pub(crate) trait ConnValue: Sized {
     /// `_z_info_*_null`.
     fn null() -> Self;
     /// `_z_info_*_check`: the zid is set.
     fn is_set(&self) -> bool;
-    /// `_z_info_*_copy`.
-    fn duplicate(&self) -> Self;
     /// `_z_info_*_clear`: release what the value owns and become null.
     ///
     /// # Safety
@@ -336,9 +333,6 @@ impl ConnValue for z_loaned_transport_t {
     fn is_set(&self) -> bool {
         zid_is_set(&self.zid)
     }
-    fn duplicate(&self) -> Self {
-        *self
-    }
     unsafe fn clear(&mut self) {
         *self = Self::null();
     }
@@ -358,16 +352,6 @@ impl ConnValue for z_loaned_link_t {
     fn is_set(&self) -> bool {
         zid_is_set(&self.zid)
     }
-    fn duplicate(&self) -> Self {
-        Self {
-            zid: self.zid,
-            src: self.src.duplicate(),
-            dst: self.dst.duplicate(),
-            mtu: self.mtu,
-            is_streamed: self.is_streamed,
-            is_reliable: self.is_reliable,
-        }
-    }
     unsafe fn clear(&mut self) {
         self.src.release();
         self.dst.release();
@@ -385,9 +369,6 @@ impl ConnValue for z_loaned_transport_event_t {
     fn is_set(&self) -> bool {
         self.transport.is_set()
     }
-    fn duplicate(&self) -> Self {
-        *self
-    }
     unsafe fn clear(&mut self) {
         *self = Self::null();
     }
@@ -402,12 +383,6 @@ impl ConnValue for z_loaned_link_event_t {
     }
     fn is_set(&self) -> bool {
         self.link.is_set()
-    }
-    fn duplicate(&self) -> Self {
-        Self {
-            kind: self.kind,
-            link: self.link.duplicate(),
-        }
     }
     unsafe fn clear(&mut self) {
         self.link.clear();
@@ -1395,11 +1370,175 @@ unsafe fn adopt<T, O>(
 // the value families
 // ===========================================================================
 
+/// What the bodies the four value families share read of one value type. Every value's null is
+/// all zero bits (`every_value_null_is_all_zero_bits`), so the types differ in their size, where
+/// the peer's zid lies, and where a link's two texts lie, and in nothing the doors do: each export
+/// is a call into one body with its type's facts, where each type had a copy of every body.
+struct ValueFacts {
+    /// The bytes of the value.
+    size: u16,
+    /// Where the peer's zid lies in the value.
+    zid_at: u16,
+    /// Where the link's `src` lies in the value, its `dst` right after it; `None` for a value
+    /// that owns no text.
+    texts_at: Option<u16>,
+}
+
+impl ValueFacts {
+    /// The facts of a value of `size` bytes whose zid lies at `zid_at` and whose link's texts, if
+    /// it holds a link, lie from `texts_at`. A value larger than a `u16` counts does not compile,
+    /// because the facts are a static's value.
+    const fn of(size: usize, zid_at: usize, texts_at: Option<usize>) -> Self {
+        assert!(size <= u16::MAX as usize, "a value's size fits its facts");
+        assert!(
+            zid_at + core::mem::size_of::<z_id_t>() <= size,
+            "the zid lies within the value"
+        );
+        let texts_at = match texts_at {
+            Some(at) => {
+                assert!(
+                    at + LINK_TEXTS * core::mem::size_of::<ConnText>() <= size,
+                    "the texts lie within the value"
+                );
+                Some(at as u16)
+            }
+            None => None,
+        };
+        Self {
+            size: size as u16,
+            zid_at: zid_at as u16,
+            texts_at,
+        }
+    }
+}
+
+/// How many texts a link owns: its `src` and its `dst`, one right after the other.
+const LINK_TEXTS: usize = 2;
+
+const _: () = assert!(
+    core::mem::offset_of!(z_loaned_link_t, dst)
+        == core::mem::offset_of!(z_loaned_link_t, src) + core::mem::size_of::<ConnText>(),
+    "a link's dst lies right after its src"
+);
+
+static TRANSPORT: ValueFacts = ValueFacts::of(
+    core::mem::size_of::<z_loaned_transport_t>(),
+    core::mem::offset_of!(z_loaned_transport_t, zid),
+    None,
+);
+
+static LINK: ValueFacts = ValueFacts::of(
+    core::mem::size_of::<z_loaned_link_t>(),
+    core::mem::offset_of!(z_loaned_link_t, zid),
+    Some(core::mem::offset_of!(z_loaned_link_t, src)),
+);
+
+static TRANSPORT_EVENT: ValueFacts = ValueFacts::of(
+    core::mem::size_of::<z_loaned_transport_event_t>(),
+    core::mem::offset_of!(z_loaned_transport_event_t, transport)
+        + core::mem::offset_of!(z_loaned_transport_t, zid),
+    None,
+);
+
+static LINK_EVENT: ValueFacts = ValueFacts::of(
+    core::mem::size_of::<z_loaned_link_event_t>(),
+    core::mem::offset_of!(z_loaned_link_event_t, link)
+        + core::mem::offset_of!(z_loaned_link_t, zid),
+    Some(
+        core::mem::offset_of!(z_loaned_link_event_t, link)
+            + core::mem::offset_of!(z_loaned_link_t, src),
+    ),
+);
+
+// The bodies take the facts last: an export's own arguments then stay in the registers they
+// arrived in, and the export is the facts' address and a jump.
+
+/// Null the value at `obj` (pico `z_internal_*_null`); a null pointer is left alone.
+///
+/// # Safety
+/// `obj` is null or points at a value of the type `facts` describes.
+#[inline(never)]
+unsafe fn value_null(obj: *mut u8, facts: &ValueFacts) {
+    if !obj.is_null() {
+        core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+    }
+}
+
+/// Whether the value at `obj` holds a peer (pico `z_internal_*_check`): its zid is set.
+///
+/// # Safety
+/// `obj` is null or points at a value of the type `facts` describes.
+#[inline(never)]
+unsafe fn value_check(obj: *const u8, facts: &ValueFacts) -> bool {
+    !obj.is_null() && zid_is_set(&*obj.add(usize::from(facts.zid_at)).cast::<z_id_t>())
+}
+
+/// Move the value at `src` into `obj` and leave `src` null (pico `z_*_take` and
+/// `z_*_take_from_loaned`). What `obj` held is not released, as pico's take does not; either
+/// pointer null takes nothing and answers `Z_ERR_NULL`.
+///
+/// # Safety
+/// Each pointer is null or points at a value of the type `facts` describes.
+#[inline(never)]
+unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult {
+    if obj.is_null() || src.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::take_block(obj, src, usize::from(facts.size));
+    Z_OK
+}
+
+/// Copy the value at `src` into `obj`, a link's texts into allocations of their own (pico
+/// `z_*_clone`); either pointer null copies nothing and answers `Z_ERR_NULL`.
+///
+/// # Safety
+/// `src` is null or points at a live value of the type `facts` describes, and `obj` is null or
+/// points at writable room for one, whose old contents are not released.
+#[inline(never)]
+unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResult {
+    if obj.is_null() || src.is_null() {
+        return Z_ERR_NULL;
+    }
+    core::ptr::copy(src, obj, usize::from(facts.size));
+    if let Some(at) = facts.texts_at {
+        // The bitwise copy shares the source's texts; each is replaced by a copy of its own,
+        // and `ConnText` has no drop, so the shared one is not let go.
+        let texts = obj.add(usize::from(at)).cast::<ConnText>();
+        for k in 0..LINK_TEXTS {
+            let text = texts.add(k);
+            let copy = (*text).duplicate();
+            text.write(copy);
+        }
+    }
+    Z_OK
+}
+
+/// Release what the value at `obj` owns, a link's texts, and leave it null (pico `z_*_drop`);
+/// a null pointer is left alone.
+///
+/// # Safety
+/// `obj` is null or points at a value of the type `facts` describes, of which no bitwise copy
+/// is still in use.
+#[inline(never)]
+unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
+    if obj.is_null() {
+        return;
+    }
+    if let Some(at) = facts.texts_at {
+        let texts = obj.add(usize::from(at)).cast::<ConnText>();
+        for k in 0..LINK_TEXTS {
+            (*texts.add(k)).release();
+        }
+    }
+    core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+}
+
 /// Generates the nine exports pico's `_Z_OWNED_FUNCTIONS_VALUE_IMPL` makes for a
-/// value type, over [`ConnValue`].
+/// value type, each a call into the body every value type shares, with `$facts`.
 macro_rules! value_family {
     (
         value: $val:ty, owned: $owned:ident, loaned: $loaned:ident, moved: $moved:ident,
+        facts: $facts:ident,
         null: $null:ident, check: $check:ident, loan: $loan:ident, loan_mut: $loan_mut:ident,
         mv: $mv:ident, take: $take:ident, take_from_loaned: $tfl:ident,
         clone: $clone:ident, drop: $drop:ident $(,)?
@@ -1407,15 +1546,13 @@ macro_rules! value_family {
         /// Null an owned value.
         #[no_mangle]
         pub unsafe extern "C" fn $null(obj: *mut $owned) {
-            if !obj.is_null() {
-                core::ptr::write(&mut (*obj)._val, <$val as ConnValue>::null());
-            }
+            value_null(obj.cast(), &$facts);
         }
 
         /// Whether an owned value holds a peer.
         #[no_mangle]
         pub unsafe extern "C" fn $check(obj: *const $owned) -> bool {
-            !obj.is_null() && <$val as ConnValue>::is_set(&(*obj)._val)
+            value_check(obj.cast(), &$facts)
         }
 
         /// Borrow an owned value — the value itself.
@@ -1445,44 +1582,25 @@ macro_rules! value_family {
         /// Take a moved value, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(obj: *mut $owned, src: *mut $moved) {
-            if obj.is_null() || src.is_null() {
-                return;
-            }
-            core::ptr::write(&mut (*obj)._val, <$val as ConnValue>::null());
-            core::mem::swap(&mut (*obj)._val, &mut (*src)._this._val);
+            let _ = value_take(obj.cast(), src.cast(), &$facts);
         }
 
         /// Move a loaned value into an owned one, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $tfl(obj: *mut $owned, src: *mut $loaned) -> ZResult {
-            if obj.is_null() || src.is_null() {
-                return Z_ERR_NULL;
-            }
-            let src = &mut *(src as *mut $val);
-            core::ptr::write(&mut (*obj)._val, <$val as ConnValue>::null());
-            core::mem::swap(&mut (*obj)._val, src);
-            Z_OK
+            value_take(obj.cast(), src.cast(), &$facts)
         }
 
         /// Copy a loaned value into an owned one.
         #[no_mangle]
         pub unsafe extern "C" fn $clone(obj: *mut $owned, src: *const $loaned) -> ZResult {
-            if obj.is_null() || src.is_null() {
-                return Z_ERR_NULL;
-            }
-            core::ptr::write(
-                &mut (*obj)._val,
-                <$val as ConnValue>::duplicate(&*(src as *const $val)),
-            );
-            Z_OK
+            value_clone(obj.cast(), src.cast(), &$facts)
         }
 
         /// Release a moved value.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $moved) {
-            if !obj.is_null() {
-                <$val as ConnValue>::clear(&mut (*obj)._this._val);
-            }
+            value_drop(obj.cast(), &$facts);
         }
     };
 }
@@ -1490,7 +1608,7 @@ macro_rules! value_family {
 // pico's loaned type IS the value, so each loaned name below is an alias.
 value_family! {
     value: z_loaned_transport_t, owned: z_owned_transport_t, loaned: z_loaned_transport_t,
-    moved: z_moved_transport_t,
+    moved: z_moved_transport_t, facts: TRANSPORT,
     null: z_internal_transport_null, check: z_internal_transport_check,
     loan: z_transport_loan, loan_mut: z_transport_loan_mut,
     mv: z_transport_move, take: z_transport_take, take_from_loaned: z_transport_take_from_loaned,
@@ -1499,7 +1617,7 @@ value_family! {
 
 value_family! {
     value: z_loaned_link_t, owned: z_owned_link_t, loaned: z_loaned_link_t,
-    moved: z_moved_link_t,
+    moved: z_moved_link_t, facts: LINK,
     null: z_internal_link_null, check: z_internal_link_check,
     loan: z_link_loan, loan_mut: z_link_loan_mut,
     mv: z_link_move, take: z_link_take, take_from_loaned: z_link_take_from_loaned,
@@ -1508,7 +1626,7 @@ value_family! {
 
 value_family! {
     value: z_loaned_transport_event_t, owned: z_owned_transport_event_t,
-    loaned: z_loaned_transport_event_t, moved: z_moved_transport_event_t,
+    loaned: z_loaned_transport_event_t, moved: z_moved_transport_event_t, facts: TRANSPORT_EVENT,
     null: z_internal_transport_event_null, check: z_internal_transport_event_check,
     loan: z_transport_event_loan, loan_mut: z_transport_event_loan_mut,
     mv: z_transport_event_move, take: z_transport_event_take,
@@ -1518,7 +1636,7 @@ value_family! {
 
 value_family! {
     value: z_loaned_link_event_t, owned: z_owned_link_event_t,
-    loaned: z_loaned_link_event_t, moved: z_moved_link_event_t,
+    loaned: z_loaned_link_event_t, moved: z_moved_link_event_t, facts: LINK_EVENT,
     null: z_internal_link_event_null, check: z_internal_link_event_check,
     loan: z_link_event_loan, loan_mut: z_link_event_loan_mut,
     mv: z_link_event_move, take: z_link_event_take,
@@ -3060,6 +3178,237 @@ pub(crate) mod tests {
             );
             z_link_drop(z_link_move(&mut moved));
             assert!(!z_internal_link_check(&moved));
+        }
+    }
+
+    /// Every value's null is all zero bits, which lets the families' bodies null a value by its
+    /// size alone (`ValueFacts`), and each value's facts state its own size.
+    ///
+    /// # Control
+    ///
+    /// A `null()` that sets any field (an event's kind a delete, say) differs from the zeroed
+    /// value and reds its comparison.
+    #[test]
+    fn every_value_null_is_all_zero_bits() {
+        fn transport_fields(t: &z_loaned_transport_t) -> ([u8; 16], z_whatami_t, [bool; 3]) {
+            (t.zid.id, t.whatami, [t.is_qos, t.is_multicast, t.is_shm])
+        }
+        fn link_fields(l: &z_loaned_link_t) -> ([u8; 16], [usize; 4], u16, [bool; 2]) {
+            (
+                l.zid.id,
+                [
+                    l.src.start as usize,
+                    l.src.len,
+                    l.dst.start as usize,
+                    l.dst.len,
+                ],
+                l.mtu,
+                [l.is_streamed, l.is_reliable],
+            )
+        }
+        // SAFETY: every field of the four values is an integer, a bool or a raw pointer, for each
+        // of which zero bits are a value.
+        let (transport, link, transport_event, link_event) = unsafe {
+            (
+                core::mem::zeroed::<z_loaned_transport_t>(),
+                core::mem::zeroed::<z_loaned_link_t>(),
+                core::mem::zeroed::<z_loaned_transport_event_t>(),
+                core::mem::zeroed::<z_loaned_link_event_t>(),
+            )
+        };
+        assert_eq!(
+            transport_fields(&transport),
+            transport_fields(&z_loaned_transport_t::null())
+        );
+        assert_eq!(link_fields(&link), link_fields(&z_loaned_link_t::null()));
+        let null_transport_event = z_loaned_transport_event_t::null();
+        assert_eq!(transport_event.kind, null_transport_event.kind);
+        assert_eq!(
+            transport_fields(&transport_event.transport),
+            transport_fields(&null_transport_event.transport)
+        );
+        let null_link_event = z_loaned_link_event_t::null();
+        assert_eq!(link_event.kind, null_link_event.kind);
+        assert_eq!(
+            link_fields(&link_event.link),
+            link_fields(&null_link_event.link)
+        );
+
+        assert_eq!(
+            [
+                TRANSPORT.size,
+                LINK.size,
+                TRANSPORT_EVENT.size,
+                LINK_EVENT.size
+            ]
+            .map(usize::from),
+            [
+                core::mem::size_of::<z_loaned_transport_t>(),
+                core::mem::size_of::<z_loaned_link_t>(),
+                core::mem::size_of::<z_loaned_transport_event_t>(),
+                core::mem::size_of::<z_loaned_link_event_t>(),
+            ]
+        );
+    }
+
+    /// Each value's check reads the zid where that value holds it: an event's lies inside the
+    /// value the event carries, past the event's kind.
+    ///
+    /// # Control
+    ///
+    /// An event's facts that place its zid at the carried value's own offset read the kind, a
+    /// delete, as a set zid, and the first check of each event reds.
+    #[test]
+    fn the_facts_find_each_values_zid() {
+        let zid = z_id_t { id: [7; 16] };
+        unsafe {
+            let mut transport = z_owned_transport_t {
+                _val: z_loaned_transport_t::null(),
+            };
+            transport._val.whatami = 4;
+            assert!(!z_internal_transport_check(&transport));
+            transport._val.zid = zid;
+            assert!(z_internal_transport_check(&transport));
+
+            let mut link = z_owned_link_t {
+                _val: z_loaned_link_t::null(),
+            };
+            link._val.mtu = 1500;
+            assert!(!z_internal_link_check(&link));
+            link._val.zid = zid;
+            assert!(z_internal_link_check(&link));
+
+            let mut transport_event = z_owned_transport_event_t {
+                _val: z_loaned_transport_event_t::null(),
+            };
+            transport_event._val.kind = Z_SAMPLE_KIND_DELETE;
+            assert!(
+                !z_internal_transport_event_check(&transport_event),
+                "a kind is not a peer"
+            );
+            transport_event._val.transport.zid = zid;
+            assert!(z_internal_transport_event_check(&transport_event));
+
+            let mut link_event = z_owned_link_event_t {
+                _val: z_loaned_link_event_t::null(),
+            };
+            link_event._val.kind = Z_SAMPLE_KIND_DELETE;
+            assert!(
+                !z_internal_link_event_check(&link_event),
+                "a kind is not a peer"
+            );
+            link_event._val.link.zid = zid;
+            assert!(z_internal_link_event_check(&link_event));
+
+            assert!(!z_internal_link_event_check(core::ptr::null()));
+        }
+    }
+
+    /// A link event's clone owns both of its link's texts, and dropping a link event releases
+    /// them and leaves it null, its kind included.
+    ///
+    /// # Control
+    ///
+    /// Link event facts without the texts' offset copy the event bitwise: the copy shares the
+    /// original's texts and the `assert_ne!` of their starts reds.
+    #[test]
+    fn a_link_event_clone_owns_its_texts_and_drop_releases_them() {
+        unsafe {
+            let mut original = z_owned_link_event_t {
+                _val: z_loaned_link_event_t {
+                    kind: Z_SAMPLE_KIND_DELETE,
+                    link: link_of(
+                        [9; 16],
+                        &LinkSnapshot {
+                            src: "tcp/a".into(),
+                            dst: "tcp/b".into(),
+                            kind: Some(LinkKind::Tcp),
+                            interfaces: None,
+                            mtu: 1,
+                            group: None,
+                            cert_common_name: None,
+                            priorities: None,
+                            reliable: None,
+                        },
+                    ),
+                },
+            };
+            let mut copy = core::mem::MaybeUninit::<z_owned_link_event_t>::uninit();
+            assert_eq!(
+                z_link_event_clone(copy.as_mut_ptr(), z_link_event_loan(&original)),
+                Z_OK
+            );
+            let mut copy = copy.assume_init();
+            assert_eq!(copy._val.kind, Z_SAMPLE_KIND_DELETE);
+            assert_eq!(copy._val.link.zid.id, [9; 16]);
+            assert_ne!(
+                copy._val.link.src.start, original._val.link.src.start,
+                "the src is copied"
+            );
+            assert_ne!(
+                copy._val.link.dst.start, original._val.link.dst.start,
+                "the dst is copied"
+            );
+
+            z_link_event_drop(z_link_event_move(&mut original));
+            assert!(original._val.link.src.is_null() && original._val.link.dst.is_null());
+            assert!(!z_internal_link_event_check(&original));
+            assert_eq!(original._val.kind, Z_SAMPLE_KIND_PUT);
+            // The original's texts are gone; the copy's still read.
+            assert_eq!(copy._val.link.src.as_bytes(), b"tcp/a");
+            assert_eq!(copy._val.link.dst.as_bytes(), b"tcp/b");
+
+            z_link_event_drop(z_link_event_move(&mut copy));
+            assert!(copy._val.link.src.is_null() && copy._val.link.dst.is_null());
+        }
+    }
+
+    /// A transport event's take moves the whole event and leaves the source null; a take or a
+    /// clone handed a null pointer is refused and touches nothing.
+    ///
+    /// # Control
+    ///
+    /// Transport event facts of the transport's size move the event short of its last bytes:
+    /// the taken event's multicast flag reads false and reds.
+    #[test]
+    fn a_transport_event_take_moves_and_nulls_the_source() {
+        unsafe {
+            let mut source = z_owned_transport_event_t {
+                _val: z_loaned_transport_event_t {
+                    kind: Z_SAMPLE_KIND_DELETE,
+                    transport: transport_of(&face(3, true, "tcp/x")),
+                },
+            };
+            let mut taken = z_owned_transport_event_t {
+                _val: z_loaned_transport_event_t::null(),
+            };
+            z_transport_event_take(&mut taken, z_transport_event_move(&mut source));
+            assert_eq!(taken._val.kind, Z_SAMPLE_KIND_DELETE);
+            assert_eq!(taken._val.transport.zid.id[0], 3);
+            assert!(taken._val.transport.is_multicast);
+            assert!(!z_internal_transport_event_check(&source));
+            assert_eq!(source._val.kind, Z_SAMPLE_KIND_PUT);
+            assert!(!source._val.transport.is_multicast);
+
+            assert_eq!(
+                z_transport_event_take_from_loaned(
+                    core::ptr::null_mut(),
+                    z_transport_event_loan_mut(&mut taken)
+                ),
+                Z_ERR_NULL
+            );
+            assert!(
+                z_internal_transport_event_check(&taken),
+                "a refused take leaves its source"
+            );
+            assert_eq!(
+                z_transport_event_clone(&mut source, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(
+                !z_internal_transport_event_check(&source),
+                "a refused clone writes nothing"
+            );
         }
     }
 
