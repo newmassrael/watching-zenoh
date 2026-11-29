@@ -329,3 +329,21 @@ bodies it names for advanced in the twin, less those P1 to S4 deleted:
 | `State::admit` 2,163, `drain_timestamped` 1,338, `Outlet::hold` 991, `hold_sequenced` 908, `flush_sequenced` 906, `RecordRing::write` 864 | the sample walk over the held-back samples, which lie in a ring of the subscriber's own bytes (no heap), where zenoh-pico keeps a heap map | the subscriber's row kind in the engine's table (9.1, S5); the ring is the no-heap form of the held samples, a structure cost, not a copy |
 | the cache's answer (`query_handler_reading` closures 1,119 + 577, `selector_u32` 429) and `Samples::keep` 971 | the cache's queryable answering `_sn`, `_max` and `_time` from the session's ring, over `Arc<Samples>` and a boxed reach of the ring | the store as data of the publisher's row (its owner id and depth in the session's ring) answered by a plain function over the row: it needs the publisher's place counted while a query reads it, as a plain queryable's place is (`queryable_sink_at`), since an undeclare of a queryable does not wait for a query in flight |
 | `time_range` 5,827 | the `_time` grammar | a behaviour row (5.2) |
+
+### 9.3 The bodies at `e4f941ec71`
+
+From the twin's bodies at `e4f941ec71` (`bodies-adv5-pico-api-coop-nostd.txt`), summed over every
+owner of each body whose owner or name is advanced's: 54,918 B in all. The largest:
+
+| B | body | what it is, and what is left to do |
+|---:|---|---|
+| 5,110 | `answer_cache` | the cache's answer over the publisher's place (P1, `36234db8fc`): the `_time` grammar 2,014 of it (a behaviour row, 5.2), the walk and the replies the rest |
+| 4,343 | `ze_declare_advanced_publisher` | the door's declaration with `Block::begin` and `declare_rest` inlined, zenoh-pico's 2,635 the measure; the `@adv` key is made twice (once to check it before anything is declared) |
+| 4,287 | `declare_subscriber_state` | the subscriber's declaration over the declarer and the rows (S2, S3) |
+| 2,287 | `State::admit` | the sample walk (9.2) |
+| 2,199 | `Block::publish` | the put's stamps and its keep in the ring |
+| 1,534 + 1,218 | `on_late_publisher`, `on_heartbeat` | the callbacks, each over a parsed `@adv` key whose zid is a `Vec` (`AdvPublisherSource`), which the tokio runtime's subscriber reads too |
+| 1,080 + 1,053 | `fire_adv_miss`, the listener rows' `insert` and `leave` | the miss listeners as rows of the session's (a behaviour row, 5.2) |
+
+`c100a95cf5` takes the subscriber's kept count of the engine away on the cooperative engine, where
+the place's lender holds one already.
