@@ -1998,12 +1998,20 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
 
 // --- publisher detection ----------------------------------------------------
 
+/// The key every publisher of an advanced subscriber's `keyexpr` is detected on, written where the
+/// door keeps it; `None` for one longer than a session stores, which no session would declare.
+fn publishers_key(keyexpr: &str) -> Option<crate::advanced_block::AdvKey> {
+    let mut key = crate::advanced_block::AdvKey::new();
+    wz_ext_pubsub::advanced_ke::write_publisher_detection_ke(&mut key, keyexpr);
+    (!key.overflowed()).then_some(key)
+}
+
 /// Subscribe to the liveliness tokens of matching advanced PUBLISHERS (pico
 /// `ze_advanced_subscriber_detect_publishers`).
 ///
 /// The derived keyexpr is `<ke>/@adv/pub/**`, pico's
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_Z_KEYEXPR_APPEND_STR_ARRAY(&keyexpr, _Z_KEYEXPR_ADV_PREFIX, _Z_KEYEXPR_PUB, _Z_KEYEXPR_STARSTAR),`),
-/// spelled by `wz_ext_pubsub::advanced_ke::publisher_detection_ke`, the one
+/// written by `wz_ext_pubsub::advanced_ke::write_publisher_detection_ke`, the one
 /// place every advanced subscriber of wz derives it.
 ///
 /// The handle handed back is an ordinary `z_owned_subscriber_t`, as pico's is:
@@ -2031,13 +2039,10 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         else {
             return Z_ERR_NULL;
         };
-        // Written where this call keeps it: a key longer than a session stores is one no session
-        // would declare.
-        let mut key = crate::advanced_block::AdvKey::new();
-        wz_ext_pubsub::advanced_ke::write_publisher_detection_ke(&mut key, state.keyexpr());
-        let Ok(ke) = key.finish() else {
+        let Some(key) = publishers_key(state.keyexpr()) else {
             return Z_ERR_GENERIC;
         };
+        let ke = key.prefix();
         let history = if options.is_null() {
             false
         } else {
@@ -2422,8 +2427,9 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
         if state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
         }
-        let keyexpr = state.keyexpr();
-        let detection = wz_ext_pubsub::advanced_ke::publisher_detection_ke(keyexpr);
+        let Some(detection) = publishers_key(state.keyexpr()) else {
+            return Z_ERR_GENERIC;
+        };
         let history = !options.is_null() && (*options).history;
         let engine = state.subscriber().engine().clone();
         let Some(slot) = crate::object_slot::Slot::take_entity(
@@ -2438,7 +2444,13 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
             .session
             .map(|count| unsafe { crate::session::session_hold_let_go(count) });
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, &detection, None, closure, history, session,
+            &engine,
+            slot,
+            detection.prefix(),
+            None,
+            closure,
+            history,
+            session,
         ) {
             Ok(placed) => {
                 // No handle will undeclare it: its owner lets go of it at once, with no wait.
@@ -2472,6 +2484,20 @@ mod tests {
             wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x"),
             concat!("demo/x/@adv/pub/", "**")
         );
+    }
+
+    /// The two detection doors' key is the shared grammar's, written in place, and one longer than
+    /// a session stores is none, which the doors refuse. Turned red by a key handed on cut short.
+    #[test]
+    fn a_publishers_key_past_a_sessions_row_is_none() {
+        assert_eq!(
+            publishers_key("demo/x").map(|key| {
+                key.prefix() == wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x")
+            }),
+            Some(true)
+        );
+        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
+        assert!(publishers_key(&long).is_none());
     }
 
     /// A sample refused for want of a time answers pico's code for a timestamp it could not
