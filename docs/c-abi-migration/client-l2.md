@@ -1,0 +1,138 @@
+# Lane client-l2: the client case's base under zenoh-pico, by layer
+
+Status: the design of the lane and its first step. The lane takes the client base of the plan
+`twin-budget.md` (the case `pico-client-coop-nostd`) and, under the owner's ruling of 2026-11-29
+(`twin-budget.md` section 3.0: one structure per layer, structure before trims), the parts of it no
+lane in flight owns: the doors that carry the session's work, the sessions bodies the transport and
+open lanes do not own, and B16 (the client's link life as the compiled machine's actions). The
+branch is `client-l2-1128`, from main `93f372edb8` with client-transport-1128 (`89666501f0`) and
+open-next-1128 (`9a5c2f69df`) merged. Nothing here was built, run or measured by this lane: every
+byte figure is **read** from main's explain run named below or is an **estimate** marked "est.".
+
+## 1. The reading
+
+Main's `size_ledger_gate.py --explain pico-api-coop-nostd pico-client-coop-nostd` on int-1128m
+`cd4e64b41a` (schema 6, zenoh-pico `6a881c21dad1`), the client's half. Bytes of a body are its
+whole body summed over the areas its line tables split it into ("whole"), or its bytes in one area
+where the area is named. The totals are main's on `93f372edb8`.
+
+| area | wz | zenoh-pico | excess |
+|---|---:|---:|---:|
+| sessions | 49,263 | 27,508 | +21,755 |
+| doors | 35,432 | 19,034 | +16,398 |
+| transport | 27,069 | 13,951 | +13,118 |
+| driver | 22,198 | 16,049 | +6,149 |
+| keyexpr | 9,661 | 13,490 | -3,829 |
+| codec | 30,108 | 35,440 | -5,332 |
+| language | 8,939 | 45,028 | -36,089 |
+| **total** | **182,670** | **170,500** | **+12,170** |
+
+### 1.1 By family, whole bodies, every area
+
+The families are the work a program asks for; each sums the bodies of both sides whose names are
+that work (the patterns are in the lane's reading script, not committed). Read, not estimated.
+
+| family | wz bodies (whole) | wz | zenoh-pico bodies | zenoh-pico | excess |
+|---|---|---:|---|---:|---:|
+| the open | `assemble` 3,681 and its closure 591, `lend_session` 3,952, `z_open` 2,943, `open_request` 1,683, `open_links` 1,059, `last_placed` 826, `kept_text` 783, `engine_of` 482, `write_into` 423, `write_text` 363, `kept_span` 269, `keep_plan` 259, `session_zid` 252 | 18,444 | `_z_open_connect_locator` 1,418, `_z_session_init` 881, `z_open` 549, `_z_open_locators` 447, `_z_open` 430, `_z_config_client` 239, the rest | 7,031 | +11,413 |
+| a subscriber | `undeclare_entity` 1,907, `declare_subscriber_on_wire` 1,942, `declare_subscriber_with` 1,315, `undeclare_subscriber` 827, `pin_subscribers` 514, `admit_subscriber` 408 | 6,976 | `_z_register_subscriber` 671, `_z_undeclare_subscriber` 483, `_z_register_subscription` 623, the doors | 2,360 | +4,616 |
+| a publisher and its filter | `declare_write_filter` 1,581, `z_declare_publisher` 1,593, `undeclare_write_filter_quietly` 838, `keep_write_filter_plain` 541, `WriteFilter::retract` 330 | 5,176 | `_z_write_filter_create` 1,054, `_z_write_filter_callback` 516, `_z_write_filter_session_unregister` 311, `_z_declare_publisher` 266, `z_declare_publisher` 223 | 3,303 | +1,873 |
+| a declared key | `z_declare_keyexpr` 903, `DeclaredKeyexpr::kept_with` 882, `declare_keyexpr_where` 934, `acquire_keyexpr` 417 | 3,697 | `_z_register_resource_inner` 888, `_z_declare_resource` 310, `_z_declared_keyexpr_*` | 2,746 | +951 |
+| the close | `SessionDrive::close` 1,112, `end_links` | 1,524 | `_z_session_clear`, `_z_session_close`, the cancellation tokens | 1,964 | -440 |
+
+The open is the largest family of the base by a factor of two over the next. Its doors' share is
+`z_open` 2,331 B of doors (2,183 of them lines of `wz_capi_pico::session`: `open_on_coop`, inlined,
+one caller) and `open_request` 1,258 of doors (702 of `session`, 352 of `process_pool`).
+
+### 1.2 The doors area, by file
+
+| file | wz | what zenoh-pico counts for the same work, and where |
+|---|---:|---|
+| `bytes.rs` | 5,343 | its payload bodies in `language` (`src/collections/bytes.c` 3,125, `bytes.h` 1,242, `arc_slice.h` 1,228): the attribution of `twin-budget.md` 2.4, a ledger rule |
+| `keyexpr.rs` | 5,027 | its key views and `_z_declared_keyexpr_*` in `keyexpr` (the area wz wins by 3,829) |
+| `pubsub.rs` | 5,001 | `_z_write_filter_*`, `_z_write` in `sessions`; the sample copies in `sessions` |
+| `session.rs` | 3,426 | `_z_open`, `_z_session_init`, `_z_config_client` in `sessions` |
+| `serde.rs` | 1,906 | `src/api/serialization.c` 4,886 in `doors` (wz smaller) |
+| (no source line) | 1,603 | |
+| `encoding.rs` | 1,380 | `src/api/encoding.c` 1,386 in `doors` |
+| `process_pool.rs` | 1,318 | none: `z_malloc` (no-heap, ruled) |
+| `config.rs`, `endpoint.rs` | 2,082 | `_z_str_intmap_*` in `language`, `_z_locator_from_string` in `driver` |
+| the rest | 8,346 | |
+
+zenoh-pico's doors are `src/api/api.c` 12,315, `serialization.c` 4,886, `encoding.c` 1,386.
+`base-doors.md` sections 2 to 4 read the same split at an earlier tree: most of the area's excess
+is work zenoh-pico counts in another area, so a door that is moved, not removed, moves area and
+not the total. The ruling's L4 asks for doors that validate and translate to a session command;
+the bytes that leave the total are the session work a door holds that is data of the build, or
+that the session holds again.
+
+## 2. Who owns what of the base
+
+| part | read bytes | owner | state |
+|---|---:|---|---|
+| the engine's open (`assemble`, `lend_session`, `engine_of`, `open_links`, the regions) | about 12,000 of the open's 18,444 | open-next (N1 to N6, H1) | in flight; merged here at `9a5c2f69df` |
+| transport bodies, the open's refusal by row (B3d, S1, R1 to R3) | | client-transport | in flight; merged here at `89666501f0` |
+| the declare and undeclare families, the slot core, the remote tables (`undeclare_entity` 1,907, `slot_map` 6,129, `session_tables` 5,933) | about 14,000 of sessions | twin-tables (B6), `c-abi-l3-tables.md` | the ruling ranks B6 second |
+| the receive walk and its sink (`DirectSink::event` 2,329, `engine::direct` 5,512) | | twin-sessions (B2: one walk, one sink) | in flight |
+| the put (`put_on_links` 2,708, `decide_alone`, `send_on_links`) | | landed lanes (arch-put, W5, S1) | structure final; trims only |
+| the statechart runtime (`sce_rust_runtime` 4,608 of transport) | | B1, the follow-up to SCE ADR 0159 (SCE) | owner's order: compiled machines before the doors |
+| `wz_capi_pico::bytes` | 5,343 | a ledger rule (`twin-budget.md` 2.4, section 7 item 3) | the owner's |
+| **the open's door half** (`z_open`, `open_request`) | 4,626 whole | **this lane** (C1, C2) | C1 below |
+| **the entity doors' prologue** | glue, about 40 to 80 a door (`base-doors.md` 7.1) | **this lane** (C3) | after B6's declare body |
+| **the link's life as the compiled machine's actions** (`link_life` 2,133, `UnicastLink::input` 1,579, `session_actions` 4,529, `drive` 4,081) | 12,322 of transport | **this lane** (B16, C4) | after B1 |
+
+## 3. The structure, for this lane's parts
+
+L4 (the ruling): a door validates its arguments once, translates them to one command of the
+session, maps the result to its preset's codes. For the open, what `z_open` holds beyond that:
+
+1. **The preset's numbers, computed per open from values the build fixes.** A build whose config
+   states neither a policy nor a limit (no `config-policy`, no `config-limits`: the zenoh-pico
+   preset, `OPENS_BY_REGION`) opens every session under `opening_policy()` and
+   `opening_limits()`: `resolve_open` composes nothing over them (`PolicyStatements::compose_into`
+   is `Ok(())` there, and `state_over` is compiled out). Yet `open_request` writes both into its
+   `OpenRequest` (a `SessionPolicy` and a `SessionLimits` of `SESSION_LIMIT_WORDS` words), returns
+   it through memory from its out-of-line frame, and `open_on_coop` reads them back and computes
+   from them, at run time, every number the engine's `CoopConfig` takes from the preset: the batch
+   (`pico_unicast_batch`), the lease, the keepalive, the link's receive (`pico_link_rx`), the
+   transmit queue and the sequence width (`pico_link_policy`), the session's timeouts, the
+   connect and socket timeouts, and `PicoSessionExt::new` takes the two values again. Every one of
+   those is a `const fn` of the two (`SessionLimits::pico_*`, `TxQueueConf::pico_of_snapshot`,
+   `KeepAliveConf::pico`, `SessionTimeouts::from_build`, `Quota::most`). The structure: the open's
+   snapshots are data the build fixes, carried as nothing where the build fixes them, so every number
+   the door hands the engine from them is a constant of the build.
+2. **The links, the regions, the arena's memory and the plan chosen in the door.** These are the
+   preset's choices (zenoh-pico's link set, its regions); in the target they are the preset's one
+   description, which the session's open reads (`CoopEngine::assemble` already takes them as its
+   arguments). Moving them into one preset value is an area move unless the value is a constant;
+   C2 reads that after C1 is measured.
+
+B16 (L2): `UnicastLink::input` (1,579 whole) is the link's life written as a dispatcher over the
+machine's events beside the machine's interpreted tables; with the machines compiled (B1), the
+life's actions are the compiled machine's transition bodies, and the dispatcher, the binding
+(`SessionActionsBinding`, 846 in two bodies) and the per-machine runtime copies leave together.
+It is priced by line only against B1's printed form, which is SCE's to produce.
+
+## 4. Steps, in the ruling's order for this lane
+
+| step | layer | what | expected (est.) | needs |
+|---|---|---|---|---|
+| C1 | L4, memory | the open's snapshots as the build's data (`OpenSnapshots`): zero-sized where the build opens by region, read as `opening_policy()` and `opening_limits()`; the snapshots `resolve_open` composed elsewhere | client doors -150 to -400 (the two values' write in `open_request`, their read in `z_open`, the numbers folded to constants), sessions 0; open Ir -40 to -120 (one `SessionLimits` and one `SessionPolicy` written and read less); receive Ir 0 | none: built here |
+| C2 | L4 | the preset's choices (links, regions, memory, plan) one constant description the session's open reads | read after C1: about neutral unless it folds | C1's measure |
+| C3 | L4 | the entity doors' prologue (`base-doors.md` 7.1): one non-generic body that reads the session and the key in zenoh-pico's order | client -50 to -100, twin -150 to -300 | B6's declare body, the order of zenoh-pico's checks read door by door |
+| C4 | L2 | B16: the link's life as the compiled machine's actions | priced against B1's printed form | B1 (SCE) |
+
+C1's test: `open_snapshot_tests` in `wz-capi-pico` `session.rs`:
+`a_region_build_opens_under_the_snapshots_its_config_resolves_to` (region builds: what
+`resolve_open` composes for an empty config and for a config that names endpoints and a mode is
+what `OpenSnapshots` reads; red if a source of a policy or a limit is added to the open of a region
+build without the cfg of `OpenSnapshots`, or if `OpenSnapshots::policy` or `limits` answer
+another value than the build's opening ones), and `a_build_that_states_snapshots_opens_under_what_it_stated`
+(other builds: the values handed are the values read; red if `OpenSnapshots` reads the build's
+constants there).
+
+## 5. Landed
+
+| commit | step | what | tests |
+|---|---|---|---|
+| (this commit) | the design | sections 1 to 4 | none |
