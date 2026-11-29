@@ -247,4 +247,10 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 
 ## 9. Landed steps
 
-None yet; each row is filled with its commit as it lands.
+| commit | what | coherent measurement point |
+|---|---|---|
+| `a6bbb3e00d` | this document | (docs) |
+| `2fff97539a` | AS7's three commits taken back (the twin grew 2,523 B over them, main's reading of `17fea3c620`) | yes: the host as AS8 left it |
+| `90fbd1f2ea` | AS8's compile and clippy reds: a recovery get's row taken with no record handed back by value, `no_get_stands` on the token | yes: the first SHA of this lane expected to build |
+
+P1 is not written yet (section 7 is its plan).
