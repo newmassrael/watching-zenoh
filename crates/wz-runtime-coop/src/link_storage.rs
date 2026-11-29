@@ -21,7 +21,9 @@ use core::cell::Cell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
+use wz_session_core::byte_cells::{
+    ByteBuf, CellFlag, CountCell, CountedBuf, CountedByteCells, LentByteCells,
+};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
@@ -63,11 +65,15 @@ pub trait RxStore {
         false
     }
 
-    /// Whether a payload keeps bytes of the buffer beside the link: the link then must not write
-    /// below where it has read to, and leaves the buffer before it would ([`Self::leave`]). A
-    /// buffer of the link's own is never shared.
-    fn shared(&self) -> bool {
-        false
+    /// The count of the holders of a buffer of a pool ([`Self::bytes_watched`]).
+    type Count: CountCell;
+
+    /// [`Self::bytes`], with the count of the buffer's holders beside them, read where the link
+    /// writes the bytes: above 1, a payload keeps bytes of the buffer, and the link leaves it
+    /// before it writes below where it has read to ([`Self::leave`]). `None` beside the bytes of
+    /// a buffer no payload can share, the link's own.
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
+        self.bytes().map(|bytes| (bytes, None))
     }
 
     /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
@@ -84,6 +90,9 @@ pub trait RxStore {
 }
 
 impl<B: AsMut<[u8]>> RxStore for B {
+    // A buffer of the link's own counts no holder: no payload shares it.
+    type Count = Cell<usize>;
+
     fn capacity(&mut self) -> usize {
         self.as_mut().len()
     }
@@ -123,6 +132,8 @@ impl<F: CellFlag> PooledRx<F> {
 }
 
 impl<F: CellFlag> RxStore for PooledRx<F> {
+    type Count = F::Count;
+
     fn capacity(&mut self) -> usize {
         self.pool.size()
     }
@@ -143,8 +154,15 @@ impl<F: CellFlag> RxStore for PooledRx<F> {
         self.starved && self.pool.in_use() >= self.pool.capacity()
     }
 
-    fn shared(&self) -> bool {
-        self.held.as_ref().is_some_and(CountedBuf::is_shared)
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
+        if self.held.is_none() {
+            self.held = self.pool.claim();
+        }
+        self.starved = self.held.is_none();
+        self.held.as_mut().map(|held| {
+            let (bytes, count) = held.split();
+            (bytes, Some(count))
+        })
     }
 
     fn leave(&mut self, from: usize, to: usize) -> bool {
@@ -681,6 +699,8 @@ pub enum RxBuffer<F: CellFlag = Cell<bool>> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> RxStore for RxBuffer<F> {
+    type Count = <LinkRx<F> as RxStore>::Count;
+
     fn capacity(&mut self) -> usize {
         match self {
             Self::Owned(bytes) => bytes.len(),
@@ -708,10 +728,10 @@ impl<F: CellFlag> RxStore for RxBuffer<F> {
         }
     }
 
-    fn shared(&self) -> bool {
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
         match self {
-            Self::Owned(_) => false,
-            Self::Lent(lent) => lent.shared(),
+            Self::Owned(bytes) => Some((bytes.as_mut_slice(), None)),
+            Self::Lent(lent) => lent.bytes_watched(),
         }
     }
 

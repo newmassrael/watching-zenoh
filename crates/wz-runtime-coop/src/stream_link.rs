@@ -70,6 +70,7 @@ use crate::session_drive::{
     InputWaiter, LinkOpenError, LinkProto, SessionDatagramLink, WaitsInLoop,
 };
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
+use wz_session_core::byte_cells::CountCell;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
@@ -1383,7 +1384,9 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         };
         // A link of a pool that holds no buffer and finds none free reads nothing: what its peer
         // sent waits in the stack (`SessionDatagramLink::waits_for_buffer`).
-        let Some(mut bytes) = buf.bytes() else {
+        // The count of the buffer's holders is read beside its bytes, so a payload that shares the
+        // buffer is seen where the link would write below where it has read to.
+        let Some((mut bytes, mut holders)) = buf.bytes_watched() else {
             return false;
         };
         let mut start = self.rx.spent.get();
@@ -1452,13 +1455,16 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         // again; meanwhile it holds no input to take, so it waits for a buffer as a
                         // link the pool has none for does (`SessionDatagramLink::waits_for_buffer`)
                         // rather than turn on a part it cannot read.
-                        let shared = B::POOLED && buf.shared();
+                        let shared = B::POOLED
+                            && holders.is_some_and(|count| {
+                                count.get(core::sync::atomic::Ordering::Acquire) > 1
+                            });
                         if shared {
                             if !buf.leave(start, held) {
                                 break Behind::Unread;
                             }
-                            bytes = match buf.bytes() {
-                                Some(bytes) => bytes,
+                            (bytes, holders) = match buf.bytes_watched() {
+                                Some(view) => view,
                                 None => break Behind::Unread,
                             };
                             #[cfg(test)]

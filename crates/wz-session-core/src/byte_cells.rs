@@ -426,6 +426,20 @@ impl<F: CellFlag> CountedBuf<F> {
         unsafe { core::slice::from_raw_parts(self.base(), self.len) }
     }
 
+    /// The buffer's bytes, mutably, and the count of its holders beside them: what its link reads
+    /// where it writes the bytes, to leave the buffer first while a payload shares it.
+    pub fn split(&mut self) -> (&mut [u8], &F::Count) {
+        // SAFETY: the bytes follow the head in the cell and the two do not overlap; the bytes are
+        // reached through `&mut self` alone, as in `Self::as_mut_slice`, and the count only through
+        // a shared reference, as every holder reaches it.
+        unsafe {
+            (
+                core::slice::from_raw_parts_mut(self.base(), self.len),
+                &(*self.head.as_ptr()).refs,
+            )
+        }
+    }
+
     /// The buffer's head, which a payload that keeps bytes of it counts itself in.
     pub fn head(&self) -> NonNull<CellHead<F::Count>> {
         self.head
