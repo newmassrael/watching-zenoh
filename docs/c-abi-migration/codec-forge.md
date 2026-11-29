@@ -335,29 +335,6 @@ B2's owner, or after B2 has landed.
   `read_oam` judged against another space). Expected: -100 to -300 B where a build reads Oams
   lent (`rx-control`, `rx-lent-control`), receive Ir of an Oam lower, of a data record unchanged.
 
-- **RD5, the handshake chains.** `inbound::read_control` reads an Init, an Open, a Close and a
-  KeepAlive as their views' `decode_with` with one hook, `ext_chain::HandshakeChain`, which the
-  read shows each entry of the chain: the header rule's verdict, the patch level and the remote
-  bound (`ChainAnswers::note_shown`, which decodes only an entry of their one identity, a z64 at
-  id 0x7) and, on `session-slot`, the refusal of keeping an entry, held and answered by
-  `finish` after the body's own refusals, in the decoder's order. `read_handshake_chain` and
-  its walk over the view (each entry decoded a second time, through a trait object) are gone. An
-  Init's region name is taken from the view at the last region entry the read showed
-  (`finish_init`), so a chain without one is walked once. A build that keeps no chain lent
-  every entry to see whether it refused; the lent form of an entry holds whatever the view read
-  (its arms copy the view's fields, a destination of the view's own bounds), so the lend is gone
-  and the read is the check. Tests: `control_read_tests::the_region_is_read_at_the_last_region_entry_the_read_showed`
-  (new; red if `self.shown += 1` moves under the region's test, or `ChainAnswers::answers`
-  stops naming the patch identity), `control_read_tests::an_entry_the_view_reads_is_lent_whole`
-  (new; red if the lent form of an entry gains a bound the view does not apply, which would make
-  the dropped lend a refusal again), and the reader-against-decoder oracle on every wire and
-  prefix (`the_in_place_reader_agrees_with_the_decoder_on_every_wire_and_prefix`, the slot
-  profile included) as before. Expected: -300 to -700 B in the client and the API twin
-  (`read_walk` about 460 B, the four arms' `walked` set-ups, against one out-of-line
-  `show` and the four views' reads instantiated with the hook); open Ir lower (one decode per
-  entry where two were, a second only for a patch level, a bound or a kept entry); data path 0.
-  The Join and the transport Oam keep `check_ext_chain` in this step.
-
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -413,10 +390,3 @@ Listed per step with the commit, in section 5.
   `wz-session-core` with `--features codec-frame,rx-control,rx-lent-control --all-targets` (the
   Oam's reader without a final's), `--features codec-frame,rx-control,rx-lent-control,transport-stats --all-targets`
   (the counters' class) and `--no-default-features --features storage-profile,session-multicast,codec-frame,rx-control,rx-lent-control`.
-- RD5 (the handshake chains): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features storage-profile,session-unicast,codec-frame,codec-init-body,codec-open-body,codec-close,codec-keep-alive control_read_tests::`
-  (`handshake-regions` is a default), the same with `,session-slot` (the kept-entry refusal),
-  `... --no-default-features --features alloc,storage-profile,session-unicast,codec-frame,codec-init-body,codec-open-body,codec-close,codec-keep-alive control_read_tests::` (no regions) and
-  `... --no-default-features --features alloc,storage-profile,session-unicast,codec-frame,codec-close control_read_tests::`
-  (no answers: `note_shown` reads nothing); clippy of `wz-session-core` with each of those
-  feature sets `--all-targets`; the consumers of `read_control`: `wz-capi-coop` with
-  `--features group,app-transport --all-targets`.
