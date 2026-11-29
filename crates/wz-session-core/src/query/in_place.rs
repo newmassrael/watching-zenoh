@@ -601,8 +601,8 @@ mod tests {
         QueryPeer::default().dispatch_iteration_event(
             &mut lent,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::request_of_frame(
-                &decoded,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -879,8 +879,12 @@ mod tests {
                 .encode_to_vec();
             let decoded =
                 RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-            let record =
-                InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
             let mut room = KeyexprBuf::new();
             let mut finals = FinalStage::new();
             let pinned =
@@ -1162,8 +1166,8 @@ mod tests {
         QueryPeer::default().dispatch_iteration_event(
             &mut reg,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::request_of_frame(
-                &decoded,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1223,8 +1227,12 @@ mod tests {
     fn an_own_space_alias_pins_the_lent_query_under_our_key() {
         let (wire, peer, own) = own_space_fixture();
         let decoded = RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-        let record =
-            InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Request(&decoded),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
         let mut room = KeyexprBuf::new();
         let mut finals = FinalStage::new();
         let query = QueryPeer::default()
@@ -1245,8 +1253,12 @@ mod tests {
     fn without_an_own_space_the_lent_query_pins_nothing() {
         let (wire, peer, _) = own_space_fixture();
         let decoded = RequestView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
-        let record =
-            InPlaceRecord::request_of_frame(&decoded, true, 0, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Request(&decoded),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
         let mut room = KeyexprBuf::new();
         let mut finals = FinalStage::new();
         let pinned = QueryPeer::default().pin_request_in_place(

@@ -760,7 +760,12 @@ mod tests {
     ) -> (Vec<Seen>, Vec<Seen>, InPlaceFallbacks) {
         let (mut lent, lent_seen) = recording(pattern);
         prepare(&mut lent);
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         lent.dispatch_iteration_event(IterationEvent::InPlace(record));
 
         let (mut owned, owned_seen) = recording(pattern);
@@ -1254,7 +1259,12 @@ mod tests {
     ) -> Vec<String> {
         let (mut registry, seen) = recording(pattern);
         let (table, _) = registry.split_mut();
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         table.dispatch_iteration_event(side, IterationEvent::InPlace(record));
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
@@ -1394,7 +1404,12 @@ mod tests {
     fn a_lent_push_is_the_sample_the_fan_out_hands_and_a_key_past_the_row_is_owed() {
         let wire = own_space_wire();
         let push = own_space_push(&wire);
-        let record = InPlaceRecord::push_of_frame(&push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         let (mut registry, _) = recording("**");
         let (table, _) = registry.split_mut();
 
@@ -1521,7 +1536,12 @@ mod tests {
         push: &PushRead<'_>,
     ) -> Vec<(u32, String)> {
         let mut heard = KeysHeard::default();
-        let record = InPlaceRecord::push_of_frame(push, false, 7, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
         peer.dispatch_iteration_event(tables, &mut heard, IterationEvent::InPlace(record));
         heard.0
     }

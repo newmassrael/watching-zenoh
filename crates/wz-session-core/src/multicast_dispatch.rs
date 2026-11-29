@@ -1269,8 +1269,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             for retraction in member.retracted() {
                 let declare = retraction.lent();
                 sink.record(
-                    crate::driver_loop::InPlaceRecord::declare_of_frame(
-                        &declare,
+                    crate::driver_loop::InPlaceRecord::of_frame(
+                        crate::driver_loop::RecordView::Declare(&declare),
                         true,
                         0,
                         crate::qos::Priority::DEFAULT,

@@ -7186,9 +7186,13 @@ mod tests {
             ),
             ..Default::default()
         };
-        let record =
-            InPlaceRecord::declare_of_frame(&declare, true, 0, crate::qos::Priority::DEFAULT)
-                .sent_by(3);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )
+        .sent_by(3);
         let mut registry = SubscriberRegistry::new();
         registry.dispatch_iteration_event(IterationEvent::InPlace(record.past_sender_bound()));
         assert_eq!(

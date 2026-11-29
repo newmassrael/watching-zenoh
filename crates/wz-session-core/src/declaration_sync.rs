@@ -298,8 +298,8 @@ mod tests {
         let wire = lent(&build_declare_final_reply(7));
         let view = wz_codecs::lent::Declare::decode(&mut SceCursor::new(&wire)).expect("decodes");
         let record = || {
-            IterationEvent::InPlace(InPlaceRecord::declare_of_frame(
-                &view,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&view),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -317,9 +317,12 @@ mod tests {
         ));
         let view =
             wz_codecs::lent::Declare::decode(&mut SceCursor::new(&initial)).expect("decodes");
-        let progress = declaration_progress_in(IterationEvent::InPlace(
-            InPlaceRecord::declare_of_frame(&view, true, 0, crate::qos::Priority::DEFAULT),
-        ));
+        let progress = declaration_progress_in(IterationEvent::InPlace(InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&view),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )));
         assert!(progress.initial_scope, "the initial interest's scope begun");
 
         // CONTROL: an event that lends no Declare shows neither.

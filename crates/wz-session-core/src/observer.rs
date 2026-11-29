@@ -3481,8 +3481,8 @@ mod queryable_interest_reply_tests {
                 .encode_to_vec();
             let view =
                 wz_codecs::lent::Interest::decode(&mut SceCursor::new(&wire)).expect("decodes");
-            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-                &view,
+            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Interest(&view),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,

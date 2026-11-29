@@ -1264,9 +1264,9 @@ pub(crate) enum RecordView<'a, 'f> {
 }
 
 impl<'a, 'f> InPlaceRecord<'a, 'f> {
-    /// The record of a frame at `sn` on the `reliable` channel and `priority`
-    /// band. Built by the unicast receive path alone (and the tests that stand
-    /// in for it).
+    /// The record `record`, the view the walk read, of a frame at `sn` on the `reliable` channel
+    /// and `priority` band: the one constructor, whatever the kind. Built by the unicast receive
+    /// path (`lent_in_place`), the group's lent retractions, and the tests that stand in for them.
     #[cfg(all(
         any(
             test,
@@ -1296,7 +1296,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     )]
     // Unused in a slot build that reads no kind of record (no `rx-*`, no request codec).
     #[allow(dead_code)]
-    fn of_frame(
+    pub(crate) fn of_frame(
         record: RecordView<'a, 'f>,
         reliable: bool,
         sn: u64,
@@ -1333,182 +1333,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             past_sender_bound: false,
             _frame: core::marker::PhantomData,
         }
-    }
-
-    /// A Push record of a frame (see [`Self::reliable`] and its siblings).
-    #[cfg(all(
-        feature = "codec-push",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        ),
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn push_of_frame(
-        push: &'a crate::network_message::PushRead<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(RecordView::Push(push), reliable, sn, priority)
-    }
-
-    /// A Request record of a frame.
-    #[cfg(all(
-        feature = "codec-request",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn request_of_frame(
-        request: &'a wz_codecs::request::RequestView<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(RecordView::Request(request), reliable, sn, priority)
-    }
-
-    /// A Response record of a frame.
-    #[cfg(all(
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        ),
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn response_of_frame(
-        response: &'a wz_codecs::response::ResponseView<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(RecordView::Response(response), reliable, sn, priority)
-    }
-
-    /// A Declare record of a frame, where control records are lent.
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-declare",
-        feature = "rx-control",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn declare_of_frame(
-        declare: &'a wz_codecs::lent::Declare<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(RecordView::Declare(declare), reliable, sn, priority)
-    }
-
-    /// A ResponseFinal record of a frame, where control records are lent.
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-frame",
-        feature = "codec-response-final",
-        feature = "rx-response",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn response_final_of_frame(
-        response_final: &'a wz_codecs::lent::ResponseFinal<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(
-            RecordView::ResponseFinal(response_final),
-            reliable,
-            sn,
-            priority,
-        )
-    }
-
-    /// An Interest record of a frame, where control records are lent.
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-frame",
-        feature = "rx-control",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn interest_of_frame(
-        interest: &'a wz_codecs::lent::Interest<'f>,
-        reliable: bool,
-        sn: u64,
-        priority: crate::qos::Priority,
-    ) -> Self {
-        Self::of_frame(RecordView::Interest(interest), reliable, sn, priority)
     }
 
     /// Whether the carrying frame rode the reliable channel.
@@ -2597,8 +2421,8 @@ fn scope_lent_record<'a, 'f>(
     match record.declare().map(|declare| member.scope_lent(declare)) {
         Some(Ok(Some(declare))) => {
             let declare: &'a wz_codecs::lent::Declare<'f> = scoped.insert(declare);
-            InPlaceRecord::declare_of_frame(
-                declare,
+            InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(declare),
                 record.reliable(),
                 record.sn(),
                 record.priority(),
@@ -2934,7 +2758,12 @@ mod record_view_tests {
     #[test]
     fn a_pushs_kind_is_push() {
         let push = PushRead::default();
-        let record = InPlaceRecord::push_of_frame(&push, false, 1, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
         assert_eq!(record.kind(), RecordKind::Push);
     }
 
@@ -2944,8 +2773,12 @@ mod record_view_tests {
     #[test]
     fn a_requests_kind_is_request() {
         let request = wz_codecs::request::RequestView::default();
-        let record =
-            InPlaceRecord::request_of_frame(&request, false, 1, crate::qos::Priority::DEFAULT);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Request(&request),
+            false,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
         assert_eq!(record.kind(), RecordKind::Request);
     }
 
