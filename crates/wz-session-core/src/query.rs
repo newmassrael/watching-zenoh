@@ -2747,12 +2747,12 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     }
 }
 
-/// ARCHITECTURE section 9.2 -- the dispatch of a Request the in-place receive
-/// path lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the dispatch of a Request the in-place receive
+// path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
 
-/// A peer's query handed to the queryables it reaches one at a time, each with no lock held.
+// A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 pub mod pinned;
 

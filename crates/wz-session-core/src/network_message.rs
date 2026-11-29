@@ -2360,7 +2360,7 @@ fn walk_kept_records<'f>(
     Ok((payload.len().saturating_sub(cursor.remaining()), stopped))
 }
 
-/// The pull of a payload's records on the form that lends every kind.
+// The pull of a payload's records on the form that lends every kind.
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-lent-control",
@@ -2480,8 +2480,8 @@ fn admit_lent(
     }
 }
 
-/// The readers of the parts of a body that a Push, a Request and a Response carry alike: a Put's
-/// or a Del's body, a key and an extension chain. The union of the gates of their readers.
+// The readers of the parts of a body that a Push, a Request and a Response carry alike: a Put's
+// or a Del's body, a key and an extension chain. The union of the gates of their readers.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2523,8 +2523,8 @@ fn admit_lent(
 ))]
 pub(crate) mod body_read;
 
-/// The reader of a Push: on the walks that lend one (`lend_push`), and on the owned parse
-/// (`decode_one_record`), which a build with an allocator has.
+// The reader of a Push: on the walks that lend one (`lend_push`), and on the owned parse
+// (`decode_one_record`), which a build with an allocator has.
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-push",
@@ -2538,8 +2538,8 @@ pub(crate) mod body_read;
 ))]
 pub(crate) mod push_read;
 
-/// The reader of a Request read where its frame lies (`read_request`) in a build that reads the
-/// Put and the Del a Request carries, which it reads by the readers of a Push's body.
+// The reader of a Request read where its frame lies (`read_request`) in a build that reads the
+// Put and the Del a Request carries, which it reads by the readers of a Push's body.
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-request",
@@ -2552,8 +2552,8 @@ pub(crate) mod push_read;
 ))]
 mod request_read;
 
-/// The reader of a Response read where its frame lies (`read_response`), whose Reply's Put or Del
-/// is read by the readers of a Push's body.
+// The reader of a Response read where its frame lies (`read_response`), whose Reply's Put or Del
+// is read by the readers of a Push's body.
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",

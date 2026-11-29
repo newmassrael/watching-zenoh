@@ -4110,6 +4110,12 @@ layer_c0_test_discipline() {
     # drives each rule over a fixture crate.
     _runci_leg totality_debt_gate.selftest -- python3 scripts/lib/totality_debt_gate.py --selftest
     _runci_leg totality_debt_gate --after totality_debt_gate.selftest -- python3 scripts/lib/totality_debt_gate.py --check
+    # A `mod NAME;` whose file opens with inner docs carries no outer doc: rustdoc reads the two as
+    # one text and resolves its links in the parent's scope, where the module's own names are not,
+    # the findings Layers C1bz and C1bzr count after a build and report with no source location.
+    # The selftest drives each rule over an in-memory tree.
+    _runci_leg doc_merge_gate.selftest -- python3 scripts/lib/doc_merge_gate.py --selftest
+    _runci_leg doc_merge_gate --after doc_merge_gate.selftest -- python3 scripts/lib/doc_merge_gate.py --check
     # R3733 -- the feature model a crate's state machines are gated by (sources/features/, SCE's
     # element gate) is generated from the crate's own cargo features, and is held to them: a model
     # that drifted from the manifest lets a machine gate on a feature the crate does not have.
@@ -16453,6 +16459,8 @@ layer_c1bx_tls_record_oracle() {
 # carrying both an outer `///` doc on its `pub mod x;` and an inner `//!` doc in
 # `x.rs`, which merges the two and then resolves the merged text's relative links
 # against the CRATE ROOT. Fully qualifying is the fix.
+# `scripts/lib/doc_merge_gate.py` refuses the shape itself: such a module's outer doc is a `//`
+# comment, so its `//!` resolves in the module.
 #
 # R311y711 cleared 15 crates by fixing all 18 of their findings, which is why the
 # budget below is 12 crates and not 27. The totals it carries are 639 across

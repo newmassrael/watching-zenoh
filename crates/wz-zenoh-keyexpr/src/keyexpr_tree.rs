@@ -64,28 +64,28 @@
 
 use crate::{keyexpr, OwnedKeyExpr};
 
-/// Allows importing all of the KeTree traits at once.
+// Allows importing all of the KeTree traits at once.
 pub mod traits;
 pub use traits::*;
 
-/// An implementation of a KeTree whose nodes are shared, and accessed through a token.
+// An implementation of a KeTree whose nodes are shared, and accessed through a token.
 pub mod arc_tree;
 pub use arc_tree::{DefaultToken, KeArcTree};
 
-/// An implementation of a KeTree that owns all of its nodes.
+// An implementation of a KeTree that owns all of its nodes.
 pub mod box_tree;
 pub use box_tree::KeBoxTree;
 
-/// KeTrees can store their children in different manners.
-///
-/// This module contains a few implementations.
+// KeTrees can store their children in different manners.
+//
+// This module contains a few implementations.
 pub mod impls;
 pub use impls::DefaultChildrenProvider;
 
 mod iters;
 pub use iters::*;
 
-/// Small pieces the trees share.
+// Small pieces the trees share.
 pub mod support;
 
 // The tests draw their key expressions from the fuzzer, which is the crate's `std` feature's.

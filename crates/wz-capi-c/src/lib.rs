@@ -205,8 +205,8 @@ pub mod session;
 // `#if (defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API))`
 // upstream, so it carries the same two-feature gate. On any other arm its
 // symbols would name types no header declares.
-/// The merge `zenoh_ext`'s querying subscriber makes between its queries' replies and
-/// the live samples that arrive meanwhile. Carries the same gate, for the same reason.
+// The merge `zenoh_ext`'s querying subscriber makes between its queries' replies and
+// the live samples that arrive meanwhile. Carries the same gate, for the same reason.
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -219,17 +219,17 @@ mod fetching;
 ))]
 pub mod shm;
 pub mod slice;
-/// R311y563 — the zenoh-c `source_info` owned family (§5.27): the
-/// `z_owned_source_info_t` / loaned / moved trio plus its seven functions, and
-/// what the six option structs' `source_info` fields were waiting on.
-///
-/// UNSTABLE-gated, because upstream gates every one of them: the option fields
-/// sit behind `#if defined(Z_FEATURE_UNSTABLE_API)` and so do
-/// `z_source_info_new` / `_id` / `_sn` / `_loan` / `_drop` /
-/// `z_internal_source_info_*` / `z_sample_source_info`
-/// (`zenoh_commons.h:4410, 5189-5223`). The y536 rule — a symbol's cfg is the
-/// OR of every arm that uses it — read forwards: every user here is gated, so
-/// the module is.
+// R311y563 — the zenoh-c `source_info` owned family (§5.27): the
+// `z_owned_source_info_t` / loaned / moved trio plus its seven functions, and
+// what the six option structs' `source_info` fields were waiting on.
+//
+// UNSTABLE-gated, because upstream gates every one of them: the option fields
+// sit behind `#if defined(Z_FEATURE_UNSTABLE_API)` and so do
+// `z_source_info_new` / `_id` / `_sn` / `_loan` / `_drop` /
+// `z_internal_source_info_*` / `z_sample_source_info`
+// (`zenoh_commons.h:4410, 5189-5223`). The y536 rule — a symbol's cfg is the
+// OR of every arm that uses it — read forwards: every user here is gated, so
+// the module is.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub mod source_info;
 // What a call states beyond the zenoh-c options (links, retry, all-or-none, a target node), as the
@@ -245,9 +245,9 @@ pub mod sub;
 #[cfg(feature = "switch-doors")]
 pub mod switch_doors;
 pub mod sync;
-/// R311y568 — the THREAD family (`z_owned_task_t` and its four operations), the
-/// last of upstream's C-shaped concurrency helpers this crate did not export.
-/// Its mutex and condvar siblings are [`crate::sync`].
+// R311y568 — the THREAD family (`z_owned_task_t` and its four operations), the
+// last of upstream's C-shaped concurrency helpers this crate did not export.
+// Its mutex and condvar siblings are [`crate::sync`].
 pub mod task;
 // A time base the program supplies, which the timers of a session opened from a config naming it
 // run on (`wz_capi_c_time_base_*`). A wz-own door set upstream has no counterpart of, off by
@@ -255,14 +255,14 @@ pub mod task;
 #[cfg(feature = "time-base")]
 pub mod time_base;
 pub mod timestamp;
-/// R311y573 — zenoh-ext's DEPRECATED standalone families
-/// (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
-/// behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,
-/// 6120,6350-6371,6400-6435,6727-6737`) and a build without that axis exports
-/// neither, so this module carries the same gate. Without it wz would OVER-export 18
-/// symbols on the no-unstable arm — the direction R311y570's reverse census
-/// exists to catch, and the y536 rule read forwards: every user of the option
-/// structs' unstable fields is gated, so the module is.
+// R311y573 — zenoh-ext's DEPRECATED standalone families
+// (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
+// behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,
+// 6120,6350-6371,6400-6435,6727-6737`) and a build without that axis exports
+// neither, so this module carries the same gate. Without it wz would OVER-export 18
+// symbols on the no-unstable arm — the direction R311y570's reverse census
+// exists to catch, and the y536 rule read forwards: every user of the option
+// structs' unstable fields is gated, so the module is.
 #[cfg(all(
     feature = "query",
     feature = "queryable",

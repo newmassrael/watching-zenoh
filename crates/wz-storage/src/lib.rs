@@ -25,14 +25,14 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-/// R311y56 — the §5.24 storage manager *config* data model
-/// ([`storage_config::StorageConfig`] + [`storage_config::GarbageCollectionConfig`]):
-/// the declarative description of one named storage (name / key_expr / volume_id /
-/// complete / strip_prefix / GC) a storage MANAGER reads to create + drive it. The
-/// wz mirror of zenoh `zenoh-backend-traits` `StorageConfig`. FOUNDATIONAL: the
-/// typed model only; the behaviors that read each field (complete-flag /
-/// strip-prefix / garbage-collection) + the consumer (multi-storage-host) are
-/// their own atoms.
+// R311y56 — the §5.24 storage manager *config* data model
+// ([`storage_config::StorageConfig`] + [`storage_config::GarbageCollectionConfig`]):
+// the declarative description of one named storage (name / key_expr / volume_id /
+// complete / strip_prefix / GC) a storage MANAGER reads to create + drive it. The
+// wz mirror of zenoh `zenoh-backend-traits` `StorageConfig`. FOUNDATIONAL: the
+// typed model only; the behaviors that read each field (complete-flag /
+// strip-prefix / garbage-collection) + the consumer (multi-storage-host) are
+// their own atoms.
 pub mod storage_config;
 
 // R311uw — the `storage-backend` atom (§5.11 storage, 1/4): the pluggable
@@ -70,11 +70,11 @@ pub mod storage_volume;
 
 pub mod storage_manager;
 
-/// R2785 — the §5.23 `adminspace-config-hotreload` DECLARATIVE input: the
-/// storage manager's `plugins.storage_manager` document read the way upstream's
-/// `PluginConfig` reader reads it, and upstream's `ConfigDiff` between two of
-/// them. The base a startup config and a runtime config write share; the host
-/// holding the storage manager applies the diffs.
+// R2785 — the §5.23 `adminspace-config-hotreload` DECLARATIVE input: the
+// storage manager's `plugins.storage_manager` document read the way upstream's
+// `PluginConfig` reader reads it, and upstream's `ConfigDiff` between two of
+// them. The base a startup config and a runtime config write share; the host
+// holding the storage manager applies the diffs.
 #[cfg(feature = "adminspace-config-hotreload")]
 pub mod storage_plugin_config;
 

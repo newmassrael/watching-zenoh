@@ -2700,9 +2700,9 @@ where
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 pub type BlockFirstHandoff = alloc::boxed::Box<dyn Fn(BlockFirstJob) + Send + Sync>;
 
-/// What a session queues of a send its owner defers while it holds a lock of its own
-/// ([`SessionLinkActions::install_send_deferral`], [`crate::send_deferral`]): a copy of the
-/// message's encoded body.
+// What a session queues of a send its owner defers while it holds a lock of its own
+// ([`SessionLinkActions::install_send_deferral`], [`crate::send_deferral`]): a copy of the
+// message's encoded body.
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 mod send_deferral;
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
