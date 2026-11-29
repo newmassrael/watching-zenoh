@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The registry of a session whose shape the build fixes, laid out as fields of the session's
-//! region (`crate::region::StateRegion`) instead of lent from an arena: the registry, the rows of
-//! the application's tables, of the one face's set and of the session's own gets, each table placed
-//! over its rows by the region's one walk (`place_region`). A build of this form takes no face
+//! The application's half and the registry of a session whose shape the build fixes, laid out as
+//! fields of the session's region (`crate::region::StateRegion`) instead of lent from an arena:
+//! the two, the rows of the application's tables, of the one face's set and of the session's own
+//! gets, each table placed over its rows by the region's one walk (`place_region`). A build of this form takes no face
 //! beside its dial role's (`listen` and `group` lay their arena out at the open), so the region
 //! holds one set, which the dial role's face's record holds from the open on (`FaceSet::placed`).
 //!
-//! The registry lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
-//! ([`RegionField`]) does, so the session state that holds the handle lets the registry go before
-//! the round it delivers to, as a registry it held by value did.
+//! Each of the two lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
+//! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
+//! order, before the round the registry delivers to, as values it held by value would go.
 
 use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr::{self, addr_of_mut, NonNull};
@@ -22,7 +22,9 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 
 #[cfg(feature = "local-queryable")]
 use super::described::GetRows;
-use super::described::{FaceTableRows, RegistryRowsAt, FACE_TABLE_LINES, REGISTRY_LINES};
+use super::described::{
+    AppRowsAt, FaceTableRows, RegistryRowsAt, APP_LINES, FACE_TABLE_LINES, REGISTRY_LINES,
+};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -30,7 +32,7 @@ use super::described::{FaceTableRows, RegistryRowsAt, FACE_TABLE_LINES, REGISTRY
 use super::DeclWatches;
 #[cfg(feature = "local-queryable")]
 use super::Gets;
-use super::{CoopSinks, FaceTables, Registry, FACE_SETS};
+use super::{AppHold, CoopSinks, FaceTables, Registry, FACE_SETS};
 use crate::engine::{CoopRows, RoundDelivery};
 use crate::region::RegionField;
 
@@ -53,38 +55,53 @@ struct RegistryRows {
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
 unsafe impl ZeroEmpty for RegistryRows {}
 
-/// The registry of a session of the build's shape and its rows, a field of the session's region.
+/// The application's half and the registry of a session of the build's shape and their rows, a
+/// field of the session's region.
 pub(crate) struct RegistryRegion {
+    app: MaybeUninit<AppHold>,
     registry: MaybeUninit<Registry>,
     rows: RegistryRows,
 }
 
-// SAFETY: a `MaybeUninit`, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
+// SAFETY: two `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows
+// (`ZeroEmpty`).
 unsafe impl ZeroEmpty for RegistryRegion {}
 
-/// The lines of a [`RegistryRegion`]'s description, at most: the registry's own, and each set's.
-pub(crate) const REGISTRY_REGION_LINES: usize = REGISTRY_LINES + FACE_SETS * FACE_TABLE_LINES;
+/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the
+/// registry's own, and each set's.
+pub(crate) const REGISTRY_REGION_LINES: usize =
+    APP_LINES + REGISTRY_LINES + FACE_SETS * FACE_TABLE_LINES;
 
 impl RegistryRegion {
-    /// The description of a registry region at `at` in a region: the registry's own description
-    /// over the rows laid out beside it, and each set's over its rows, the lines that place each of
-    /// the registry's tables over its rows and hand each its handle to the region's key arena.
+    /// The description of a registry region at `at` in a region: the application's half's and the
+    /// registry's own descriptions over the rows laid out beside them, and each set's over its
+    /// rows, the lines that place each of their tables over its rows and hand each its handle to
+    /// the region's key arena.
     pub(crate) const fn places(at: usize) -> RegionLines<REGISTRY_REGION_LINES> {
         let rows = at.wrapping_add(offset_of!(Self, rows));
         let sets = rows.wrapping_add(offset_of!(RegistryRows, sets));
         let set_rows = rows.wrapping_add(offset_of!(RegistryRows, set_rows));
-        let mut lines = RegionLines::EMPTY.with(
-            &Registry::places(
-                at.wrapping_add(offset_of!(Self, registry)),
-                RegistryRowsAt {
-                    app: rows.wrapping_add(offset_of!(RegistryRows, app)),
-                    tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
-                    #[cfg(feature = "local-queryable")]
-                    local: rows.wrapping_add(offset_of!(RegistryRows, local)),
-                },
-            ),
-            0,
-        );
+        let mut lines = RegionLines::EMPTY
+            .with(
+                &AppHold::places(
+                    at.wrapping_add(offset_of!(Self, app)),
+                    AppRowsAt {
+                        app: rows.wrapping_add(offset_of!(RegistryRows, app)),
+                        tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
+                    },
+                ),
+                0,
+            )
+            .with(
+                &Registry::places(
+                    at.wrapping_add(offset_of!(Self, registry)),
+                    RegistryRowsAt {
+                        #[cfg(feature = "local-queryable")]
+                        local: rows.wrapping_add(offset_of!(RegistryRows, local)),
+                    },
+                ),
+                0,
+            );
         let mut set = 0;
         while set < FACE_SETS {
             lines = lines.with(
@@ -129,11 +146,12 @@ impl RegistryRegion {
         }
     }
 
-    /// Make the placed registry region at `at` the session's registry and hand back its handle:
-    /// what the application's subscribers match goes to `delivery`, the application's tables are
-    /// held to `tables` and every table to `limits`. The set written by [`Self::write_parts`] is
-    /// the dial role's face's (`Self::dial_set`). Refused, the registry left unmade and `delivery`
-    /// dropped, when `limits` admit more declaration watches than the build.
+    /// Make the placed registry region at `at` the session's application's half and registry and
+    /// hand back their handles, in that order: what the application's subscribers match goes to
+    /// `delivery`, the application's tables are held to `tables` and every table to `limits`. The
+    /// set written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`). Refused,
+    /// both left unmade and `delivery` dropped, when `limits` admit more declaration watches than
+    /// the build.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` that [`Self::write_parts`] wrote and the region's walk
@@ -144,7 +162,7 @@ impl RegistryRegion {
         limits: &SessionLimits,
         tables: &TableRows,
         delivery: RoundDelivery,
-    ) -> Result<RegionField<Registry>, LendRefused> {
+    ) -> Result<(RegionField<AppHold>, RegionField<Registry>), LendRefused> {
         // The watches' events wait in the session's round where the build keeps one; a read that
         // hands each record out as it reads it hands them out itself.
         #[cfg(all(
@@ -163,10 +181,10 @@ impl RegistryRegion {
             not(wz_round)
         ))]
         let decl_watches = DeclWatches::under(limits)?;
-        // SAFETY: the caller's contract. Every field of the registry is written here or holds its
-        // empty value already: the application's tables and the count of the faces' writes at zero
+        // SAFETY: the caller's contract. Every field of the two is written here or holds its empty
+        // value already: the application's tables and the count of the faces' writes at zero
         // bytes, the session's own gets by `write_parts`, and the delivery and the watches here,
-        // each once, whole, before the registry is read.
+        // each once, whole, before either is read.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             ptr::write(addr_of_mut!((*registry).delivery), delivery);
@@ -175,10 +193,11 @@ impl RegistryRegion {
                 feature = "declarations-synced-event"
             ))]
             ptr::write(addr_of_mut!((*registry).decl_watches), decl_watches);
-            let mut held = RegionField::new(NonNull::new_unchecked(registry));
-            held.app.limit_to(limits);
-            held.app.tables.limit_to(tables);
-            Ok(held)
+            let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let mut app = RegionField::new(NonNull::new_unchecked(app));
+            app.limit_to(limits);
+            app.tables.limit_to(tables);
+            Ok((app, RegionField::new(NonNull::new_unchecked(registry))))
         }
     }
 }
@@ -221,8 +240,9 @@ mod tests {
 
     impl Drop for Block {
         fn drop(&mut self) {
-            // SAFETY: the region is dropped once, in place (its registry, never bound, is a
-            // `MaybeUninit` the drop leaves alone and holds nothing to give back); then the block
+            // SAFETY: the region is dropped once, in place (its application's half and registry,
+            // never bound, are `MaybeUninit`s the drop leaves alone and hold nothing to give back);
+            // then the block
             // goes back with the layout it was given with.
             unsafe {
                 core::ptr::drop_in_place(self.0.as_ptr());
@@ -287,13 +307,13 @@ mod tests {
         let block = Block::zeroed();
         // SAFETY: the block is a zeroed `StateRegion` this test alone reaches, freed after.
         unsafe { StateRegion::place(block.0, &SessionLimits::BUILD) };
-        // SAFETY: the registry's field of the region, read through its pointer alone.
-        let registry = unsafe {
-            addr_of!((*StateRegion::registry_at(block.0).as_ptr()).registry).cast::<Registry>()
+        // SAFETY: the application's half's field of the region, read through its pointer alone.
+        let app = unsafe {
+            addr_of!((*StateRegion::registry_at(block.0).as_ptr()).app).cast::<AppHold>()
         };
-        // SAFETY: the application's part, a field of the placed registry, a value at its placed
-        // state, referenced alone and not written.
-        let app = unsafe { &*addr_of!((*registry).app) };
+        // SAFETY: the application's half, a value at its placed state, referenced alone and not
+        // written.
+        let app = unsafe { &*app };
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // A region lays the one table of entities out at the build's bound of every kind the

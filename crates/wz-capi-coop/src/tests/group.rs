@@ -2463,7 +2463,7 @@ mod in_place {
 
     /// A member's frames end their runs of Pushes as a link's frames do, and a run whose callbacks
     /// changed nothing the group's kept Interests reconcile with owes the group's face no settle
-    /// (`Registry::settle`): the step reads every frame with no take of the session's lock after a
+    /// (`Dispatch::settle`): the step reads every frame with no take of the session's lock after a
     /// run. The first frame's run settles what the subscriber's declaration owed where the face
     /// keeps its members' Interests. CONTROL: every frame's sample is heard. Turned red by a run's
     /// end that settles the face whatever the run owed (`DirectSink::drain_pushes`).

@@ -115,13 +115,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         request: &wz_session_core::wire::RequestOwned,
     ) {
         let mut room = QueryRoom::default();
-        let core = &mut held.0;
-        let pinned = core.session.registry.pin_owned_query(
-            &mut core.transport.links,
-            records.face(),
-            request,
-            &mut room,
-        );
+        let mut hand = held.0.hand();
+        let pinned = hand.pin_owned_query(records.face(), request, &mut room);
         let Some(query) = pinned else {
             let core = &mut held.0;
             records.owe_staged_finals(&mut core.session.registry, &mut core.transport.links);
@@ -219,7 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         calls: &mut PinnedQueryables,
     ) -> bool {
         let rid = query.rid();
-        tables(&held.0.session.registry).pin_queryables(query, calls, |row| {
+        tables(&held.0.session.app).pin_queryables(query, calls, |row| {
             self.plane
                 .admit_call(generation, rid, || QueryableCall::begin(row))
         })

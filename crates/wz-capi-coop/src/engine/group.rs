@@ -2811,11 +2811,11 @@ pub(super) fn dispatch<
     use wz_session_core::response_sink::ResponseSink;
     move |event, replies| {
         let dispatched = registry.with(|lent| {
-            let (registry, faces) = lent.parts();
+            let mut hand = lent.parts();
             plane.set_arriving(generation);
-            registry.dispatch_event(faces, face, event);
-            registry.flush_pending_replies(faces, face, replies);
-            for (rid, qos) in registry.take_pending_final_rids(faces, face) {
+            hand.dispatch_event(face, event);
+            hand.flush_pending_replies(face, replies);
+            for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     replies.send_response_final(rid, qos);
                 }
@@ -2838,8 +2838,7 @@ pub(super) fn dispatch<
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     move |event, replies| {
         let dispatched = registry.with(|lent| {
-            let (registry, faces) = lent.parts();
-            registry.dispatch(faces, face, event, replies);
+            lent.parts().dispatch(face, event, replies);
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }

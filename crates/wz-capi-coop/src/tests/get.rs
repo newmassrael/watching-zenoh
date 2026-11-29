@@ -603,7 +603,7 @@ fn a_run_of_answered_gets_runs_no_bookkeeping() {
 
 /// The answers of a run of gets owe no drain of what the face's peer is owed: a Response is the
 /// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
-/// anything for that peer and no read settles the face for them (`Registry::settle`). CONTROL:
+/// anything for that peer and no read settles the face for them (`Dispatch::settle`). CONTROL:
 /// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
 /// end of its frame (`after_pushes`, of `DirectSink`'s Final or of `FaceDispatch`'s replies),
 /// which settles the face once a get.

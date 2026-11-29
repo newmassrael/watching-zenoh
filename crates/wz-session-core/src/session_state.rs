@@ -6,11 +6,12 @@
 //! deliveries go through.
 //!
 //! The state is a value with no I/O of its own. An engine names the parts it keeps of an engine of
-//! its own kind through [`SessionParts`]: the registry of its tables, the plane its queryables
-//! answer through, its pending gets and the like, each the engine's own type, and `()` for a part
-//! its build leaves out, so a build without a plane keeps no field of it and no `cfg` of a
-//! feature reaches the struct: this crate's features are unified across the workspace and the
-//! engine's are not, so a field that followed either could be there for one and not the other.
+//! its own kind through [`SessionParts`]: the application's half that holds its tables, the
+//! registry of its faces, the plane its queryables answer through and the like, each the engine's
+//! own type, and `()` for a part its build leaves out, so a build without a plane keeps no field
+//! of it and no `cfg` of a feature reaches the struct: this crate's features are unified across
+//! the workspace and the engine's are not, so a field that followed either could be there for one
+//! and not the other.
 //! What every engine keeps alike (the count of the session's own requests, where the matching
 //! listeners were last read) is this crate's; where the session's keys are kept follows the policy
 //! of its tables, which the engine names with them ([`SessionParts::Keys`]).
@@ -22,21 +23,23 @@ use core::cell::Cell;
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
-use crate::pending_get::SessionFaces;
 use crate::replay_pacing::ReplayPacing;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
 
 /// The parts of a session's state an engine keeps in types of its own: each is `()` where the
-/// engine's build leaves the part out. The registry is the one part the state reads itself: it
-/// keeps the session's tables ([`Self::tables`]), which the session's own declarations are
-/// numbered and named by, and its faces ([`Self::faces`]), which its pending gets are asked of.
+/// engine's build leaves the part out. The application's half is the one part the state reads
+/// itself: it keeps the session's tables ([`Self::tables`]), which the session's own declarations
+/// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
-    /// What the application holds and what the peers declared. It is the session's, so it outlives
-    /// each link: a new link is dispatched to the same registry.
+    /// What the application holds: the session's tables, once for the session however many faces
+    /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
+    /// before the state, whose sets read the keys it holds.
+    type App;
+    /// What the session keeps of its faces beside their records: where the application's
+    /// deliveries go, what builds each face's set, what the faces that went still owe. It is the
+    /// session's, so it outlives each link: a new link is dispatched to the same registry.
     type Registry;
-    /// The faces the registry keeps: what each face's peer declared and the gets pending on it.
-    type Faces: SessionFaces;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -63,30 +66,22 @@ pub trait SessionParts {
     /// The ids of the session's gets of its own queryables ([`LocalRequests`]).
     type LocalRequests;
 
-    /// The session's tables, where `registry` keeps them, to read.
-    fn tables(registry: &Self::Registry) -> &SessionTables<Self::Callbacks, Self::Storage>;
+    /// The session's tables, where `app` keeps them, to read.
+    fn tables(app: &Self::App) -> &SessionTables<Self::Callbacks, Self::Storage>;
 
     /// [`Self::tables`], to write.
-    fn tables_mut(
-        registry: &mut Self::Registry,
-    ) -> &mut SessionTables<Self::Callbacks, Self::Storage>;
-
-    /// The faces, where `registry` keeps them, to read.
-    fn faces(registry: &Self::Registry) -> &Self::Faces;
-
-    /// [`Self::faces`], to write.
-    fn faces_mut(registry: &mut Self::Registry) -> &mut Self::Faces;
+    fn tables_mut(app: &mut Self::App) -> &mut SessionTables<Self::Callbacks, Self::Storage>;
 }
 
 impl<P: SessionParts> SessionState<P> {
     /// The session's tables, to read.
     pub fn tables(&self) -> &SessionTables<P::Callbacks, P::Storage> {
-        P::tables(&self.registry)
+        P::tables(&self.app)
     }
 
     /// The session's tables, to write.
     pub fn tables_mut(&mut self) -> &mut SessionTables<P::Callbacks, P::Storage> {
-        P::tables_mut(&mut self.registry)
+        P::tables_mut(&mut self.app)
     }
 
     /// The session's next entity id, taken: what a declaration and an Interest of the session are
@@ -109,9 +104,11 @@ impl<P: SessionParts> SessionState<P> {
 }
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
-/// link. Its fields are dropped in the order they are declared, the registry first.
+/// link. Its fields are dropped in the order they are declared, the application's half first.
 pub struct SessionState<P: SessionParts> {
-    /// What the application holds and what the peers declared.
+    /// What the application holds: the session's tables.
+    pub app: P::App,
+    /// What the session keeps of its faces beside their records.
     pub registry: P::Registry,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
@@ -171,10 +168,10 @@ where
 }
 
 impl<P: SessionParts> SessionState<P> {
-    /// When the earliest pending get is due: a query's or a liveliness snapshot's, on any face.
-    /// To write, as the faces bring their bound of it up to date as they read it.
-    pub fn next_get_deadline_ms(&mut self) -> Option<u64> {
-        P::faces_mut(&mut self.registry).next_get_deadline_ms()
+    /// When the earliest pending get is due: a query's or a liveliness snapshot's, on any face,
+    /// read off the tables, whose rows the gets are.
+    pub fn next_get_deadline_ms(&self) -> Option<u64> {
+        self.tables().next_get_deadline()
     }
 }
 
@@ -242,27 +239,16 @@ mod tests {
 
     type Tables = SessionTables<NoCallbacks, Profile>;
 
-    /// A registry of the session's tables, whose faces' gets are due at 40 ms.
-    #[derive(Default)]
-    struct Registry {
-        tables: Tables,
-    }
-
-    impl SessionFaces for Registry {
-        fn next_get_deadline_ms(&mut self) -> Option<u64> {
-            Some(40)
-        }
-    }
-
-    /// The parts of an engine whose registry is [`Registry`], which reports its faces to
-    /// `$watchers`, delivers through `$lane` and keeps no other part.
+    /// The parts of an engine whose application's half is its tables alone, which keeps no
+    /// registry of its faces, reports its faces to `$watchers`, delivers through `$lane` and
+    /// keeps no other part.
     macro_rules! tables_only {
         ($name:ident, $watchers:ty, $lane:ty) => {
             enum $name {}
 
             impl SessionParts for $name {
-                type Registry = Registry;
-                type Faces = Registry;
+                type App = Tables;
+                type Registry = ();
                 type Callbacks = NoCallbacks;
                 type Storage = Profile;
                 type Keys = KeySpace;
@@ -274,20 +260,12 @@ mod tests {
                 type KeyIds = ();
                 type LocalRequests = LocalRequests;
 
-                fn tables(registry: &Self::Registry) -> &Tables {
-                    &registry.tables
+                fn tables(app: &Tables) -> &Tables {
+                    app
                 }
 
-                fn tables_mut(registry: &mut Self::Registry) -> &mut Tables {
-                    &mut registry.tables
-                }
-
-                fn faces(registry: &Self::Registry) -> &Registry {
-                    registry
-                }
-
-                fn faces_mut(registry: &mut Self::Registry) -> &mut Registry {
-                    registry
+                fn tables_mut(app: &mut Tables) -> &mut Tables {
+                    app
                 }
             }
         };
@@ -366,7 +344,8 @@ mod tests {
     fn new_state<P>() -> SessionState<P>
     where
         P: SessionParts<
-            Registry = Registry,
+            App = Tables,
+            Registry = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -384,7 +363,8 @@ mod tests {
     fn new_state_with<P>(lane: P::Lane) -> SessionState<P>
     where
         P: SessionParts<
-            Registry = Registry,
+            App = Tables,
+            Registry = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -395,7 +375,8 @@ mod tests {
         P::Watchers: Default,
     {
         SessionState {
-            registry: Registry::default(),
+            app: Tables::default(),
+            registry: (),
             watchers: Default::default(),
             entities: (),
             keys: keys(64),
@@ -409,12 +390,18 @@ mod tests {
         }
     }
 
-    /// The deadline of the gets pending on the faces is read off the faces. Turned red by a state
-    /// that keeps a deadline of its own.
+    /// The deadline of the gets pending is read off the tables, whose rows the gets are: a state
+    /// whose tables hold no get has none, as the tables say. Turned red by a state that keeps a
+    /// deadline of its own beside the tables'.
     #[test]
-    fn the_deadline_of_the_gets_is_read_off_the_faces() {
-        let mut state = new_state::<Unwatched>();
-        assert_eq!(state.next_get_deadline_ms(), Some(40), "read off the faces");
+    fn the_deadline_of_the_gets_is_read_off_the_tables() {
+        let state = new_state::<Unwatched>();
+        assert_eq!(state.tables().next_get_deadline(), None, "no get stands");
+        assert_eq!(
+            state.next_get_deadline_ms(),
+            state.tables().next_get_deadline(),
+            "read off the tables"
+        );
     }
 
     /// The state numbers the session's entities by the ids its tables hand out, each once.
