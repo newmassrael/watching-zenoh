@@ -2014,6 +2014,28 @@ pub trait FacePlaces<F> {
     where
         F: 'a,
         Self::Dial: 'a;
+
+    /// The faces the table holds beside one of its places ([`Self::split_mut`]).
+    type Beside<'a>: Iterator<Item = &'a F> + Clone
+    where
+        Self: 'a,
+        F: 'a;
+
+    /// The face at place `at`, while one holds it, to change, with every other face the table
+    /// holds, to read: what a face's own part is written by while the other faces' parts are read.
+    fn split_mut(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)>;
+
+    /// Write at `place` the table whose dial role's face, at the first place, is the face
+    /// `make_dial` builds where that place lies, its places in `room` ([`Self::with_dial`]).
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for writes of the table, and reached by nothing else during the
+    /// call; `make_dial` writes a whole face into the place it is handed.
+    unsafe fn with_dial_in(
+        place: *mut Self,
+        room: Self::Room,
+        make_dial: impl FnOnce(&mut MaybeUninit<F>),
+    );
 }
 
 /// The faces of a session by their places, one table for every build: the dial role's face at
@@ -2328,6 +2350,29 @@ pub trait PlaceStore: sealed::Sealed {
     /// End the walk after its first `len` places, one at least: the faces of the places cut off
     /// are dropped.
     fn cut(&mut self, len: usize);
+
+    /// The faces the store holds beside one of its places ([`Self::split_at`]), to read while the
+    /// face at that place is changed.
+    type Beside<'a>: Iterator<Item = &'a Self::Face> + Clone
+    where
+        Self: 'a;
+
+    /// The face at place `at`, while one holds it, to change, with every other face the store
+    /// holds, to read.
+    fn split_at(&mut self, at: usize) -> Option<(&mut Self::Face, Self::Beside<'_>)>;
+
+    /// Write at `place` the places of a store whose first holds the face `make_dial` builds where
+    /// that place lies, in `room`: a face whose largest parts are built in place is moved by
+    /// nothing on its way into the store.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for writes of the store, and reached by nothing else during the
+    /// call; `make_dial` writes a whole face into the place it is handed.
+    unsafe fn with_dial_in(
+        place: *mut Self,
+        room: Self::Room,
+        make_dial: impl FnOnce(&mut MaybeUninit<Self::Face>),
+    );
 }
 
 /// The one place of a table whose build takes no face beside the dial role's, inline: its walk
@@ -2388,6 +2433,32 @@ impl<F, D> PlaceStore for OneRow<F, D> {
 
     #[inline(always)]
     fn cut(&mut self, _len: usize) {}
+
+    type Beside<'a>
+        = core::iter::Empty<&'a F>
+    where
+        Self: 'a;
+
+    #[inline(always)]
+    fn split_at(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)> {
+        let place = self.0.get_mut(at)?;
+        Some((&mut place.face, core::iter::empty()))
+    }
+
+    unsafe fn with_dial_in(
+        place: *mut Self,
+        _places: usize,
+        make_dial: impl FnOnce(&mut MaybeUninit<F>),
+    ) {
+        // SAFETY: the caller's contract: `place` is aligned and valid for writes of the store, so
+        // its one place is too; the row is written here and the face by `make_dial`, which writes
+        // it whole (a `MaybeUninit<T>` has the layout of `T`), each once.
+        unsafe {
+            let first = core::ptr::addr_of_mut!((*place).0).cast::<DialRolePlace<F, D>>();
+            core::ptr::addr_of_mut!((*first).row).write(None);
+            make_dial(&mut *core::ptr::addr_of_mut!((*first).face).cast::<MaybeUninit<F>>());
+        }
+    }
 }
 
 /// One row of an [`OwnRows`]: a place of the face table, reached through that table alone.
@@ -2569,6 +2640,90 @@ impl<R: LentPlaces> PlaceStore for LentRows<R> {
         }
         self.walk = len.min(self.walk);
     }
+
+    type Beside<'a>
+        = LentBeside<'a, R>
+    where
+        Self: 'a;
+
+    fn split_at(&mut self, at: usize) -> Option<(&mut R::Face, Self::Beside<'_>)> {
+        let mut place = self.at(at)?;
+        // SAFETY: as `Self::place_mut`, the table borrowed alone, so the place is; the walk beside
+        // it reads every other place, each a value apart from this one and from the table, and
+        // passes over this one.
+        let face = unsafe { place.as_mut() }.get_mut_at(at)?;
+        let beside = LentBeside {
+            rows: &self.rows,
+            walk: self.walk,
+            skip: at,
+            next: 0,
+        };
+        Some((face, beside))
+    }
+
+    unsafe fn with_dial_in(
+        place: *mut Self,
+        rows: R,
+        make_dial: impl FnOnce(&mut MaybeUninit<R::Face>),
+    ) {
+        // SAFETY: the caller's contract: `place` is aligned and valid for writes of the table, so
+        // its fields are, each written once. The first row's place is free when it is first
+        // answered (`LentPlaces`): it holds no face and no dial, so the face `make_dial` writes
+        // whole into it overwrites nothing, and the place is marked held only after.
+        unsafe {
+            core::ptr::addr_of_mut!((*place).walk).write(1);
+            core::ptr::addr_of_mut!((*place).rows).write(rows);
+            if let Some(first) = (*place).rows.place(0) {
+                let first = first.as_ptr();
+                make_dial(&mut *core::ptr::addr_of_mut!((*first).face));
+                core::ptr::addr_of_mut!((*first).held).write(true);
+            }
+        }
+    }
+}
+
+/// The faces a [`LentRows`] holds beside the one place a split lends to change
+/// ([`PlaceStore::split_at`]): every other place of the walk that holds a face, in the order of
+/// their places.
+pub struct LentBeside<'a, R: LentPlaces> {
+    rows: &'a R,
+    walk: usize,
+    skip: usize,
+    next: usize,
+}
+
+impl<R: LentPlaces> Clone for LentBeside<'_, R> {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows,
+            walk: self.walk,
+            skip: self.skip,
+            next: self.next,
+        }
+    }
+}
+
+impl<'a, R: LentPlaces> Iterator for LentBeside<'a, R> {
+    type Item = &'a R::Face;
+
+    fn next(&mut self) -> Option<&'a R::Face> {
+        while self.next < self.walk {
+            let at = self.next;
+            self.next = self.next.saturating_add(1);
+            if at == self.skip {
+                continue;
+            }
+            let Some(place) = self.rows.place(at) else {
+                continue;
+            };
+            // SAFETY: a place the rows answer is valid and the table's alone (`LentPlaces`), and is
+            // read shared here: the one place the split lends to change is `skip`, passed over.
+            if let Some(face) = unsafe { place.as_ref() }.get_at(at) {
+                return Some(face);
+            }
+        }
+        None
+    }
 }
 
 impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
@@ -2580,6 +2735,26 @@ impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
 
     fn with_dial(dial: S::Face, room: S::Room) -> Self {
         Self(S::with_dial(dial, room))
+    }
+
+    type Beside<'a>
+        = S::Beside<'a>
+    where
+        Self: 'a,
+        S::Face: 'a;
+
+    #[inline(always)]
+    fn split_mut(&mut self, at: usize) -> Option<(&mut S::Face, Self::Beside<'_>)> {
+        self.0.split_at(at)
+    }
+
+    unsafe fn with_dial_in(
+        place: *mut Self,
+        room: S::Room,
+        make_dial: impl FnOnce(&mut MaybeUninit<S::Face>),
+    ) {
+        // SAFETY: the caller's contract, for the table's one field, its store.
+        unsafe { S::with_dial_in(core::ptr::addr_of_mut!((*place).0), room, make_dial) }
     }
 
     fn places(&self) -> usize {
@@ -2765,6 +2940,61 @@ impl<
         ))
     }
 
+    /// [`Self::with_room`] written at `place`, its dial role's face built by `make_dial` where its
+    /// place in the table lies: a face whose largest parts are built in place is moved by nothing,
+    /// and neither is the table, which lies inline in the supervisor where the build takes no face
+    /// beside the dial role's. Nothing here refuses.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
+    /// the call; `make_dial` writes a whole face into the place it is handed.
+    pub unsafe fn init_at(
+        place: *mut Self,
+        links: L,
+        places: P::Room,
+        room: WaitRoom,
+        make_dial: impl FnOnce(&mut MaybeUninit<F>),
+    ) {
+        // A field added to the supervisor and not written below would be read uninitialised. This
+        // names every field with no `..`, so adding one without naming it here (and so without
+        // writing it below) does not compile.
+        let _every_field_is_written = |supervisor: &Self| {
+            let Self {
+                links: _,
+                faces: _,
+                #[cfg(feature = "listen")]
+                    listeners: _,
+                waits: _,
+                next_face: _,
+                moves: _,
+                #[cfg(feature = "listen")]
+                    stood_by: _,
+                generation: _,
+                records: _,
+                #[cfg(feature = "resource-snapshot")]
+                    receive_ledger: _,
+            } = supervisor;
+        };
+        // SAFETY: the caller's contract: each field's place is aligned and valid for writes, and
+        // each is written once, the faces' table where it lies by `with_dial_in`, whose own contract
+        // `make_dial` keeps; the list above names every field, so the supervisor is whole after.
+        unsafe {
+            core::ptr::addr_of_mut!((*place).links).write(links);
+            P::with_dial_in(core::ptr::addr_of_mut!((*place).faces), places, make_dial);
+            #[cfg(feature = "listen")]
+            core::ptr::addr_of_mut!((*place).listeners).write(Vec::new());
+            core::ptr::addr_of_mut!((*place).waits).write(Some(room.waits));
+            core::ptr::addr_of_mut!((*place).next_face).write(1);
+            core::ptr::addr_of_mut!((*place).moves).write(0);
+            #[cfg(feature = "listen")]
+            core::ptr::addr_of_mut!((*place).stood_by).write(None);
+            core::ptr::addr_of_mut!((*place).generation).write(0);
+            core::ptr::addr_of_mut!((*place).records).write(core::marker::PhantomData);
+            #[cfg(feature = "resource-snapshot")]
+            core::ptr::addr_of_mut!((*place).receive_ledger).write(BuildReceiveLedger::new());
+        }
+    }
+
     /// [`Self::new`] over `room`, the wait room its maker reserved before: nothing here refuses.
     pub fn with_room(links: L, dial: F, places: P::Room, room: WaitRoom) -> Self {
         Self {
@@ -2826,6 +3056,31 @@ impl<
     /// Each face with its place, in the order of their places.
     pub fn placed(&self) -> impl Iterator<Item = (usize, &F)> {
         self.faces.placed()
+    }
+
+    /// The face at place `at`, while one holds it, to change what the session keeps of it beside
+    /// its link: no reach of a face or a port is counted ([`Self::moves`]), so its caller changes
+    /// nothing of the face's link, its life or its dial.
+    pub fn record_mut(&mut self, at: usize) -> Option<&mut F> {
+        self.faces.get_mut(at)
+    }
+
+    /// Each face with its place, in the order of their places, to change what the session keeps
+    /// of it beside its link, as [`Self::record_mut`] does.
+    pub fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut F)> {
+        self.faces.placed_mut()
+    }
+
+    /// The face at place `at`, while one holds it, to change what the session keeps of it beside
+    /// its link, as [`Self::record_mut`] does, with every other face the table holds, to read.
+    pub fn split_record(&mut self, at: usize) -> Option<(&mut F, P::Beside<'_>)> {
+        self.faces.split_mut(at)
+    }
+
+    /// The first place past the dial role's that no face holds, where the next face taken beside
+    /// it goes: none where every place is held, and none in a table of the dial role's face alone.
+    pub fn free_place(&self) -> Option<usize> {
+        (1..self.faces.places()).find(|at| self.faces.get(*at).is_none())
     }
 
     /// `resource-snapshot` — what the receive paths of the faces' links have counted, those held
@@ -7368,6 +7623,172 @@ mod tests {
             table.placed_mut().map(|(at, _)| at).collect::<Vec<_>>(),
             [0]
         );
+    }
+
+    /// A face split off its table is changed where it lies while every other face the table holds
+    /// is read beside it, the split face never among them; a free place splits nothing.
+    ///
+    /// # Control
+    ///
+    /// A walk beside the split that read the split face, or passed over a held one, reds the lists
+    /// of the faces beside; a split of a free place that answered reds its `None`.
+    #[test]
+    fn a_split_face_is_changed_while_the_faces_beside_it_are_read() {
+        let mut table = Owned::with_dial(10_u32, rows(4));
+        assert_eq!(put(&mut table, 1, 11), Ok(()));
+        assert_eq!(put(&mut table, 3, 13), Ok(()));
+        let (face, beside) = table.split_mut(1).expect("place 1 holds a face");
+        assert_eq!(beside.clone().collect::<Vec<_>>(), [&10, &13]);
+        assert_eq!(
+            beside.count(),
+            2,
+            "a copy of the walk reads from where it stood"
+        );
+        *face = 21;
+        assert_eq!(
+            table.get(1),
+            Some(&21),
+            "the split face changed where it lies"
+        );
+        let (dial, beside) = table.split_mut(0).expect("the dial role's place");
+        assert_eq!(*dial, 10);
+        assert_eq!(beside.collect::<Vec<_>>(), [&21, &13]);
+        assert!(table.split_mut(2).is_none(), "a free place splits nothing");
+        assert!(table.split_mut(4).is_none(), "past the table");
+    }
+
+    /// The one face of a session that only dials is split off beside no other face.
+    ///
+    /// # Control
+    ///
+    /// A split that read a face beside the dial role's, or answered past the first place, reds the
+    /// count and the `None`.
+    #[test]
+    fn a_table_of_one_face_splits_its_dial_role_beside_no_other() {
+        let mut one = FaceRows::<OneRow<_, ()>>::with_dial(10_u32, 4);
+        let (face, beside) = one.split_mut(0).expect("the one place");
+        assert_eq!(beside.count(), 0, "no face beside the dial role's");
+        *face = 12;
+        assert_eq!(one.get(0), Some(&12));
+        assert!(one.split_mut(1).is_none(), "no place past the first");
+    }
+
+    /// A table written in place builds its dial role's face in the place its first place lies at,
+    /// the place its maker is handed, in a table of rows of its own as in one of the dial role's
+    /// face alone, and its places past the first are free.
+    ///
+    /// # Control
+    ///
+    /// A table that built the face elsewhere and moved it in reds the address comparisons; one that
+    /// left the first place unmarked reds its `get`.
+    #[test]
+    fn a_table_written_in_place_builds_its_dial_role_where_it_lies() {
+        let mut owned = MaybeUninit::<Owned<u32>>::uninit();
+        let mut handed: *const u32 = core::ptr::null();
+        // SAFETY: the place is this frame's, aligned for a table and reached by nothing else; the
+        // maker writes the face whole.
+        unsafe {
+            <Owned<u32> as FacePlaces<u32>>::with_dial_in(owned.as_mut_ptr(), rows(3), |place| {
+                handed = place.write(10) as *const u32;
+            });
+        }
+        // SAFETY: written whole above, and read in place.
+        let table = unsafe { owned.assume_init_mut() };
+        assert_eq!(table.get(0).map(|face| face as *const u32), Some(handed));
+        assert_eq!(put(table, 1, 11), Ok(()), "the places past it are free");
+        // SAFETY: whole, and dropped once, here.
+        unsafe { owned.assume_init_drop() };
+        let mut inline = MaybeUninit::<FaceRows<OneRow<u32, ()>>>::uninit();
+        let mut handed: *const u32 = core::ptr::null();
+        // SAFETY: as above.
+        unsafe {
+            <FaceRows<OneRow<u32, ()>> as FacePlaces<u32>>::with_dial_in(
+                inline.as_mut_ptr(),
+                4,
+                |place| {
+                    handed = place.write(20) as *const u32;
+                },
+            );
+        }
+        // SAFETY: written whole above, and read in place, never moved.
+        let table = unsafe { inline.assume_init_ref() };
+        assert_eq!(table.get(0).map(|face| face as *const u32), Some(handed));
+        assert_eq!(table.get(0), Some(&20));
+    }
+
+    /// A supervisor written in place builds its dial role's face where the face's place lies, and
+    /// is whole: that face alone at the first place, the places past it free, the next face taken
+    /// numbered from 1.
+    ///
+    /// # Control
+    ///
+    /// A supervisor that built its dial role's face as a value and moved it in reds the address
+    /// comparison; one that wrote no field of its count of faces reds `next_face_id`.
+    #[test]
+    fn a_supervisor_written_in_place_builds_its_dial_role_where_it_lies() {
+        let mut place = MaybeUninit::<Supervised<Net>>::uninit();
+        let mut handed: *const TestFace = core::ptr::null();
+        let room = WaitRoom::reserved(2).expect("the heap holds two waits");
+        // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else;
+        // the maker writes the face whole.
+        unsafe {
+            LinkSupervisor::init_at(place.as_mut_ptr(), Net, rows(3), room, |dial| {
+                handed = dial.write(TestFace {
+                    id: 100,
+                    link: Link::Idle,
+                    life: idle_life(),
+                }) as *const TestFace;
+            });
+        }
+        // SAFETY: written whole above, and read in place.
+        let faces = unsafe { place.assume_init_mut() };
+        assert_eq!(
+            faces.face(0).map(|face| face as *const TestFace),
+            Some(handed)
+        );
+        assert_eq!(faces.held(), 1, "the dial role's face alone");
+        assert_eq!(faces.free_place(), Some(1));
+        assert_eq!(faces.next_face_id(), 1);
+        // SAFETY: whole, and dropped once, here.
+        unsafe { place.assume_init_drop() };
+    }
+
+    /// A face's record is reached to change what the session keeps of it with no reach of the
+    /// faces counted, beside the other faces held; a face taken beside the dial role's goes to the
+    /// first place no face holds.
+    ///
+    /// # Control
+    ///
+    /// A `record_mut` or a `split_record` that counted a move reds the count of moves; a
+    /// `free_place` that answered a held place, or the dial role's, reds the places.
+    #[test]
+    fn a_record_is_reached_beside_the_others_with_no_move_counted() {
+        let face = |id| TestFace {
+            id,
+            link: Link::Idle,
+            life: idle_life(),
+        };
+        let mut faces = supervisor(Link::Idle, 3);
+        assert_eq!(faces.free_place(), Some(1));
+        assert!(faces.place_face(1, face(1)).is_ok());
+        assert_eq!(faces.free_place(), Some(2));
+        let moves = faces.moves();
+        let (record, beside) = faces.split_record(1).expect("place 1 holds a face");
+        assert_eq!(beside.map(|other| other.id).collect::<Vec<_>>(), [100]);
+        record.id = 7;
+        assert!(faces.record_mut(0).is_some());
+        assert_eq!(
+            faces
+                .records_mut()
+                .map(|(at, record)| (at, record.id))
+                .collect::<Vec<_>>(),
+            [(0, 100), (1, 7)]
+        );
+        assert_eq!(faces.moves(), moves, "no reach of a face was counted");
+        assert!(faces.place_face(2, face(2)).is_ok());
+        assert_eq!(faces.free_place(), None, "every place is held");
+        assert_eq!(faces.drop_face(1), Some(7));
+        assert_eq!(faces.free_place(), Some(1));
     }
 
     /// Rows kept apart from a face table, each lending its place to a [`LentRows`] as a read's row
