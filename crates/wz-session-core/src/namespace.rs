@@ -974,9 +974,7 @@ fn set_view_suffix<'f>(we: &mut WireexprView<'f>, suffix: &'f str) -> bool {
 /// depends on. Non-`FramePayload` outcomes (FSM advance, KeepAlive, parse
 /// error, link-lost, an un-reassembled fragment) carry no application keyexpr
 /// and pass through untouched. The single integration seam between the
-/// decorator and the driver loop: the AP `drive_session_until_terminal` calls
-/// it on the direct outcome, `report_outcome_reassembling` on the reassembled
-/// completion (the two distinct owned-outcome mint points).
+/// decorator and an owned outcome of a group's receive.
 ///
 /// Returns how many of the records it dropped were pushes: the data a publisher
 /// sent, which the session's own exchanges (its declarations and interests) never

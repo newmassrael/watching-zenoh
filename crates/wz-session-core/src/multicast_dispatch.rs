@@ -2891,8 +2891,7 @@ pub fn multicast_chain_key(peer_idx: usize) -> [u8; 4] {
     (peer_idx as u32).to_le_bytes()
 }
 
-/// Ingest one decoded multicast `T_MID_FRAGMENT` — the multicast twin of
-/// [`crate::drive::report_outcome_reassembling`], shared by the AP drive
+/// Ingest one decoded multicast `T_MID_FRAGMENT`, shared by the AP drive
 /// loop and a future MCU multicast loop (one ingest SSOT).
 ///
 /// Pipeline (zenoh-pico `_z_multicast_handle_fragment_inner` parity):

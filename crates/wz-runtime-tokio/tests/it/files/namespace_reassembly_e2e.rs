@@ -11,13 +11,12 @@
 //! §5.21 routing-namespace — the REASSEMBLED ingress path under a shared
 //! namespace (R311y106 active flip).
 //!
-//! This is the proof for the SECOND ingress strip mint-point
-//! (`report_outcome_reassembling`, `drive.rs:649`). A whole-frame `FramePayload`
-//! is stripped by `drive_session_until_terminal`; a fragment chain instead
-//! completes INSIDE `report_outcome_reassembling`, which synthesizes its own
-//! `FramePayload` and dispatches it separately — so that reassembled outcome
-//! needs its own strip, or an oversize namespaced Put would reach the app
-//! un-stripped. Forcing a tiny 64-byte negotiated MTU fragments a 200-byte Put;
+//! This is the proof for the strip of a REJOINED message. A whole frame's
+//! records are stripped as the receive walks them where the link lent them; a
+//! fragment chain instead completes inside the reassembly Router
+//! (`dispatch_datagram_reassembling`), whose records are walked from the slot
+//! the chain was staged in — so that walk needs the namespace too, or an
+//! oversize namespaced Put would reach the app un-stripped. Forcing a tiny 64-byte negotiated MTU fragments a 200-byte Put;
 //! a delivery carrying the RELATIVE keyexpr proves the reassembled-path strip.
 
 use std::sync::atomic::{AtomicUsize, Ordering};

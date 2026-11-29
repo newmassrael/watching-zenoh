@@ -16,7 +16,7 @@
 # the AP side will eventually mirror as a `wz-session-tokio`).
 #
 # SSOT: every drive-loop PRIMITIVE — `dispatch_link_event`,
-# `report_outcome_reassembling`, `check_lease_deadline`,
+# `dispatch_datagram_reassembling`, `check_lease_deadline`,
 # `new_session_engine`, `HandshakeDeadlineTracker` — already lives in
 # wz-session-core and is shared with the AP loop. `run_session` here is
 # loop STRUCTURE only (the synchronous, `tokio::select!`-free polling
@@ -129,7 +129,7 @@ reassembly-slots = ["wz-runtime-coop/reassembly-slots"]
 # Transport reassembly (Tier B) on the MCU session loop. Forwards to the
 # wz-runtime-coop reassembly seam (the CoopReassembly dispatcher +
 # mcu_reassembly() over the SCE buffer-pool SSOT) AND the wz-session-core
-# reassembly capability (the shared report_outcome_reassembling ingest).
+# reassembly capability (the shared dispatch_datagram_reassembling ingest).
 # Off by default; with it on, `run_session` reassembles inbound
 # T_MID_FRAGMENT chains before dispatch, exactly as the AP loop does.
 reassembly = [

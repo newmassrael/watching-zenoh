@@ -868,8 +868,8 @@ pub use wz_session_core::lease::LeaseCheckOutcome;
 // lwIP MCU sync loop share one lease comparator. Re-exported so
 // drive_session_until_terminal + the callsite tests keep the bare name; a
 // `&Arc<SessionLinkActions>` argument deref-coerces to the generic's
-// `&SessionLinkActions<R, T>` parameter (same pattern as the already-shared
-// report_outcome_reassembling).
+// `&SessionLinkActions<R, T>` parameter (same pattern as the shared receive,
+// dispatch_datagram_reassembling).
 pub use wz_session_core::drive::check_lease_deadline;
 
 // R311kx — loop wake-deadline SSOT + keepalive TX emitter check. The
@@ -4775,7 +4775,7 @@ mod negotiated_mtu_tests {
 /// the two stateful seams — OpenAck `initial_sn` seeds the gate through
 /// the production `handle_inbound` path (peer.c:212-214 parity), and a
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
-/// `report_outcome_reassembling` (rx.c dbuf-clear parity).
+/// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
 /// (zenoh `compute_sn` at `establishment/open.rs:440` / `accept.rs:646`),
 /// not carried from `SessionInitParams`. These pin the WIRING that
@@ -5033,67 +5033,6 @@ mod rx_sn_gate_tests {
         );
     }
 
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn rx_sn_rejection_clears_in_progress_chain() {
-        use wz_session_core::drive::report_outcome_reassembling;
-        use wz_session_core::driver_loop::DriverLoopOutcome;
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        let zid = [0x0A; 4];
-        actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
-
-        let mut reasm: ReassemblyDispatcher<4, 4096> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-        let mut sink = |_e: wz_session_core::driver_loop::IterationEvent<'_, '_>| {};
-
-        // Begin a reliable chain (more=1) through the production helper.
-        let begin = DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: 10,
-            more: true,
-            payload: vec![0x01],
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            // No Init was admitted by this fixture, so the session has no
-            // negotiated patch level and the chain-boundary rules are off
-            // (R311y578); a marker-less descriptor is what that contract sees.
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
-        };
-        report_outcome_reassembling(&begin, &mut reasm, &actions, 0, &mut sink);
-        assert_eq!(reasm.active_chains(), 1, "chain armed");
-
-        // A reliable-channel SN rejection clears it (pico dbuf-clear).
-        let rejected = DriverLoopOutcome::RxSnRejected {
-            reliable: true,
-            sn: 9,
-            priority: wz_session_core::qos::Priority::DEFAULT,
-        };
-        report_outcome_reassembling(&rejected, &mut reasm, &actions, 0, &mut sink);
-        assert_eq!(
-            reasm.active_chains(),
-            0,
-            "channel-gate rejection must clear the in-progress chain"
-        );
-
-        // A best-effort rejection leaves a reliable chain untouched.
-        report_outcome_reassembling(&begin, &mut reasm, &actions, 0, &mut sink);
-        let rejected_be = DriverLoopOutcome::RxSnRejected {
-            reliable: false,
-            sn: 9,
-            priority: wz_session_core::qos::Priority::DEFAULT,
-        };
-        report_outcome_reassembling(&rejected_be, &mut reasm, &actions, 0, &mut sink);
-        assert_eq!(
-            reasm.active_chains(),
-            1,
-            "the clear is per-channel: best-effort rejection keeps the reliable chain"
-        );
-    }
-
     /// The receive in place that reassembles ends the chain of a channel whose `Frame` or
     /// `Fragment` the SN gate drops, where the gate drops it, and reports each drop once.
     #[cfg(feature = "reassembly")]
@@ -5143,6 +5082,146 @@ mod rx_sn_gate_tests {
             "a chain begun, ended by the dropped Frame, begun again, ended by the dropped Fragment"
         );
         assert_eq!(rejected, 2, "each drop reported once");
+    }
+
+    /// The clear a dropped head makes is its own channel's: a best-effort `Frame` the SN gate drops
+    /// leaves the reliable chain staged. CONTROL: the best-effort frame was dropped. Turned red by
+    /// a clear that ends every chain of the session (`drive::abort_rejected_channel`).
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_dropped_best_effort_head_leaves_the_reliable_chain_staged() {
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut reasm: ReassemblyDispatcher<4, 4096> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut reader = DatagramReader::new();
+        // A reliable Fragment with more to come (`0x06 | R | M`), then a best-effort Frame with no
+        // record (`0x05`) twice at one SN: the second is stale on its own channel.
+        let mut rejected = Vec::new();
+        for unit in [vec![0x66u8, 10, 0x01], vec![0x05, 9], vec![0x05, 9]] {
+            let mut sink = |e: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { reliable, .. }) = e {
+                    rejected.push(*reliable);
+                }
+            };
+            dispatch_datagram_reassembling(
+                &unit,
+                &actions,
+                &mut engine,
+                &mut reader,
+                &mut reasm,
+                0,
+                &mut sink,
+            );
+        }
+        assert_eq!(
+            rejected,
+            [false],
+            "CONTROL: the best-effort frame was dropped"
+        );
+        assert_eq!(
+            reasm.active_chains(),
+            1,
+            "the reliable chain is still staged"
+        );
+    }
+
+    /// The reassembling receive raises the chain an ingest evicted, beside the fragment's own
+    /// staging: under oldest-wins a one-slot pool gives the slot of the open chain to the next
+    /// chain start, and the sink is told of the ended chain once, as `Evicted`. Turned red by a
+    /// stage that drops the Router's displaced chain unreported (`driver_loop::rejoin_fragment`).
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn the_reassembling_receive_raises_a_chain_evicted_for_a_new_one() {
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::{IterationEvent, ReassemblyDropReason};
+        use wz_session_core::reassembly_dispatch::{
+            PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
+        };
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut reasm: ReassemblyDispatcher<1, 4096> = ReassemblyDispatcher::new(
+            ReassemblyConfig::new(2, 5_000).with_pool_overflow(PoolOverflow::OldestWins),
+        );
+        let mut reader = DatagramReader::new();
+        // Two chain starts of one peer, a reliable one (`0x06 | R | M`) and a best-effort one
+        // (`0x06 | M`): the second finds the one slot held by the first.
+        let mut drops: Vec<ReassemblyDropReason> = Vec::new();
+        for unit in [[0x66u8, 30, 0x01], [0x46, 30, 0x01]] {
+            let mut sink = |e: IterationEvent<'_, '_>| {
+                if let IterationEvent::ReassemblyDropped(reason) = e {
+                    drops.push(reason);
+                }
+            };
+            dispatch_datagram_reassembling(
+                &unit,
+                &actions,
+                &mut engine,
+                &mut reader,
+                &mut reasm,
+                0,
+                &mut sink,
+            );
+        }
+        assert_eq!(drops, [ReassemblyDropReason::Evicted]);
+        assert_eq!(reasm.active_chains(), 1, "the new chain holds the slot");
+    }
+
+    /// A Fragment on a receive with no Router passes the gates a staged one passes and is then
+    /// dropped: its SN moves its channel's gate, so a later Frame at a lower SN is stale, and it
+    /// is told as a step with nothing to hand on. Turned red by a receive that drops the fragment
+    /// before its gates (`drive::fragment_without_router`).
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_fragment_with_no_router_passes_its_gates_and_is_dropped() {
+        use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath, DatagramReader};
+        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut reader = DatagramReader::new();
+        let mut dropped = 0usize;
+        let mut sink = |e: IterationEvent<'_, '_>| {
+            if matches!(e, IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)) {
+                dropped += 1;
+            }
+        };
+        // A final reliable Fragment (`0x06 | R`) at SN 10 with one payload byte.
+        let path = dispatch_datagram(
+            &[0x26, 10, 0x01],
+            &actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut sink,
+        );
+        assert_eq!(path, DatagramPath::Copied(CopyReason::Fragment));
+        assert_eq!(dropped, 1, "told once, with nothing handed on");
+        let mut rejected = 0usize;
+        let mut sink = |e: IterationEvent<'_, '_>| {
+            if matches!(
+                e,
+                IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
+            ) {
+                rejected += 1;
+            }
+        };
+        // A reliable Frame with no record (`0x05 | R`) at SN 9, behind the fragment's.
+        dispatch_datagram(&[0x25, 9], &actions, &mut engine, &mut reader, 0, &mut sink);
+        assert_eq!(rejected, 1, "the fragment's SN moved the reliable gate");
     }
 
     /// A Fragment the reassembling receive in place stages is told to its sink once, through the
@@ -5296,133 +5375,6 @@ mod rx_sn_gate_tests {
             reasm.active_chains(),
             1,
             "an unmarked start is staged under a rule of no markers"
-        );
-    }
-
-    /// The unicast reporter raises the chain an ingest evicted, beside the
-    /// fragment's own admission: under oldest-wins a one-slot pool gives the
-    /// slot of the open chain to the next chain start, and the observer is told
-    /// of the ended chain once, as `Evicted`.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn the_unicast_reporter_raises_a_chain_evicted_for_a_new_one() {
-        use wz_session_core::drive::report_outcome_reassembling;
-        use wz_session_core::driver_loop::{
-            DriverLoopOutcome, IterationEvent, ReassemblyDropReason,
-        };
-        use wz_session_core::qos::Priority;
-        use wz_session_core::reassembly_dispatch::{
-            PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
-        };
-
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-        let mut reasm: ReassemblyDispatcher<1, 4096> = ReassemblyDispatcher::new(
-            ReassemblyConfig::new(2, 5_000).with_pool_overflow(PoolOverflow::OldestWins),
-        );
-
-        // Two chain starts of one peer on two priorities: the second finds the
-        // one slot held by the first.
-        let start = |priority| DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: 30,
-            more: true,
-            payload: vec![0x01],
-            has_ext: false,
-            extensions: Vec::new(),
-            priority,
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
-        };
-        let mut drops: Vec<ReassemblyDropReason> = Vec::new();
-        let mut sink = |e: IterationEvent<'_, '_>| {
-            if let IterationEvent::ReassemblyDropped(reason) = e {
-                drops.push(reason);
-            }
-        };
-        report_outcome_reassembling(
-            &start(Priority::DEFAULT),
-            &mut reasm,
-            &actions,
-            0,
-            &mut sink,
-        );
-        report_outcome_reassembling(
-            &start(Priority::InteractiveHigh),
-            &mut reasm,
-            &actions,
-            0,
-            &mut sink,
-        );
-        assert_eq!(drops, [ReassemblyDropReason::Evicted]);
-        assert_eq!(reasm.active_chains(), 1, "the new chain holds the slot");
-    }
-
-    /// R311y221 — the unicast FRAGMENTED delivery preserves the chain's band
-    /// end-to-end through the PRODUCTION caller (`report_outcome_reassembling` ->
-    /// `reassembled_frame_outcome(*priority, ..)`, drive.rs), not just the leaf
-    /// synthesizer in isolation. A two-fragment reliable chain at a non-DEFAULT
-    /// band completes, and the synthesized whole-frame `FramePayload` must carry
-    /// that band. Guards the exact wiring the leaf-only test cannot reach: a
-    /// regression passing `Priority::DEFAULT` at the drive.rs call site would
-    /// deliver a fragmented prioritized Put at DEFAULT while an un-fragmented one
-    /// keeps its band, and this asserts against that.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn reassembly_caller_delivers_the_chain_band_end_to_end() {
-        use std::cell::Cell;
-        use wz_session_core::drive::report_outcome_reassembling;
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-        use wz_session_core::qos::Priority;
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-        let mut reasm: ReassemblyDispatcher<4, 4096> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-
-        // Capture the band of the whole-frame the PRODUCTION caller synthesizes
-        // (Cell so the FnMut sink's borrow does not conflict with the read below).
-        let delivered: Cell<Option<Priority>> = Cell::new(None);
-        let mut sink = |e: IterationEvent<'_, '_>| {
-            if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { priority, .. }) = e {
-                delivered.set(Some(*priority));
-            }
-        };
-
-        // Two fragments (more=1 then more=0) reassemble to [0x00, 0xAA, 0xBB],
-        // which parse_frame_payload accepts as one Unknown network record (the
-        // R74 minimal-parse fixture) so the completion actually builds a
-        // FramePayload. Both fragments ride the InteractiveHigh conduit.
-        let f0 = DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: 20,
-            more: true,
-            payload: vec![0x00, 0xAA],
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: Priority::InteractiveHigh,
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
-        };
-        let f1 = DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: 21,
-            more: false,
-            payload: vec![0xBB],
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: Priority::InteractiveHigh,
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
-        };
-        report_outcome_reassembling(&f0, &mut reasm, &actions, 0, &mut sink);
-        report_outcome_reassembling(&f1, &mut reasm, &actions, 0, &mut sink);
-
-        assert_eq!(
-            delivered.get(),
-            Some(Priority::InteractiveHigh),
-            "the reassembled whole-frame is delivered on the chain's band via the \
-             drive.rs caller (report_outcome_reassembling), not DEFAULT"
         );
     }
 }

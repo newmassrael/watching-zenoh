@@ -8099,9 +8099,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// owned driver-loop outcome IN PLACE (strip + drop a `FramePayload`
     /// batch's messages before the observer fan-out). No-op when no namespace
     /// is installed, or for a non-`FramePayload` outcome. The drive loop calls
-    /// this on the direct outcome (`drive_session_until_terminal`) AND on the
-    /// reassembled completion (`report_outcome_reassembling`) — the two
-    /// distinct owned-outcome mint points — BEFORE `on_event`, because the
+    /// this on an owned outcome BEFORE `on_event`, because the
     /// observer fans the same `&outcome` into every consumer registry. The pushes
     /// it drops are counted in the trace (`ActionTrace::namespace_dropped_pushes`),
     /// under the same lock, in a build that keeps one.

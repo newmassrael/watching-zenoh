@@ -4569,7 +4569,7 @@ pub mod common {
     ///     (`:281`), so nothing interleaves.
     ///
     /// R311y439 measured this: 5 counted batches against 5
-    /// `DriverLoopOutcome::Fragment` events wz's own parser reported for the
+    /// `IterationEvent::InPlaceFragment` events wz's own receive reported for the
     /// same chain. An earlier draft of this doc hedged that the first fragment
     /// could share a batch and be UNDERCOUNTED; `pipeline.rs:359-365` refutes
     /// it, four lines above the range that draft cited.

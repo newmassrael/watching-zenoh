@@ -4,8 +4,7 @@
 //! R311in carry\[3\] — the MCU-profile live reassembly seam.
 //!
 //! This is the MCU sibling of the AP host's reassembly drive (the
-//! `wz-runtime-tokio::session_glue::TokioReassembly` +
-//! `report_outcome_reassembling` path). It binds the engine-free
+//! `wz-runtime-tokio::session_glue::TokioReassembly`). It binds the engine-free
 //! [`ReassemblyDispatcher`] to the MCU machine's pool policy — sourced
 //! from the SCE-codegen'd buffer-pool constants whose SSOT is
 //! `sources/network/reassembly_pool_mcu.scxml` (carry \[0\] established the

@@ -7702,8 +7702,8 @@ layer_c1ae_cargo_test_compression() {
 #      (same-ns delivery, cross-ns isolation, un-namespaced drop, off-path no-op,
 #      and the query REPLY round-trip that proves the send_response egress seam);
 #   3. runs the fragmented/reassembled e2e (transport-fragmentation forces a tiny
-#      MTU so an oversize namespaced Put exercises the report_outcome_reassembling
-#      strip mint-point);
+#      MTU so an oversize namespaced Put exercises the strip of a rejoined
+#      message's records, dispatch_datagram_reassembling);
 #   4. clippy-gates the cfg-active surface (incl the test files) across the full
 #      codec combo and a narrow no-default combo (the decorator composes
 #      standalone), and builds the wz facade under the forwarded feature;
@@ -17314,8 +17314,8 @@ layer_c1bq_zero_copy_arena() {
         echo "  C1bq FAIL: the datagram transmit allocation suite ran no test"; echo "$out"; return 1; }
     tests=$((tests + n))
     # ARCHITECTURE 9.1 and 9.3 -- the fragmented transmit (each fragment
-    # encoded into its own lent slot) and the reassembled receive (delivered
-    # from its pool slot), each counted by the allocator and read by address.
+    # encoded into its own lent slot) and the reassembled receive (read in
+    # its pool slot), each counted by the allocator and read by address.
     out="$(cd crates && cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,codec-push,transport-unicast,transport-fragmentation \
         --test fragment_tx_lend_allocations --test reassembly_lend_allocations --quiet 2>&1)" \

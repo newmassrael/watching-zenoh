@@ -10,7 +10,7 @@
 //! `emit_frame_or_fragments` (`session_actions.rs:1325`) — so an oversize
 //! Put leaves the publisher node as a fragment chain on the wire, and the
 //! subscriber node's steady-state drive loop reassembles it
-//! (`report_outcome_reassembling`) back into one delivered Sample.
+//! (`dispatch_datagram_reassembling`) back into one delivered Sample.
 //!
 //! The gap this closes (session review, R311nf): the UNICAST TX split had no
 //! end-to-end proof — only codec round-trip (`frame_encode`) plus the
@@ -46,7 +46,7 @@ use wz_runtime_tokio::session_open::{
     accept_and_open_session, connect_and_open_session, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent, ReassemblyDropReason};
+use wz_session_core::driver_loop::{IterationEvent, ReassemblyDropReason};
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -200,7 +200,7 @@ async fn unicast_oversize_put_fragments_on_tx_and_reassembles_on_rx() {
             &opened_acc.clock,
             &timeouts,
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::Fragment { .. }) = &event {
+                if let IterationEvent::InPlaceFragment(_) = &event {
                     frag_chunks.fetch_add(1, Ordering::SeqCst);
                 }
                 observer.dispatch_event(event)
@@ -379,7 +379,7 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
     let timeouts = SessionTimeouts::spec_defaults();
 
     // Two counters over the acceptor's RX: every fragment it sees, and the
-    // subset carrying the abandon marker. `DriverLoopOutcome::Fragment`
+    // subset carrying the abandon marker. `IterationEvent::InPlaceFragment`
     // carries the projected markers, so this reads what ARRIVED on the wire
     // rather than what the publisher believes it sent.
     let frag_chunks = Arc::new(AtomicUsize::new(0));
@@ -395,9 +395,9 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
             &opened_acc.clock,
             &timeouts,
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::Fragment { markers, .. }) = &event {
+                if let IterationEvent::InPlaceFragment(fragment) = &event {
                     frag_chunks.fetch_add(1, Ordering::SeqCst);
-                    if markers.dropped {
+                    if fragment.markers().dropped {
                         drop_marked.fetch_add(1, Ordering::SeqCst);
                     }
                 }
@@ -768,7 +768,7 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
                     IterationEvent::ReassemblyDropped(ReassemblyDropReason::CapacityOverflow) => {
                         drops.fetch_add(1, Ordering::SeqCst);
                     }
-                    IterationEvent::Poll(DriverLoopOutcome::Fragment { .. }) => {
+                    IterationEvent::InPlaceFragment(_) => {
                         chunks.fetch_add(1, Ordering::SeqCst);
                     }
                     _ => {}

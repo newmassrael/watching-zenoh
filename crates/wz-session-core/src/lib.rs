@@ -2320,8 +2320,8 @@ pub mod reconnect;
 pub mod declaration_sync;
 
 /// Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_datagram`
-/// (the receive of every unicast session, read where its link holds it) + the const-generic
-/// `report_outcome_reassembling` (reassembly-pool ingest) so the lwIP MCU sync
+/// (the receive of every unicast session, read where its link holds it, its fragments staged
+/// into the session's reassembly Router) so the lwIP MCU sync
 /// loop (Stage 4) and the tokio async loop share one dispatch SSOT. Gated like
 /// [`session_actions`] (it names the FSM engine + the action bundle).
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]

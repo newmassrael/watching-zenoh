@@ -8,8 +8,8 @@
 //! read. Generic over `R: SessionRuntime` / `T: TimeSource` so every runtime's loop dispatches
 //! through the same SSOT.
 //!
-//! `report_outcome_reassembling` drives the const-generic reassembly pool on a
-//! `Fragment` outcome and re-enters `parse_frame_payload` on chain completion;
+//! `dispatch_datagram_reassembling` stages each `Fragment` into the const-generic reassembly
+//! pool where its datagram lies and walks a completed chain where it is staged;
 //! generic over the pool dims + runtime so the AP (32/65536) and MCU (4/4096)
 //! profiles share one ingest path. The peer ZID (the §2.3 chain key) is copied
 //! out of the session's facts (`inbound_peer_zid`) before the pool is driven,
@@ -28,21 +28,18 @@ use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_
 use crate::session_fsm_unicast::{SessionFsmUnicastActions, SessionFsmUnicastPolicy};
 // `InboundFrame` is named by the `Unknown` match arm; the codec-gated arms
 // (`Frame` / `KeepAlive` / `Fragment` / `Init` / `Open` / `Close`) reuse it.
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 use crate::inbound::InboundFrame;
 #[cfg(feature = "transport-lowlatency")]
 use wz_codecs::wire_const;
 
-/// [`count_rx_network_message`] for a record the in-place walk lent, by its class read off the
-/// record as it was decoded (`network_message::RecordClass`): the same counters, by the same rules,
-/// so a record counts the same whichever form it was received in.
+/// Count one record the in-place walk lent, by its class read off the record as it was decoded
+/// (`network_message::RecordClass`): the received network message counters and the payload
+/// observer, by upstream's rules.
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
@@ -130,8 +127,7 @@ pub fn note_rx_dropped<R: SessionRuntime, T: TimeSource>(
 /// any OTHER leading id is a bare NetworkMessage (mids 0x19..=0x1F) with no
 /// Frame(sn) wrapper.
 ///
-/// The one rule both lean receive paths classify by: the copying
-/// [`dispatch_unit`] and the in-place [`dispatch_datagram`]. Using the
+/// The rule the lean receive path classifies by ([`dispatch_datagram`]). Using the
 /// message-id constants (not the network-mid range) keeps it feature-robust:
 /// `T_MID_KEEP_ALIVE` is ungated, and the `T_MID_CLOSE` arm rides `codec-close`
 /// exactly like the `handle_inbound` decode arm it defers to.
@@ -146,32 +142,8 @@ fn is_lean_network_unit(bytes: &[u8]) -> bool {
     }
 }
 
-/// One transport message read off the front of `unit`, a value the caller made of a datagram's
-/// rest, decoded into the outcome the session's host takes, with how many bytes of `unit` it
-/// was: what a `Fragment` on a receive with no reassembly Router is handed up as
-/// (`fragment_handed_up`). Nothing of the unit is parked: the reader of the datagram goes on
-/// from where the message ended.
-#[cfg(all(feature = "alloc", feature = "reassembly"))]
-fn dispatch_unit<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
-    unit: &crate::link::RxBytes,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    receipt: X,
-) -> (DriverLoopOutcome, usize) {
-    let mut consumed = unit.len();
-    let outcome = dispatch_unit_in(
-        unit.as_slice(),
-        unit,
-        &mut consumed,
-        actions,
-        engine,
-        receipt,
-    );
-    (outcome, consumed)
-}
-
-/// [`dispatch_unit`] over a unit that is only BORROWED, on a build with no allocator: the bytes
-/// of a datagram where the link holds them. It is the one dispatch of a unit that is not a
+/// The dispatch of a unit that is not a `Frame` on a build with no allocator: the bytes of a
+/// datagram where the link holds them. It is the one dispatch of a unit that is not a
 /// `Frame` for that build ([`dispatch_copied`]), and runs the same code as the copying path, so a
 /// handshake is judged the same way whichever way it arrived. Nothing is copied and no residue is
 /// parked: the bytes of the unit the message did not consume are reported through `consumed`
@@ -205,10 +177,9 @@ fn dispatch_unit_borrowed<R: SessionRuntime, T: TimeSource>(
     )
 }
 
-/// The body of [`dispatch_unit`] and `dispatch_unit_borrowed`: `bytes` is the
-/// unit, and with an allocator `shared` is the same unit as a shareable value; the message read
-/// off it is stamped as received as `receipt` says, and where it ended is reported through
-/// `consumed_out` (the length of the unit on entry, shortened to where the message ended).
+/// The body of `dispatch_unit_borrowed`: `bytes` is the unit; the message read off it is stamped
+/// as received as `receipt` says, and where it ended is reported through `consumed_out` (the
+/// length of the unit on entry, shortened to where the message ended).
 ///
 /// It is three steps, and each one's frame is only as deep as its own work: the
 /// decode ([`decode_unit_in`]), the checks over the decoded message
@@ -219,33 +190,19 @@ fn dispatch_unit_borrowed<R: SessionRuntime, T: TimeSource>(
 /// destructured out of it, a 702-byte value) were slots of the frame under the
 /// engine's answer to a handshake and under the parser's walk, the deepest paths a
 /// session's stack reaches on the fixed-memory client.
-///
-/// Compiled where one of its two callers is.
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
     consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     receipt: X,
 ) -> DriverLoopOutcome {
-    let (outcome, decided) = read_unit_in(
-        bytes,
-        #[cfg(feature = "alloc")]
-        shared,
-        consumed_out,
-        actions,
-        engine,
-        receipt,
-    );
+    let (outcome, decided) = read_unit_in(bytes, consumed_out, actions, engine, receipt);
     // The engine takes the event the reading decided here, once the frame of the reading is
     // gone: its answer (the next handshake message, or the Close of a refused one, written and
     // sent) is the deepest path the receive reaches, and the decoded message was a slot under it
@@ -265,18 +222,14 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions:
 /// of line so that the slot is not part of the frame that gives the engine the event. The engine
 /// is only read here (its state), never driven: a turn run under this frame would hold the slot
 /// beneath the socket send it ends in.
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 #[inline(never)]
 fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
     consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &SessionEngine<R, T>,
@@ -286,15 +239,7 @@ fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Rec
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
 ) {
     let mut frame = InboundFrame::Unknown { mid: 0 };
-    let parsed = decode_unit_in(
-        bytes,
-        #[cfg(feature = "alloc")]
-        shared,
-        consumed_out,
-        actions,
-        &mut frame,
-        receipt,
-    );
+    let parsed = decode_unit_in(bytes, consumed_out, actions, &mut frame, receipt);
     let mut decided = None;
     let outcome = decide_unit_in(parsed, &mut frame, &mut decided, actions, engine);
     (outcome, decided)
@@ -302,35 +247,24 @@ fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Rec
 
 /// One transport message decoded off the front of a unit: where it ended (the message itself is
 /// in the slot the decode was lent).
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 type DecodedUnit = Result<usize, crate::parse_error::InboundParseError>;
 
 /// [`dispatch_unit_in`]'s decode of the transport message at the front of a unit, with what the
 /// link records about it, and where it ended, reported through `consumed_out`. Out of line, so
 /// the parser's working copies are gone before the message is judged.
-///
-/// With an allocator the unit is read two ways: as bytes, for the leading id and the lengths, and
-/// as a shareable value (`shared`), for the decode, so what the message owns of the unit (a
-/// `Fragment`'s payload) is a range of it and not a copy.
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 #[inline(never)]
 fn decode_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
     consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     frame: &mut InboundFrame,
@@ -340,9 +274,6 @@ fn decode_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::R
     // guess where the next message begins: the whole unit is reported read, and the `Unknown`
     // frame below already projects to `FramingError`, which is what both reference
     // implementations do with a batch they cannot finish reading.
-    #[cfg(feature = "alloc")]
-    let parsed = actions.handle_inbound_consuming_in_into(shared, frame, receipt);
-    #[cfg(not(feature = "alloc"))]
     let parsed = actions.handle_inbound_consuming_into(bytes, frame, receipt);
     if let Ok(consumed) = &parsed {
         // R2825 — one transport message decoded off the front of the unit.
@@ -355,16 +286,8 @@ fn decode_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::R
     parsed
 }
 
-/// The decoded message as [`decide_unit_in`]'s last step reads it. A heap profile's `Fragment`
-/// hands its payload and chain on to the outcome, so it takes the message out of the slot
-/// (leaving an `Unknown`); a profile with no heap has no variant that owns anything to move,
-/// and is lent the slot itself, so no second copy of the message is made.
-#[cfg(all(feature = "alloc", feature = "reassembly"))]
-fn take_decoded(frame: &mut InboundFrame) -> InboundFrame {
-    core::mem::replace(frame, InboundFrame::Unknown { mid: 0 })
-}
-
-/// See the heap form.
+/// The decoded message as [`decide_unit_in`]'s last step reads it: the slot itself, so no second
+/// copy of the message is made.
 #[cfg(all(
     not(feature = "alloc"),
     feature = "codec-frame",
@@ -382,13 +305,10 @@ fn take_decoded(frame: &mut InboundFrame) -> &mut InboundFrame {
 /// refusal of one that fails them (`framing.error`, `establishment.ext_rejected`,
 /// a lost link), with the outcome that names why. The engine is read here, never
 /// driven.
-#[cfg(any(
-    all(feature = "alloc", feature = "reassembly"),
-    all(
-        feature = "codec-frame",
-        feature = "session-slot",
-        not(feature = "alloc")
-    )
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-slot",
+    not(feature = "alloc")
 ))]
 #[inline(never)]
 // The engine's state is read only by the handshake checks, which a build without the Init body
@@ -424,53 +344,6 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
                     // loop, which owns the stateful ReassemblyDispatcher +
                     // clock. This pure helper cannot reassemble (no slot
                     // pool, no `now_ms`), so it hands the fragment up.
-                    #[cfg(all(feature = "alloc", feature = "reassembly"))]
-                    InboundFrame::Fragment {
-                        reliable,
-                        sn,
-                        more,
-                        payload,
-                        has_ext,
-                        extensions,
-                        priority,
-                        markers,
-                    } => {
-                        // R311y215 (SN-safety F5) / R2927 — as with Frame, a
-                        // prioritized fragment on a non-QoS session is link-fatal
-                        // (upstream's fragment arm bails the same way).
-                        if !actions.negotiated_qos() && priority != crate::qos::Priority::DEFAULT {
-                            *to_engine = Some(E::LinkLost);
-                            return DriverLoopOutcome::LinkLost(
-                                crate::link::LostCause::UnknownPriority,
-                            );
-                        }
-                        // R311ke — fragments ride the same per-(priority,
-                        // reliable) conduit SN counter as frames (pico gates
-                        // them through the same `_z_sn_precedes`,
-                        // rx.c:160-176), so the gate must see them too or a
-                        // frame following a fragment chain would compare
-                        // against a stale baseline. The chain-level
-                        // ring-consecutive check stays in the
-                        // ReassemblyDispatcher (a forward GAP passes here
-                        // and aborts there, exactly pico's two-stage check),
-                        // unless the `reliable-gap-reconnect` policy ends the
-                        // link on it (`refuse_by_sn`).
-                        if let Some(refused) =
-                            refuse_by_sn(actions, to_engine, priority, reliable, sn)
-                        {
-                            return refused;
-                        }
-                        DriverLoopOutcome::Fragment {
-                            reliable,
-                            sn,
-                            more,
-                            payload,
-                            has_ext,
-                            extensions,
-                            priority,
-                            markers,
-                        }
-                    }
                     // A build with no accepting role has no event for a peer's InitSyn or
                     // OpenSyn: it does not negotiate with the peer, and drops the frame silently,
                     // as it drops any frame the admission refuses (no Close frame:
@@ -1429,8 +1302,8 @@ pub enum DatagramPath {
     /// `Frame`'s payload is.
     LowLatencyInPlace,
     /// The unit was not read as a `Frame`, for the reason given: read where it lies as one
-    /// transport message, a Fragment with no Router copied and dispatched by the copying path,
-    /// or a compressed batch inflated into a buffer of its own and its units read there.
+    /// transport message, a Fragment with no Router to stage it in, or a compressed batch inflated
+    /// into a buffer of its own and its units read there.
     Copied(CopyReason),
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -1450,8 +1323,10 @@ pub enum CopyReason {
     /// written by the decompressor, and its units were read where that buffer lies.
     Compressed,
     /// A `Fragment` on a path that holds no reassembly Router
-    /// ([`dispatch_datagram`]); `dispatch_datagram_reassembling` stages one
-    /// in place.
+    /// ([`dispatch_datagram`]): in a build that reassembles, its head passes
+    /// the gates and it is dropped; in one that does not, it is read as the
+    /// framing error the control reader answers. `dispatch_datagram_reassembling`
+    /// stages one in place.
     Fragment,
     /// A `Fragment` whose own extension chain a participant must refuse: the
     /// FSM's `framing.error` arm is the copying path's.
@@ -1558,8 +1433,7 @@ struct DatagramResume {
 /// handshake, KeepAlive or Close at the front, a `Frame` whose head does not decode or whose own
 /// extension chain must be refused (the FSM's `framing.error` arm), each read where it lies by the
 /// copying path's decode and judgement of one transport message and nothing more; a Fragment on a
-/// path with no Router, handed up by the copying path (`dispatch_datagram_reassembling` reads a
-/// Fragment in place). A compressed batch is inflated into a buffer of its own first, as zenoh
+/// path with no Router, dropped (`dispatch_datagram_reassembling` stages a Fragment in place). A compressed batch is inflated into a buffer of its own first, as zenoh
 /// un-wraps a batch before it reads any message, and its units are read there. A `Frame` is
 /// read to the end of its records, which is the end of its unit unless a transport message of the
 /// same batch follows the last record (a second Frame header, a KeepAlive): the walk stops there
@@ -1766,7 +1640,7 @@ fn dispatch_datagram_unit<
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool) {
-    match in_place_unit(unit, actions, false) {
+    match in_place_unit(unit, actions) {
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (_, used, stopped) = frame_in_place(
                 unit,
@@ -1778,12 +1652,12 @@ fn dispatch_datagram_unit<
             );
             (DatagramPath::InPlace, used, stopped)
         }
-        // Not produced when fragments are not asked for; were it, a path with
-        // no Router to stage it into hands it up, which is the answer below.
         #[cfg(feature = "reassembly")]
-        Ok(InPlaceUnit::Fragment(..)) => fragment_handed_up(unit, actions, engine, on_event),
-        #[cfg(all(feature = "alloc", feature = "reassembly"))]
-        Err(CopyReason::Fragment) => fragment_handed_up(unit, actions, engine, on_event),
+        Ok(InPlaceUnit::Fragment(head, _)) => (
+            fragment_without_router(&head, actions, engine, step.received_ms, on_event),
+            unit.len(),
+            false,
+        ),
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
             lean_in_place(unit, actions, engine, step.received_ms, on_event),
@@ -1794,37 +1668,36 @@ fn dispatch_datagram_unit<
     }
 }
 
-/// A `Fragment` on a path that holds no reassembly Router ([`dispatch_datagram`]): decoded by
-/// the copying path and handed up as its outcome (`DriverLoopOutcome::Fragment`), for a caller
-/// that reassembles to take, as it always was. [`dispatch_datagram_reassembling`] stages a
-/// fragment in place and never comes here, so a build whose receive reassembles in place does not
-/// link this copy. A build with no allocator has no owned fragment and reads one as the framing
-/// error its copying path's decode gave.
+/// A `Fragment` on a path that holds no reassembly Router ([`dispatch_datagram`]). Its head passes
+/// the gates a staged fragment's passes, so a prioritized fragment on a session that negotiated no
+/// QoS still ends the link and its SN still moves its channel's gate; then it is dropped, as
+/// zenoh-pico built without fragmentation drops one, and its payload runs to the end of its unit.
 #[cfg(feature = "reassembly")]
-fn fragment_handed_up<
+#[cold]
+#[inline(never)]
+fn fragment_without_router<
     R: SessionRuntime,
     T: TimeSource,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
-    unit: &[u8],
+    head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
     on_event: &mut F,
-) -> (DatagramPath, usize, bool) {
-    #[cfg(feature = "alloc")]
-    {
-        // The datagram's bytes were counted when it was read: the fragment is dispatched alone,
-        // and the datagram is read on from where it ended.
-        let copied = crate::link::RxBytes::lend(alloc::vec::Vec::from(unit));
-        let (outcome, used) =
-            dispatch_unit(&copied, actions, engine, crate::session_actions::ReadClock);
-        on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-        (DatagramPath::Copied(CopyReason::Fragment), used, false)
+) -> DatagramPath {
+    let gates = HeadGates {
+        priority: head.priority(),
+        reliable: head.reliable,
+        sn: head.sn,
+        received_ms,
+    };
+    if admit_head_in_place(actions, engine, gates, on_event) == HeadAdmission::Admitted {
+        on_event.event(crate::driver_loop::IterationEvent::Poll(
+            &DriverLoopOutcome::SideEffectOnly,
+        ));
     }
-    #[cfg(not(feature = "alloc"))]
-    {
-        dispatch_copied_of(unit, CopyReason::Fragment, actions, engine, on_event)
-    }
+    DatagramPath::Copied(CopyReason::Fragment)
 }
 
 /// [`dispatch_copied`], with whether it stopped part-way (it never does). Nothing of the datagram
@@ -1853,33 +1726,27 @@ fn dispatch_copied_of<
 /// - the head (SN, extension chain, R and M bits) is decoded where the unit
 ///   lies, and its chain is kept as header bytes, so reading it allocates
 ///   nothing;
-/// - the fragment passes the gates the copying path's `Fragment` arm runs, in
-///   its order: a prioritized fragment on a session that negotiated no QoS is
+/// - the fragment passes the gates a `Frame`'s head passes, in their order: a
+///   prioritized fragment on a session that negotiated no QoS is
 ///   link-fatal, and a stale, duplicate or reordered SN is dropped and clears
-///   its channel's chain (the dbuf-clear [`report_outcome_reassembling`] makes
-///   for the copying loop);
+///   its channel's chain (zenoh-pico's defragmentation-buffer clear);
 /// - it is reported to `on_event` as [`IterationEvent::InPlaceFragment`], a
-///   borrowed descriptor of the unit and where its payload starts, in place of
-///   the copying path's `Poll(Fragment)`, whose payload is an owned copy;
+///   borrowed descriptor of the unit and where its payload starts;
 /// - its payload goes to the Router, which copies it into the chain's slot;
 /// - a chain it completes is read IN ITS SLOT, borrowed for the delivery call,
-///   record by record as a `Frame`'s payload is: a Push is lent where the slot
-///   holds it, any other record decoded into the `reader`'s record. The
-///   copying path decodes the whole message into a list first, out of a copy
-///   of the slot.
+///   record by record as a `Frame`'s payload is: every record is lent where
+///   the slot holds it, and nothing of the message is copied out of the slot.
 ///
 /// Every other unit takes the path [`dispatch_datagram`] takes, and its events
 /// go to `on_event` as they are, with one difference: a `Frame` the SN gate
 /// drops clears its channel's chain too. A compressed batch is inflated first and
 /// its fragments are staged from where the inflated batch lies, as any other.
 ///
-/// One difference from the copying path is deliberate, and it is the frame
-/// path's: a completed message's records are dispatched as they are decoded, so
-/// a record that does not decode is reported after the records before it. The
-/// copying path refuses the whole reassembled message first. Neither takes
-/// `framing.error` for a reassembled message that does not decode; both report
-/// the error and drop it, as upstream drops a reassembled message it cannot
-/// read.
+/// A completed message's records are dispatched as they are decoded, as a
+/// `Frame`'s are, so a record that does not decode is reported after the
+/// records before it. A reassembled message that does not decode does not take
+/// `framing.error`: the error is reported and the rest of the message dropped,
+/// as upstream drops a reassembled message it cannot read.
 #[cfg(feature = "reassembly")]
 pub fn dispatch_datagram_reassembling<
     R,
@@ -1969,7 +1836,7 @@ where
     P: crate::reassembly_dispatch::ChainPeers,
 {
     let actions = rejoin.actions;
-    match in_place_unit(unit, actions, true) {
+    match in_place_unit(unit, actions) {
         Ok(InPlaceUnit::Fragment(head, payload_at)) => (
             fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
             unit.len(),
@@ -2034,8 +1901,8 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
     on_event: &mut F,
 ) -> (DatagramPath, usize) {
     // A build with no allocator reads the unit by the one dispatch of a unit, which has no arm for
-    // a `Frame` or a `Fragment` and so answers those with the framing error the copying path's
-    // parse failure gave, and tells the datagram's reader where the message ended.
+    // a `Frame` and so answers one with the framing error the copying path's parse failure gave,
+    // and tells the datagram's reader where the message ended.
     #[cfg(not(feature = "alloc"))]
     let (outcome, consumed) = {
         let mut consumed = unit.len();
@@ -2667,15 +2534,13 @@ enum InPlaceUnit {
 }
 
 /// The unit at `unit`'s front when [`dispatch_datagram`] may read it where it
-/// lies, a `Fragment` only when `fragments` asks for one (a path that holds a
-/// Router to stage it into); otherwise why the unit goes down the copying path.
-/// A head that does not decode is also the copying path's: it decodes it again
-/// and reports the error the way it always has.
+/// lies, a `Fragment` in a build that reassembles; otherwise why the unit goes
+/// down the copying path. A head that does not decode is also the copying
+/// path's: it decodes it again and reports the error the way it always has.
 #[cfg(feature = "codec-frame")]
 fn in_place_unit<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
-    fragments: bool,
 ) -> Result<InPlaceUnit, CopyReason> {
     use crate::ext_admit::ExtAdmission;
     #[cfg(feature = "transport-lowlatency")]
@@ -2699,17 +2564,13 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
         };
     }
     #[cfg(feature = "reassembly")]
-    if fragments {
-        if let Some(head) = crate::inbound::parse_fragment_in_place(unit) {
-            let (head, payload_at) = head.map_err(|_| CopyReason::FragmentHeadUndecodable)?;
-            return match head.ext_admission() {
-                ExtAdmission::Admissible => Ok(InPlaceUnit::Fragment(head, payload_at)),
-                _ => Err(CopyReason::FragmentExtRefused),
-            };
-        }
+    if let Some(head) = crate::inbound::parse_fragment_in_place(unit) {
+        let (head, payload_at) = head.map_err(|_| CopyReason::FragmentHeadUndecodable)?;
+        return match head.ext_admission() {
+            ExtAdmission::Admissible => Ok(InPlaceUnit::Fragment(head, payload_at)),
+            _ => Err(CopyReason::FragmentExtRefused),
+        };
     }
-    #[cfg(not(feature = "reassembly"))]
-    let _ = fragments;
     let fragment = unit.first().map(|h| h & 0x1F) == Some(wz_codecs::wire_const::T_MID_FRAGMENT);
     Err(if fragment {
         CopyReason::Fragment
@@ -3612,112 +3473,14 @@ impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyCons
 
 // ── reassembly-pool drive (reassembly-gated; `reassembly` implies `codec-frame`,
 //    so `parse_frame_payload` above is in scope here too) ──
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-use crate::driver_loop::reassembled_chain_outcome;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispatcher};
 
-/// Report one driver-loop outcome, additionally driving the reassembly pool
-/// when the outcome is a `Fragment`. On chain completion the reassembled bytes
-/// re-enter `parse_frame_payload`, so the application's per-MID dispatch sees a
-/// reassembled message exactly as it sees a `T_MID_FRAME` payload; the
-/// resulting `FramePayload` (or `ParseError`) is reported as a second
-/// `IterationEvent::Poll`. Non-terminal ingests (Begun / Continued / Aborted /
-/// Refused) report only the `Fragment` outcome. The peer ZID (the §2.3 chain
-/// key) is copied out of the session's facts (`inbound_peer_zid`) first.
-///
-/// Generic over the pool dims (`SLOTS` / `CAP`) so the AP (32 / 1 MiB) and MCU
-/// (4 / 4096) profiles share one ingest path; the AP host passes its
-/// `TokioReassembly`, the MCU loop its `CoopReassembly`.
-///
-/// A build with no allocator has no `Fragment` outcome to drive the pool with (the
-/// fragment is staged where its datagram lies, `fragment_in_place`), so there the
-/// outcome is reported and a channel-gate rejection clears its chain, and that is all.
-#[cfg(feature = "reassembly")]
-pub fn report_outcome_reassembling<R, T, const SLOTS: usize, const CAP: usize, S, P, F>(
-    outcome: &DriverLoopOutcome,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    now_ms: u64,
-    on_event: &mut F,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-    F: FnMut(IterationEvent<'_, '_>) + ?Sized,
-{
-    report_outcome_reassembling_with(outcome, reasm, actions, now_ms, &mut |_| {}, on_event);
-}
-
-/// [`report_outcome_reassembling`] for a loop that has an INGRESS decorator (the §5.16 policy of
-/// a session that enforces one): `ingress` runs on the `FramePayload` a completed fragment chain
-/// is turned into, before it is reported.
-///
-/// That outcome is the SECOND place an owned `FramePayload` is made. The first is the loop's own
-/// decode of a whole frame, which the loop hands to its decorator; this one is made in here, from
-/// the chain, and without this parameter it reached the application having skipped the
-/// decorator, so a policy that denied a key, or capped a payload, held for every put that fit one
-/// frame and for none that did not. A size cap is the policy a big payload most needs, and a big
-/// payload is the one that is fragmented. The namespace strip right above it in the body is the
-/// same shape of obligation, and has been paid here since it was written.
-#[cfg(feature = "reassembly")]
-pub fn report_outcome_reassembling_with<R, T, const SLOTS: usize, const CAP: usize, S, P, F, H>(
-    outcome: &DriverLoopOutcome,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    now_ms: u64,
-    ingress: &mut H,
-    on_event: &mut F,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-    F: FnMut(IterationEvent<'_, '_>) + ?Sized,
-    H: FnMut(&mut DriverLoopOutcome) + ?Sized,
-{
-    on_event(IterationEvent::Poll(outcome));
-    if clear_rejected_chain(outcome, reasm, actions) {
-        return;
-    }
-    #[cfg(not(feature = "alloc"))]
-    let _ = (now_ms, ingress);
-    #[cfg(feature = "alloc")]
-    report_fragment_outcome(outcome, reasm, actions, now_ms, ingress, on_event);
-}
-
-/// R311ke — a channel-gate rejection clears that channel's in-progress
-/// reassembly chain (pico clears the dbuf + state on an out-of-order
-/// FRAME or FRAGMENT, rx.c:112-113/166-168): a continuation superseded
-/// by the rejection must never complete a chain from mixed generations.
-/// Whether `outcome` was such a rejection.
-#[cfg(feature = "reassembly")]
-fn clear_rejected_chain<R, T, const SLOTS: usize, const CAP: usize, S, P>(
-    outcome: &DriverLoopOutcome,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-) -> bool
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    let DriverLoopOutcome::RxSnRejected {
-        priority, reliable, ..
-    } = outcome
-    else {
-        return false;
-    };
-    abort_rejected_channel(reasm, actions, *priority, *reliable);
-    true
-}
-
-/// End the chain of the channel whose `Frame` or `Fragment` the SN gate dropped: the copying
-/// loop's [`clear_rejected_chain`], and the receive in place's at the gate itself.
+/// End the chain of the channel whose `Frame` or `Fragment` the SN gate dropped, at the gate
+/// itself: a continuation the drop superseded must never complete a chain from mixed generations,
+/// as zenoh-pico clears its defragmentation buffer on an out-of-order message.
 #[cfg(feature = "reassembly")]
 // Out of line: it is the one part of a `Frame`'s dispatch whose body follows the Router's peers
 // (`P`), and that dispatch is compiled into the body every datagram runs. Inlined where it is
@@ -3748,121 +3511,8 @@ fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
     reasm.abort_channel(peer.as_deref().unwrap_or(&[]), priority, reliable);
 }
 
-/// The `Fragment` half of [`report_outcome_reassembling`]: drive the pool with the
-/// fragment an owned outcome carries, and report what completed or was dropped.
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-fn report_fragment_outcome<R, T, const SLOTS: usize, const CAP: usize, S, P, F, H>(
-    outcome: &DriverLoopOutcome,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    now_ms: u64,
-    ingress: &mut H,
-    on_event: &mut F,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-    F: FnMut(IterationEvent<'_, '_>) + ?Sized,
-    H: FnMut(&mut DriverLoopOutcome) + ?Sized,
-{
-    let DriverLoopOutcome::Fragment {
-        reliable,
-        sn,
-        more,
-        payload,
-        priority,
-        markers,
-        ..
-    } = outcome
-    else {
-        return;
-    };
-    // R311y578 — arm the chain-boundary rules from the NEGOTIATED protocol
-    // patch level before the fragment is classified. zenoh re-reads
-    // `config.patch.has_fragmentation_markers()` per fragment
-    // (`unicast/universal/rx.rs:155`); wz reads the settled session value,
-    // which is why this is a bool write and not a negotiation.
-    // The settled level is the receive state's, written when the Open was admitted, read here
-    // under no lock with the ring the SN gates hold. The peer's zid (the chain key's peer half)
-    // is copied out of the facts: the ingest drives the slot's machine and decodes a completed
-    // chain, neither of which runs under the facts' lock. A Router whose key keeps no peer reads
-    // none.
-    let peer = if P::KEYED {
-        actions.fact_inbound_peer_zid(|zid| *zid)
-    } else {
-        None
-    };
-    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
-    // The session's `transport/link/rx/max_message_size`, from its own
-    // configuration rather than the host's Router construction, so every host
-    // that drives a unicast session applies it.
-    reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
-    let sn_mask = actions.rx_ring();
-    let mut completed: Option<DriverLoopOutcome> = None;
-    // ARCHITECTURE section 9.3 -- the completed chain is LENT out of the
-    // arena when it can be, so the reassembled message is decoded where its
-    // fragments were staged and nothing copies it a second time.
-    let ingest_outcome = reasm.ingest_lending(
-        ReassemblyFragment {
-            peer_key: peer.as_deref().unwrap_or(&[]),
-            reliable: *reliable,
-            sn: *sn,
-            more: u8::from(*more),
-            payload: payload.as_slice(),
-            // R311y215 — key the chain by (peer, reliable, priority).
-            priority: *priority,
-            // R311y578 — the `0x2 First` / `0x3 Drop` markers this
-            // fragment carried; honoured iff the level armed above says
-            // the peer emits them.
-            markers: *markers,
-        },
-        sn_mask,
-        now_ms,
-        |chain| {
-            // R311y221 — the reassembled whole-frame carries the chain's
-            // band (the `(peer, reliable, priority)` key above), so a
-            // fragmented prioritized Put delivers on the same band a
-            // single-frame Put would.
-            completed = Some(reassembled_chain_outcome(*reliable, *sn, *priority, chain));
-        },
-    );
-    // The chain this fragment ended besides its own (a `0x2 First` restart, or
-    // an eviction from a full pool) ended before the fragment's chain was
-    // delivered, so it is reported first.
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        on_event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
-    }
-    if let Some(o) = completed {
-        // §5.21 routing-namespace — strip the REASSEMBLED FramePayload (the
-        // second owned-outcome mint point) before its observer fan-out, the
-        // counterpart of the direct-outcome strip in
-        // `drive_session_until_terminal`. A whole-frame FramePayload is stripped
-        // by the caller; a fragment chain completes here, so its synthesized
-        // FramePayload would otherwise reach the app un-stripped.
-        let mut o = o;
-        #[cfg(feature = "routing-namespace")]
-        actions.apply_namespace_ingress(&mut o);
-        // Then the loop's ingress decorator, in the order the loop applies the two to a whole
-        // frame: a policy governs the keyexpr the namespace strip produced.
-        ingress(&mut o);
-        on_event(IterationEvent::Poll(&o));
-    }
-    // A terminal non-completion ingest — an out-of-order / capacity-overflow
-    // Abort, or a per-peer-quota / pool-exhaustion Refusal — is otherwise
-    // silent. Surface it (mapped to the feature-independent observer reason)
-    // so the application can observe a malformed or abusive fragment stream
-    // (the drop counterpart of the FramePayload completion).
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        on_event(IterationEvent::ReassemblyDropped(reason));
-    }
-}
-
 // R311mh — `sweep_reporting` relocated to `crate::reassembly_dispatch`: it is a
-// pure reassembly helper (no unicast actions / runtime generic, unlike its
-// ingest twin `report_outcome_reassembling`), so housing it in this
+// pure reassembly helper (no unicast actions / runtime generic), so housing it in this
 // session-unicast-gated module wrongly coupled the multicast sweep SSOT to
 // `session-unicast`. It now lives next to `ReassemblyDispatcher`.
 

@@ -269,8 +269,6 @@ struct PollTally {
     /// Fragments read where the datagram lies
     /// (`IterationEvent::InPlaceFragment`).
     fragment_in_place: usize,
-    /// Fragments the copying path decoded (`Poll(Fragment)`).
-    fragment: usize,
     /// Chains the Router aborted or refused (`ReassemblyDropped`).
     dropped: usize,
     sn_rejected: usize,
@@ -433,8 +431,6 @@ impl Pair {
                     }
                     DriverLoopOutcome::RxSnRejected { .. } => t.sn_rejected += 1,
                     DriverLoopOutcome::ParseError(_) => t.parse_error += 1,
-                    #[cfg(feature = "reassembly")]
-                    DriverLoopOutcome::Fragment { .. } => t.fragment += 1,
                     _ => t.other += 1,
                 },
                 IterationEvent::InPlace(_) => t.in_place += 1,
@@ -1051,7 +1047,6 @@ mod fragments {
                 frame_payload: self.frame_payload + other.frame_payload,
                 in_place: self.in_place + other.in_place,
                 fragment_in_place: self.fragment_in_place + other.fragment_in_place,
-                fragment: self.fragment + other.fragment,
                 dropped: self.dropped + other.dropped,
                 sn_rejected: self.sn_rejected + other.sn_rejected,
                 parse_error: self.parse_error + other.parse_error,

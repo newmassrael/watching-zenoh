@@ -68,7 +68,7 @@ pub trait RxReassembly {
 }
 
 /// A receive that rejoins no fragment: every outcome is reported as it is, and a fragment is
-/// handed up by the copying path, for a caller that reassembles to take.
+/// dropped once its head passed the gates, as a session that does not reassemble drops one.
 impl RxReassembly for () {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 

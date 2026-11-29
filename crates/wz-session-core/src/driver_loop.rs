@@ -336,34 +336,6 @@ pub enum DriverLoopOutcome {
     /// method failure for logging.
     #[cfg(feature = "session-extauth")]
     AuthRejected(crate::auth_dispatch::AuthError),
-    /// R311im — the inbound frame parsed to a transport `Fragment`
-    /// (`T_MID_FRAGMENT`, MID `0x06`). Reassembly is stateful — the slot
-    /// pool ([`crate::reassembly_dispatch::ReassemblyDispatcher`]) lives in
-    /// the drive loop, not in the pure `poll_and_dispatch_one` dispatch
-    /// helper — so the helper surfaces the decoded fragment here and the
-    /// drive loop feeds it to the dispatcher. On chain completion the drive
-    /// loop synthesizes a `FramePayload` from the reassembled bytes (the
-    /// reassembled message re-enters the same per-MID dispatch path a
-    /// `T_MID_FRAME` payload would). The session FSM is unchanged (fragment
-    /// receipt is not a session-state trigger, like `Frame`).
-    #[cfg(all(feature = "alloc", feature = "reassembly"))]
-    Fragment {
-        reliable: bool,
-        sn: u64,
-        more: bool,
-        payload: Vec<u8>,
-        has_ext: bool,
-        extensions: Vec<ExtEntryOwned>,
-        /// R311y215 — the QoS priority projected from this fragment's `ext_qos`,
-        /// carried up so the drive loop keys the reassembly chain by (peer,
-        /// reliable, priority). DEFAULT for a pre-QoS chain.
-        priority: crate::qos::Priority,
-        /// R311y578 — the `0x2 First` / `0x3 Drop` chain-boundary markers,
-        /// carried up so the drive loop can hand them to the Router, which
-        /// owns the chain state the rules act on (clear-and-restart on
-        /// First, refuse a marker-less chain start, abort on Drop).
-        markers: crate::extfragment::FragmentMarkers,
-    },
 }
 
 /// R83 — per-iteration event surfaced to the
@@ -446,7 +418,7 @@ pub enum IterationEvent<'a, 'f> {
     ReassemblyTimeout(usize),
     /// A reassembly chain was dropped at ingest — an out-of-order /
     /// capacity-overflow abort, or a per-peer-quota / pool-exhaustion
-    /// refusal. Emitted by [`crate::drive::report_outcome_reassembling`] when
+    /// refusal. Emitted by the reassembling receive (`drive::fragment_in_place`) when
     /// a fragment ingest returns a terminal non-completion outcome, so the
     /// application can observe a malformed / abusive fragment stream — the
     /// drop counterpart of `Poll(FramePayload)` (completion) and
@@ -545,13 +517,11 @@ pub enum IterationEvent<'a, 'f> {
     /// lies, its payload staged into its reassembly slot straight from there:
     /// what the reassembling in-place receive path
     /// (`drive::dispatch_datagram_reassembling`, reached under
-    /// `wz-runtime-coop`'s `rx-in-place` with `reassembly`) reports in place of
-    /// `Poll(DriverLoopOutcome::Fragment)`, whose payload is an owned copy.
+    /// `reassembly`) reports for each fragment it stages.
     ///
     /// Carries a borrowed descriptor, not the payload's bytes: the unit and
     /// where in it the payload starts, valid for the call only. A consumer that
-    /// counts or inspects fragments reads this variant as it reads
-    /// `Poll(Fragment)` on the copying path. A chain the fragment completes
+    /// counts or inspects fragments reads this variant. A chain the fragment completes
     /// arrives after it, as `InPlace` and `Poll(FramePayload)` events read in
     /// the slot. Ungated, like the other variants; only the producer is gated.
     /// `Copy`.
@@ -559,10 +529,8 @@ pub enum IterationEvent<'a, 'f> {
 }
 
 /// One inbound `Fragment` read where its unit lies: what
-/// [`IterationEvent::InPlaceFragment`] carries. The fields of
-/// `DriverLoopOutcome::Fragment` but the extension chain (its two facts a
-/// participant acts on, the priority and the chain-boundary markers, are
-/// here), with the payload as a range of the unit instead of a copy of it.
+/// [`IterationEvent::InPlaceFragment`] carries: its head's facts (the priority and the
+/// chain-boundary markers among them) and its payload as a range of the unit.
 #[derive(Clone, Copy, Debug)]
 pub struct InPlaceFragment<'a> {
     unit: &'a [u8],
@@ -2549,8 +2517,7 @@ fn scope_lent_record<'a, 'f>(
 /// as it sees a `T_MID_FRAME` payload, and what it is handed holds a copy of
 /// its own and not a slice of the reassembler's slot. The reassembled bytes are the inner
 /// NetworkMessage batch; transport ext chains were per-fragment, so the
-/// reassembled outcome carries none. Shared by the unicast
-/// [`crate::drive::report_outcome_reassembling`] and the multicast
+/// reassembled outcome carries none. The multicast
 /// [`crate::multicast_dispatch::ingest_multicast_fragment`] completion
 /// closures (one re-entry SSOT). `reassembly` implies `codec-frame`, so
 /// the payload parser is in scope.

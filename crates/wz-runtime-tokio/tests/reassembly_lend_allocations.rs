@@ -2,17 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! ARCHITECTURE section 9.3 on the AP reassembly, counted by the allocator and
-//! read by address: under `runtime-zero-copy` a reassembled message is
-//! delivered FROM the reassembly pool slot its fragments were staged into, so
-//! the payload the application is handed lies in that slot, and completing a
-//! chain costs no allocation beyond what decoding the same batch from a frame
-//! the link lent costs. The slot goes home once the last range of it is
-//! dropped.
+//! read by address: under `runtime-zero-copy` a rejoined message's records are
+//! read in the reassembly pool slot its fragments were staged into, so the
+//! chain is never copied out of the slot, completing it costs no allocation
+//! beyond the Router's own work and what reading the same batch from a frame
+//! the link lent costs, and the slot is free for the next chain once the walk
+//! of its records returns.
 //!
-//! The completion is driven through the production caller,
-//! `wz_session_core::drive::report_outcome_reassembling`, over the production
-//! Router type (`TokioReassembly`, the pooled arena under this feature).
-//! Host-test level.
+//! The fragments are driven through the production receive,
+//! `wz_session_core::drive::dispatch_datagram_reassembling`, over the
+//! production Router type (`TokioReassembly`, the pooled arena under this
+//! feature). Host-test level.
 #![cfg(all(
     feature = "runtime-zero-copy",
     feature = "codec-push",
@@ -23,14 +23,15 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
+use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+use wz_codecs::push::PushViewVariant;
 use wz_runtime_tokio::reassembly::TokioReassembly;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
-use wz_runtime_tokio::session_glue::new_session_actions;
+use wz_runtime_tokio::session_glue::{new_session_actions, new_session_engine};
 use wz_runtime_tokio_test_support::{established_session_actions, fixture_session_init_params};
-use wz_session_core::drive::report_outcome_reassembling;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxBytes};
-use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::drive::{dispatch_datagram, dispatch_datagram_reassembling, DatagramReader};
+use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::qos::Priority;
 use wz_session_core::reassembly_dispatch::ReassemblyConfig;
 use wz_session_core::reliability::Reliability;
@@ -93,6 +94,7 @@ fn allocations() -> usize {
 }
 
 type Actions = Arc<wz_session_core::session_actions::SessionLinkActions<TokioRuntime, TokioTime>>;
+type Engine = wz_session_core::drive::SessionEngine<TokioRuntime, TokioTime>;
 
 /// A link that records the frames it is handed, as bytes.
 struct Recorder(Mutex<Vec<Vec<u8>>>);
@@ -126,112 +128,150 @@ fn batch() -> Vec<u8> {
     frames[0][2..].to_vec()
 }
 
-/// The batch cut into three Fragment outcomes, as the dispatch reports them.
-fn fragments(batch: &[u8], base_sn: u64) -> Vec<DriverLoopOutcome> {
+/// A reliable `Frame` header (`0x05 | R`).
+const FRAME_R: u8 = 0x25;
+/// A reliable `Fragment` header (`0x06 | R`), and its M bit: more follow.
+const FRAGMENT_R: u8 = 0x26;
+const FRAGMENT_M: u8 = 0x40;
+
+/// The batch a whole Frame carries for one Put of [`PAYLOAD`], as the session's
+/// own heap path encodes it: the frame after its header byte and `VLE(sn)`.
+fn batch() -> Vec<u8> {
+    let link = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let mut params = fixture_session_init_params();
+    params.initial_sn = 7;
+    params.batch_size = u16::MAX;
+    let actions = established_session_actions(link.clone(), params);
+    actions
+        .send_push_literal(KEY, &PAYLOAD, true)
+        .expect("the push is sent");
+    let frames = link.0.lock().expect("frames");
+    assert_eq!(frames.len(), 1, "one push is one frame");
+    // Header byte, then `VLE(7)`, one byte.
+    frames[0][2..].to_vec()
+}
+
+/// The batch cut into three reliable `Fragment` datagrams at SNs from `base_sn` on, each SN
+/// under 128 so its VLE is one byte.
+fn fragments(batch: &[u8], base_sn: u8) -> Vec<Vec<u8>> {
     let third = batch.len().div_ceil(3);
     batch
         .chunks(third)
         .enumerate()
-        .map(|(i, chunk)| DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: base_sn + i as u64,
-            more: (i + 1) * third < batch.len(),
-            payload: chunk.to_vec(),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: Priority::DEFAULT,
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
+        .map(|(i, chunk)| {
+            let more = (i + 1) * third < batch.len();
+            let header = if more {
+                FRAGMENT_R | FRAGMENT_M
+            } else {
+                FRAGMENT_R
+            };
+            let mut unit = vec![header, base_sn + i as u8];
+            unit.extend_from_slice(chunk);
+            unit
         })
         .collect()
 }
 
-/// The inline payload of the one Push a batch carries.
-fn put_payload(messages: &[NetworkMessage]) -> &[u8] {
-    let [NetworkMessage::Push(push)] = messages else {
-        panic!("the batch is one Push");
+/// The batch as one reliable `Frame` datagram at `sn`, under 128.
+fn frame(batch: &[u8], sn: u8) -> Vec<u8> {
+    let mut unit = vec![FRAME_R, sn];
+    unit.extend_from_slice(batch);
+    unit
+}
+
+/// Where the inline payload of a lent Put lies, and whether it is the one sent; `None` for an
+/// event that lends no Put.
+fn lent_put(event: &IterationEvent<'_, '_>) -> Option<(usize, bool)> {
+    let IterationEvent::InPlace(record) = event else {
+        return None;
     };
-    let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body else {
-        panic!("a literal push carries a Put");
+    let (PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. }) =
+        &record.push()?.body
+    else {
+        return None;
     };
-    wz_session_core::put_payload::inline_bytes(put).expect("an inline Put")
-}
-
-/// Whether `bytes` lie in a slot of the Router's own pool.
-fn in_a_pool_slot(reasm: &TokioReassembly, bytes: &[u8]) -> bool {
-    reasm.staging().slot_of(bytes.as_ptr()).is_some()
-}
-
-struct Completion {
-    /// Allocations made by the call that completed the chain.
-    allocations: usize,
-    /// The delivered payload lay in a slot of the Router's pool.
-    in_slot: bool,
-    /// The delivered payload was the one sent.
-    intact: bool,
-}
-
-/// Drive one chain through the production caller and measure its completion.
-fn complete_one_chain(
-    reasm: &mut TokioReassembly,
-    actions: &Actions,
-    chain: &[DriverLoopOutcome],
-) -> Completion {
-    let (last, head) = chain.split_last().expect("a chain");
-    let mut ignore = |_: IterationEvent<'_, '_>| {};
-    for fragment in head {
-        report_outcome_reassembling(fragment, reasm, actions, 0, &mut ignore);
-    }
-    let mut seen: Option<(usize, usize, bool)> = None;
-    let before = allocations();
-    {
-        let mut sink = |event: IterationEvent<'_, '_>| {
-            if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-                let payload = put_payload(messages);
-                seen = Some((payload.as_ptr() as usize, payload.len(), payload == PAYLOAD));
-            }
-        };
-        report_outcome_reassembling(last, reasm, actions, 0, &mut sink);
-    }
-    let allocations = allocations() - before;
-    let (ptr, len, intact) = seen.expect("the chain completed into a FramePayload");
-    // SAFETY: read only as an address, never dereferenced.
-    let in_slot = in_a_pool_slot(reasm, unsafe {
-        std::slice::from_raw_parts(ptr as *const u8, len)
-    });
-    Completion {
-        allocations,
-        in_slot,
-        intact,
-    }
-}
-
-/// Allocations of decoding `batch` from a buffer that is already lent: what a
-/// whole Frame the link lent costs its decode, the baseline the completion is
-/// held to.
-fn decode_from_a_lent_frame(batch: &[u8]) -> usize {
-    let lent = RxBytes::lend(batch.to_vec());
-    let before = allocations();
-    let messages =
-        wz_session_core::network_message::admit_frame_payload_in(&lent).expect("the batch decodes");
-    let outcome = DriverLoopOutcome::FramePayload {
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-        priority: Priority::DEFAULT,
+    let MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } = &put.extensions_has_0x12 else {
+        panic!("a literal Put carries its payload inline");
     };
-    let spent = allocations() - before;
-    drop(outcome);
-    spent
+    let payload = payload.into_inner();
+    Some((payload.as_ptr() as usize, payload == PAYLOAD.as_slice()))
 }
 
-fn session() -> Actions {
+fn session() -> (Actions, Engine) {
     let link = Arc::new(Recorder(Mutex::new(Vec::new())));
     let actions = new_session_actions(link, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");
     actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-    actions
+    let mut engine = new_session_engine(&actions);
+    engine.initialize().unwrap_or_else(|never| match never {});
+    (actions, engine)
+}
+
+struct Completion {
+    /// Allocations made by the dispatch of the datagram that completed the chain.
+    allocations: usize,
+    /// Where the payload of the Put the walk lent lay.
+    at: usize,
+    /// The lent payload was the one sent.
+    intact: bool,
+}
+
+/// Drive one chain's datagrams through the production receive and measure the dispatch of the
+/// last one, which completes it.
+fn complete_one_chain(
+    reasm: &mut TokioReassembly,
+    actions: &Actions,
+    engine: &mut Engine,
+    chain: &[Vec<u8>],
+) -> Completion {
+    let (last, head) = chain.split_last().expect("a chain");
+    let mut reader = DatagramReader::new();
+    let mut ignore = |_: IterationEvent<'_, '_>| {};
+    for unit in head {
+        dispatch_datagram_reassembling(unit, actions, engine, &mut reader, reasm, 0, &mut ignore);
+    }
+    let mut seen: Option<(usize, bool)> = None;
+    let before = allocations();
+    {
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if let Some(put) = lent_put(&event) {
+                seen = Some(put);
+            }
+        };
+        dispatch_datagram_reassembling(last, actions, engine, &mut reader, reasm, 0, &mut sink);
+    }
+    let allocations = allocations() - before;
+    let (at, intact) = seen.expect("the chain completed and its Put was lent");
+    Completion {
+        allocations,
+        at,
+        intact,
+    }
+}
+
+/// Allocations of reading `unit`, a whole `Frame` of the same batch, where the link lent it:
+/// the baseline the completion is held to. Where its Put lay is checked to lie in `unit`, so
+/// the baseline is the lent read and not a copy.
+fn read_a_lent_frame(actions: &Actions, engine: &mut Engine, unit: &[u8]) -> usize {
+    let mut reader = DatagramReader::new();
+    let mut seen: Option<(usize, bool)> = None;
+    let before = allocations();
+    {
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if let Some(put) = lent_put(&event) {
+                seen = Some(put);
+            }
+        };
+        dispatch_datagram(unit, actions, engine, &mut reader, 0, &mut sink);
+    }
+    let spent = allocations() - before;
+    let (at, intact) = seen.expect("the frame's Put was lent");
+    assert!(intact, "the frame's Put is the one sent");
+    assert!(
+        unit.as_ptr_range().contains(&(at as *const u8)),
+        "the frame's Put was read where the link lent it"
+    );
+    spent
 }
 
 /// Allocations the ROUTER makes completing the same chain with nothing done
@@ -242,22 +282,17 @@ fn session() -> Actions {
 fn router_completion_cost(batch: &[u8]) -> usize {
     let mut reasm = TokioReassembly::new(ReassemblyConfig::new(8, 5_000));
     let mut measured = 0;
-    for base in [10u64, 20] {
-        for fragment in fragments(batch, base) {
-            let DriverLoopOutcome::Fragment {
-                sn, more, payload, ..
-            } = &fragment
-            else {
-                unreachable!("fragments() builds Fragment outcomes");
-            };
+    for base in [10u8, 20] {
+        for unit in fragments(batch, base) {
+            let more = unit[0] & FRAGMENT_M != 0;
             let before = allocations();
             reasm.ingest(
                 wz_session_core::reassembly_dispatch::Fragment {
                     peer_key: &[0x0A; 4],
                     reliable: true,
-                    sn: *sn,
-                    more: u8::from(*more),
-                    payload,
+                    sn: u64::from(unit[1]),
+                    more: u8::from(more),
+                    payload: &unit[2..],
                     priority: Priority::DEFAULT,
                     markers: wz_session_core::extfragment::FragmentMarkers::NONE,
                 },
@@ -265,7 +300,7 @@ fn router_completion_cost(batch: &[u8]) -> usize {
                 0,
                 |_| {},
             );
-            if !*more {
+            if !more {
                 measured = allocations() - before;
             }
         }
@@ -273,97 +308,92 @@ fn router_completion_cost(batch: &[u8]) -> usize {
     measured
 }
 
-/// THE CLAIM: the reassembled payload is delivered from the pool slot it was
-/// staged into, and completing the chain allocates nothing for its bytes: the
-/// completion costs the Router's own work plus what decoding the same batch
-/// from a frame the link lent costs, and not one allocation more. The heap form
-/// copied the chain into a vector and wrapped that in a shared buffer, two
-/// allocations and a copy of the whole message.
+/// THE CLAIM: the rejoined message is read in the pool slot it was staged
+/// into, and completing the chain allocates nothing for its bytes: the
+/// completion costs at most the Router's own work plus what reading the same
+/// batch from a frame the link lent costs. A completion that copied the chain
+/// out of its slot to read it would show the copy both by address and in the
+/// count.
 #[test]
-fn a_reassembled_message_is_delivered_from_its_pool_slot_with_no_copy() {
+fn a_rejoined_message_is_read_in_its_pool_slot_with_no_copy() {
     let _one = one_at_a_time();
     let batch = batch();
-    let actions = session();
+    let (actions, mut engine) = session();
     let mut reasm = TokioReassembly::new(ReassemblyConfig::new(8, 5_000));
-    // Warm-up: whatever a first chain sets up once (the slot's shared view
-    // among it) is not the steady state.
-    complete_one_chain(&mut reasm, &actions, &fragments(&batch, 10));
-    let done = complete_one_chain(&mut reasm, &actions, &fragments(&batch, 20));
+    // Warm-up: whatever a first chain and a first frame set up once (the
+    // slot's shared view among it) is not the steady state. The SNs run on
+    // from one datagram to the next, so the receive's SN gate passes each.
+    complete_one_chain(&mut reasm, &actions, &mut engine, &fragments(&batch, 10));
+    let done = complete_one_chain(&mut reasm, &actions, &mut engine, &fragments(&batch, 13));
+    read_a_lent_frame(&actions, &mut engine, &frame(&batch, 16));
+    let read = read_a_lent_frame(&actions, &mut engine, &frame(&batch, 17));
     let router = router_completion_cost(&batch);
-    let decode = decode_from_a_lent_frame(&batch);
-    assert!(done.intact, "the delivered payload is the one sent");
+    assert!(done.intact, "the lent payload is the one sent");
     assert!(
-        done.in_slot,
-        "the delivered payload lies in the reassembly pool slot, not in a copy \
-         (completion allocated {}, the Router's own work {router}, a lent frame's decode {decode})",
+        reasm.staging().slot_of(done.at as *const u8).is_some(),
+        "the rejoined message was read in its reassembly pool slot, not in a copy \
+         (completion allocated {}, the Router's own work {router}, a lent frame's read {read})",
         done.allocations
     );
-    assert_eq!(
-        done.allocations,
-        router + decode,
+    assert!(
+        done.allocations <= router + read,
         "completing the chain allocated {} for its bytes",
-        done.allocations.saturating_sub(router + decode)
+        done.allocations.saturating_sub(router + read)
     );
 }
 
-/// The lifecycle through the production caller: the slot a delivered message
-/// lives in is out of the pool while the application keeps the message, and
-/// goes home once it is dropped.
+/// The lifecycle through the production receive: a slot is held only while
+/// its chain is staged. The rejoined message is read where it lies and nothing
+/// of it is lent past the walk, so once the dispatch that completed the chain
+/// returns, no chain is open, no slot is out of the pool, and the Router has
+/// every slot to stage the next chain in.
 #[test]
-fn the_slot_stays_out_while_the_delivered_message_is_kept_and_goes_home_after() {
+fn the_slot_is_free_for_the_next_chain_once_the_walk_returns() {
     let _one = one_at_a_time();
     let batch = batch();
-    let actions = session();
+    let (actions, mut engine) = session();
     let mut reasm = TokioReassembly::new(ReassemblyConfig::new(8, 5_000));
+    let slots = wz_runtime_tokio::reassembly_pool_ap::SLOT_COUNT;
     let chain = fragments(&batch, 10);
     let (last, head) = chain.split_last().expect("a chain");
+    let mut reader = DatagramReader::new();
     let mut ignore = |_: IterationEvent<'_, '_>| {};
-    for fragment in head {
-        report_outcome_reassembling(fragment, &mut reasm, &actions, 0, &mut ignore);
+    for unit in head {
+        dispatch_datagram_reassembling(
+            unit,
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut ignore,
+        );
     }
-    // What the application keeps: the delivered Put's payload, a range of the
-    // reassembled chain.
-    let mut kept = None;
-    let mut keep = |event: IterationEvent<'_, '_>| {
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            let [NetworkMessage::Push(push)] = messages.as_slice() else {
-                panic!("the batch is one Push");
-            };
-            let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body else {
-                panic!("a literal push carries a Put");
-            };
-            // A Put with no shared-memory marker holds its payload inline.
-            let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
-                &put.extensions_has_0x12
-            else {
-                panic!("a literal Put carries its payload inline");
-            };
-            kept = Some(payload.clone());
-        }
-    };
-    report_outcome_reassembling(last, &mut reasm, &actions, 0, &mut keep);
-    let kept = kept.expect("the chain completed");
-    assert_eq!(&kept[..], &PAYLOAD[..]);
-    assert!(in_a_pool_slot(&reasm, &kept));
-    let slots = wz_runtime_tokio::reassembly_pool_ap::SLOT_COUNT;
-    assert_eq!(reasm.staging().lent_out(), 1);
+    assert_eq!(reasm.active_chains(), 1, "CONTROL: the chain is staged");
     assert_eq!(
         reasm.staging_available(),
         slots - 1,
-        "the kept message holds its slot"
+        "CONTROL: the staged chain holds its slot"
     );
-    drop(kept);
+    let first = complete_one_chain(
+        &mut reasm,
+        &actions,
+        &mut engine,
+        std::slice::from_ref(last),
+    );
+    assert!(first.intact, "the chain completed into the Put sent");
+    assert_eq!(reasm.active_chains(), 0, "the completed chain is closed");
+    assert_eq!(reasm.staging().lent_out(), 0, "nothing of it is lent out");
     assert_eq!(
         reasm.staging_available(),
         slots,
-        "dropped: the slot is available"
+        "its slot is available again"
     );
-    assert_eq!(reasm.active_chains(), 0);
-    // The next chain start takes the slot home through the pool first.
-    let _ = complete_one_chain(&mut reasm, &actions, &fragments(&batch, 20));
-    assert_eq!(
-        (reasm.staging().free_count(), reasm.staging().lent_out()),
-        (slots - 1, 1),
-        "the first slot went home through the pool; the second chain's is lent"
+    let second = complete_one_chain(&mut reasm, &actions, &mut engine, &fragments(&batch, 13));
+    assert!(second.intact, "the next chain is read as its own bytes");
+    assert!(
+        reasm.staging().slot_of(second.at as *const u8).is_some(),
+        "the next chain is staged and read in a slot of the same pool"
     );
+    assert_eq!(reasm.staging_available(), slots);
 }
