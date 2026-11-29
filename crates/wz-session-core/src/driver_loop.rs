@@ -1155,6 +1155,24 @@ pub struct InPlaceRecord<'a, 'f> {
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
+/// The kind of a record of a frame (`InPlaceRecord::kind`): the kind as data, the same in every
+/// build, so a sink's one switch on it compiles whatever kinds the build reads off the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordKind {
+    /// A Push: a put or a delete for the subscribers.
+    Push,
+    /// A Request: a query for the queryables.
+    Request,
+    /// A Response: a reply for a pending get.
+    Response,
+    /// A ResponseFinal: the end of a pending get's replies.
+    ResponseFinal,
+    /// A Declare: a peer's declaration for the control tables.
+    Declare,
+    /// An Interest: a peer's interest for the control tables.
+    Interest,
+}
+
 /// A record of a frame read where the frame lies, by kind: the one record type of the receive.
 /// The walk hands it on as it read it (`WalkedRecord::Lent`), and an [`InPlaceRecord`] lends the
 /// same view with the frame's place, as zenoh-pico's walk hands each receiver the one
@@ -1731,6 +1749,70 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             return Some(interest);
         }
         None
+    }
+    /// What the record is, as data: the one question a sink switches on to hand the record to the
+    /// one plane that reads it, as zenoh-pico's dispatch switches on the record's tag
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`).
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        all(
+            feature = "rx-lent-control",
+            feature = "codec-frame",
+            any(
+                feature = "rx-control",
+                all(feature = "codec-response-final", feature = "rx-response")
+            )
+        )
+    ))]
+    pub fn kind(&self) -> RecordKind {
+        match self.record {
+            RecordView::Never(never, _) => match never {},
+            #[cfg(all(
+                feature = "codec-push",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-push"
+                )
+            ))]
+            RecordView::Push(_) => RecordKind::Push,
+            #[cfg(feature = "codec-request")]
+            RecordView::Request(_) => RecordKind::Request,
+            #[cfg(all(
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                )
+            ))]
+            RecordView::Response(_) => RecordKind::Response,
+            #[cfg(all(
+                feature = "rx-lent-control",
+                feature = "codec-declare",
+                feature = "rx-control"
+            ))]
+            RecordView::Declare(_) => RecordKind::Declare,
+            #[cfg(all(
+                feature = "rx-lent-control",
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response"
+            ))]
+            RecordView::ResponseFinal(_) => RecordKind::ResponseFinal,
+            #[cfg(all(
+                feature = "rx-lent-control",
+                feature = "codec-frame",
+                feature = "rx-control"
+            ))]
+            RecordView::Interest(_) => RecordKind::Interest,
+        }
     }
 }
 
@@ -2845,6 +2927,26 @@ mod record_view_tests {
         assert!(core::ptr::eq(record.push().expect("the Push"), &push.view));
         assert_eq!((record.reliable(), record.sn()), (true, 9));
         assert_eq!(record.priority(), crate::qos::Priority::DEFAULT);
+    }
+
+    /// A record's kind is the kind of the view it lends. Turned red by a `kind` arm that names
+    /// another kind than its view's.
+    #[test]
+    fn a_pushs_kind_is_push() {
+        let push = PushRead::default();
+        let record = InPlaceRecord::push_of_frame(&push, false, 1, crate::qos::Priority::DEFAULT);
+        assert_eq!(record.kind(), RecordKind::Push);
+    }
+
+    /// As above, for a Request: a sink keyed by kind hands it to the queryables and not to the
+    /// subscribers. Turned red by `kind`'s Request arm naming another kind.
+    #[cfg(feature = "codec-request")]
+    #[test]
+    fn a_requests_kind_is_request() {
+        let request = wz_codecs::request::RequestView::default();
+        let record =
+            InPlaceRecord::request_of_frame(&request, false, 1, crate::qos::Priority::DEFAULT);
+        assert_eq!(record.kind(), RecordKind::Request);
     }
 
     /// A record the walk read and no consumer reads further is lent to no sink. Turned red by a

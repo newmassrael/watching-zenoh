@@ -70,6 +70,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
 use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{carry, LinkInput, LinkIo, Refused, SessionEnded};
@@ -551,8 +552,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         let _ = within_frame;
     }
 
-    /// Hand `event` out as the face's records are: dispatched under the session's lock, which no
-    /// caller holds.
+    /// Hand `event`, which lends no record of a frame ([`Self::hand_record`] hands each by its
+    /// kind), out as the face's records are: dispatched under the session's lock, which no caller
+    /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
         #[cfg(test)]
@@ -577,61 +579,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         ) {
             return;
         }
-        let push = lent_push(&event);
-        if !push {
-            // The member a group's walk names ahead of each datagram's records is read by none of
-            // the session's planes: dispatched, it would hand the face's tables out to a write and
-            // so owe the read its bookkeeping for every datagram of a stream of samples.
-            if matches!(event, IterationEvent::MulticastSource(_)) {
-                return;
-            }
-            // What the Pushes before this record put off is done before it, as it was after each.
-            self.drain_pushes(true);
+        // The member a group's walk names ahead of each datagram's records is read by none of
+        // the session's planes: dispatched, it would hand the face's tables out to a write and
+        // so owe the read its bookkeeping for every datagram of a stream of samples.
+        if matches!(event, IterationEvent::MulticastSource(_)) {
+            return;
         }
+        // What the Pushes before this event put off is done before it, as it was after each.
+        self.drain_pushes(true);
         match event {
-            // Handed to its subscribers one at a time (`pinned`), none of it into the round.
-            // What its callbacks left to hand out is handed out with the drains of its run
-            // (`Self::drain_pushes`), once for the run rather than once a Push.
-            IterationEvent::InPlace(ref record) if push => {
-                self.engine.hand_lent_push(self.records.face, record);
-                *self.records.after_pushes = true;
-                return;
-            }
-            // Handed to the get it answers with the session let go of (`replies`), none of it
-            // into the round.
-            #[cfg(feature = "query")]
-            IterationEvent::InPlace(ref record) if record.response().is_some() => {
-                self.engine.hand_lent_reply(self.records.face, record);
-            }
-            // A ResponseFinal is read by the pending gets alone, handed to them by its kind as a
-            // Push is to the subscribers. The leg it ends is the session's own ask and stages
-            // nothing for the face's peer, so it owes no drain (`Registry::settle`); the get it
-            // ends is handed out by the read's delivery.
-            #[cfg(feature = "query")]
-            IterationEvent::InPlace(ref record) if record.is_reply() => {
-                if let Some(mut held) = self.engine.live() {
-                    held.0
-                        .session
-                        .registry
-                        .dispatch_reply(self.records.face, record);
-                    // The Final may have ended its get: the delivery after the read hands it out.
-                    self.engine.note_ended_gets(&held.0);
-                }
-                return;
-            }
-            // Handed to each queryable it reaches with the session let go of (`queries`), none of it
-            // into the round, a Request the lent form does not represent by its owned projection.
-            #[cfg(feature = "queryable")]
-            IterationEvent::InPlace(ref record) if record.request().is_some() => {
-                self.engine.hand_lent_query(&self.records, record, &event);
-            }
-            // A peer's token is handed to each liveliness subscriber it reaches with the session
-            // let go of (`tokens`), an alive token answering a pending liveliness get to that get
-            // as a reply is; the rest of a declaration is dispatched as every record is.
-            #[cfg(feature = "liveliness")]
-            IterationEvent::InPlace(ref record) if record.declare().is_some() => {
-                self.engine.hand_lent_declare(&self.records, record, event);
-            }
             // The subscribers' side of each record first, a Push's sample handed out one row at a
             // time, then the other planes', as the dispatch of the whole frame orders them.
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
@@ -680,10 +636,102 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
         self.engine.deliver();
     }
+
+    /// Hand `record`, a record of a frame lent where it lies, to the one plane its kind names, as
+    /// zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): each record is read
+    /// for its kind once, and no plane is asked whether the record is its own.
+    #[inline(always)]
+    fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
+        let kind = record.kind();
+        // Handed to its subscribers one at a time (`pinned`), none of it into the round. What its
+        // callbacks left to hand out is handed out with the drains of its run
+        // (`Self::drain_pushes`), once for the run rather than once a Push.
+        if kind == RecordKind::Push {
+            self.engine.hand_lent_push(self.records.face, &record);
+            *self.records.after_pushes = true;
+            return;
+        }
+        // What the Pushes before this record put off is done before it, as it was after each.
+        self.drain_pushes(true);
+        match kind {
+            // Handed to the get it answers with the session let go of (`replies`), none of it
+            // into the round.
+            #[cfg(feature = "query")]
+            RecordKind::Response => self.engine.hand_lent_reply(self.records.face, &record),
+            // A ResponseFinal is read by the pending gets alone. The leg it ends is the session's
+            // own ask and stages nothing for the face's peer, so it owes no drain
+            // (`Registry::settle`); the get it ends is handed out by the read's delivery.
+            #[cfg(feature = "query")]
+            RecordKind::ResponseFinal => {
+                if let Some(mut held) = self.engine.live() {
+                    held.0
+                        .session
+                        .registry
+                        .dispatch_reply(self.records.face, &record);
+                    // The Final may have ended its get: the delivery after the read hands it out.
+                    self.engine.note_ended_gets(&held.0);
+                }
+                return;
+            }
+            // Handed to each queryable it reaches with the session let go of (`queries`), none of
+            // it into the round, a Request the lent form does not represent by its owned
+            // projection.
+            #[cfg(feature = "queryable")]
+            RecordKind::Request => {
+                let event = IterationEvent::InPlace(record);
+                self.engine.hand_lent_query(&self.records, &record, &event);
+            }
+            // A peer's token is handed to each liveliness subscriber it reaches with the session
+            // let go of (`tokens`), an alive token answering a pending liveliness get to that get
+            // as a reply is; the rest of a declaration is dispatched as every record is.
+            #[cfg(feature = "liveliness")]
+            RecordKind::Declare => {
+                self.engine.hand_lent_declare(
+                    &self.records,
+                    &record,
+                    IterationEvent::InPlace(record),
+                );
+            }
+            // An Interest, and a kind the build hands no plane of its own, is dispatched to every
+            // plane; a closed session hands nothing.
+            RecordKind::Interest => {
+                if !self.dispatch_to_every_plane(record) {
+                    return;
+                }
+            }
+            _ => {
+                if !self.dispatch_to_every_plane(record) {
+                    return;
+                }
+            }
+        }
+        self.engine.deliver();
+    }
+
+    /// Dispatch `record` to every plane under the session's lock: whether the session was live.
+    #[inline(always)]
+    fn dispatch_to_every_plane(&self, record: InPlaceRecord<'_, '_>) -> bool {
+        let Some(mut held) = self.engine.live() else {
+            return false;
+        };
+        self.engine.dispatch_records(
+            &mut held,
+            &self.records,
+            IterationEvent::InPlace(record),
+            Planes::All,
+        );
+        true
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for DirectSink<'_, L, C> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A record of a frame is handed by its kind, whichever caller lent it as an event.
+        if let IterationEvent::InPlace(record) = event {
+            self.record(record);
+            return;
+        }
         // A group's event is noted against the group under the lock its step is made under, and
         // dispatched with that lock let go of, as every record's dispatch takes it itself.
         #[cfg(feature = "group")]
@@ -693,6 +741,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
         self.hand(event);
+        #[cfg(all(feature = "group", feature = "threads"))]
+        self.hold_again(held);
+    }
+
+    // The one record walk of every face hands each record here, a link's and a group's member's
+    // alike: noted against the group as an event is, then handed by its kind.
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        #[cfg(feature = "group")]
+        if let Some(group) = &self.group {
+            group.notes.note(&IterationEvent::InPlace(record));
+        }
+        #[cfg(all(feature = "group", feature = "threads"))]
+        let held = self.let_go();
+        self.hand_record(record);
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold_again(held);
     }
