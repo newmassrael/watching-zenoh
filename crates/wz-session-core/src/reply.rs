@@ -2381,25 +2381,51 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
                     feature = "codec-response-final"
                 )
             ))]
-            IterationEvent::InPlace(record) => {
-                #[cfg(feature = "codec-response")]
-                if let Some(response) = record.response() {
-                    self.dispatch_response_in_place(
-                        response,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        Reach::Every,
-                    );
-                }
-                #[cfg(all(
-                    feature = "rx-lent-control",
-                    feature = "codec-frame",
-                    feature = "codec-response-final"
-                ))]
-                if let Some(response_final) = record.response_final() {
-                    self.fire_final_for(response_final.request_id);
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Response delivered as a view over the frame, a
+    /// ResponseFinal by the owned form's rule (`dispatch_response_final`), which reads the request
+    /// id and nothing else of it; a record of any other kind is another plane's. What a dispatch
+    /// that tells the record's kind hands a reply to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    #[inline(never)]
+    #[cfg(all(
+        feature = "storage-profile",
+        any(
+            feature = "codec-response",
+            all(
+                feature = "rx-lent-control",
+                feature = "codec-frame",
+                feature = "codec-response-final"
+            )
+        )
+    ))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        #[cfg(feature = "codec-response")]
+        if let Some(response) = record.response() {
+            self.dispatch_response_in_place(
+                response,
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                Reach::Every,
+            );
+        }
+        // Read only by a Response, which a build that reads none off the wire has not.
+        #[cfg(not(feature = "codec-response"))]
+        let _ = peer_keyexpr_table;
+        #[cfg(all(
+            feature = "rx-lent-control",
+            feature = "codec-frame",
+            feature = "codec-response-final"
+        ))]
+        if let Some(response_final) = record.response_final() {
+            self.fire_final_for(response_final.request_id);
         }
     }
 

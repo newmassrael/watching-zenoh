@@ -5158,7 +5158,7 @@ const UNLENT: &str = "a task of the session dispatched outside a pass that lends
 /// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
 /// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
-#[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+#[cfg(all(wz_round, wz_interest_answer, not(feature = "interest-answer")))]
 fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -5168,7 +5168,7 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
 
 /// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
 /// a link's dispatch hands it there and to no other plane (`Registry::dispatch_push`).
-#[cfg(any(wz_round, all(test, feature = "std")))]
+#[cfg(wz_round)]
 fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,

@@ -1022,6 +1022,24 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             local,
         );
     }
+
+    /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
+    /// a dispatch that tells the record's kind hands a Declare to.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "rx-lent-control"
+    ))]
+    pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
+    }
 }
 
 /// R311gb-3d — AP / `alloc`-profile convenience constructors. The

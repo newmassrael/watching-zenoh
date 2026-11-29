@@ -3913,21 +3913,43 @@ impl QueryPeer {
                     );
                 }
             }
-            // A Request the in-place receive path lends: dispatched as a view
-            // over the frame, owing its Final on the same rule.
-            IterationEvent::InPlace(record) => {
-                if let Some(request) = record.request() {
-                    self.dispatch_request_in_place(
-                        queryables,
-                        cx,
-                        request,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        pending_replies,
-                        pending_final_rids,
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record(
+                queryables,
+                cx,
+                &record,
+                peer_keyexpr_table,
+                pending_replies,
+                pending_final_rids,
+            ),
             _ => {}
+        }
+    }
+
+    /// One record of the peer lent where its frame lies: a Request dispatched as a view over the
+    /// frame, owing its Final on the owned form's rule; a record of any other kind is another
+    /// plane's. What a dispatch that tells the record's kind hands a Request to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    #[inline(never)]
+    pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        queryables: &mut L,
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        pending_replies: &mut ReplyStage<S>,
+        pending_final_rids: &mut FinalStage<S>,
+    ) where
+        L::Sink: QueryDelivered<X, L::RowId>,
+    {
+        if let Some(request) = record.request() {
+            self.dispatch_request_in_place(
+                queryables,
+                cx,
+                request,
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                pending_replies,
+                pending_final_rids,
+            );
         }
     }
 }

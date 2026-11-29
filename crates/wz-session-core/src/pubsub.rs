@@ -2005,8 +2005,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         event: IterationEvent<'_, '_>,
     ) -> usize {
-        // A build that delivers no sample reads no context.
-        let _ = &cx;
+        // A build that delivers no sample reads no context, and one that reads no frame and lends
+        // no record reads no table.
+        let _ = (&subs, &cx);
         match event {
             #[cfg(feature = "alloc")]
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
@@ -2038,60 +2039,55 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     0
                 }
             }
-            // A Push lent where its frame lies, and the control records lent beside
-            // it where a build lends them: a Declare's alias is absorbed and a
-            // subscriber Interest is answered from the same views.
-            #[cfg(any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "rx-lent-control"
+            // A record lent where its frame lies is taken by its kind.
+            #[cfg(all(
+                wz_lent_records,
+                any(
+                    feature = "pubsub-put",
+                    feature = "pubsub-delete",
+                    feature = "rx-lent-control"
+                )
             ))]
-            IterationEvent::InPlace(record) => {
-                // One record is of one kind, so its control side and its Push are taken in
-                // either order.
-                #[cfg(feature = "rx-lent-control")]
-                self.dispatch_in_place_control(subs, &record);
-                #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-                {
-                    self.dispatch_in_place(subs, cx, &record)
-                }
-                #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
-                {
-                    0
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
             _ => 0,
         }
     }
 
-    /// The subscribers' side of `event` but its samples, for a caller that hands each Push's
-    /// sample out itself, one subscriber at a time (`Self::lend_in_place`, `Self::take_record`): an
-    /// owned frame's records that are no Push are taken as [`Self::take_control_record`] takes
-    /// them, and a record lent where its frame lies as the lent dispatch takes its control side. A
-    /// Push is left to the caller, so no delivery context is read.
+    /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
+    /// zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
+    /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
+    /// and a record of any other kind left to its own plane. Returns what
+    /// [`Self::dispatch_iteration_event`] returns for it.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
     #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn take_control_of_event<L: LocalSubscribers>(
+    #[cfg(all(
+        feature = "storage-profile",
+        wz_lent_records,
+        any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            feature = "rx-lent-control"
+        )
+    ))]
+    pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
-        event: IterationEvent<'_, '_>,
-    ) {
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    for message in messages {
-                        self.take_control_record(subs, message);
-                    }
-                }
-            }
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> usize {
+        // A build that delivers no sample reads no context.
+        let _ = &cx;
+        match record.kind() {
+            #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
+            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
             #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => self.dispatch_in_place_control(subs, &record),
-            _ => {}
+            crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
+                self.take_control_of_record(subs, record);
+                0
+            }
+            _ => 0,
         }
-        // Read by the arms that exist; with none compiled in it is not.
-        let _ = &subs;
     }
 
     /// The control records this registry owns, lent where
@@ -2100,9 +2096,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// session's own subscriptions. Both are the owned forms' rules over the
     /// borrowed views ([`SubscriberPeer::absorb_declare_view`],
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
-    /// registry's.
+    /// registry's. What a caller that hands each Push's sample out itself takes of a record
+    /// that is no Push.
     #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
-    fn dispatch_in_place_control<L: LocalSubscribers>(
+    pub fn take_control_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,

@@ -922,17 +922,32 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
                     self.dispatch_messages(messages, peer_keyexpr_table);
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies.
             #[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    self.dispatch_declare_view(
-                        declare,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Declare that answers a pending get, read as
+    /// [`Self::dispatch_declare_view`] reads it; a record of any other kind is another plane's.
+    /// What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    #[inline(never)]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-declare",
+        feature = "rx-lent-control"
+    ))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        if let Some(declare) = record.declare() {
+            self.dispatch_declare_view(
+                declare,
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            );
         }
     }
 }

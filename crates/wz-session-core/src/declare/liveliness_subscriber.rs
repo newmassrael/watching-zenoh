@@ -383,14 +383,7 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
                 }
             }
             #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(decl) = record.declare() {
-                    mark(
-                        decl.interest_id,
-                        matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)),
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => mark_history_of_record(subs, &record, claimed),
             _ => {}
         }
     }
@@ -399,6 +392,28 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
         any(feature = "alloc", feature = "rx-lent-control")
     )))]
     let _ = (subs, event, claimed);
+}
+
+/// [`mark_histories_unclaimed`] for one record lent where its frame lies: a responder's
+/// `Declare(DeclFinal)` carrying an `interest_id` no pending get claims ends that history
+/// subscriber's replay; a record of any other kind marks nothing.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "codec-declare",
+    feature = "rx-lent-control"
+))]
+pub fn mark_history_of_record<L: LocalLivelinessSubscribers>(
+    subs: &mut L,
+    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    claimed: &dyn Fn(u64) -> bool,
+) {
+    if let Some(decl) = record.declare() {
+        if let Some(interest_id) = decl.interest_id.filter(|id| {
+            matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) && !claimed(*id)
+        }) {
+            subs.mark_history_complete(interest_id);
+        }
+    }
 }
 
 /// Tell every row of `subs` a token on `keyexpr` from `from` reaches, through `cx`: how many.
@@ -2735,31 +2750,58 @@ impl<P: Storage> PeerTokens<P> {
                     );
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies,
-            // judged by the same three rules as the owned one: a GET's claim, the
-            // historical flag the envelope's `interest_id` gives, and the
-            // history-complete marker a CURRENT replay's `DeclFinal` is.
             #[cfg(all(feature = "rx-lent-control", feature = "codec-declare"))]
             IterationEvent::InPlace(record) => {
-                if let Some(decl) = record.declare() {
-                    if decl.interest_id.is_some_and(claimed) {
-                        return;
-                    }
-                    self.dispatch_declare_view_historical(
-                        subs,
-                        cx,
-                        &decl.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        decl.interest_id.is_some(),
-                    );
-                    if let Some(interest_id) = decl.interest_id {
-                        if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
-                            subs.mark_history_complete(interest_id);
-                        }
-                    }
-                }
+                self.dispatch_record_unclaimed(subs, cx, &record, peer_keyexpr_table, claimed)
             }
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Declare judged by the same three rules as the
+    /// owned one (a GET's claim, the historical flag the envelope's `interest_id` gives, and the
+    /// history-complete marker a CURRENT replay's `DeclFinal` is); a record of any other kind is
+    /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
+    #[inline(never)]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "rx-lent-control",
+        feature = "codec-declare"
+    ))]
+    pub fn dispatch_record_unclaimed<
+        'a,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        claimed: &dyn Fn(u64) -> bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let Some(decl) = record.declare() else {
+            return;
+        };
+        if decl.interest_id.is_some_and(claimed) {
+            return;
+        }
+        self.dispatch_declare_view_historical(
+            subs,
+            cx,
+            &decl.body,
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            decl.interest_id.is_some(),
+        );
+        if let Some(interest_id) = decl.interest_id {
+            if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
+                subs.mark_history_complete(interest_id);
+            }
         }
     }
 }

@@ -1187,26 +1187,51 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                     );
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies.
             #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    if kind.waits_for_final()
-                        && matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_))
-                    {
-                        peer.final_arrived(declare.interest_id);
-                    }
-                    self.dispatch_declare_view_with_local(
-                        kind,
-                        peer,
-                        &declare.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        local_matching,
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record_with_local(
+                kind,
+                peer,
+                &record,
+                peer_keyexpr_table,
+                local_matching,
+            ),
             _ => {}
         }
+    }
+
+    /// One record lent where its frame lies, through the table of `kind`: a Declare read as
+    /// [`Self::dispatch_declare_view_with_local`] reads it, the initial interest's final ending
+    /// the peer's first declarations of a kind that waits for it; a record of any other kind is
+    /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event_with_local` is.
+    #[inline(never)]
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "rx-lent-control"
+    ))]
+    pub fn dispatch_record_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local_matching: &dyn Fn(&Criterion) -> bool,
+    ) {
+        let Some(declare) = record.declare() else {
+            return;
+        };
+        if kind.waits_for_final() && matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_))
+        {
+            peer.final_arrived(declare.interest_id);
+        }
+        self.dispatch_declare_view_with_local(
+            kind,
+            peer,
+            &declare.body,
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            local_matching,
+        );
     }
 }
 

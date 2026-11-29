@@ -737,17 +737,31 @@ impl<P: Storage> TokenAnswers<P> {
                 self.answer_messages_in(held, messages, peer_keyexpr_table);
             }
         }
-        // An Interest the in-place receive path lends where its frame lies; a refused chain is
-        // counted by the staging, as for the owned one.
         #[cfg(feature = "rx-lent-control")]
         if let IterationEvent::InPlace(record) = event {
-            if let Some(interest) = record.interest() {
-                let _ = self.answer_view(
-                    held,
-                    interest,
-                    MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                );
-            }
+            self.answer_record(held, &record, peer_keyexpr_table);
+        }
+    }
+
+    /// One record lent where its frame lies: an Interest answered with the tokens of `held`, as
+    /// [`Self::answer_iteration_event`] answers an owned one, a refused chain counted by the
+    /// staging; a record of any other kind is another plane's. What a dispatch that tells the
+    /// record's kind hands an Interest to.
+    // Out of line, for the stack, as `Self::answer_iteration_event` is.
+    #[inline(never)]
+    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
+    pub fn answer_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        held: &dyn HeldTokens,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        if let Some(interest) = record.interest() {
+            let _ = self.answer_view(
+                held,
+                interest,
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            );
         }
     }
 }

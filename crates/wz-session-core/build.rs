@@ -72,4 +72,20 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+
+    // Whether a record lent where its frame lies (`driver_loop::InPlaceRecord`) holds a record and
+    // answers its kind: a build that reads a Push, a Request or a Response off the wire, or lends
+    // a control record it reads. The condition of the record's field, stated once for the planes
+    // that take a record by its kind.
+    println!("cargo:rustc-check-cfg=cfg(wz_lent_records)");
+    let lent_records = on("CARGO_FEATURE_CODEC_PUSH")
+        || on("CARGO_FEATURE_CODEC_REQUEST")
+        || on("CARGO_FEATURE_CODEC_RESPONSE")
+        || (on("CARGO_FEATURE_RX_LENT_CONTROL")
+            && on("CARGO_FEATURE_CODEC_FRAME")
+            && (on("CARGO_FEATURE_RX_CONTROL")
+                || (on("CARGO_FEATURE_CODEC_RESPONSE_FINAL") && on("CARGO_FEATURE_RX_RESPONSE"))));
+    if lent_records {
+        println!("cargo:rustc-cfg=wz_lent_records");
+    }
 }
