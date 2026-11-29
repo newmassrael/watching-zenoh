@@ -1750,10 +1750,12 @@ impl Engine {
                     request,
                     Box::new(move |key, wire, timeout_ms, fan, reply| {
                         node.liveliness_get_on_wire(
-                            key,
-                            wire,
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            wz_capi_port::LivelinessGetAsk {
+                                keyexpr: key,
+                                wire,
+                                timeout_ms,
+                                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                            },
                             fan,
                             reply,
                         )

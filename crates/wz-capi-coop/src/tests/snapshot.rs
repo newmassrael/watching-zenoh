@@ -75,10 +75,12 @@ fn ask_told(
         ));
     });
     let issued = engine.liveliness_get_on_wire(
-        keyexpr,
-        &WireKey::literal(),
-        timeout_ms,
-        told,
+        wz_capi_port::LivelinessGetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            timeout_ms,
+            told,
+        },
         fan,
         callback,
     );

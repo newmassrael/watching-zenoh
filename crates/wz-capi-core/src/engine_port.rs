@@ -630,25 +630,15 @@ impl SessionEngine for SharedSession {
         self.kept_queries.release(id);
     }
     // One leg per connected face, as the snapshot get always fanned; it asks by the literal key,
-    // which the runtime's liveliness get has no other form of, so `wire` is not read.
+    // which the runtime's liveliness get has no other form of, so `ask`'s `wire` is not read.
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_wire(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        timeout_ms: u32,
-        told: wz_session_core::reply_sink::DeadlineTold,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(
-            keyexpr,
-            timeout_ms,
-            told,
-            LinkRestriction::Any,
-            fan,
-            callback,
-        )
+        self.liveliness_get_on_port(ask, LinkRestriction::Any, fan, callback)
     }
 
     // The runtime's token names in its retraction the key it was declared on, which is the key
@@ -890,15 +880,12 @@ impl SessionEngine for SharedSession {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_link_set(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        timeout_ms: u32,
-        told: wz_session_core::reply_sink::DeadlineTold,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(keyexpr, timeout_ms, told, links, fan, callback)
+        self.liveliness_get_on_port(ask, links, fan, callback)
     }
 }
 
@@ -935,9 +922,7 @@ impl SharedSession {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_port(
         &self,
-        keyexpr: &str,
-        timeout_ms: u32,
-        told: wz_session_core::reply_sink::DeadlineTold,
+        ask: wz_capi_port::LivelinessGetAsk<'_>,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
@@ -947,7 +932,14 @@ impl SharedSession {
         }
         let callback = Arc::new(callback);
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
+        Ok(self.liveliness_get_on_links(
+            ask.keyexpr,
+            ask.timeout_ms,
+            ask.told,
+            links,
+            fan,
+            &mut leg,
+        ))
     }
 }
 
