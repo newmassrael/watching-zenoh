@@ -609,8 +609,16 @@ impl HelloFacts for HelloRow {
             return None;
         }
         let end = *self.ends.get(k)?;
-        core::str::from_utf8(self.text.get(self.start_of(k)..end)?).ok()
+        kept_text(self.text.get(self.start_of(k)..end)?)
     }
+}
+
+/// A kept locator's bytes as the text they were kept from. Out of line: each reader of a row's
+/// locators (a scout's delivery to its callback, an open's views of the node it found) calls the
+/// one check, where each held an inlined copy of it.
+#[inline(never)]
+fn kept_text(bytes: &[u8]) -> Option<&str> {
+    core::str::from_utf8(bytes).ok()
 }
 
 /// The zid of a row no Hello was decoded into: a zid is never zero, and no read of a table reaches
