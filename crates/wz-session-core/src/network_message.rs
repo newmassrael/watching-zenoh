@@ -1689,10 +1689,9 @@ impl<const N: usize> RecordOut for heapless::Vec<NetworkMessage, N> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordForm {
     /// Every record is decoded into its owned message: the form of a build that has no record to
-    /// lend (no `rx-lent-control` and no lendable codec), of a message rejoined from fragments
-    /// whose namespace is stripped off its owned outcome (`reassembly` with
-    /// `routing-namespace`), and of the tests. Any other build lends what it can, and has no use
-    /// for it.
+    /// lend (no `rx-lent-control` and no lendable codec), of a build whose namespace is stripped
+    /// off each record's owned key (`routing-namespace`), and of the tests. Any other build lends
+    /// what it can, and has no use for it.
     #[cfg(all(
         feature = "alloc",
         any(
@@ -1705,7 +1704,7 @@ pub(crate) enum RecordForm {
                     feature = "codec-response"
                 ))
             ),
-            all(feature = "reassembly", feature = "routing-namespace")
+            feature = "routing-namespace"
         )
     ))]
     Owned,
@@ -2104,7 +2103,7 @@ fn walk_records<'f>(
                         feature = "codec-response"
                     ))
                 ),
-                all(feature = "reassembly", feature = "routing-namespace")
+                feature = "routing-namespace"
             )
         ))]
         RecordForm::Owned => walk_kept_records(payload, record, form, each),
@@ -2145,7 +2144,7 @@ fn walk_records<'f>(
                         feature = "codec-response"
                     ))
                 ),
-                all(feature = "reassembly", feature = "routing-namespace")
+                feature = "routing-namespace"
             )
         ),
         all(

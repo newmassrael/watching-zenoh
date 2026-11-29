@@ -20,8 +20,8 @@
 //! `frame = 2 * cost(1) - cost(2)`, `record = cost(2) - cost(1)`, and a frame
 //! part of zero makes the cost exactly linear in `N`.
 //!
-//! - With `rx-in-place` the loop dispatches the datagram where the socket holds
-//!   it, record by record (fixed-memory step S2): the frame part must be ZERO.
+//! - The loop dispatches the datagram where the socket holds it, record by
+//!   record (fixed-memory step S2): the frame part must be ZERO.
 //!   And each Put is decoded where the datagram lies and delivered to its
 //!   subscriber as a view over those bytes (step S3, ARCHITECTURE section 9.2):
 //!   the per-record part must be ZERO on both backings. Until 2026-11-19 it was
@@ -31,18 +31,12 @@
 //!   S3 it was 7 and 5: the boxed owned Push, its keyexpr and payload copies,
 //!   the resolved keyexpr `String` and the subscriber's payload copy, plus the
 //!   matcher's.
-//! - Without it (the copying loop every shipped image runs today) the frame
-//!   part must be POSITIVE. That half is the instrument's own control: a count
-//!   that read zero on the loop that is known to copy would prove nothing about
-//!   the loop that is meant not to.
 //!
-//! Either way every Put must reach the subscriber with exactly the payload the
-//! shared batch decoder reads out of the same payload (the decoder the AP and
-//! the copying loop dispatch from), on exactly the keyexpr it carries, in
-//! order.
+//! Every Put must reach the subscriber with exactly the payload the shared
+//! batch decoder reads out of the same payload, on exactly the keyexpr it
+//! carries, in order.
 //!
-//! A second test pins the one behaviour the two loops are meant to differ in:
-//! a frame whose last record does not decode.
+//! A second test pins what a frame whose last record does not decode delivers.
 //!
 //! Host-test level: no board runs it, and the stack depth of the in-place
 //! dispatch is not measured here.
@@ -563,16 +557,10 @@ impl Pair {
 /// A frame whose LAST record does not decode: two Puts, then a Push header
 /// with nothing after it.
 ///
-/// - The copying loop decodes the frame's records into one list first, so the
-///   broken record refuses the whole frame: nothing is delivered, and the turn
-///   reports the parse error.
-/// - The in-place loop decodes and dispatches one record at a time, so the two
-///   Puts before the broken record have been delivered when the error is
-///   reported. That is zenoh-pico's receive loop, and the one behaviour the
-///   two paths are meant to differ in.
-///
-/// Either way the turn reports the parse error once, which both paths raise as
-/// `framing.error` on the session in the same call.
+/// The loop decodes and dispatches one record at a time, so the two Puts before
+/// the broken record have been delivered when the error is reported, as
+/// zenoh-pico's receive loop delivers them. The turn reports the parse error
+/// once, raised as `framing.error` on the session in the same call.
 #[test]
 fn a_frame_that_breaks_after_two_records_is_reported_after_what_was_dispatched() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -594,20 +582,11 @@ fn a_frame_that_breaks_after_two_records_is_reported_after_what_was_dispatched()
     );
     let (_, polls, delivered) = pair.turn(&wire);
 
-    // In place, each Put is lent as it is decoded (`IterationEvent::InPlace`).
-    #[cfg(feature = "rx-in-place")]
+    // Each Put is lent as it is decoded (`IterationEvent::InPlace`).
     let expected = (
         whole,
         PollTally {
             in_place: 2,
-            parse_error: 1,
-            ..PollTally::default()
-        },
-    );
-    #[cfg(not(feature = "rx-in-place"))]
-    let expected = (
-        Vec::<(Vec<u8>, String)>::new(),
-        PollTally {
             parse_error: 1,
             ..PollTally::default()
         },
@@ -639,9 +618,7 @@ fn what_follows_a_second_frame_header_in_a_batch_is_dispatched() {
     assert_eq!(expected.len(), 5, "the batch holds five Puts");
 
     let (_, polls, _) = pair.turn(&wire);
-    // The copying loop parks what follows the first frame and reads it as the next unit, before it
-    // reaches for the link: the iteration after the datagram's. The in-place loop has dispatched
-    // both frames by now, and the iteration after finds nothing.
+    // Both frames are dispatched by now, and the iteration after finds nothing.
     pair.idle_turn();
     let delivered: Vec<(Vec<u8>, String)> = pair
         .delivered
@@ -663,7 +640,7 @@ fn what_follows_a_second_frame_header_in_a_batch_is_dispatched() {
 /// reassemble, so has no slot to stage it into. The pump's counts say so; the
 /// unit is not read in place. (A session that reassembles reads it in place:
 /// `fragments` below.)
-#[cfg(all(feature = "rx-in-place", not(feature = "reassembly")))]
+#[cfg(not(feature = "reassembly"))]
 #[test]
 fn a_fragment_takes_the_copying_path_and_is_counted() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -694,7 +671,6 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
     let link = Rc::new(link);
     let mut pair = Pair::establish(&link, 7491);
 
-    #[cfg(feature = "rx-in-place")]
     let paths_before = pair.acceptor.rx_path_counts();
     let idle = pair.idle_turn();
     let (one, puts) = pair.frame_turn(1);
@@ -717,7 +693,6 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
 
     // S3: a Put costs the heap nothing on either backing: it is delivered where it
     // lies, and the subscriber matcher reads the key and the pattern as text.
-    #[cfg(feature = "rx-in-place")]
     assert_eq!(
         (frame_part, per_record, eight),
         (0, 0, 0),
@@ -726,43 +701,30 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
          it lies, a Put costs the heap nothing"
     );
     // Every frame was read where the socket held it; none was copied.
-    #[cfg(feature = "rx-in-place")]
-    {
-        let after = pair.acceptor.rx_path_counts();
-        assert_eq!(
-            (
-                after.in_place - paths_before.in_place,
-                after.copied() - paths_before.copied()
-            ),
-            (3, 0),
-            "(frames read in place, units copied) over the three frame turns"
-        );
-    }
-    #[cfg(not(feature = "rx-in-place"))]
-    assert!(
-        frame_part > 0 && eight > 8 * per_record,
-        "the copying loop pays per frame (datagram copy, payload copy, record list): \
-         frame part {frame_part}, frame of 8 {eight} against 8 records of {per_record}"
+    let after = pair.acceptor.rx_path_counts();
+    assert_eq!(
+        (
+            after.in_place - paths_before.in_place,
+            after.copied() - paths_before.copied()
+        ),
+        (3, 0),
+        "(frames read in place, units copied) over the three frame turns"
     );
 }
 
 /// The query and reply planes on the same loop: a frame of Responses to a
-/// pending get, and a frame of Requests to a queryable, each against the
-/// copying loop (the control) and in place.
+/// pending get, and a frame of Requests to a queryable, each read in place.
 ///
 /// - A Response read in place is handed to its pending get as a view over the
 ///   frame (ARCHITECTURE section 9.2): it costs the heap NOTHING, on either
-///   backing, against the copying loop's per-frame copies and per-Response
-///   owned record (the boxed Response, its keyexpr and payload copies, the
-///   resolved keyexpr `String` and the reply the registry builds).
+///   backing.
 /// - A Request read in place reaches its queryable as a view too, through a
 ///   responder that borrows the query's keyexpr until a reply is staged (a
-///   staged reply is an owned record, on both loops): it costs the heap
-///   nothing on either backing, since the queryable matcher scans a pattern
-///   as text and the staging tables keep the capacity they grew to.
-///   The copying loop pays its frame and record copies besides.
+///   staged reply is an owned record): it costs the heap nothing on either
+///   backing, since the queryable matcher scans a pattern as text and the
+///   staging tables keep the capacity they grew to.
 ///
-/// Either way each Response's payload and keyexpr reach the get, and each
+/// Each Response's payload and keyexpr reach the get, and each
 /// Request's keyexpr and rid reach the queryable, exactly as the shared batch
 /// decoder reads them out of the same frame.
 #[cfg(feature = "query-queryable")]
@@ -912,17 +874,10 @@ mod query_and_reply {
             costs[1],
             costs[2]
         );
-        #[cfg(feature = "rx-in-place")]
         assert_eq!(
             costs,
             [0, 0, 0],
             "a Response read in place costs the heap nothing, per frame or per reply"
-        );
-        #[cfg(not(feature = "rx-in-place"))]
-        assert!(
-            costs[2] > costs[1] && costs[1] > costs[0] && costs[0] > 0,
-            "the copying loop pays per frame and per reply (the instrument's control): \
-             {costs:?}"
         );
     }
 
@@ -991,17 +946,10 @@ mod query_and_reply {
         // Its Final is staged into capacity already there and sent through the
         // session's own path; the staging table keeps that capacity when it is
         // drained, which is what the zeros below depend on.
-        #[cfg(feature = "rx-in-place")]
         assert_eq!(
             costs,
             [0, 0, 0],
             "a Request read in place costs the heap nothing"
-        );
-        #[cfg(not(feature = "rx-in-place"))]
-        assert!(
-            costs[2] > costs[1] && costs[1] > costs[0] && costs[0] > 0,
-            "the copying loop pays per frame and per query (the instrument's control): \
-             {costs:?}"
         );
     }
 }
@@ -1012,9 +960,9 @@ mod query_and_reply {
 /// In place, the chain is read and judged where the frame lies and handed over
 /// OWNED only with an owned record, so a frame of Puts with a chain costs the
 /// heap exactly what the same frame without one costs (before, the chain was
-/// owned for every frame: one allocation per frame and one per entry). On both
-/// loops a record handed over owned comes in a `FramePayload` carrying the
-/// chain the copying decode reads, entry for entry.
+/// owned for every frame: one allocation per frame and one per entry). A record
+/// handed over owned comes in a `FramePayload` carrying the chain the shared
+/// decode reads, entry for entry.
 #[test]
 fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -1042,15 +990,9 @@ fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
         "the chain changes nothing the subscriber sees"
     );
     std::println!("frame of 2 Puts: {plain_cost} without a chain, {chained_cost} with one");
-    #[cfg(feature = "rx-in-place")]
     assert_eq!(
         chained_cost, plain_cost,
         "in place, a frame whose every record is lent never owns its chain"
-    );
-    #[cfg(not(feature = "rx-in-place"))]
-    assert!(
-        chained_cost > plain_cost,
-        "the copying loop owns the chain of every frame (the instrument's control)"
     );
 
     let oam = wz_codecs::lent::Oam {

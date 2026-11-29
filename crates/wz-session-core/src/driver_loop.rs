@@ -1779,21 +1779,26 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// projection refuses.
     #[cfg(feature = "alloc")]
     pub fn to_message(&self) -> Option<crate::network_message::NetworkMessage> {
-        use crate::network_message::NetworkMessage;
         #[cfg(feature = "codec-push")]
         if let Some(push) = self.push() {
             let push = crate::wire::push_of_view(push).ok()?;
-            return Some(NetworkMessage::Push(alloc::boxed::Box::new(push)));
+            return Some(crate::network_message::NetworkMessage::Push(
+                alloc::boxed::Box::new(push),
+            ));
         }
         #[cfg(feature = "codec-request")]
         if let Some(request) = self.request() {
             let request = crate::wire::request_of_view(request).ok()?;
-            return Some(NetworkMessage::Request(alloc::boxed::Box::new(request)));
+            return Some(crate::network_message::NetworkMessage::Request(
+                alloc::boxed::Box::new(request),
+            ));
         }
         #[cfg(feature = "codec-response")]
         if let Some(response) = self.response() {
             let response = crate::wire::response_of_view(response).ok()?;
-            return Some(NetworkMessage::Response(alloc::boxed::Box::new(response)));
+            return Some(crate::network_message::NetworkMessage::Response(
+                alloc::boxed::Box::new(response),
+            ));
         }
         #[cfg(all(feature = "rx-lent-control", feature = "codec-frame"))]
         if let Some(message) = crate::network_message::control_message_of(self) {
@@ -1833,12 +1838,13 @@ fn with_ingress_qos(
     mut message: crate::network_message::NetworkMessage,
     qos: crate::sample::QosLevel,
 ) -> Option<crate::network_message::NetworkMessage> {
-    use crate::network_message::NetworkMessage;
     match &mut message {
         #[cfg(feature = "codec-push")]
-        NetworkMessage::Push(push) => crate::declare_ext_qos::set_push_qos(push, qos).ok()?,
+        crate::network_message::NetworkMessage::Push(push) => {
+            crate::declare_ext_qos::set_push_qos(push, qos).ok()?
+        }
         #[cfg(feature = "codec-request")]
-        NetworkMessage::Request(request) => {
+        crate::network_message::NetworkMessage::Request(request) => {
             crate::declare_ext_qos::set_request_qos(request, qos).ok()?
         }
         _ => {

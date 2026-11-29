@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The session that reads each inbound datagram where its link holds it (`rx-in-place`): a Push
-//! reaches the subscriber, and a Response the get that asked for it, from the frame's own bytes,
-//! each record lent for its dispatch, as the copying receive delivers them.
+//! The session reads each inbound datagram where its link holds it: a Push reaches the subscriber,
+//! and a Response the get that asked for it, from the frame's own bytes, each record lent for its
+//! dispatch.
 
 use std::sync::{Arc, Mutex, OnceLock};
 

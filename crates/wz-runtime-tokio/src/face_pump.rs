@@ -364,9 +364,8 @@ mod tests {
         assert_eq!(count.0.load(SeqCst), 1, "the revision woke the ring once");
     }
 
-    /// A unit the link returns is read where it lies: the receive in place counts the path it took,
-    /// which a unit handed to the copying receive never is. Red on a pump that hands the unit
-    /// as a frame (`InputTurn::frame`).
+    /// A unit the link returns is read where it lies: the receive in place counts the path it took.
+    /// Red on a pump that hands the unit to the session by any other read, which counts none.
     #[test]
     fn a_unit_the_link_returns_is_read_where_it_lies() {
         let (init_actions, init_driver) =

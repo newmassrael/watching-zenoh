@@ -50,9 +50,9 @@ path = "src/lib.rs"
 # (`scripts/lib/doc_feature_sets.py`). `session-slot`, `static-link-storage`, `tx-lend-only`,
 # `rx-in-place` and `buffer-pool-session-rx-slim` are selectors an MCU image turns on, and each
 # replaces a form of the heap profile with a fixed one (the heap link constructors, the send built
-# on the heap, the copying receive, the full-size receive pool), so a build of every feature
-# compiles none of those forms or the tests written for them. Each profile is a set of its own,
-# with every other feature.
+# on the heap, the reassembly chains grown on the heap, the full-size receive pool), so a build of
+# every feature compiles none of those forms or the tests written for them. Each profile is a set
+# of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
     # The heap profile: every feature but the selectors, every target.
@@ -116,12 +116,11 @@ pool-monitor = [
     "wz-session-core/pool-monitor",
     "wz-session-mcu/pool-monitor",
 ]
-# The drive loop dispatches each inbound datagram where the session socket
-# holds it, record by record (`wz-runtime-coop`'s `rx-in-place`), with this
-# crate's link lending the socket's queued datagram instead of copying it out.
-# The session socket also holds a frame its MAC lent in place as the pbuf it
-# arrived in (`wz-link-lwip`'s `rx-hold`), so on a MAC that lends, the datagram
-# the loop dispatches is the received frame where the controller wrote it.
+# The session socket holds a frame its MAC lent in place as the pbuf it arrived
+# in (`wz-link-lwip`'s `rx-hold`), so on a MAC that lends, the datagram the
+# loop dispatches where the socket holds it is the received frame where the
+# controller wrote it; and a session that reassembles stages its fragments into
+# a slot table of its own (`wz-runtime-coop`'s `rx-in-place`).
 rx-in-place = ["wz-runtime-coop/rx-in-place", "wz-link-lwip/rx-hold"]
 # Transport reassembly (Tier B) on the MCU session loop. Forwards to the
 # wz-runtime-coop reassembly seam (the CoopReassembly dispatcher +

@@ -8,10 +8,9 @@
 //! decision PRIMITIVE is the shared `wz_session_core` SSOT — this module is
 //! only the loop STRUCTURE that sequences them:
 //!
-//! - inbound: what [`SessionDatagramLink::try_recv`] read, or under `rx-in-place` what
-//!   [`SessionDatagramLink::recv_with`] lends, is handed with the time to the session's
-//!   transport ([`UnicastTransport`]), whose receive dispatches it, stages its fragments and
-//!   reports each outcome. The pump keeps no state of the receive between two datagrams.
+//! - inbound: what [`SessionDatagramLink::recv_with`] lends is handed with the time to the
+//!   session's transport ([`UnicastTransport`]), whose receive dispatches it where the link
+//!   holds it, stages its fragments and reports each outcome. The pump keeps no state of the receive between two datagrams.
 //! - deadlines: the session's own timers, the transport's
 //!   ([`wz_session_core::transport_timers::TransportTimers`]),
 //!   say how long the link may wait and judge the handshake, lease and
@@ -67,7 +66,6 @@ use wz_session_core::unicast_rx::RxReassembly;
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
 // The units a pump dispatched in place, by the path they took: the session receive's count.
-#[cfg(feature = "rx-in-place")]
 pub use wz_session_core::unicast_rx::RxPathCounts;
 
 #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
@@ -170,10 +168,11 @@ pub trait SessionDatagramLink: LinkFacts {
     /// when none is queued. A link has one peer, fixed once known
     /// (`wz_session_core::datagram_peer`): an initiator's from its dial, an
     /// acceptor's from the first `InitSyn` it takes. A datagram from anyone
-    /// else never reaches the session and moves none of its replies. The
-    /// copying receive is the heap profile's (the frame is an owned
-    /// [`RxFrame`]), so a build with no allocator has no such method and a
-    /// link answers [`Self::recv_with`] alone.
+    /// else never reaches the session and moves none of its replies. It is
+    /// the read of a heap profile's link with no buffer of its own to lend
+    /// (the frame is an owned [`RxFrame`]), which the provided
+    /// [`Self::recv_with`] lends; a build with no allocator has no such
+    /// method and a link answers [`Self::recv_with`] alone.
     #[cfg(feature = "alloc")]
     fn try_recv(&self) -> Option<RxFrame>;
 
@@ -183,7 +182,7 @@ pub trait SessionDatagramLink: LinkFacts {
     /// binds an acceptor is bound before `f` runs, so what `f` sends goes to
     /// the peer.
     ///
-    /// The receive the `rx-in-place` loop makes. The bytes are valid for the
+    /// The receive the session's loop makes. The bytes are valid for the
     /// call only, which is what lets a link hand over its own buffer instead
     /// of a copy of it. `f` may send on the session (the link's outbound half
     /// must stay usable while it runs) but must not receive.
@@ -191,8 +190,8 @@ pub trait SessionDatagramLink: LinkFacts {
     /// The provided form takes the datagram through [`Self::try_recv`], so it
     /// costs that frame's copy: right for a link with no buffer of its own to
     /// lend, and what every link answered before this existed. A link that
-    /// holds its datagrams overrides it. With no allocator there is no copying
-    /// receive to fall back to, so every link states this one.
+    /// holds its datagrams overrides it. With no allocator there is no owned
+    /// frame to read into, so every link states this one.
     #[cfg(feature = "alloc")]
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         match self.try_recv() {
@@ -288,7 +287,7 @@ pub trait SessionDatagramLink: LinkFacts {
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
     /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
     /// part-way and goes on from there on a later step, and nothing is copied to wait. The
-    /// provided form answers `false`, and the session reads on or parks a copy of the rest.
+    /// provided form answers `false`, and the session reads the datagram on to its end.
     fn keeps_input(&self) -> bool {
         false
     }
@@ -1706,7 +1705,7 @@ where
 #[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
 pub type DefaultRouter = CoopReassembly;
 
-/// See the copying receive's form.
+/// See the form of growable chains.
 #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
 pub type DefaultRouter = InPlaceReassembly;
 
@@ -1768,8 +1767,8 @@ pub struct SessionPump<
     /// machine, which the pump's transport is handed at each step.
     session: LinkSession<C, L, D, K>,
     /// The session's transport over the link it was handed made: its receive (the reassembly
-    /// Router its fragments are staged in and, with `rx-in-place`, the record buffer each inbound
-    /// record is decoded into and the count of the paths its units took) and its timers, which
+    /// Router its fragments are staged in, the record buffer each inbound record is decoded into
+    /// and the count of the paths its units took) and its timers, which
     /// the pump asks how long its link may wait and hands the time, keeping no deadline of its
     /// own. Under `session-slot` it lives in the pump, and the pump in a cell of a `PumpSlots`
     /// table, so a datagram costs the heap nothing.
@@ -2041,9 +2040,7 @@ impl<
         self.session.link()
     }
 
-    /// `rx-in-place` — the units this session dispatched so far, by the path
-    /// they took ([`RxPathCounts`]).
-    #[cfg(feature = "rx-in-place")]
+    /// The units this session dispatched so far, by the path they took ([`RxPathCounts`]).
     pub fn rx_path_counts(&self) -> RxPathCounts {
         self.transport.rx().path_counts()
     }
@@ -2368,75 +2365,35 @@ impl<
         Some((turn, false))
     }
 
-    /// Hand the session one unit of input through `turn`, when the link has one: the parked
-    /// remainder of the last unit first, then the link's next datagram. Whether a unit was handed.
-    #[cfg(any(feature = "alloc", feature = "rx-in-place"))]
+    /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
+    /// link lends, read where the link holds it and its records dispatched one at a time, each
+    /// outcome reported as it happens. Whether a unit was handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
         on_event: &mut F,
     ) -> bool {
-        // R311y632 (§17) — the parked remainder of the LAST unit first. A unit
-        // is a batch, and `try_recv` below would otherwise hold the second
-        // message until the peer sends again.
-        // A build with no allocator parks nothing: it reads the rest of a datagram
-        // where the link holds it, so there is no remainder to come back to. Nor
-        // does a receive in place, which reads an inflated batch where it lies too.
-        #[cfg(all(feature = "alloc", not(feature = "rx-in-place")))]
-        if self.link.takes_input() && turn.parked(&mut self.engine, &self.actions, &mut *on_event) {
-            return true;
-        }
-
-        // `rx-in-place` — the datagram is read where the link holds it and
-        // its records are dispatched one at a time, each outcome reported as
-        // it happens. Inside the lend: what the observer does runs on the stack
-        // above the receive. A Push record arrives as `IterationEvent::InPlace`,
-        // lent where the datagram lies; a Fragment is staged into its slot from
-        // where the link holds it. Which path the unit took is counted. The turn's
-        // timers come after the lend, once the link has let the datagram go.
-        #[cfg(feature = "rx-in-place")]
-        {
-            let link = &self.link;
-            let actions = &self.actions;
-            let engine = &mut self.engine;
-            let received = link.recv_with(&mut |unit| {
-                // Whether another record is taken is the session's sink's to say; whether the
-                // datagram stays where it lies is the link's, read once for the datagram.
-                let mut sink =
-                    wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
-                turn.datagram(unit, engine, actions, &mut sink);
-                // The dispatch stopped where the session took no further record: the link keeps
-                // the datagram, and a later step reads on from there, where the receive noted.
-                #[cfg(feature = "alloc")]
-                if turn.resumes_datagram() {
-                    link.keep();
-                }
-            });
-            if received {
-                return true;
+        // Inside the lend: what the observer does runs on the stack above the receive. A Push
+        // record arrives as `IterationEvent::InPlace`, lent where the datagram lies; a Fragment is
+        // staged into its slot from where the link holds it. Which path the unit took is counted.
+        // The turn's timers come after the lend, once the link has let the datagram go. The
+        // datagram is the link's peer's: the link hands over nothing else.
+        let link = &self.link;
+        let actions = &self.actions;
+        let engine = &mut self.engine;
+        link.recv_with(&mut |unit| {
+            // Whether another record is taken is the session's sink's to say; whether the
+            // datagram stays where it lies is the link's, read once for the datagram.
+            let mut sink =
+                wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
+            turn.datagram(unit, engine, actions, &mut sink);
+            // The dispatch stopped where the session took no further record: the link keeps
+            // the datagram, and a later step reads on from there, where the receive noted.
+            #[cfg(feature = "alloc")]
+            if turn.resumes_datagram() {
+                link.keep();
             }
-        }
-
-        // Inbound datagram? Dispatch it. It is the link's peer's: the link hands
-        // over nothing else. Unicast MCU session shell — one peer per link, so no
-        // source attribution is needed.
-        #[cfg(all(not(feature = "rx-in-place"), feature = "alloc"))]
-        if let Some(frame) = self.link.try_recv() {
-            turn.frame(frame, &mut self.engine, &self.actions, &mut *on_event);
-            return true;
-        }
-
-        false
-    }
-
-    /// A build with neither receive takes no input.
-    #[cfg(not(any(feature = "alloc", feature = "rx-in-place")))]
-    fn take_input<R: RxReassembly, F: EventSink>(
-        &mut self,
-        _turn: &mut InputTurn<'_, R>,
-        _on_event: &mut F,
-    ) -> bool {
-        false
+        })
     }
 }
 
@@ -3603,51 +3560,6 @@ mod wake_budget_tests {
             }
         });
         (wakes, actions.app_wake_deadline_ms())
-    }
-
-    /// The rest of a datagram already read waits while the link's owner holds its input back, and
-    /// is dispatched by the first step after it lets go: a step hands the session nothing while
-    /// held, not even what it had read. The copying receive's: a receive in place parks nothing
-    /// of a datagram, which it reads where the link holds it.
-    #[cfg(not(feature = "rx-in-place"))]
-    #[test]
-    fn a_held_link_leaves_the_rest_of_a_datagram_parked() {
-        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let clock = CoopTime::new(&runtime);
-        let sink = crate::link_cells::heap_sink(Null).expect("the heap has room");
-        let actions =
-            new_session_actions(sink, params(), clock.clone()).expect("the heap has room");
-        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let link = Rc::new(Recording::default());
-        let config = SessionDriveConfig {
-            timeouts: SessionTimeouts::from_build(),
-            role: SessionRole::Acceptor,
-            max_iters: None,
-        };
-        let mut pump = SessionPump::try_new(
-            runtime,
-            link.clone(),
-            actions.clone(),
-            entropy,
-            clock,
-            config,
-        )
-        .expect("the heap has room");
-        link.holding.set(true);
-        assert!(!actions.holds_pending_batch(), "CONTROL: nothing parked");
-        actions.park_pending_batch(&[0xFF]);
-        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
-        assert!(actions.holds_pending_batch(), "a parked rest is held input");
-        let kept = actions.take_pending_batch();
-        assert!(kept.is_some(), "held: the rest stays parked");
-        assert!(!actions.holds_pending_batch(), "taken, nothing is parked");
-        actions.park_pending_batch(&[0xFF]);
-        link.holding.set(false);
-        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
-        assert!(
-            actions.take_pending_batch().is_none(),
-            "let go: the rest is dispatched"
-        );
     }
 
     #[test]

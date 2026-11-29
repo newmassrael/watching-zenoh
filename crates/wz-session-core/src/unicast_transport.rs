@@ -5,8 +5,8 @@
 //! receive of the session ([`UnicastRx`]) and its timers ([`TransportTimers`]).
 //!
 //! Its owner dials or accepts the link, ends it and holds the wait, and hands this value what
-//! happened: a datagram the link read (`UnicastTransport::on_datagram` with `rx-in-place`,
-//! `UnicastTransport::on_frame` with `alloc`) and the time ([`UnicastTransport::on_time`]). It
+//! happened: a datagram the link lent (`UnicastTransport::on_datagram`, with `rx-in-place`) and
+//! the time ([`UnicastTransport::on_time`]). It
 //! asks when to look again ([`UnicastTransport::due_ms`]). Every order that matters (what is
 //! raised before a datagram is read, and that the lease is judged after it) is written once, here,
 //! so two owners of a transport cannot keep it in two orders. An owner whose link lends a datagram
@@ -39,8 +39,6 @@ use wz_runtime_core::TimeSource;
 use crate::drive::DatagramPath;
 use crate::drive::SessionEngine;
 use crate::driver_loop::{EventSink, IterationEvent};
-#[cfg(feature = "alloc")]
-use crate::link::RxFrame;
 use crate::link::{LostCause, SessionRuntime};
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::SessionTimeouts;
@@ -154,22 +152,6 @@ impl<Router: RxReassembly> UnicastTransport<Router> {
         path
     }
 
-    /// `on_datagram` (the in-place receive's, with `rx-in-place`) for a datagram the copying
-    /// receive read into a frame of its own ([`UnicastRx::dispatch_frame`]), in the same order.
-    #[cfg(feature = "alloc")]
-    pub fn on_frame<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        frame: RxFrame,
-        engine: &mut SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        let mut turn = self.begin_input(actions, now_ms, &mut *on_event);
-        turn.frame(frame, engine, actions, &mut *on_event);
-        turn.end(engine, actions, on_event);
-    }
-
     /// Begin a turn of input at `now_ms`: what is raised before input is read, raised now (the
     /// application layer's deadline and the end of the fragment chains past theirs), and the
     /// turn that takes at most one unit of input and then hands the session's timers the time
@@ -215,39 +197,6 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         self.transport.rx.ready()
     }
 
-    /// What the copying receive parked of the last unit, if anything, handed to the session first,
-    /// so the rest of a batch does not wait for the peer to send again: whether there was any
-    /// ([`UnicastRx::dispatch_pending`]). A receive in place reads a datagram to its end where it
-    /// lies, an inflated batch too, and parks nothing.
-    #[cfg(all(feature = "alloc", not(feature = "rx-in-place")))]
-    pub fn parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        engine: &mut SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        on_event: &mut F,
-    ) -> bool {
-        self.transport
-            .rx
-            .dispatch_pending(actions, engine, self.now_ms, on_event)
-    }
-
-    /// The rest of a batch the copying receive parked ([`Self::frame`]'s), if any, handed to the
-    /// session first: whether there was one ([`UnicastRx::dispatch_pending`]). For an owner whose
-    /// link hands the transport frames and never lends it a datagram, so what [`Self::parked`]
-    /// reads in a build that receives in place (only the rest of a compressed batch) is not what
-    /// its frames left.
-    #[cfg(feature = "alloc")]
-    pub fn copied_rest<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        engine: &mut SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        on_event: &mut F,
-    ) -> bool {
-        self.transport
-            .rx
-            .dispatch_pending(actions, engine, self.now_ms, on_event)
-    }
-
     /// One datagram the link lends, dispatched where it lies ([`UnicastRx::dispatch_datagram`]):
     /// the path it took, which the receive counted. `on_event` runs inside the link's lend.
     #[cfg(feature = "rx-in-place")]
@@ -268,21 +217,6 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
     #[cfg(feature = "rx-in-place")]
     pub fn resumes_datagram(&self) -> bool {
         self.transport.rx.resumes_datagram()
-    }
-
-    /// One datagram the copying receive read into a frame of its own
-    /// ([`UnicastRx::dispatch_frame`]).
-    #[cfg(feature = "alloc")]
-    pub fn frame<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        frame: RxFrame,
-        engine: &mut SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        on_event: &mut F,
-    ) {
-        self.transport
-            .rx
-            .dispatch_frame(frame, actions, engine, self.now_ms, on_event);
     }
 
     /// The link is gone (`cause`): the session is told, and `on_event` the outcome, after
