@@ -321,6 +321,23 @@ group lane's, on `PeerRx` (section 7).
   writer of `fragment_in_place`. The client's reassembly row (4,157 B against zenoh-pico's 825 inside its
   receive) is closed there.
 
+## 6.7 TR5 and TR3 as built (link side)
+
+- F1, F2, F6 taken from the frag-rx lane (`0dbd70f9b0`, `8fd473e0c3`, `05bef93e91`, their Change-Ids kept).
+- **F3, read and not built.** A one-peer Router's census (`ReassemblyDispatcher::census`) is already the
+  walk of its slots by channel: `OnePeer::is` answers `true` as a constant, so the peer compare and its
+  key fold away, and the Router's slots are the session's chain buffers (`SESSION_REASSEMBLY_SLOTS`, the
+  per-peer quota, two). A slot per channel would need a slot for each of a QoS session's sixteen
+  channels, chain buffers zenoh-pico does not keep either (one per reliability per peer); so the walk of
+  two slots is the channel's index, and there is nothing left of W8 to take.
+- **F4** (`0707395de2`): `ChainStaging::append_fitted` stages bytes `fits` admitted; the lent and owned
+  arenas stage them without asking the room again; the Router's `stage` uses it. One room test a
+  fragment.
+- **TR3, link side** (`28ba0cbd98`): the session core's gates and its chains' patch level are one
+  `PeerRx` (`peer`), seeded and cleared together. The receipt stamp stays the link's
+  (`LinkStamps::last_inbound_at`): a session that aggregates links keeps a lease per link, which one
+  instant on the peer's row would merge.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
