@@ -123,7 +123,7 @@ impl DeclarationSync {
 ///
 /// A final carries the id of the interest it ends in the envelope of the declaration: read from
 /// the owned batch of a delivered frame, or from the Declare a build that lends its control records
-/// (`rx-lent-control`) hands over where its frame lies.
+/// hands over where its frame lies.
 #[cfg(feature = "codec-declare")]
 pub fn finals_in_event(
     event: crate::driver_loop::IterationEvent<'_, '_>,
@@ -145,7 +145,6 @@ pub fn finals_in_event(
                 }
             }
         }
-        #[cfg(feature = "rx-lent-control")]
         IterationEvent::InPlace(record) => {
             if let Some(declare) = record.declare() {
                 if let (
@@ -196,7 +195,6 @@ pub fn declaration_progress_in(
                 }
             }
         }
-        #[cfg(feature = "rx-lent-control")]
         IterationEvent::InPlace(record) => {
             if let Some(declare) = record.declare() {
                 note(declare.interest_id);
@@ -278,7 +276,6 @@ mod tests {
     /// frame lies as off the owned one: the final of an interest is seen with its id, a declaration
     /// of the initial interest is progress in its scope, and a record of another kind is neither.
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "codec-declare",
         feature = "declare-final",
         feature = "rx-control",

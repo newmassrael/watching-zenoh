@@ -251,7 +251,7 @@ impl<'a> JudgedFacts<'a> {
         if let Some(response) = record.response() {
             return Self::of_response_view(response, reliable);
         }
-        #[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
+        #[cfg(feature = "codec-declare")]
         if let Some(declare) = record.declare() {
             return Self::of_declare_view(declare, reliable);
         }
@@ -510,7 +510,7 @@ impl<'a> JudgedFacts<'a> {
         }
     }
 
-    #[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
+    #[cfg(feature = "codec-declare")]
     fn of_declare_view(declare: &wz_codecs::declare::DeclareView<'a>, reliable: bool) -> Self {
         use wz_codecs::declare::DeclareViewVariant as B;
         let (arm, undeclare, key) = match &declare.body {
@@ -628,7 +628,7 @@ fn retracted<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> Option<Jud
 }
 
 /// The key a retraction read where its frame lies names in its `ext_keyexpr`.
-#[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
+#[cfg(feature = "codec-declare")]
 fn retracted_view<'f>(
     chain: Option<
         &sce_forge_runtime::codec::Bounded<

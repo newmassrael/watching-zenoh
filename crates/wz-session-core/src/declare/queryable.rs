@@ -18,11 +18,7 @@ use crate::bounded::{Profile, Static, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
@@ -958,11 +954,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
@@ -1090,11 +1082,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
     /// a dispatch that tells the record's kind hands a Declare to.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,

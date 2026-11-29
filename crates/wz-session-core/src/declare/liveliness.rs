@@ -16,11 +16,7 @@
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{Profile, Storage};
@@ -40,11 +36,7 @@ use crate::registry_error::RegisterError;
 use crate::wireexpr_resolve::resolve_wireexpr_in;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::MappingSpaces;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 
 /// Application-layer registry tracking the peer's outbound
@@ -257,11 +249,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// is decoded where its frame lies, funnelled through the same no-heap fire
     /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_viewed`] into a bounded
     /// buffer; one past it is counted ([`Self::oversize`]) and not announced.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
         body: &DeclareVariant<'f>,
@@ -370,7 +358,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
                     self.dispatch_messages_unclaimed(messages, peer_keyexpr_table, claimed);
                 }
             }
-            #[cfg(feature = "rx-lent-control")]
             IterationEvent::InPlace(record) => {
                 self.dispatch_record_unclaimed(&record, peer_keyexpr_table, claimed)
             }
@@ -383,11 +370,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// is another plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
     #[inline(never)]
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_unclaimed<'a, PS: Storage, OS: Storage>(
         &mut self,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,

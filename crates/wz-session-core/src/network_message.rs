@@ -186,8 +186,6 @@ macro_rules! own_wire {
     any(
         feature = "alloc",
         all(
-            feature = "rx-lent-control",
-            // Named by the arms of the pull's `lend_next`, each of which is a kind the build reads.
             any(
                 feature = "codec-request",
                 all(feature = "codec-push", feature = "rx-push"),
@@ -663,10 +661,7 @@ fn request_view_admission(
     feature = "codec-frame",
     feature = "codec-response",
     any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
         feature = "rx-response"
     ),
     any(
@@ -1500,37 +1495,23 @@ fn absorb_unknown(cursor: &mut SceCursor<'_>, out: &mut impl RecordOut) -> Resul
 /// not name the backing.
 #[cfg(all(
     feature = "codec-frame",
-    all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ),
+    feature = "alloc",
+    any(test, feature = "transport-stats", feature = "routing-namespace"),
     not(feature = "bounded-heapless")
 ))]
 pub type RecordBuf = Vec<NetworkMessage>;
 /// See the growable form of this alias.
 #[cfg(all(
     feature = "codec-frame",
-    all(
-        feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
-    ),
+    feature = "alloc",
+    any(test, feature = "transport-stats", feature = "routing-namespace"),
     feature = "bounded-heapless"
 ))]
 pub type RecordBuf = heapless::Vec<NetworkMessage, 1>;
 
 /// The record buffer of a build whose walk decodes no record into an owned message:
 /// nothing. A build with no allocator has no owned message (`NetworkMessage` is the
-/// heap profile's), and a heap build that lends every record (`rx-lent-control`, with
+/// heap profile's), and a heap build that lends every record (with
 /// no owned reader kept for the counters of `transport-stats` or the strip of
 /// `routing-namespace`) never puts one here (its walk has the one form that lends
 /// every kind), so the walk reads every record where it lies and the buffer is a marker the
@@ -1540,12 +1521,7 @@ pub type RecordBuf = heapless::Vec<NetworkMessage, 1>;
     feature = "codec-frame",
     not(all(
         feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
+        any(test, feature = "transport-stats", feature = "routing-namespace")
     ))
 ))]
 #[derive(Debug, Default)]
@@ -1555,12 +1531,7 @@ pub struct RecordBuf;
     feature = "codec-frame",
     not(all(
         feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
+        any(test, feature = "transport-stats", feature = "routing-namespace")
     ))
 ))]
 impl RecordBuf {
@@ -1573,30 +1544,16 @@ impl RecordBuf {
 #[cfg(feature = "codec-frame")]
 pub fn new_record_buf() -> RecordBuf {
     #[cfg(all(
-        all(
-            feature = "alloc",
-            any(
-                test,
-                not(feature = "rx-lent-control"),
-                feature = "transport-stats",
-                feature = "routing-namespace"
-            )
-        ),
+        feature = "alloc",
+        any(test, feature = "transport-stats", feature = "routing-namespace"),
         not(feature = "bounded-heapless")
     ))]
     {
         Vec::with_capacity(1)
     }
     #[cfg(all(
-        all(
-            feature = "alloc",
-            any(
-                test,
-                not(feature = "rx-lent-control"),
-                feature = "transport-stats",
-                feature = "routing-namespace"
-            )
-        ),
+        feature = "alloc",
+        any(test, feature = "transport-stats", feature = "routing-namespace"),
         feature = "bounded-heapless"
     ))]
     {
@@ -1604,12 +1561,7 @@ pub fn new_record_buf() -> RecordBuf {
     }
     #[cfg(not(all(
         feature = "alloc",
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "transport-stats",
-            feature = "routing-namespace"
-        )
+        any(test, feature = "transport-stats", feature = "routing-namespace")
     )))]
     {
         RecordBuf
@@ -1689,32 +1641,16 @@ impl<const N: usize> RecordOut for heapless::Vec<NetworkMessage, N> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordForm {
     /// Every record is decoded into its owned message: the form of a build that has no record to
-    /// lend (no `rx-lent-control` and no lendable codec), of a build whose namespace is stripped
+    /// lend (no lendable codec), of a build whose namespace is stripped
     /// off each record's owned key (`routing-namespace`), and of the tests. Any other build lends
     /// what it can, and has no use for it.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            test,
-            all(
-                not(feature = "rx-lent-control"),
-                not(any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response"
-                ))
-            ),
-            feature = "routing-namespace"
-        )
-    ))]
+    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
     Owned,
     /// A Push, a Request and a Response are decoded where the payload lies and
     /// lent.
     #[cfg(all(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        feature = "alloc",
+        any(test, feature = "routing-namespace"),
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -1722,8 +1658,7 @@ pub(crate) enum RecordForm {
         )
     ))]
     Lent,
-    /// The form of a build that lends its control records (`rx-lent-control`,
-    /// which the slot profile selects): EVERY record is decoded where the payload
+    /// The form of every build that reads a frame where it lies: EVERY record is decoded where the payload
     /// lies and lent, the control kinds (a Declare, an Interest, a ResponseFinal)
     /// beside the data kinds, and nothing is projected into an owned message at all. An
     /// Oam is lent to a heap host, which reads a mesh's topology off it. A record this build
@@ -1731,7 +1666,6 @@ pub(crate) enum RecordForm {
     /// MID it has no decoder for, whose length is unknowable) is judged where
     /// that is possible and skipped, so the walk allocates nothing whatever the
     /// peer put in the frame ([`WalkedRecord::Skipped`]).
-    #[cfg(feature = "rx-lent-control")]
     LentControl,
 }
 
@@ -1744,10 +1678,7 @@ pub(crate) enum RecordForm {
 #[cfg_attr(
     not(all(
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-push"
         ),
         any(
@@ -1777,10 +1708,7 @@ pub(crate) struct PushRead<'f> {
 #[cfg_attr(
     not(all(
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-push"
         ),
         any(
@@ -1847,10 +1775,7 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         core::marker::PhantomData<(&'r (), &'f ())>,
     ),
     /// The record's owned message, the one entry of the buffer.
-    #[cfg(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ))]
+    #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
     Owned(&'r mut RecordBuf),
     /// A record read where the payload lies, valid for the call, as the one view every receiver
     /// reads ([`crate::driver_loop::RecordView`]): the walk hands it on as it was read, and the
@@ -1859,10 +1784,7 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         all(
             feature = "codec-push",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             )
         ),
@@ -1870,19 +1792,12 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         all(
             feature = "codec-response",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-response"
             )
         ),
-        all(feature = "rx-lent-control", feature = "rx-control"),
-        all(
-            feature = "rx-lent-control",
-            feature = "codec-response-final",
-            feature = "rx-response"
-        )
+        feature = "rx-control",
+        all(feature = "codec-response-final", feature = "rx-response")
     ))]
     Lent(crate::driver_loop::RecordView<'r, 'f>),
     /// A record the walk read and no consumer reads further: the tail of a payload
@@ -1890,7 +1805,6 @@ pub(crate) enum WalkedRecord<'r, 'f> {
     /// the owned walk's `Unknown` ends it) ([`RecordForm::LentControl`]). It carries
     /// nothing: the point of handing it over is that the walk counts it as a record,
     /// as it counts the owned `Unknown` it replaces.
-    #[cfg(feature = "rx-lent-control")]
     Skipped,
 }
 
@@ -1911,7 +1825,6 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         feature = "codec-push",
         all(feature = "codec-request", feature = "codec-response"),
         all(
-            feature = "rx-lent-control",
             feature = "rx-control",
             feature = "rx-response",
             feature = "codec-declare",
@@ -2086,32 +1999,15 @@ fn walk_records<'f>(
     each: &mut dyn EachRecord<'f>,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     match form {
-        #[cfg(feature = "rx-lent-control")]
         RecordForm::LentControl => {
             record.clear();
             pull::hand_records(payload, each)
         }
-        #[cfg(all(
-            feature = "alloc",
-            any(
-                test,
-                all(
-                    not(feature = "rx-lent-control"),
-                    not(any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response"
-                    ))
-                ),
-                feature = "routing-namespace"
-            )
-        ))]
+        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
         RecordForm::Owned => walk_kept_records(payload, record, form, each),
         #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            feature = "alloc",
+            any(test, feature = "routing-namespace"),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -2132,26 +2028,10 @@ fn walk_records<'f>(
         all(feature = "session-multicast", not(feature = "alloc"))
     ),
     any(
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
         all(
             feature = "alloc",
-            any(
-                test,
-                all(
-                    not(feature = "rx-lent-control"),
-                    not(any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response"
-                    ))
-                ),
-                feature = "routing-namespace"
-            )
-        ),
-        all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            any(test, feature = "routing-namespace"),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -2172,10 +2052,8 @@ fn walk_kept_records<'f>(
     let mut go_on = true;
     // Without a lendable codec there is nothing to lend, and every form is owned.
     #[cfg(not(all(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        feature = "alloc",
+        any(test, feature = "routing-namespace"),
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -2197,10 +2075,8 @@ fn walk_kept_records<'f>(
             break;
         }
         #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            feature = "alloc",
+            any(test, feature = "routing-namespace"),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -2244,7 +2120,6 @@ fn walk_kept_records<'f>(
 /// The pull of a payload's records on the form that lends every kind.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2263,10 +2138,8 @@ mod pull;
 /// line it occupies the stack only while that one record is handed over, not
 /// for the whole walk.
 #[cfg(all(
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
+    feature = "alloc",
+    any(test, feature = "routing-namespace"),
     feature = "codec-frame",
     any(
         test,
@@ -2288,10 +2161,7 @@ fn lend_record<'f>(
         #[cfg(all(
             feature = "codec-push",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             )
         ))]
@@ -2301,10 +2171,7 @@ fn lend_record<'f>(
         #[cfg(all(
             feature = "codec-response",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-response"
             )
         ))]
@@ -2321,15 +2188,11 @@ fn lend_record<'f>(
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    // The union of its callers, the lent readers of each kind.
     any(
         all(
             feature = "codec-push",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             )
         ),
@@ -2337,19 +2200,12 @@ fn lend_record<'f>(
         all(
             feature = "codec-response",
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-response"
             )
         ),
-        all(
-            feature = "codec-response-final",
-            feature = "rx-response",
-            feature = "rx-lent-control"
-        ),
-        all(feature = "rx-control", feature = "rx-lent-control")
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
     )
 ))]
 fn admit_lent(
@@ -2389,10 +2245,7 @@ fn admit_lent(
         feature = "codec-frame",
         feature = "codec-response",
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-response"
         ),
         any(
@@ -2439,10 +2292,7 @@ mod request_read;
     feature = "codec-frame",
     feature = "codec-response",
     any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
         feature = "rx-response"
     ),
     any(
@@ -2462,10 +2312,7 @@ mod response_read;
     feature = "codec-frame",
     feature = "codec-push",
     any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
         feature = "rx-push"
     ),
     any(
@@ -2524,10 +2371,7 @@ fn read_request<'f>(
     feature = "codec-frame",
     feature = "codec-response",
     any(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
         feature = "rx-response"
     ),
     any(
@@ -2552,7 +2396,6 @@ fn read_response<'f>(
     feature = "codec-frame",
     feature = "codec-response-final",
     feature = "rx-response",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2577,7 +2420,6 @@ fn read_response_final<'f>(
     feature = "codec-frame",
     feature = "codec-declare",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2620,7 +2462,6 @@ fn read_declare<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2643,7 +2484,6 @@ fn read_interest<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-control",
-    feature = "rx-lent-control",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2669,10 +2509,8 @@ fn read_oam<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-push",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
+    feature = "alloc",
+    any(test, feature = "routing-namespace"),
     any(
         test,
         feature = "session-unicast",
@@ -2694,10 +2532,8 @@ fn lend_push<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-request",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
+    feature = "alloc",
+    any(test, feature = "routing-namespace"),
     any(
         test,
         feature = "session-unicast",
@@ -2719,10 +2555,8 @@ fn lend_request<'f>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",
-    all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ),
+    feature = "alloc",
+    any(test, feature = "routing-namespace"),
     any(
         test,
         feature = "session-unicast",
@@ -3196,11 +3030,7 @@ fn decode_one_record(
 /// ResponseFinal, an Oam), projected as the owned walk projects the same record
 /// ([`decode_one_record`]): what [`crate::driver_loop::InPlaceRecord::to_message`] hands a host
 /// that needs one record's owned form. `None` for a record of another kind.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "alloc", feature = "codec-frame"))]
 pub(crate) fn control_message_of(
     record: &crate::driver_loop::InPlaceRecord<'_, '_>,
 ) -> Option<NetworkMessage> {
@@ -3464,7 +3294,7 @@ mod chain_saturation_tests {
     /// past what a node stores of a chain as it lends any other: the view reads
     /// the chain where it lies. Turned red by a lent form that holds the chain
     /// at the node's capacity, which refuses the second Push.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-push"))]
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_slot_walk_lends_a_push_past_what_a_node_stores() {
         let depth = crate::ext_chain::NETWORK_EXT_CHAIN_DEPTH;
@@ -4224,13 +4054,11 @@ where
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 #[derive(Debug, Clone, PartialEq)]
@@ -4244,13 +4072,11 @@ pub(crate) struct RecordClass<'k> {
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
 impl<'k> RecordClass<'k> {
@@ -4265,12 +4091,8 @@ impl<'k> RecordClass<'k> {
 
     /// A control record of `label`, its band read off its chain.
     #[cfg(any(
-        all(feature = "rx-lent-control", feature = "rx-control"),
-        all(
-            feature = "rx-lent-control",
-            feature = "codec-response-final",
-            feature = "rx-response"
-        )
+        feature = "rx-control",
+        all(feature = "codec-response-final", feature = "rx-response")
     ))]
     fn control<E: crate::ext_view::ExtEntryView>(
         label: crate::stats::MessageLabel,
@@ -4287,23 +4109,13 @@ impl<'k> RecordClass<'k> {
     pub(crate) fn of_lent(one: &WalkedRecord<'_, 'k>) -> Option<Self> {
         match one {
             WalkedRecord::Never(never, _) => match *never {},
-            #[cfg(all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ))]
+            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
             WalkedRecord::Owned(_) => None,
             #[cfg(any(
                 all(
                     feature = "codec-push",
                     any(
-                        all(
-                            feature = "alloc",
-                            any(
-                                test,
-                                not(feature = "rx-lent-control"),
-                                feature = "routing-namespace"
-                            )
-                        ),
+                        all(feature = "alloc", any(test, feature = "routing-namespace")),
                         feature = "rx-push"
                     )
                 ),
@@ -4311,32 +4123,18 @@ impl<'k> RecordClass<'k> {
                 all(
                     feature = "codec-response",
                     any(
-                        all(
-                            feature = "alloc",
-                            any(
-                                test,
-                                not(feature = "rx-lent-control"),
-                                feature = "routing-namespace"
-                            )
-                        ),
+                        all(feature = "alloc", any(test, feature = "routing-namespace")),
                         feature = "rx-response"
                     )
                 ),
-                all(feature = "rx-lent-control", feature = "rx-control"),
-                all(
-                    feature = "rx-lent-control",
-                    feature = "codec-response-final",
-                    feature = "rx-response"
-                )
+                feature = "rx-control",
+                all(feature = "codec-response-final", feature = "rx-response")
             ))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Never(never, _)) => match *never {},
             #[cfg(all(
                 feature = "codec-push",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-push"
                 )
             ))]
@@ -4350,53 +4148,41 @@ impl<'k> RecordClass<'k> {
             #[cfg(all(
                 feature = "codec-response",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-response"
                 )
             ))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
                 Some(lent_response_class(response))
             }
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-declare",
-                feature = "rx-control"
-            ))]
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Declare,
                     crate::ext_view::walked(declare.extensions.as_ref()),
                 ))
             }
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-response-final",
-                feature = "rx-response"
-            ))]
+            #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(response_final)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::ResponseFinal,
                     crate::ext_view::walked(response_final.extensions.as_ref()),
                 ))
             }
-            #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+            #[cfg(feature = "rx-control")]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(interest)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Interest,
                     crate::ext_view::walked(interest.extensions.as_ref()),
                 ))
             }
-            #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+            #[cfg(feature = "rx-control")]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(oam)) => Some(Self::control(
                 crate::stats::MessageLabel::Oam,
                 crate::ext_view::walked(oam.extensions.as_ref()),
             )),
             // A MID this build has no decoder for: the owned walk's `Unknown`, which carries no
             // extension to read a band off.
-            #[cfg(feature = "rx-lent-control")]
             WalkedRecord::Skipped => Some(Self {
                 class: crate::stats::NetworkStatsClass::undecoded(),
                 priority: crate::qos::Priority::DEFAULT,
@@ -4412,58 +4198,42 @@ impl<'k> RecordClass<'k> {
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
+        feature = "codec-push",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-push"
         )
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
+        feature = "codec-response",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-response"
         )
     )
 ))]
@@ -4482,58 +4252,42 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
+        feature = "codec-push",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-push"
         )
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
+        feature = "codec-response",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-response"
         )
     )
 ))]
@@ -4564,64 +4318,44 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
+        feature = "codec-push",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-push"
         )
     ),
-    any(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            all(
-                feature = "codec-response",
-                any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
-                    feature = "rx-response"
-                )
-            )
+    all(
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            all(
-                feature = "transport-stats",
-                feature = "alloc",
-                all(
-                    feature = "codec-frame",
-                    any(
-                        test,
-                        feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
-                    )
-                ),
-                feature = "codec-request"
-            ),
-            feature = "request-put-del"
+        feature = "codec-response",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-response"
         )
+    ),
+    all(
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        ),
+        feature = "codec-request",
+        feature = "request-put-del"
     )
 ))]
 const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_header::EXT_FLAG_M;
@@ -4630,23 +4364,16 @@ const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_hea
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    all(
-        feature = "codec-push",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        )
+    feature = "codec-push",
+    any(
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
+        feature = "rx-push"
     )
 ))]
 fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> {
@@ -4676,63 +4403,45 @@ fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> 
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
+        feature = "codec-response",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-response"
         )
     ),
     all(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            feature = "codec-request"
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
+        feature = "codec-request",
         feature = "request-put-del"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
+        feature = "codec-push",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-push"
         )
-    ),
+    )
 ))]
 fn put_view_class(
     kind: crate::stats::MessageLabel,
@@ -4775,63 +4484,45 @@ fn put_view_class(
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-response"
-            )
+        feature = "codec-response",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-response"
         )
     ),
     all(
-        all(
-            feature = "transport-stats",
-            feature = "alloc",
-            all(
-                feature = "codec-frame",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
-            ),
-            feature = "codec-request"
+        feature = "transport-stats",
+        feature = "alloc",
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
+        feature = "codec-request",
         feature = "request-put-del"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
-        all(
-            feature = "codec-frame",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+        feature = "codec-frame",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
         ),
-        all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
+        feature = "codec-push",
+        any(
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
+            feature = "rx-push"
         )
-    ),
+    )
 ))]
 fn del_view_class(
     kind: crate::stats::MessageLabel,
@@ -4854,13 +4545,11 @@ fn del_view_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4883,13 +4572,11 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4927,13 +4614,11 @@ fn request_body_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
     feature = "codec-request"
 ))]
@@ -4961,23 +4646,16 @@ fn query_view_class(
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
-    all(
-        feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+    feature = "codec-frame",
+    any(
+        test,
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
     ),
-    all(
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-response"
-        )
+    feature = "codec-response",
+    any(
+        all(feature = "alloc", any(test, feature = "routing-namespace")),
+        feature = "rx-response"
     )
 ))]
 fn lent_response_class<'f>(response: &wz_codecs::response::ResponseView<'f>) -> RecordClass<'f> {
@@ -5060,23 +4738,9 @@ mod record_walk_tests {
         let mut seen = Vec::new();
         let result = try_for_each_record(payload, &mut record, RecordForm::Owned, |one| {
             // Without a lendable codec the owned form is the only one there is.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "rx-lent-control"
-            ))]
-            let WalkedRecord::Owned(one) = one
-            else {
+            let WalkedRecord::Owned(one) = one else {
                 panic!("an owned walk lends nothing");
             };
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "rx-lent-control"
-            )))]
-            let WalkedRecord::Owned(one) = one;
             assert_eq!(one.len(), 1, "one record per call");
             seen.push(match &one[0] {
                 NetworkMessage::Oam(o) => ('o', o.id),
@@ -5362,12 +5026,7 @@ mod record_walk_tests {
             "a lent batch counts as the same batch walked owned"
         );
         // The form that lends every kind lends the Oam too, and counts its band as the owned walk.
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "rx-control",
-            feature = "rx-push",
-            feature = "rx-response"
-        ))]
+        #[cfg(all(feature = "rx-control", feature = "rx-push", feature = "rx-response"))]
         {
             let (all_lent, every) = counted(RecordForm::LentControl);
             assert_eq!(every, records.len(), "every record was lent");
@@ -5381,7 +5040,6 @@ mod record_walk_tests {
     // The walk lends a Declare and an Interest only with `rx-control` and a ResponseFinal only with
     // `rx-response`; without them it skips the kind, and the walk this compares has nothing to lend.
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "rx-control",
         feature = "rx-response",
         feature = "codec-declare",

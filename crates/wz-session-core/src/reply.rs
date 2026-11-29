@@ -2375,11 +2375,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
             // request id and nothing else of it.
             #[cfg(any(
                 feature = "codec-response",
-                all(
-                    feature = "rx-lent-control",
-                    feature = "codec-frame",
-                    feature = "codec-response-final"
-                )
+                all(feature = "codec-frame", feature = "codec-response-final")
             ))]
             IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
             _ => {}
@@ -2396,11 +2392,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         feature = "storage-profile",
         any(
             feature = "codec-response",
-            all(
-                feature = "rx-lent-control",
-                feature = "codec-frame",
-                feature = "codec-response-final"
-            )
+            all(feature = "codec-frame", feature = "codec-response-final")
         )
     ))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
@@ -2419,11 +2411,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         // Read only by a Response, which a build that reads none off the wire has not.
         #[cfg(not(feature = "codec-response"))]
         let _ = peer_keyexpr_table;
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "codec-frame",
-            feature = "codec-response-final"
-        ))]
+        #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
         if let Some(response_final) = record.response_final() {
             self.fire_final_for(response_final.request_id);
         }
@@ -2438,11 +2426,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         feature = "storage-profile",
         any(
             feature = "codec-response",
-            all(
-                feature = "rx-lent-control",
-                feature = "codec-frame",
-                feature = "codec-response-final"
-            )
+            all(feature = "codec-frame", feature = "codec-response-final")
         )
     ))]
     pub fn dispatch_lent_reply<PS: Storage, OS: Storage>(
@@ -2460,11 +2444,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         }
         #[cfg(not(feature = "codec-response"))]
         let _ = spaces;
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "codec-frame",
-            feature = "codec-response-final"
-        ))]
+        #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
         if let Some(response_final) = record.response_final() {
             self.final_to_one(response_final.request_id);
         }

@@ -117,11 +117,7 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
 }
 
 /// [`snapshot_final`] for a `Declare` the in-place receive path lends.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "codec-declare",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
     match (declare.interest_id, &declare.body) {
         (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
@@ -155,11 +151,7 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
 
 /// [`claim_answering_token`] for a `Declare` the in-place receive path lends, its key composed
 /// where its frame lies, so the claim takes no heap.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "codec-declare",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     declare: &wz_codecs::declare::DeclareView<'f>,
     pending: impl FnOnce(u64) -> bool,
@@ -193,11 +185,7 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
 /// static policy (`KeyexprRow`) takes no heap whatever the build's profile.
 #[cfg(any(
     feature = "alloc",
-    all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    )
+    all(feature = "storage-profile", feature = "codec-declare")
 ))]
 fn claim_into(
     interest_id: u64,
@@ -791,11 +779,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
 
     /// [`Self::claim_token`] for a `Declare` the in-place receive path lends, its key resolved as
     /// [`Self::dispatch_declare_view`] resolves it.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn claim_token_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
         declare: &wz_codecs::declare::DeclareView<'f>,
@@ -840,11 +824,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// [`resolve_wireexpr_viewed`](crate::wireexpr_resolve::resolve_wireexpr_viewed)
     /// into a bounded buffer; a reply past it is counted
     /// ([`Self::oversize`]) and not delivered.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_declare_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
         declare: &wz_codecs::declare::DeclareView<'f>,
@@ -922,7 +902,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
                     self.dispatch_messages(messages, peer_keyexpr_table);
                 }
             }
-            #[cfg(all(feature = "codec-declare", feature = "rx-lent-control"))]
+            #[cfg(feature = "codec-declare")]
             IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
             _ => {}
         }
@@ -933,11 +913,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
     #[inline(never)]
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-declare",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
         &mut self,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,

@@ -1366,7 +1366,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1391,7 +1390,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -3154,7 +3152,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
 }
 
 /// [`ingest_multicast_fragment_counted`] for a build that lends a group's records: one with no
-/// allocator, and a heap build whose every record is lent (`rx-lent-control`). The same
+/// allocator, and a heap build whose every record is lent. The same
 /// pipeline (the per-peer, per-channel SN gate, the abort of the channel's chain on an
 /// out-of-order fragment, the chain staged under the slot-index key with the peer's
 /// negotiated markers armed), with the completed chain READ IN THE SLOT its fragments
@@ -3183,7 +3181,6 @@ pub(crate) fn ingest_multicast_fragment_counted<
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            feature = "rx-lent-control",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -3242,7 +3239,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -3268,7 +3264,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -3320,7 +3315,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             feature = "codec-close",
             not(all(
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),

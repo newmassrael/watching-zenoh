@@ -2022,14 +2022,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 untaken
             }
             // A record lent where its frame lies is taken by its kind.
-            #[cfg(all(
-                wz_lent_records,
-                any(
-                    feature = "pubsub-put",
-                    feature = "pubsub-delete",
-                    feature = "rx-lent-control"
-                )
-            ))]
+            #[cfg(wz_lent_records)]
             IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
             _ => 0,
         }
@@ -2043,15 +2036,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// [`Self::dispatch_iteration_event`] returns for it.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
     #[inline(never)]
-    #[cfg(all(
-        feature = "storage-profile",
-        wz_lent_records,
-        any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            feature = "rx-lent-control"
-        )
-    ))]
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
@@ -2063,7 +2048,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
-            #[cfg(feature = "rx-lent-control")]
             crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
                 self.take_control_of_record(subs, record);
                 0
@@ -2080,7 +2064,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
     /// registry's. What a caller that hands each Push's sample out itself takes of a record
     /// that is no Push.
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
+    #[cfg(feature = "storage-profile")]
     pub fn take_control_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
@@ -2093,7 +2077,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2231,11 +2214,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        not(feature = "interest-answer"),
-        any(feature = "alloc", feature = "rx-lent-control")
-    ))]
+    #[cfg(all(feature = "declare-subscriber", not(feature = "interest-answer")))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
     /// R311y530 — `alloc` inbound-parse entry: consume an inbound
@@ -2318,8 +2297,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
-        feature = "interest-answer",
-        feature = "rx-lent-control"
+        feature = "interest-answer"
     ))]
     fn respond_to_subscriber_interest_view<L: LocalSubscribers>(
         &mut self,
@@ -4008,11 +3986,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
@@ -7138,7 +7112,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),

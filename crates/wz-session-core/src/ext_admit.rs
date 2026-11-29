@@ -691,7 +691,6 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -701,7 +700,6 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     all(
         feature = "codec-frame",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -759,7 +757,6 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -773,7 +770,6 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -801,7 +797,6 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -811,7 +806,6 @@ pub(crate) struct ChainAdmission<'a> {
     all(
         feature = "codec-frame",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -863,7 +857,6 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-frame",
                 feature = "codec-declare",
                 feature = "rx-control",
-                feature = "rx-lent-control",
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
@@ -875,7 +868,6 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-frame",
                 feature = "codec-declare",
                 feature = "rx-control",
-                feature = "rx-lent-control",
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
@@ -894,7 +886,6 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -916,7 +907,6 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -964,7 +954,6 @@ impl<'a> ChainAdmission<'a> {
             feature = "codec-frame",
             feature = "codec-declare",
             feature = "rx-control",
-            feature = "rx-lent-control",
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
@@ -983,7 +972,6 @@ impl<'a> ChainAdmission<'a> {
             feature = "codec-frame",
             feature = "codec-declare",
             feature = "rx-control",
-            feature = "rx-lent-control",
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
@@ -1060,7 +1048,6 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-frame",
                 feature = "codec-response-final",
                 feature = "rx-response",
-                feature = "rx-lent-control",
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
@@ -1070,7 +1057,6 @@ impl<'a> ChainAdmission<'a> {
             all(
                 feature = "codec-frame",
                 feature = "rx-control",
-                feature = "rx-lent-control",
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
@@ -1168,7 +1154,6 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1178,7 +1163,6 @@ impl<'a> ChainAdmission<'a> {
     all(
         feature = "codec-frame",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1634,7 +1618,6 @@ mod tests {
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response",
-        feature = "rx-lent-control",
         any(
             feature = "alloc",
             feature = "session-unicast",
@@ -1694,7 +1677,6 @@ mod tests {
     #[cfg(all(
         feature = "codec-frame",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             feature = "alloc",
             feature = "session-unicast",
@@ -1752,7 +1734,6 @@ mod tests {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
-        feature = "rx-lent-control",
         any(
             feature = "alloc",
             feature = "session-unicast",

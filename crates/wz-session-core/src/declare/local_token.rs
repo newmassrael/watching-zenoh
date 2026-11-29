@@ -568,7 +568,7 @@ impl<P: Storage> TokenAnswers<P> {
 
     /// The terminating `Final` alone, for an Interest no held token can match: a chain of one
     /// item, refused and counted as [`Self::stage`] refuses one.
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
+    #[cfg(feature = "storage-profile")]
     fn stage_final(&mut self, interest_id: u64) -> Result<(), CapacityFull<()>> {
         if !self.has_room(1)
             || self
@@ -648,7 +648,7 @@ impl<P: Storage> TokenAnswers<P> {
     /// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
     /// token's keyexpr fits the same bound), so it is answered with the terminating `Final` alone,
     /// as the subscriber side answers it.
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
+    #[cfg(feature = "storage-profile")]
     fn answer_view<PS: Storage, OS: Storage>(
         &mut self,
         held: &dyn HeldTokens,
@@ -737,7 +737,6 @@ impl<P: Storage> TokenAnswers<P> {
                 self.answer_messages_in(held, messages, peer_keyexpr_table);
             }
         }
-        #[cfg(feature = "rx-lent-control")]
         if let IterationEvent::InPlace(record) = event {
             self.answer_record(held, &record, peer_keyexpr_table);
         }
@@ -749,7 +748,7 @@ impl<P: Storage> TokenAnswers<P> {
     /// record's kind hands an Interest to.
     // Out of line, for the stack, as `Self::answer_iteration_event` is.
     #[inline(never)]
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
+    #[cfg(feature = "storage-profile")]
     pub fn answer_record<'a, PS: Storage, OS: Storage>(
         &mut self,
         held: &dyn HeldTokens,

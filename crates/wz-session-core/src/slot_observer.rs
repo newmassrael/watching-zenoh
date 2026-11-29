@@ -489,19 +489,11 @@ impl<R: ReplySink, G: ReplySink, P: Storage> RequesterTables for Requesters<R, G
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
     ) {
-        #[cfg(all(
-            feature = "liveliness-get",
-            feature = "codec-declare",
-            feature = "rx-lent-control"
-        ))]
+        #[cfg(all(feature = "liveliness-get", feature = "codec-declare"))]
         self.liveliness_gets.dispatch_record(record, peer_table);
         #[cfg(any(
             feature = "codec-response",
-            all(
-                feature = "rx-lent-control",
-                feature = "codec-frame",
-                feature = "codec-response-final"
-            )
+            all(feature = "codec-frame", feature = "codec-response-final")
         ))]
         self.replies.dispatch_record(record, peer_table);
         // Read by the tables the build reads a lent reply or snapshot into.
@@ -2139,20 +2131,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        #[cfg(any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            feature = "rx-lent-control"
-        ))]
         let untaken = peers
             .subscribers
             .dispatch_record(&mut self.tables, cx, record);
-        #[cfg(not(any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            feature = "rx-lent-control"
-        )))]
-        let untaken = 0;
         let taken = Taken {
             replies: false,
             ahead: taken,
@@ -2177,7 +2158,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
     ) {
-        #[cfg(feature = "rx-lent-control")]
         peers
             .subscribers
             .take_control_of_record(&mut self.tables, record);
@@ -2226,11 +2206,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// name one entry ([`ReplyRegistry::dispatch_lent_reply`]).
     #[cfg(any(
         feature = "codec-response",
-        all(
-            feature = "rx-lent-control",
-            feature = "codec-frame",
-            feature = "codec-response-final"
-        )
+        all(feature = "codec-frame", feature = "codec-response-final")
     ))]
     pub fn dispatch_reply<R: ReplySink, Q: Storage, T: Storage>(
         &self,
@@ -2362,17 +2338,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 self.queries_of_record(cx, peers, record, taken);
             }
             RecordKind::Declare => {
-                #[cfg(all(feature = "rx-lent-control", feature = "codec-declare"))]
+                #[cfg(feature = "codec-declare")]
                 self.declarations_of_record(cx, peers, requesters, record, others, taken);
             }
             RecordKind::Interest => {
                 // A build that answers no peer's Interest (`interest-answer` off) stages none, as
                 // the subscriber plane does.
-                #[cfg(all(
-                    feature = "liveliness-token",
-                    feature = "interest-answer",
-                    feature = "rx-lent-control"
-                ))]
+                #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
                 peers.token_answers.answer_record(
                     self.tables.held_tokens(),
                     record,
@@ -2444,11 +2416,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// `Declare(DeclToken)` whose outer `interest_id` names a pending liveliness GET belongs to
     /// that GET and to no subscriber.
     #[inline(always)]
-    #[cfg(all(
-        wz_lent_records,
-        feature = "rx-lent-control",
-        feature = "codec-declare"
-    ))]
+    #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     fn declarations_of_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -3537,7 +3505,7 @@ mod tests {
     /// A lent Declare reaches the listeners on what the peer declares through the record fan, which
     /// hands it by its kind: the subscriber the peer declared is told once. Turned red by a fan
     /// whose Declare arm (`SlotObserverOf::planes_of_record`) reaches no declaration plane.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+    #[cfg(feature = "rx-control")]
     #[test]
     fn the_record_fan_hands_a_declare_to_the_declaration_planes_by_its_kind() {
         use sce_forge_runtime::codec::SceCursor;
@@ -3575,7 +3543,7 @@ mod tests {
     /// fan delivers, and the context is handed no sample of the record. Turned red by a fan that
     /// leaves the subscribers' control side out (`SubscriberPeer::take_control_of_record`), which
     /// leaves the later Push unresolved.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+    #[cfg(feature = "rx-control")]
     #[test]
     fn the_record_fan_but_samples_binds_the_aliases_and_delivers_no_sample() {
         use crate::session_tables::KeyForm;

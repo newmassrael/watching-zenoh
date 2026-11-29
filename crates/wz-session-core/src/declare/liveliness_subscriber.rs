@@ -80,11 +80,7 @@
 // map it always was on the growable backing and a bounded table on the fixed one.
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{
@@ -113,11 +109,7 @@ use crate::row_pool::PeerSlot;
 use crate::sink::RowAccess;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::KeyexprBuf;
@@ -357,10 +349,7 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
     event: IterationEvent<'_, '_>,
     claimed: &dyn Fn(u64) -> bool,
 ) {
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "rx-lent-control")
-    ))]
+    #[cfg(feature = "codec-declare")]
     {
         let mut mark = |interest_id: Option<u64>, ends_history: bool| {
             if let Some(interest_id) = interest_id.filter(|id| ends_history && !claimed(*id)) {
@@ -382,26 +371,18 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
                     }
                 }
             }
-            #[cfg(feature = "rx-lent-control")]
             IterationEvent::InPlace(record) => mark_history_of_record(subs, &record, claimed),
             _ => {}
         }
     }
-    #[cfg(not(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "rx-lent-control")
-    )))]
+    #[cfg(not(feature = "codec-declare"))]
     let _ = (subs, event, claimed);
 }
 
 /// [`mark_histories_unclaimed`] for one record lent where its frame lies: a responder's
 /// `Declare(DeclFinal)` carrying an `interest_id` no pending get claims ends that history
 /// subscriber's replay; a record of any other kind marks nothing.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "codec-declare",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn mark_history_of_record<L: LocalLivelinessSubscribers>(
     subs: &mut L,
     record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -1648,11 +1629,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     }
 
     /// [`PeerTokens::dispatch_declare_view_historical`] with the slots' own sinks.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_historical<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut PeerTokens<Q>,
@@ -1970,11 +1947,7 @@ impl<P: Storage> PeerTokens<P> {
     /// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr_in`], each the rule the
     /// owned form's resolver shares); what is done with the result is
     /// `apply_token_declared` / `apply_token_undeclared` for both.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_historical<
         'a,
         'f,
@@ -2265,11 +2238,7 @@ impl<P: Storage> PeerTokens<P> {
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
     /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
     /// retraction that names no key.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
         body: &DeclareVariant<'_>,
@@ -2739,10 +2708,7 @@ impl<P: Storage> PeerTokens<P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         // The two arms below consume the table, the peer and the claim filter; a
         // build with neither (no owned frame, no lent Declare) reads none of them.
-        #[cfg(not(any(
-            feature = "alloc",
-            all(feature = "rx-lent-control", feature = "codec-declare")
-        )))]
+        #[cfg(not(any(feature = "alloc", feature = "codec-declare")))]
         let _ = (&subs, &cx, &peer_keyexpr_table, claimed);
         match event {
             #[cfg(feature = "alloc")]
@@ -2757,7 +2723,7 @@ impl<P: Storage> PeerTokens<P> {
                     );
                 }
             }
-            #[cfg(all(feature = "rx-lent-control", feature = "codec-declare"))]
+            #[cfg(feature = "codec-declare")]
             IterationEvent::InPlace(record) => {
                 self.dispatch_record_unclaimed(subs, cx, &record, peer_keyexpr_table, claimed)
             }
@@ -2771,11 +2737,7 @@ impl<P: Storage> PeerTokens<P> {
     /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
     #[inline(never)]
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "rx-lent-control",
-        feature = "codec-declare"
-    ))]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_record_unclaimed<
         'a,
         L: LocalLivelinessSubscribers,

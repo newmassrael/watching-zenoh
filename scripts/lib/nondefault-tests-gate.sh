@@ -2778,9 +2778,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the build that lends its control records, which no default build is.
     "wz-session-core|hook|\
         storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
-        rx-lent-control,rx-control|slot_observer::tests::the_record_fan"
+        rx-control|slot_observer::tests::the_record_fan"
     "wz-session-core|hook|\
-        storage-profile,codec-frame,codec-declare,rx-control,rx-lent-control,\
+        storage-profile,codec-frame,codec-declare,rx-control,\
         session-unicast|ext_admit::tests::the_chain_hook"
     # A face its own thread steps, its units read where they lie (`face_pump::tests::`).
     "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"

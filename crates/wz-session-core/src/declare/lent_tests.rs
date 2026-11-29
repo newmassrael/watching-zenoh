@@ -69,8 +69,8 @@ fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
 
 /// What the registry fed the owned form is handed for a record: the frame of owned messages
 /// `frame` where this build's tables read owned messages ([`OWNED_RECORDS`]), and the lent record
-/// `lent` where they do not. The build that lends every record (`rx-lent-only` with
-/// `rx-lent-control`: the cooperative C library's and the MCU kit's) raises no frame that carries
+/// `lent` where they do not. The build that lends every record (`rx-lent-only`:
+/// the cooperative C library's and the MCU kit's) raises no frame that carries
 /// a message, and its tables read none; a frame of messages is no event that build can see. There
 /// both registries read the one form the build has, and each test's claim is what it pins of the
 /// lent result.

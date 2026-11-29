@@ -125,10 +125,7 @@ pub(crate) trait EntrySink<'f> {
         feature = "codec-frame",
         feature = "codec-response",
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-response"
         ),
         any(
@@ -155,10 +152,7 @@ pub(super) struct InPlace;
         feature = "codec-frame",
         feature = "codec-response",
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-response"
         ),
         any(

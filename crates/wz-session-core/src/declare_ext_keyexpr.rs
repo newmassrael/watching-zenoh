@@ -168,7 +168,6 @@ pub fn ext_wireexpr_body_into(
 /// The keyexpr extension of a chain read where its frame lies: the entry the readers of a held
 /// chain take (the last of its identity, as [`parse_ext_keyexpr_entry`] picks it), which a
 /// reader hands on as a chain of that one entry. `None` for a chain without one.
-#[cfg(feature = "rx-lent-control")]
 pub fn keyexpr_ext_walked<'f>(
     chain: Option<
         &sce_forge_runtime::codec::Bounded<

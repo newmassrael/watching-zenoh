@@ -117,10 +117,7 @@ impl<'f> PushExts<'f> {
     #[cfg_attr(
         not(all(
             any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             ),
             any(

@@ -186,7 +186,7 @@ fn the_tables_take_owned_records_only_where_the_engine_projects_them() {
     );
 }
 
-/// The walk of a frame this engine reads in place lends every record (`rx-lent-control`): in the
+/// The walk of a frame this engine reads in place lends every record: in the
 /// build whose tables take no owned record (the C library's, `rx-lent-only` with no counters), the
 /// walk's one-record buffer is a marker of no size too, so the build links no drop of an owned
 /// message for a list that is always empty. Run with `--features wz-session-core/rx-lent-only` to

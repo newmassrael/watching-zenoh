@@ -660,7 +660,7 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 
 /// Whether a record decoded into its owned message can reach the session's tables in this build.
 /// `false` in a build that lends only (`rx-lent-only`) and lends every record, the control records
-/// too (`rx-lent-control`), whose tables read no owned message for an instrument of their own (the
+/// too, whose tables read no owned message for an instrument of their own (the
 /// counters of `transport-stats`, the namespace strip of `routing-namespace`, a group's
 /// `multicast-declarations` and `multicast-ingress-gate`), that inflates no batch for the copying
 /// receive to read (`transport-compression`), and whose group, if it joins one, lends its records
@@ -669,7 +669,6 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 /// `owned_records`, so the tables' readers of owned messages are left out of its text.
 pub const OWNED_RECORDS: bool = !cfg!(all(
     feature = "rx-lent-only",
-    feature = "rx-lent-control",
     not(feature = "transport-stats"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -747,7 +746,6 @@ pub(crate) fn deliver_frame(
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "rx-lent-only",
-        feature = "rx-lent-control",
         not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -768,7 +766,6 @@ pub(crate) fn deliver_frame(
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "rx-lent-only",
-    feature = "rx-lent-control",
     not(feature = "transport-stats"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -828,7 +825,6 @@ mod lent_delivery {
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -909,7 +905,6 @@ mod lent_delivery {
     any(
         test,
         not(feature = "rx-lent-only"),
-        not(feature = "rx-lent-control"),
         feature = "transport-stats",
         feature = "routing-namespace",
         feature = "multicast-declarations",
@@ -925,7 +920,6 @@ pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
     not(any(
         test,
         not(feature = "rx-lent-only"),
-        not(feature = "rx-lent-control"),
         feature = "transport-stats",
         feature = "routing-namespace",
         feature = "multicast-declarations",
@@ -943,7 +937,6 @@ pub use no_records::{frame_records, FrameRecords};
     any(
         test,
         not(feature = "rx-lent-only"),
-        not(feature = "rx-lent-control"),
         feature = "transport-stats",
         feature = "routing-namespace",
         feature = "multicast-declarations",
@@ -962,7 +955,6 @@ pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> F
     not(any(
         test,
         not(feature = "rx-lent-only"),
-        not(feature = "rx-lent-control"),
         feature = "transport-stats",
         feature = "routing-namespace",
         feature = "multicast-declarations",
@@ -1061,7 +1053,7 @@ pub struct OwedToProjection;
 /// gets); a record of any other kind is decoded into its owned message and
 /// reported as `Poll(FramePayload)`.
 ///
-/// Where control records are lent (`rx-lent-control`: the per-session slot profile,
+/// Where control records are lent (the per-session slot profile,
 /// and a heap engine whose every record is read in place) the control kinds travel
 /// this way too: a Declare (`declare`), an Interest (`interest`) and a ResponseFinal
 /// (`response_final`). Their owned messages are what the slot profile cannot build:
@@ -1086,7 +1078,6 @@ pub struct InPlaceRecord<'a, 'f> {
         feature = "codec-request",
         feature = "codec-response",
         all(
-            feature = "rx-lent-control",
             feature = "codec-frame",
             any(
                 feature = "rx-control",
@@ -1103,7 +1094,6 @@ pub struct InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1115,7 +1105,6 @@ pub struct InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1164,7 +1153,6 @@ pub enum RecordKind {
     feature = "codec-request",
     feature = "codec-response",
     all(
-        feature = "rx-lent-control",
         feature = "codec-frame",
         any(
             feature = "rx-control",
@@ -1190,10 +1178,7 @@ pub(crate) enum RecordView<'a, 'f> {
     #[cfg(all(
         feature = "codec-push",
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-push"
         )
     ))]
@@ -1206,38 +1191,26 @@ pub(crate) enum RecordView<'a, 'f> {
     #[cfg(all(
         feature = "codec-response",
         any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            all(feature = "alloc", any(test, feature = "routing-namespace")),
             feature = "rx-response"
         )
     ))]
     /// A Response: its view.
     Response(&'a wz_codecs::response::ResponseView<'f>),
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-declare",
-        feature = "rx-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
     /// A Declare, where control records are lent.
     Declare(&'a wz_codecs::declare::DeclareView<'f>),
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "codec-frame",
         feature = "codec-response-final",
         feature = "rx-response"
     ))]
     /// A ResponseFinal, where control records are lent.
     ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
-    #[cfg(all(feature = "alloc", feature = "rx-lent-control", feature = "rx-control"))]
+    #[cfg(all(feature = "alloc", feature = "rx-control"))]
     /// An Oam, where control records are lent to a heap host: what a mesh's topology is read off.
     Oam(&'a wz_codecs::oam::OamView<'f>),
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-frame",
-        feature = "rx-control"
-    ))]
+    #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
     /// An Interest, where control records are lent.
     Interest(&'a wz_codecs::interest::InterestView<'f>),
 }
@@ -1255,7 +1228,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "codec-request",
             feature = "codec-response",
             all(
-                feature = "rx-lent-control",
                 feature = "codec-frame",
                 any(
                     feature = "rx-control",
@@ -1264,7 +1236,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             )
         ),
         any(
-            // `lent_in_place`'s `WalkedRecord::Lent` arm.
             all(
                 feature = "codec-frame",
                 any(
@@ -1272,23 +1243,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "session-multicast", not(feature = "alloc"))
                 ),
                 any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "rx-lent-control"
-                ),
-                any(
                     all(
                         feature = "codec-push",
                         any(
-                            all(
-                                feature = "alloc",
-                                any(
-                                    test,
-                                    not(feature = "rx-lent-control"),
-                                    feature = "routing-namespace"
-                                )
-                            ),
+                            all(feature = "alloc", any(test, feature = "routing-namespace")),
                             feature = "rx-push"
                         )
                     ),
@@ -1296,33 +1254,20 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(
                         feature = "codec-response",
                         any(
-                            all(
-                                feature = "alloc",
-                                any(
-                                    test,
-                                    not(feature = "rx-lent-control"),
-                                    feature = "routing-namespace"
-                                )
-                            ),
+                            all(feature = "alloc", any(test, feature = "routing-namespace")),
                             feature = "rx-response"
                         )
                     ),
-                    all(feature = "rx-lent-control", feature = "rx-control"),
-                    all(
-                        feature = "rx-lent-control",
-                        feature = "codec-response-final",
-                        feature = "rx-response"
-                    )
+                    feature = "rx-control",
+                    all(feature = "codec-response-final", feature = "rx-response")
                 )
             ),
-            // `scope_lent_record`.
             all(
                 feature = "codec-frame",
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -1330,12 +1275,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-join",
                 feature = "codec-close"
             ),
-            // `MulticastDispatcher::hand_member_retractions`.
             all(
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -1344,42 +1287,32 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-join",
                 feature = "codec-close"
             ),
-            // The tests that make a record of their own; the rest lie within the gates above.
             all(
                 test,
                 any(
-                    // `observer`'s queryable interest replies.
                     all(
                         feature = "alloc",
                         feature = "query-queryable",
                         feature = "declare-queryable",
                         any(feature = "liveliness-token", feature = "declare-subscriber"),
                         feature = "interest-answer",
-                        feature = "rx-lent-control",
                         feature = "rx-control"
                     ),
-                    // `reply::in_place`.
                     all(feature = "codec-response", feature = "query-reply"),
-                    // `pubsub::in_place`.
                     all(feature = "alloc", feature = "pubsub-put"),
-                    // `query::in_place`.
                     all(
                         feature = "codec-request",
                         feature = "alloc",
                         feature = "query-queryable"
                     ),
-                    // `slot_observer`'s record fan.
                     all(
                         feature = "codec-push",
                         feature = "codec-declare",
                         feature = "pubsub-put",
                         feature = "declare-subscriber",
-                        feature = "rx-lent-control",
                         feature = "rx-control"
                     ),
-                    // `declare::lent_tests`.
                     all(
-                        feature = "rx-lent-control",
                         feature = "codec-declare",
                         feature = "codec-response-final",
                         feature = "declare-subscriber",
@@ -1409,7 +1342,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -1421,7 +1353,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -1479,7 +1410,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -1493,7 +1423,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -1510,7 +1439,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1533,7 +1461,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1555,7 +1482,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -1573,10 +1499,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn push(&self) -> Option<&'a wz_codecs::push::PushView<'f>> {
         match self.record {
             #[cfg(any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             ))]
             RecordView::Push(push) => Some(&push.view),
@@ -1596,10 +1519,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub(crate) fn push_read(&self) -> Option<&'a crate::network_message::PushRead<'f>> {
         match self.record {
             #[cfg(any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-push"
             ))]
             RecordView::Push(push) => Some(push),
@@ -1628,10 +1548,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn response(&self) -> Option<&'a wz_codecs::response::ResponseView<'f>> {
         match self.record {
             #[cfg(any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                all(feature = "alloc", any(test, feature = "routing-namespace")),
                 feature = "rx-response"
             ))]
             RecordView::Response(response) => Some(response),
@@ -1644,12 +1561,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// ranges of the frame. `None` when the record is of another kind.
     ///
     /// Always `None` in a build that does not lend its control records
-    /// (`rx-lent-control`), where a Declare arrives as an owned message of
+    ///, where a Declare arrives as an owned message of
     /// `Poll(FramePayload)`, or reads none off the wire (`rx-control`). Present in every
     /// build with the codec, so a consumer reads both forms whatever the build lends.
     #[cfg(feature = "codec-declare")]
     pub fn declare(&self) -> Option<&'a wz_codecs::declare::DeclareView<'f>> {
-        #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+        #[cfg(feature = "rx-control")]
         if let RecordView::Declare(declare) = self.record {
             return Some(declare);
         }
@@ -1658,10 +1575,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
     /// The ResponseFinal, as its view reads it. `None` when the record is of another
     /// kind, and always in a build that does not lend its control records
-    /// (`rx-lent-control`) or reads no Response off the wire (`rx-response`).
+    /// or reads no Response off the wire (`rx-response`).
     #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
     pub fn response_final(&self) -> Option<&'a wz_codecs::response_final::ResponseFinalView<'f>> {
-        #[cfg(all(feature = "rx-lent-control", feature = "rx-response"))]
+        #[cfg(feature = "rx-response")]
         if let RecordView::ResponseFinal(response_final) = self.record {
             return Some(response_final);
         }
@@ -1684,22 +1601,22 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
     /// The Interest, as its view reads it, its keyexpr and extensions ranges of the
     /// frame. `None` when the record is of another kind, and always in a build that
-    /// does not lend its control records (`rx-lent-control`) or reads none off the
+    /// does not lend its control records or reads none off the
     /// wire (`rx-control`).
     #[cfg(feature = "codec-frame")]
     pub fn interest(&self) -> Option<&'a wz_codecs::interest::InterestView<'f>> {
-        #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+        #[cfg(feature = "rx-control")]
         if let RecordView::Interest(interest) = self.record {
             return Some(interest);
         }
         None
     }
     /// The Oam, as its view reads it. `None` when the record is of another kind, and always in a
-    /// build that does not lend its control records (`rx-lent-control`) or reads none off the
+    /// build that does not lend its control records or reads none off the
     /// wire (`rx-control`).
     #[cfg(all(feature = "alloc", feature = "codec-frame"))]
     pub fn oam(&self) -> Option<&'a wz_codecs::oam::OamView<'f>> {
-        #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+        #[cfg(feature = "rx-control")]
         if let RecordView::Oam(oam) = self.record {
             return Some(oam);
         }
@@ -1714,7 +1631,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "codec-request",
         feature = "codec-response",
         all(
-            feature = "rx-lent-control",
             feature = "codec-frame",
             any(
                 feature = "rx-control",
@@ -1728,10 +1644,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             #[cfg(all(
                 feature = "codec-push",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-push"
                 )
             ))]
@@ -1741,34 +1654,22 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             #[cfg(all(
                 feature = "codec-response",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-response"
                 )
             ))]
             RecordView::Response(_) => RecordKind::Response,
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-declare",
-                feature = "rx-control"
-            ))]
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
             RecordView::Declare(_) => RecordKind::Declare,
             #[cfg(all(
-                feature = "rx-lent-control",
                 feature = "codec-frame",
                 feature = "codec-response-final",
                 feature = "rx-response"
             ))]
             RecordView::ResponseFinal(_) => RecordKind::ResponseFinal,
-            #[cfg(all(
-                feature = "rx-lent-control",
-                feature = "codec-frame",
-                feature = "rx-control"
-            ))]
+            #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
             RecordView::Interest(_) => RecordKind::Interest,
-            #[cfg(all(feature = "alloc", feature = "rx-lent-control", feature = "rx-control"))]
+            #[cfg(all(feature = "alloc", feature = "rx-control"))]
             RecordView::Oam(_) => RecordKind::Oam,
         }
     }
@@ -1800,7 +1701,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 alloc::boxed::Box::new(response),
             ));
         }
-        #[cfg(all(feature = "rx-lent-control", feature = "codec-frame"))]
+        #[cfg(feature = "codec-frame")]
         if let Some(message) = crate::network_message::control_message_of(self) {
             return Some(message);
         }
@@ -2027,7 +1928,6 @@ pub trait EventSink {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -2039,7 +1939,6 @@ pub trait EventSink {
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "storage-profile",
-            feature = "rx-lent-control",
             not(all(feature = "alloc", any(test, feature = "routing-namespace")))
         )
     ))]
@@ -2081,7 +1980,6 @@ impl EventSink for Unread {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -2093,7 +1991,6 @@ impl EventSink for Unread {
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "storage-profile",
-            feature = "rx-lent-control",
             not(all(feature = "alloc", any(test, feature = "routing-namespace")))
         )
     ))]
@@ -2179,7 +2076,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -2191,7 +2087,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "storage-profile",
-            feature = "rx-lent-control",
             not(all(feature = "alloc", any(test, feature = "routing-namespace")))
         )
     ))]
@@ -2221,12 +2116,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
     any(
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
-    ),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "rx-lent-control"
     )
 ))]
 pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
@@ -2240,7 +2129,6 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -2259,7 +2147,6 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -2275,7 +2162,6 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -2308,18 +2194,7 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        all(
-            feature = "session-unicast",
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "rx-lent-control"
-            )
-        ),
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    )
+    any(feature = "session-unicast", test, feature = "routing-namespace")
 ))]
 #[inline(always)]
 pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
@@ -2357,12 +2232,6 @@ pub enum Admission {
     any(
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
-    ),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "rx-lent-control"
     )
 ))]
 // Its arguments are read by the arm of a kind the build reads; a slot build that reads none has no arm.
@@ -2378,20 +2247,14 @@ pub(crate) fn lent_in_place<'r, 'f>(
     use crate::network_message::WalkedRecord;
     match one {
         // Owned: the caller's, see above.
-        #[cfg(all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ))]
+        #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
         WalkedRecord::Owned(_) => None,
         // The view the walk read is the record the sink is lent, whatever its kind.
         #[cfg(any(
             all(
                 feature = "codec-push",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-push"
                 )
             ),
@@ -2399,24 +2262,16 @@ pub(crate) fn lent_in_place<'r, 'f>(
             all(
                 feature = "codec-response",
                 any(
-                    all(
-                        feature = "alloc",
-                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                    ),
+                    all(feature = "alloc", any(test, feature = "routing-namespace")),
                     feature = "rx-response"
                 )
             ),
-            all(feature = "rx-lent-control", feature = "rx-control"),
-            all(
-                feature = "rx-lent-control",
-                feature = "codec-response-final",
-                feature = "rx-response"
-            )
+            feature = "rx-control",
+            all(feature = "codec-response-final", feature = "rx-response")
         ))]
         WalkedRecord::Lent(view) => Some(InPlaceRecord::of_frame(view, reliable, sn, priority)),
         // Read and judged, and nothing reads it further: no event, and the walk
         // counts it as a record dispatched.
-        #[cfg(feature = "rx-lent-control")]
         WalkedRecord::Skipped => None,
     }
 }
@@ -2439,7 +2294,7 @@ pub(crate) fn lent_in_place<'r, 'f>(
 ///
 /// A link's walk where the build lends every record, the multicast receive path of a build with
 /// no allocator, and that of a heap build whose every
-/// record is lent (`rx-lent-control`) and that reads a unicast frame where it lies, whose readers
+/// record is lent and that reads a unicast frame where it lies, whose readers
 /// this walk shares; any other heap build decodes a batch owned (`multicast_rx`). A build with the
 /// counters of `transport-stats` lends here only the datagrams its transport keeps, and hands
 /// `counted` each record it lends, as the unicast walk does.
@@ -2463,7 +2318,6 @@ pub(crate) fn lent_in_place<'r, 'f>(
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2475,7 +2329,6 @@ pub(crate) fn lent_in_place<'r, 'f>(
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "storage-profile",
-        feature = "rx-lent-control",
         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     )
 ))]
@@ -2495,7 +2348,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -2525,7 +2377,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -2584,7 +2435,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2596,7 +2446,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "storage-profile",
-        feature = "rx-lent-control",
         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     )
 ))]
@@ -2615,7 +2464,6 @@ pub struct LentWalk<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -2641,7 +2489,6 @@ pub struct LentWalk<'a> {
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2653,7 +2500,6 @@ pub struct LentWalk<'a> {
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "storage-profile",
-        feature = "rx-lent-control",
         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     )
 ))]
@@ -2687,7 +2533,6 @@ impl<'a> LentWalk<'a> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2716,7 +2561,6 @@ impl<'a> LentWalk<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -2743,7 +2587,6 @@ impl<'a> LentWalk<'a> {
     feature = "alloc",
     feature = "codec-declare",
     feature = "session-unicast",
-    feature = "rx-lent-control",
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
@@ -2885,7 +2728,6 @@ pub(crate) struct ChainFace<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -2898,10 +2740,8 @@ pub(crate) struct ChainFace<'a> {
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     count: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     #[cfg(all(
-        all(
-            feature = "alloc",
-            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-        ),
+        feature = "alloc",
+        any(test, feature = "routing-namespace"),
         not(any(
             all(
                 feature = "codec-frame",
@@ -2914,7 +2754,6 @@ pub(crate) struct ChainFace<'a> {
                     all(
                         feature = "session-unicast",
                         feature = "alloc",
-                        feature = "rx-lent-control",
                         any(not(feature = "transport-stats"), feature = "reassembly"),
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
@@ -2926,7 +2765,6 @@ pub(crate) struct ChainFace<'a> {
                 feature = "codec-frame",
                 feature = "session-unicast",
                 feature = "storage-profile",
-                feature = "rx-lent-control",
                 not(all(feature = "alloc", any(test, feature = "routing-namespace")))
             )
         ))
@@ -2959,10 +2797,8 @@ impl<'a> ChainFace<'a> {
             &crate::network_message::RecordClass<'_>,
         ),
         #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            feature = "alloc",
+            any(test, feature = "routing-namespace"),
             not(any(
                 all(
                     feature = "codec-frame",
@@ -2975,7 +2811,6 @@ impl<'a> ChainFace<'a> {
                         all(
                             feature = "session-unicast",
                             feature = "alloc",
-                            feature = "rx-lent-control",
                             any(not(feature = "transport-stats"), feature = "reassembly"),
                             not(feature = "routing-namespace"),
                             not(feature = "multicast-declarations"),
@@ -2987,7 +2822,6 @@ impl<'a> ChainFace<'a> {
                     feature = "codec-frame",
                     feature = "session-unicast",
                     feature = "storage-profile",
-                    feature = "rx-lent-control",
                     not(all(feature = "alloc", any(test, feature = "routing-namespace")))
                 )
             ))
@@ -3003,7 +2837,6 @@ impl<'a> ChainFace<'a> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -3016,10 +2849,8 @@ impl<'a> ChainFace<'a> {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
             #[cfg(all(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+                feature = "alloc",
+                any(test, feature = "routing-namespace"),
                 not(any(
                     all(
                         feature = "codec-frame",
@@ -3032,7 +2863,6 @@ impl<'a> ChainFace<'a> {
                             all(
                                 feature = "session-unicast",
                                 feature = "alloc",
-                                feature = "rx-lent-control",
                                 any(not(feature = "transport-stats"), feature = "reassembly"),
                                 not(feature = "routing-namespace"),
                                 not(feature = "multicast-declarations"),
@@ -3044,7 +2874,6 @@ impl<'a> ChainFace<'a> {
                         feature = "codec-frame",
                         feature = "session-unicast",
                         feature = "storage-profile",
-                        feature = "rx-lent-control",
                         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
                     )
                 ))
@@ -3061,7 +2890,6 @@ impl<'a> ChainFace<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -3110,7 +2938,6 @@ impl<'a> ChainFace<'a> {
         any(
             not(feature = "alloc"),
             all(
-                feature = "rx-lent-control",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -3128,7 +2955,6 @@ impl<'a> ChainFace<'a> {
         any(
             not(feature = "alloc"),
             all(
-                feature = "rx-lent-control",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -3161,7 +2987,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            feature = "rx-lent-control",
             any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
@@ -3174,10 +2999,8 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
         #[cfg(all(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+            feature = "alloc",
+            any(test, feature = "routing-namespace"),
             not(any(
                 all(
                     feature = "codec-frame",
@@ -3190,7 +3013,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                         all(
                             feature = "session-unicast",
                             feature = "alloc",
-                            feature = "rx-lent-control",
                             any(not(feature = "transport-stats"), feature = "reassembly"),
                             not(feature = "routing-namespace"),
                             not(feature = "multicast-declarations"),
@@ -3202,7 +3024,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                     feature = "codec-frame",
                     feature = "session-unicast",
                     feature = "storage-profile",
-                    feature = "rx-lent-control",
                     not(all(feature = "alloc", any(test, feature = "routing-namespace")))
                 )
             ))
@@ -3236,7 +3057,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                     all(
                         feature = "session-unicast",
                         feature = "alloc",
-                        feature = "rx-lent-control",
                         any(not(feature = "transport-stats"), feature = "reassembly"),
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
@@ -3248,7 +3068,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "codec-frame",
                 feature = "session-unicast",
                 feature = "storage-profile",
-                feature = "rx-lent-control",
                 not(all(feature = "alloc", any(test, feature = "routing-namespace")))
             )
         ))]
@@ -3269,7 +3088,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -3294,7 +3112,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                     all(
                         feature = "session-unicast",
                         feature = "alloc",
-                        feature = "rx-lent-control",
                         any(not(feature = "transport-stats"), feature = "reassembly"),
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
@@ -3306,22 +3123,15 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "codec-frame",
                 feature = "session-unicast",
                 feature = "storage-profile",
-                feature = "rx-lent-control",
                 not(all(feature = "alloc", any(test, feature = "routing-namespace")))
             )
         )))]
         let walked = crate::drive::walk_records_in_place(
             chain.as_slice(),
             crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
-            #[cfg(all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ))]
+            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
             &mut || Ok(alloc::vec::Vec::new()),
-            #[cfg(all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ))]
+            #[cfg(all(feature = "alloc", any(test, feature = "routing-namespace")))]
             owned,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
@@ -3615,11 +3425,7 @@ mod record_view_tests {
     /// A lent Oam is of its own kind, and made into its owned message it is the Oam its frame
     /// carried, which a heap host reads a mesh's topology off. Turned red by a `kind` arm that
     /// names another kind, or a `to_message` that drops the Oam or projects another kind.
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "rx-control",
-        feature = "codec-frame"
-    ))]
+    #[cfg(all(feature = "rx-control", feature = "codec-frame"))]
     #[test]
     fn a_lent_oam_is_its_own_kind_and_made_whole_is_the_oam_its_frame_carried() {
         let wire = wz_codecs::lent::Oam {
@@ -3698,7 +3504,6 @@ mod record_view_tests {
     /// host of owned messages is handed. Turned red by a `to_message` that drops a lent control
     /// record or projects another declaration.
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "rx-control",
         feature = "codec-declare",
         feature = "codec-frame"
@@ -3762,7 +3567,6 @@ mod record_view_tests {
 
     /// A record the walk read and no consumer reads further is lent to no sink. Turned red by a
     /// `lent_in_place` that makes a record of `WalkedRecord::Skipped`.
-    #[cfg(feature = "rx-lent-control")]
     #[test]
     fn a_skipped_record_is_lent_to_no_sink() {
         let none = lent_in_place(
@@ -3782,7 +3586,6 @@ mod record_view_tests {
     feature = "codec-frame",
     feature = "codec-declare",
     feature = "session-unicast",
-    feature = "rx-lent-control",
     feature = "rx-control"
 ))]
 mod admission_tests {
@@ -3839,7 +3642,6 @@ mod admission_tests {
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    feature = "rx-lent-control",
                     any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
@@ -3911,7 +3713,6 @@ mod admission_tests {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),

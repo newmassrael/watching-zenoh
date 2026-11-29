@@ -24,11 +24,7 @@ use crate::row_pool::PeerSlot;
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -48,11 +44,7 @@ use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
@@ -97,10 +89,7 @@ impl DeclKind {
     /// a queryable.
     #[cfg(all(
         feature = "codec-declare",
-        any(
-            feature = "alloc",
-            all(feature = "storage-profile", feature = "rx-lent-control")
-        )
+        any(feature = "alloc", feature = "storage-profile")
     ))]
     const fn waits_for_final(self) -> bool {
         matches!(self, Self::Subscriber)
@@ -412,10 +401,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// because an answer kept against it (a write filter's) changes with this.
     #[cfg(all(
         feature = "codec-declare",
-        any(
-            feature = "alloc",
-            all(feature = "storage-profile", feature = "rx-lent-control")
-        )
+        any(feature = "alloc", feature = "storage-profile")
     ))]
     fn final_arrived(&mut self, interest_id: Option<u64>) {
         if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.initial_final {
@@ -921,11 +907,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
@@ -1187,7 +1169,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                     );
                 }
             }
-            #[cfg(feature = "rx-lent-control")]
             IterationEvent::InPlace(record) => self.dispatch_record_with_local(
                 kind,
                 peer,
@@ -1205,11 +1186,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack, as `Self::dispatch_iteration_event_with_local` is.
     #[inline(never)]
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
