@@ -553,29 +553,14 @@ struct PeerSlot<W: WordCell> {
     /// source address (the zenoh-pico multicast model:
     /// `_z_find_peer_entry(addr)`, peer keyed by `_remote_addr`).
     src: Option<SocketAddr>,
-    /// The peer's zenoh id, learned from its JOIN — the protocol identity
-    /// (§3.2 "one per zid"), stored alongside the addr key. `Some` iff
-    /// `src.is_some()`. Held by value with no allocation per peer, and a zid by
-    /// type: the JOIN that named it was refused if it named none
-    /// ([`crate::join_decode::decode_join_named`]).
-    zid: Option<SessionZid>,
-    /// Absolute monotonic-ms instant of the peer's most recent inbound
-    /// message (valid iff `src.is_some()`); the lease is measured from here.
-    last_seen_ms: u64,
-    /// The lease window this peer's JOIN advertised, in milliseconds
-    /// (R311ks; zenoh-pico `entry->_lease = msg->_lease`,
-    /// multicast/rx.c:393/456). Valid iff `src.is_some()`; the sweep
-    /// holds the peer for `min(this, MulticastConfig::lease_ms)`.
-    lease_ms: u64,
-    /// The member's inbound gates, the type a link keeps for its one peer, in the word the
-    /// dispatcher is built over: the ring its JOIN states (`seq_num_res`, zenoh-pico
-    /// `entry->_sn_res = _z_sn_max(msg->_seq_num_res)`) and the last admitted SN of each
-    /// `(priority, channel)` conduit, seeded one before the JOIN-advertised `next_sn` (§3.2
-    /// `init_rx_seq`) and moved by each admitted frame. Valid iff `src.is_some()`. Under
-    /// `transport-qos` a qos member's JOIN seeds every conduit from its own pair; a non-qos
-    /// member's, and every JOIN of a build without the feature, the DEFAULT conduit, zenoh-pico's
-    /// 2-channel gate.
-    rx_sn: crate::sn::RxConduitWords<W>,
+    /// The member's receive row, the one a link keeps for its one peer
+    /// (`crate::peer_rx::PeerRx`): its zid and role from its JOIN, its inbound gates on the ring
+    /// its JOIN states (zenoh-pico `entry->_sn_res = _z_sn_max(msg->_seq_num_res)`), seeded one
+    /// before the JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and moved by each admitted
+    /// frame, the patch level its chains are read under, and when it was last heard against the
+    /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
+    /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
+    rx: crate::peer_rx::PeerRx<W>,
     /// §5.21 routing-namespace — this peer's stateful ingress decorator (the
     /// `ENamespace` mirror): strips the namespace from inbound keyexprs and
     /// correlates id-only undeclares against the declares it dropped. PER-PEER
@@ -609,13 +594,6 @@ struct PeerSlot<W: WordCell> {
     /// peer here.
     #[cfg(feature = "multicast-declarations")]
     keyexpr_table: hashbrown::HashMap<u64, alloc::string::String>,
-    /// This peer's node role, from its JOIN whatami. Reported by
-    /// [`MulticastDispatcher::members`], and read by the router-hat's
-    /// Designated-Router election (`router_member_zids`), which counts only
-    /// on-group ROUTER peers (a Client/Peer publisher on the group is not a
-    /// bridge candidate). Set on admit/refresh from [`JoinBaseline::whatami`],
-    /// cleared on [`Self::evict`]. Ungated since R2859, with the baseline field.
-    whatami: Option<WhatAmI>,
     /// §5.21 router-multicast-faces (sub plane, S1) — this peer's
     /// `sub-id -> literal keyexpr` remote-subscription table, populated from the
     /// `DeclareSubscriber` / `UndeclareSubscriber` declarations it sends over the
@@ -635,32 +613,6 @@ struct PeerSlot<W: WordCell> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: hashbrown::HashMap<u64, alloc::string::String>,
-    /// R2417 — the NEGOTIATED protocol patch level for this peer:
-    /// `min(CURRENT_PATCH, what its JOIN announced)`
-    /// ([`crate::extpatch::negotiate_patch`]). It is the sole gate on whether
-    /// this peer's fragment chains are read under the `0x2 First` / `0x3 Drop`
-    /// chain-boundary rules, which is what makes it PER PEER: one multicast
-    /// group multiplexes senders at different levels, and a patch-0 peer's
-    /// chain must not be refused for lack of a marker it never promised.
-    ///
-    /// Both references hold exactly this value in exactly this place, read at
-    /// the 1.10.0 pin: zenoh `io/zenoh-transport/src/multicast/transport.rs`
-    /// @ `patch: min(PatchType::CURRENT, join.ext_patch)`, a field of the
-    /// `TransportMulticastPeer` its `new_peer` inserts, consumed by
-    /// `io/zenoh-transport/src/multicast/rx.rs`
-    /// @ `if peer.patch.has_fragmentation_markers()`; and zenoh-pico
-    /// `src/transport/multicast/rx.c`
-    /// @ `entry->common._patch = msg->_patch < _Z_CURRENT_PATCH ? msg->_patch : _Z_CURRENT_PATCH`,
-    /// consumed at `src/transport/multicast/rx.c`
-    /// @ `_Z_PATCH_HAS_FRAGMENT_MARKERS(entry->common._patch)`.
-    ///
-    /// Re-negotiated from EVERY JOIN, not only the admitting one — pico
-    /// re-copies it at its refresh site like the lease and the SN pair, so a
-    /// peer that restarts at a different level is believed rather than held to
-    /// its first beacon. Cleared on [`Self::evict`] so a recycled slot never
-    /// reads a new peer's chain under a dead peer's level.
-    #[cfg(feature = "reassembly")]
-    patch: u8,
 }
 
 impl<W: WordCell> PeerSlot<W> {
@@ -683,19 +635,13 @@ impl<W: WordCell> PeerSlot<W> {
                 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
                     member: _,
                 src: _,
-                zid: _,
-                last_seen_ms: _,
-                lease_ms: _,
-                rx_sn: _,
+                rx: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace_ingress: _,
                 #[cfg(feature = "multicast-declarations")]
                     keyexpr_table: _,
-                whatami: _,
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
-                #[cfg(feature = "reassembly")]
-                    patch: _,
             } = free;
         };
         // SAFETY: `at` points at storage for one slot that holds no value. The machine is built
@@ -715,21 +661,13 @@ impl<W: WordCell> PeerSlot<W> {
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             addr_of_mut!((*at).member).write(None);
             addr_of_mut!((*at).src).write(None);
-            addr_of_mut!((*at).zid).write(None);
-            addr_of_mut!((*at).last_seen_ms).write(0);
-            addr_of_mut!((*at).lease_ms).write(0);
-            addr_of_mut!((*at).rx_sn).write(crate::sn::RxConduitWords::new(0));
+            addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace_ingress).write(None);
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).keyexpr_table).write(hashbrown::HashMap::new());
-            addr_of_mut!((*at).whatami).write(None);
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).remote_subs).write(hashbrown::HashMap::new());
-            // R2417 — a slot with no peer has announced nothing; the marker
-            // rules stay off until a JOIN says otherwise.
-            #[cfg(feature = "reassembly")]
-            addr_of_mut!((*at).patch).write(crate::extpatch::NO_PATCH);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -775,18 +713,18 @@ impl<W: WordCell> PeerSlot<W> {
         // to the pre-R311y227 2-SN seed.
         #[cfg(feature = "transport-qos")]
         if let Some(pairs) = qos_next_sns {
-            self.rx_sn.seed_join_per_priority(mask, &pairs);
-            self.lease_ms = baseline.lease_ms;
+            self.rx.gates().seed_join_per_priority(mask, &pairs);
+            self.rx.hold_to(baseline.lease_ms);
             return;
         }
         #[cfg(not(feature = "transport-qos"))]
         let _ = qos_next_sns;
-        self.rx_sn.seed_join(
+        self.rx.gates().seed_join(
             mask,
             sn::from_wire(baseline.next_sn_reliable),
             sn::from_wire(baseline.next_sn_best_effort),
         );
-        self.lease_ms = baseline.lease_ms;
+        self.rx.hold_to(baseline.lease_ms);
     }
 
     fn is_free(&self) -> bool {
@@ -801,7 +739,7 @@ impl<W: WordCell> PeerSlot<W> {
     /// Does this slot hold the given peer ZID (the protocol-identity index,
     /// used by [`MulticastDispatcher::peer_state`])?
     fn matches_zid(&self, zid: &[u8]) -> bool {
-        self.zid.is_some_and(|held| held.as_slice() == zid)
+        self.rx.zid().is_some_and(|held| held.as_slice() == zid)
     }
 
     /// The duties this slot's machine recorded since they were last taken.
@@ -823,11 +761,10 @@ impl<W: WordCell> PeerSlot<W> {
         now_ms: u64,
     ) {
         self.src = Some(src);
-        self.zid = Some(zid);
-        self.last_seen_ms = now_ms;
-        // The node role the member view reports and the Designated-Router
-        // election (§5.21 I3b) filters on.
-        self.whatami = baseline.whatami;
+        // The zid, and the node role the member view reports and the Designated-Router
+        // election (§5.21 I3b) filters on, heard now and held to the JOIN's lease.
+        self.rx
+            .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
         self.engine
             .process_event(MulticastPeerEvent::PeerDiscovered);
         if self.take_duties().has(PeerBinding::INIT_RX_SEQ) {
@@ -846,7 +783,7 @@ impl<W: WordCell> PeerSlot<W> {
     /// invariant had broken, and a departure event carrying an empty zid is a
     /// legible symptom where a panic in a sweep is not.
     fn departure(&self, reason: MulticastPeerLostReason) -> MulticastPeerLost {
-        let peer = match &self.zid {
+        let peer = match self.rx.zid() {
             Some(zid) => MulticastPeerId::from_wire(zid),
             None => MulticastPeerId::from_wire(&[]),
         };
@@ -870,10 +807,10 @@ impl<W: WordCell> PeerSlot<W> {
             .then_some(departure);
         self.engine.process_event(MulticastPeerEvent::PeerRecycle);
         self.src = None;
-        self.zid = None;
-        self.last_seen_ms = 0;
-        self.lease_ms = 0;
-        self.rx_sn.clear();
+        // The receive row goes back to holding no peer: its identity and role, its gates, its
+        // lease and its negotiated patch level, so a recycled index can never read a new peer's
+        // frames or fragment chains under a dead peer's gates or marker contract.
+        self.rx.clear();
         // §5.21 routing-namespace — drop this peer's blocked-id / incomplete-alias
         // correlation state with the slot so a recycled index can never inherit a
         // dead peer's namespace ingress state (the same recycle-safety the SN /
@@ -887,8 +824,6 @@ impl<W: WordCell> PeerSlot<W> {
         // id-only Push against a dead peer's declaration (the same recycle-safety
         // the SN / namespace reset above gives; wz reclaims where zenoh leaks the
         // mcast_faces shell).
-        // R2859 — the role is cleared whatever the build, with the field.
-        self.whatami = None;
         #[cfg(feature = "multicast-declarations")]
         {
             self.keyexpr_table.clear();
@@ -898,16 +833,6 @@ impl<W: WordCell> PeerSlot<W> {
             // union no longer counts them (the derive-not-store withdraw path — the
             // forwarder union-refcount then withdraws a keyexpr no live peer holds).
             self.remote_subs.clear();
-        }
-        // R2417 — drop this peer's negotiated patch level with the slot so a
-        // recycled index can never read a NEW peer's fragment chain under a dead
-        // peer's marker contract (the same recycle-safety the SN / namespace /
-        // alias resets above give). The direction that matters is DOWN: inheriting
-        // a stale patch-1 would refuse a patch-0 peer's whole chain for a start
-        // marker it never promised.
-        #[cfg(feature = "reassembly")]
-        {
-            self.patch = crate::extpatch::NO_PATCH;
         }
         owed
     }
@@ -1663,10 +1588,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(|p| {
             let locator = p.src?;
-            let zid = p.zid.as_ref()?;
+            let zid = p.rx.zid()?;
             Some(MulticastMember {
                 peer: MulticastPeerId::from_wire(zid),
-                whatami: p.whatami,
+                whatami: p.rx.whatami(),
                 locator,
             })
         })
@@ -1720,8 +1645,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn router_member_zids(&self) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
         self.peers
             .iter()
-            .filter(|p| !p.is_free() && p.whatami == Some(WhatAmI::Router))
-            .filter_map(|p| p.zid.as_ref().map(|zid| zid.to_vec()))
+            .filter(|p| !p.is_free() && p.rx.whatami() == Some(WhatAmI::Router))
+            .filter_map(|p| p.rx.zid().map(|zid| zid.to_vec()))
             .collect()
     }
 
@@ -1878,7 +1803,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // Known address: a Join is just another inbound message (§3.2
             // "Active: any msg refresh last_seen"). The FSM stays Active;
             // the baselines re-store from the fresh advertisement.
-            peer.last_seen_ms = now_ms;
+            peer.rx.heard(now_ms);
             // §5.21 routing-namespace — a re-JOIN from the SAME address but a
             // DIFFERENT zid is a NEW peer reusing the slot before the old peer's
             // lease expired: drop the dead peer's per-peer namespace correlation
@@ -1916,7 +1841,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 peer.keyexpr_table.clear();
                 peer.remote_subs.clear();
             }
-            peer.zid = Some(zid);
+            // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
+            // both the member view and the DR candidate set (§5.21 I3b) must see its role.
+            peer.rx
+                .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
             // The re-seed is the Router's refresh, not `init_rx_seq`: the machine
             // states that duty for a peer entering Discovered, and an Active
             // peer's JOIN is another inbound message the machine does not see
@@ -1925,10 +1853,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // zenoh-pico re-copies at every JOIN, so a peer that restarted its SN
             // streams is believed rather than refused until its lease runs out.
             peer.seed_from_join(baseline, qos_next_sns);
-            // Refresh the peer's role from its latest JOIN. A peer's whatami is
-            // stable, but a same-slot zid reuse is a different peer, and both the
-            // member view and the DR candidate set (§5.21 I3b) must see its role.
-            peer.whatami = baseline.whatami;
             return JoinOutcome::Refreshed;
         }
         let admission = self.admission();
@@ -2090,8 +2014,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn record_peer_patch(&mut self, src: SocketAddr, announced: u8) {
         if let Some(idx) = self.find_by_src(src) {
             if let Some(peer) = self.peers.get_mut(idx) {
-                peer.patch =
-                    crate::extpatch::negotiate_patch(crate::extpatch::CURRENT_PATCH, announced);
+                peer.rx.read_chains_at(crate::extpatch::negotiate_patch(
+                    crate::extpatch::CURRENT_PATCH,
+                    announced,
+                ));
             }
         }
     }
@@ -2107,7 +2033,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn peer_honours_fragment_markers(&self, peer_idx: usize) -> bool {
         self.peers
             .get(peer_idx)
-            .is_some_and(|p| crate::extpatch::has_fragmentation_markers(p.patch))
+            .is_some_and(|p| p.rx.honours_fragment_markers())
     }
 
     /// Admit one inbound data Frame from the peer at source address `src`
@@ -2164,10 +2090,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         };
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any frame from a known address refreshes the lease.
-        slot.last_seen_ms = now_ms;
+        slot.rx.heard(now_ms);
         if slot
-            .rx_sn
-            .admit_judged(priority, reliable, sn::from_wire(frame_sn))
+            .rx
+            .admit_frame(priority, reliable, sn::from_wire(frame_sn))
             == sn::RxAdmit::Stale
         {
             return FrameIngest::OutOfOrder;
@@ -2234,17 +2160,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         };
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any fragment from a known address refreshes the lease.
-        slot.last_seen_ms = now_ms;
+        slot.rx.heard(now_ms);
         if slot
-            .rx_sn
-            .admit_judged(priority, reliable, sn::from_wire(frame_sn))
+            .rx
+            .admit_frame(priority, reliable, sn::from_wire(frame_sn))
             == sn::RxAdmit::Stale
         {
             return FragmentIngest::OutOfOrder { peer_idx: idx };
         }
         FragmentIngest::Admitted {
             peer_idx: idx,
-            sn_mask: slot.rx_sn.ring(),
+            sn_mask: slot.rx.gates().ring(),
         }
     }
 
@@ -2268,7 +2194,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// the sender only by its address.
     pub fn peer_zid_by_src(&self, src: SocketAddr) -> Option<&[u8]> {
         let idx = self.find_by_src(src)?;
-        self.peers.get(idx)?.zid.as_ref().map(|zid| zid.as_slice())
+        self.peers.get(idx)?.rx.zid().map(|zid| zid.as_slice())
     }
 
     /// Refresh a live peer's lease on any non-Join inbound message attributed
@@ -2282,7 +2208,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             .and_then(|idx| self.peers.get_mut(idx))
         {
             Some(peer) => {
-                peer.last_seen_ms = now_ms;
+                peer.rx.heard(now_ms);
                 true
             }
             None => false,
@@ -2421,11 +2347,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let mut expired = 0usize;
         let mut idx = 0usize;
         while let Some(slot) = self.peers.get(idx) {
-            // `last_seen_ms` is a reading, which names the millisecond that has begun: the peer
-            // was heard anywhere in it, so the window runs from its end, and a reading of
-            // `last_seen + window` itself can be less than a window after the peer was heard.
-            let lapsed = !slot.is_free()
-                && now_ms > slot.last_seen_ms.saturating_add(slot.lease_ms.min(cap));
+            let lapsed = !slot.is_free() && slot.rx.lapsed(now_ms, cap);
             if lapsed {
                 on_evict(idx);
                 if let Some(lost) = self.depart(idx, MulticastPeerLostReason::LeaseExpired) {
@@ -4893,11 +4815,9 @@ mod tests {
             // Above this build's level: clamped DOWN, and the marker rules are
             // still on because CURRENT carries them.
             d.record_peer_patch(SRC_B, crate::extpatch::CURRENT_PATCH + 7);
-            assert_eq!(
-                d.peers[b].patch,
-                crate::extpatch::CURRENT_PATCH,
-                "an announcement above CURRENT is stored AT current, never as \
-                 announced -- a later level's rules are not implemented here"
+            assert!(
+                d.peer_honours_fragment_markers(b),
+                "an announcement above CURRENT is read AT current, whose rules carry the markers"
             );
 
             // A recycled slot must not inherit the level: the direction that
