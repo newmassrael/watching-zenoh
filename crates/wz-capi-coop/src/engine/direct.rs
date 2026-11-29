@@ -3626,24 +3626,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.ledger.owe();
     }
 
-    /// The clock read and the session asked whether it owes a look of its own (its bookkeeping, a
-    /// count a step moved, a periodic job, a port to ask, a retraction), under the session's lock
-    /// `core`: the reading, in microseconds and on the links' sessions' epoch, where it owes none;
-    /// `None` where it owes one or a program moves its clock with no wake to end a wait on.
+    /// The clock read and the session asked whether it owes a look of its own by its due as a hold
+    /// leaves it (`Core::quiet_due_ms`), under the session's lock `core`: the reading, in
+    /// microseconds and on the links' sessions' epoch, where it owes none; `None` where it owes one.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_dues(&self, core: &Core<L, C>) -> Option<(u64, u64)> {
-        // A clock the program moves with no wake to end a wait on is looked at by a whole turn.
-        #[cfg(feature = "time-base")]
-        if core.wake.is_none() && core.config.clock_moves.is_some() {
-            return None;
-        }
         let now_us = core.now_us();
-        let owed = core.ledger.counts_moved(core.seen())
-            || core.ledger.owes(now_us, core.seen())
-            || core.jobs_due_at(now_us).is_some()
-            || core.transport.links.ports_to_ask();
-        #[cfg(feature = "liveliness")]
-        let owed = owed || core.session.registry.retracting();
+        let now_ms = core.session_time.ms_at(now_us);
+        // The session's own due as the word every hold leaves reads it (`Core::quiet_due_ms`): one
+        // reading of what the session owes for this pass and for a pass on the kept set.
+        let due_ms = core.quiet_due_ms();
+        let owed = due_ms == wz_session_core::due_word::DUE_READ_ANEW || now_ms >= due_ms;
         // A link's due word that came is read by whole turns; a cell word, the confined form's,
         // is read here, under the session's lock alone (an atomic one by each face's step).
         let owed = owed
@@ -3655,7 +3648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if owed {
             return None;
         }
-        Some((now_us, core.session_time.ms_at(now_us)))
+        Some((now_us, now_ms))
     }
 
     /// A step of `face`'s pump with no look at its life, its read slot held as `slot`, in the

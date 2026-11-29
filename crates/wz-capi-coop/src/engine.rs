@@ -7605,7 +7605,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if due_us == u64::MAX {
             return NO_DUE;
         }
-        self.session_time.ms_at(due_us)
+        // Rounded up: a due read a millisecond early finds the bookkeeping not yet owed by its own
+        // clock (`Ledger::owes`), and the whole turn it asks for serves nothing.
+        self.session_time.ms_at(due_us.saturating_add(999))
     }
 
     /// What a read waits for before it steps the session: the link's next input, for at most
