@@ -1728,6 +1728,7 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
 fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
     use crate::arena::DroppedOn;
     use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::publish_options::PublishOptions;
 
     let config = CoopConfig {
         max_faces: 2,
