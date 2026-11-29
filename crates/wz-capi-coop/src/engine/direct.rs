@@ -70,7 +70,9 @@ use wz_runtime_coop::session_drive::LinkWait;
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
 use wz_session_core::driver_loop::DriverLoopOutcome;
-use wz_session_core::link_life::{carry, LinkInput, LinkIo, LinkPhase, Refused, SessionEnded};
+#[cfg(any(feature = "listen", feature = "group"))]
+use wz_session_core::link_life::LinkPhase;
+use wz_session_core::link_life::{carry, LinkInput, LinkIo, Refused, SessionEnded};
 
 use super::registry::Planes;
 #[cfg(any(
