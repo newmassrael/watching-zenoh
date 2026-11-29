@@ -4,37 +4,81 @@
 //! The word a link's lease and keep-alive due lies in (`LinkState`'s due), and who owns it.
 //!
 //! The due is one word a row of its driver's table of links reads for its one wait, written by the
-//! link's timers as they read the deadlines (`hold_due`) and by every door that may bring one
-//! earlier (`rearm`). The table outlives each link it holds, so the table owns the word and lends
-//! it to the link at the link's making ([`DueLend`], handed to the making of the link's halves,
-//! `HalvesMaking::lend_due`): the wait reads the table's words with nothing of a link held, and a
-//! link let go of leaves its row's word behind, which the row sets to [`NO_DUE`]. A driver with no
-//! such table lends nothing, and the link keeps a word of its own ([`DueWord::own`]).
+//! link's timers as they read the deadlines ([`DueWord::begin_read`], [`DueWord::hold`]) and by
+//! every door that may bring one earlier ([`DueWord::rearm`]). The table outlives each link it
+//! holds, so the table owns the word and lends it to the link at the link's making ([`DueLend`],
+//! handed to the making of the link's halves, `HalvesMaking::lend_due`): the wait reads the
+//! table's words with nothing of a link held. A driver with no such table lends nothing, and the
+//! link keeps a word of its own.
 //!
-//! What the word holds: [`NO_DUE`] while no duty is armed, [`DUE_READ_ANEW`] while the deadlines
-//! are to be read at the next step, [`DUE_READING`] while the timers read them, and otherwise the
-//! first instant, in milliseconds on the session's clock, either deadline is to be judged.
+//! The lend ends with the link: the row takes its word back as it lets the link go ([`end_lend`]),
+//! and a link reaches the word only while the lend it was made with is the word's. Each lend is
+//! marked in the word's high bits: a lend marks the word anew, and so does its end, and every
+//! write of a link is a compare of the whole word that holds only while the mark is its own lend's.
+//! A link let go of, whatever still holds it, writes nothing to its row's word from then on, so the
+//! word has one writer at a time with no exception.
+//!
+//! What the word's value holds: none while no duty is armed ([`NO_DUE`] to a reader), to be read
+//! anew at the next step, being read by the timers, or the first instant, in milliseconds on the
+//! session's clock, either deadline is to be judged.
 
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 use crate::runtime_cell::WordCell;
 
-/// No duty armed: no due.
+/// No duty armed: no due, as a reader of a word reads it ([`wait_due_ms`]). A row's word made
+/// with this value holds no due and no lend.
 pub const NO_DUE: u64 = u64::MAX;
 /// The due is to be read anew at the next step: re-armed, or never read.
 pub const DUE_READ_ANEW: u64 = 0;
 /// The timers read the deadlines now. A deadline that came to this instant is read anew at each
 /// step, which costs a read and misses nothing.
-pub const DUE_READING: u64 = u64::MAX - 1;
+pub const DUE_READING: u64 = VALUE - 1;
+
+/// Where a word's lend mark starts: the bits below it hold the value.
+const MARK_SHIFT: u32 = 48;
+/// The bits of a word's value: milliseconds for 8,900 years and more.
+const VALUE: u64 = (1 << MARK_SHIFT) - 1;
+/// The value of a word with no due.
+const NONE: u64 = VALUE;
+
+/// The lend mark of `word`, in place.
+#[inline(always)]
+const fn mark_of(word: u64) -> u64 {
+    word & !VALUE
+}
+
+/// The mark after `word`'s.
+#[inline(always)]
+const fn next_mark(word: u64) -> u64 {
+    mark_of(word).wrapping_add(1 << MARK_SHIFT)
+}
 
 /// When a wait over `word`, a row's lent due, is to end, in milliseconds on the session's
-/// clock: at once where the due is to be read (re-armed, or being read), never for [`NO_DUE`].
+/// clock: at once where the due is to be read (re-armed, or being read), never ([`NO_DUE`]) where
+/// none is.
 #[inline]
 pub fn wait_due_ms<W: WordCell>(word: &W) -> u64 {
-    match word.load(Ordering::Acquire) {
+    match word.load(Ordering::Acquire) & VALUE {
         DUE_READ_ANEW | DUE_READING => 0,
+        NONE => NO_DUE,
         due => due,
+    }
+}
+
+/// Take back `word`, lent to a link the row lets go of: it holds no due, and the link writes it
+/// no more ([`DueWord`]'s writes hold only while the word is marked with their lend).
+#[inline]
+pub fn end_lend<W: WordCell>(word: &W) {
+    let mut seen = word.load(Ordering::Acquire);
+    while let Err(now) = word.compare_exchange(
+        seen,
+        next_mark(seen) | NONE,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        seen = now;
     }
 }
 
@@ -50,20 +94,26 @@ impl<W> DueLend<W> {
     /// # Safety
     ///
     /// `word` stays valid, where it lies, for as long as the link made with the lend lives, and
-    /// is written by nothing but that link while it lives; the lender reads it (its wait) and
-    /// writes it only once the link is let go of. Where `W` is not `Sync`, the lender and the
-    /// link reach it from one task.
+    /// is written by nothing but the links it is lent to and its lender, which takes it back with
+    /// [`end_lend`] as it lets the link go and lends it anew only through this. Where `W` is not
+    /// `Sync`, the lender and the links reach it from one task.
     pub const unsafe fn new(word: NonNull<W>) -> Self {
         Self { word }
     }
 }
 
-/// The word a link's due lies in: its own, or one a table lends it ([`DueLend`]).
+/// The word a link's due lies in: its own, or one a table lends it ([`DueLend`]), with the mark
+/// of the lend.
 pub enum DueWord<W> {
     /// The link's own word.
     Own(W),
-    /// A word of the table that holds the link.
-    Lent(NonNull<W>),
+    /// A word of the table that holds the link, while it is marked with `mark`.
+    Lent {
+        /// The word.
+        word: NonNull<W>,
+        /// The lend's mark, in place.
+        mark: u64,
+    },
 }
 
 // SAFETY: a lent word is reached by the link and by its lender as the word's own type allows
@@ -73,31 +123,94 @@ unsafe impl<W: Send> Send for DueWord<W> {}
 unsafe impl<W: Sync> Sync for DueWord<W> {}
 
 impl<W: WordCell> DueWord<W> {
-    /// The link's word: `lend`'s, set to be read anew, where its driver lends one, else a word of
-    /// its own.
+    /// The link's word: `lend`'s, marked with a lend of its own and to be read anew, where its
+    /// driver lends one, else a word of its own.
     pub fn of(lend: Option<DueLend<W>>) -> Self {
-        match lend {
-            Some(lend) => {
-                // SAFETY: the lender keeps the word valid while the link lives (`DueLend::new`).
-                unsafe { lend.word.as_ref() }.store(DUE_READ_ANEW, Ordering::Release);
-                Self::Lent(lend.word)
+        let Some(lend) = lend else {
+            return Self::Own(W::new(DUE_READ_ANEW));
+        };
+        // SAFETY: the lender keeps the word valid while the link lives (`DueLend::new`).
+        let word = unsafe { lend.word.as_ref() };
+        let mut seen = word.load(Ordering::Acquire);
+        loop {
+            let mark = next_mark(seen);
+            match word.compare_exchange(
+                seen,
+                mark | DUE_READ_ANEW,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Self::Lent {
+                        word: lend.word,
+                        mark,
+                    }
+                }
+                Err(now) => seen = now,
             }
-            None => Self::own(),
         }
     }
 
-    /// A word of the link's own, to be read anew.
-    pub fn own() -> Self {
-        Self::Own(W::new(DUE_READ_ANEW))
+    /// The word and the mark this link's writes hold under.
+    #[inline(always)]
+    fn parts(&self) -> (&W, u64) {
+        match self {
+            Self::Own(word) => (word, 0),
+            // SAFETY: the lender keeps the word valid while the link lives (`DueLend::new`).
+            Self::Lent { word, mark } => (unsafe { word.as_ref() }, *mark),
+        }
     }
 
-    /// The word.
+    /// Write `value` where the word holds `from` (any value, `None`) and is marked with this
+    /// link's lend: nothing once the lend ended.
+    #[inline(always)]
+    fn write(&self, from: Option<u64>, value: u64) {
+        let (word, mark) = self.parts();
+        let mut seen = word.load(Ordering::Acquire);
+        loop {
+            if mark_of(seen) != mark || from.is_some_and(|from| seen & VALUE != from) {
+                return;
+            }
+            match word.compare_exchange(seen, mark | value, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// Have the due read anew at the next step.
     #[inline]
-    pub fn word(&self) -> &W {
-        match self {
-            Self::Own(word) => word,
-            // SAFETY: the lender keeps the word valid while the link lives (`DueLend::new`).
-            Self::Lent(word) => unsafe { word.as_ref() },
+    pub fn rearm(&self) {
+        self.write(None, DUE_READ_ANEW);
+    }
+
+    /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
+    /// takes the mark away, so [`Self::hold`] leaves the due to be read anew.
+    #[inline]
+    pub fn begin_read(&self) {
+        self.write(None, DUE_READING);
+    }
+
+    /// Hold `due_ms` as the due, read since [`Self::begin_read`], unless a re-arm came in between;
+    /// `u64::MAX` (or any instant past the word's) is no due.
+    #[inline]
+    pub fn hold(&self, due_ms: u64) {
+        self.write(Some(DUE_READING), due_ms.min(NONE));
+    }
+
+    /// The due as the timers last held it (`u64::MAX`: no duty armed), `None` where it is to be
+    /// read anew: re-armed, being read, or no longer this link's.
+    #[inline]
+    pub fn held(&self) -> Option<u64> {
+        let (word, mark) = self.parts();
+        let seen = word.load(Ordering::Acquire);
+        if mark_of(seen) != mark {
+            return None;
+        }
+        match seen & VALUE {
+            DUE_READ_ANEW | DUE_READING => None,
+            NONE => Some(u64::MAX),
+            due => Some(due),
         }
     }
 }
@@ -108,42 +221,81 @@ mod tests {
     use core::sync::atomic::AtomicU64;
 
     /// A link made with a lent word keeps its due in the lender's word: the lend sets it to be read
-    /// anew, the link's writes land there, and the lender's wait reads them, at once while the due
-    /// is to be read. A link with no lend keeps a word of its own.
+    /// anew, the link's re-arm, read and hold land there, and the lender's wait reads them, at once
+    /// while the due is to be read. A link with no lend keeps a word of its own.
     ///
     /// # Control
     ///
-    /// The word of a link that keeps its own is not the lender's: the lender's stays `NO_DUE`.
+    /// The word of a link that keeps its own is not the lender's: the lender's holds no due.
     #[test]
     fn a_lent_due_word_is_the_lenders() {
         let row = AtomicU64::new(NO_DUE);
-        // SAFETY: `row` outlives `link` and only `link` writes it while it lives.
+        assert_eq!(wait_due_ms(&row), NO_DUE, "a row made with no due");
+        // SAFETY: `row` outlives `link`, which alone writes it while lent.
         let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
-        assert_eq!(
-            row.load(Ordering::Relaxed),
-            DUE_READ_ANEW,
-            "lent to be read anew"
-        );
+        assert_eq!(wait_due_ms(&row), 0, "lent to be read anew");
+        assert_eq!(link.held(), None);
+        link.begin_read();
         assert_eq!(
             wait_due_ms(&row),
             0,
-            "a due to be read ends the wait at once"
+            "a due being read ends the wait at once"
         );
-        link.word().store(DUE_READING, Ordering::Release);
-        assert_eq!(wait_due_ms(&row), 0, "and so does one being read");
-        link.word().store(1_500, Ordering::Release);
+        link.hold(1_500);
         assert_eq!(wait_due_ms(&row), 1_500, "the link's due is the lender's");
-        drop(link);
-        row.store(NO_DUE, Ordering::Relaxed);
+        assert_eq!(link.held(), Some(1_500));
+        link.rearm();
+        link.hold(2_000);
+        assert_eq!(link.held(), None, "a hold after a re-arm is not taken");
+        link.begin_read();
+        link.hold(u64::MAX);
+        assert_eq!(link.held(), Some(u64::MAX), "no duty armed");
         assert_eq!(wait_due_ms(&row), NO_DUE);
 
         let own: DueWord<AtomicU64> = DueWord::of(None);
-        own.word().store(700, Ordering::Release);
-        assert_eq!(wait_due_ms(own.word()), 700);
+        own.begin_read();
+        own.hold(700);
+        assert_eq!(own.held(), Some(700));
         assert_eq!(
-            row.load(Ordering::Relaxed),
+            wait_due_ms(&row),
             NO_DUE,
             "CONTROL: a link with its own word leaves the lender's"
         );
+    }
+
+    /// The lend ends with the link: once the row takes its word back, the link let go of, though
+    /// still held, writes nothing there, and a link the word is lent to next is not written by it.
+    ///
+    /// # Control
+    ///
+    /// The link writes the word while its lend stands. Writes that hold whatever the word's mark
+    /// (a store, or a compare of the value alone) red the assertions after `end_lend`.
+    #[test]
+    fn a_link_let_go_writes_its_rows_word_no_more() {
+        let row = AtomicU64::new(NO_DUE);
+        // SAFETY: `row` outlives both links; each writes it only while its lend stands.
+        let old = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
+        old.begin_read();
+        old.hold(900);
+        assert_eq!(wait_due_ms(&row), 900, "CONTROL: the lend stands");
+        end_lend(&row);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "the row took its word back");
+        old.rearm();
+        old.begin_read();
+        old.hold(100);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "a link let go of writes nothing");
+        assert_eq!(old.held(), None, "nor reads a due of its own there");
+
+        // SAFETY: as above.
+        let next = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
+        next.begin_read();
+        next.hold(5_000);
+        old.rearm();
+        assert_eq!(
+            wait_due_ms(&row),
+            5_000,
+            "the next link's due is not the old link's to move"
+        );
+        assert_eq!(next.held(), Some(5_000));
     }
 }

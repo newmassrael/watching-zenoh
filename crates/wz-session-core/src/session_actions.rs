@@ -1765,7 +1765,7 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
-use crate::due_word::{DueLend, DueWord, DUE_READING, DUE_READ_ANEW};
+use crate::due_word::{DueLend, DueWord};
 
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
@@ -2194,53 +2194,27 @@ impl<R: SessionRuntime> LinkState<R> {
     /// deadline earlier is written: a reader that sees the re-arm sees the write.
     #[inline]
     pub(crate) fn rearm(&self) {
-        crate::runtime_cell::WordCell::store(
-            self.due_ms.word(),
-            DUE_READ_ANEW,
-            core::sync::atomic::Ordering::Release,
-        );
+        self.due_ms.rearm();
     }
 
     /// The link's due as the timers last read it (`u64::MAX`: no duty armed), `None` where it is
     /// to be read anew: re-armed, or being read.
     #[inline]
     pub(crate) fn held_due_ms(&self) -> Option<u64> {
-        let due = crate::runtime_cell::WordCell::load(
-            self.due_ms.word(),
-            core::sync::atomic::Ordering::Acquire,
-        );
-        (due != DUE_READ_ANEW && due != DUE_READING).then_some(due)
+        self.due_ms.held()
     }
 
     /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
-    /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The mark is
-    /// taken whatever the word held, and the reads after it see every write a re-arm before it
-    /// covered.
+    /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The reads after
+    /// it see every write a re-arm before it covered.
     pub(crate) fn begin_due_read(&self) {
-        use core::sync::atomic::Ordering;
-        let mut seen = crate::runtime_cell::WordCell::load(self.due_ms.word(), Ordering::Acquire);
-        while let Err(now) = crate::runtime_cell::WordCell::compare_exchange(
-            self.due_ms.word(),
-            seen,
-            DUE_READING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            seen = now;
-        }
+        self.due_ms.begin_read();
     }
 
     /// Hold `due_ms` as the link's due, read since [`Self::begin_due_read`], unless a re-arm came
-    /// in between; `0` is a due to be read anew.
+    /// in between.
     pub(crate) fn hold_due(&self, due_ms: u64) {
-        use core::sync::atomic::Ordering;
-        let _ = crate::runtime_cell::WordCell::compare_exchange(
-            self.due_ms.word(),
-            DUE_READING,
-            due_ms,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
+        self.due_ms.hold(due_ms);
     }
 
     /// Arm or lower the link's lease monitor, and have the due read anew.
