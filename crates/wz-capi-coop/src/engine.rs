@@ -6963,6 +6963,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             receive: halves.receive,
             #[cfg(wz_round)]
             record_room,
+            // The table the group held at its last join, where it is joined again.
+            #[cfg(not(wz_round))]
+            members: self
+                .transport
+                .group_at(face.at())
+                .map_or_else(group::member_place, GroupFace::members),
             // SAFETY: a group's transport is driven by the session's step alone, under its lock;
             // the round's handle is held by the group, which the session's tasks hold, all dropped
             // before its state (`Core`'s fields), whose round's owner changes it no more.

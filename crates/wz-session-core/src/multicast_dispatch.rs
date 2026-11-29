@@ -1218,6 +1218,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Default
 }
 
 impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEERS, Grow, W> {
+    /// A place that holds no table yet, made in `slot`, where it stays: its table's room is left
+    /// as it is, so a place of kilobytes is made with no copy of them in a frame.
+    pub fn init_in(slot: &mut MaybeUninit<Self>) -> &mut Self {
+        let at = slot.as_mut_ptr();
+        // SAFETY: `at` is storage for one place; its flag is written here, and its table is a
+        // `MaybeUninit`, whole whatever its bytes hold, so the place is whole once the flag is.
+        unsafe {
+            addr_of_mut!((*at).built).write(core::cell::Cell::new(false));
+            &mut *at
+        }
+    }
+
     /// A place that holds no table yet.
     pub const fn new() -> Self {
         Self {

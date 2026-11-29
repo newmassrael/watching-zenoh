@@ -76,7 +76,6 @@ use wz_session_core::wire_id::{EntityId, ExprId};
 use {
     super::direct::LinkWord,
     super::SessionReassembly,
-    core::mem::MaybeUninit,
     wz_runtime_coop::CoopTime,
     wz_session_core::chain_staging::ChainStaging,
     wz_session_core::driver_loop::EventSink,
@@ -134,6 +133,25 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// members, read in the order they came; with `connectivity`, a gone member's row is kept until its
 /// departure is told. One table for both forms of the session, so a holder reads either alike.
 type MemberTable = MulticastDispatcher<GROUP_MEMBERS>;
+
+/// Where a group's member table lies for as long as the group does: held by each join's face and
+/// by what steps its session, handed from the join that ended to the one that replaces it, so a
+/// departure untold outlives the session that held the member (`TablePlace`).
+#[cfg(not(wz_round))]
+type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
+
+/// A place of a group's member table that holds none yet, made where it is counted, so no frame
+/// holds the table's kilobytes on the way.
+#[cfg(not(wz_round))]
+pub(super) fn member_place() -> Rc<MemberPlace> {
+    let mut place = Rc::<MemberPlace>::new_uninit();
+    if let Some(slot) = Rc::get_mut(&mut place) {
+        MemberPlace::init_in(slot);
+    }
+    // SAFETY: the place is the only handle of a new allocation, so `get_mut` lent it and
+    // `init_in` made a whole place in it.
+    unsafe { place.assume_init() }
+}
 
 /// The tick of a group's lease sweep, in milliseconds, which its task is due on while it holds a
 /// member (and while its socket holds back a datagram), and the longest a read waits for a group
@@ -514,6 +532,9 @@ pub(super) struct GroupJoining {
     /// each read of the group (`GroupSink`).
     #[cfg(wz_round)]
     pub(super) record_room: crate::round::ReadRoom,
+    /// The group's member table, the join before's where the group is joined again.
+    #[cfg(not(wz_round))]
+    pub(super) members: Rc<MemberPlace>,
     /// The session's round of deliveries, which reads what the group's transport lends where it
     /// lies and keeps the buffer it gives back while a record still reads it.
     #[cfg(wz_round)]
@@ -587,6 +608,10 @@ where
 pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     face: HeldFace,
     join: GroupJoin,
+    /// The group's member table, which this join's session is stepped over and its face reads
+    /// under the session's lock.
+    #[cfg(not(wz_round))]
+    members: Rc<MemberPlace>,
     /// The config's row the group is stated in: a group is found by its face's place, and named
     /// by this row where it is refused.
     row: usize,
@@ -730,6 +755,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(feature = "connectivity")]
             watch: Some(face.cells().events.watch()),
             due: None,
+            table: Rc::clone(&face.members),
         };
         let reads = GroupReads {
             shared: face.shared.clone(),
@@ -766,6 +792,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             receive,
             #[cfg(wz_round)]
             record_room,
+            #[cfg(not(wz_round))]
+            members,
             #[cfg(wz_round)]
             lane,
             params,
@@ -837,6 +865,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         let face = Self {
             face,
             join,
+            #[cfg(not(wz_round))]
+            members,
             row,
             #[cfg(wz_round)]
             task: None,
@@ -1283,13 +1313,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
         Some((kind, self.cells().events.row_of(&member)?))
     }
 
-    /// The group's member table, as what steps the group's session lends it to this join
-    /// (`GroupShared::lend_members`): the read slot that keeps it across the group's joins, or
-    /// the task between its steps; `None` while nothing lends it.
+    /// The group's member table: where the read steps the group's session, the place this face
+    /// holds and the session is stepped over; where the session is a task, the table the task
+    /// lends between its steps (`GroupShared::lend_members`). `None` before a session built it.
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock, which a step of the
-        // group's session holds while it changes the table.
-        unsafe { self.shared.members::<MemberTable>() }
+        // group's session holds whenever it changes the table's rows, and a step that hands a
+        // record out holds the table shared, so the reference made here is a shared one beside
+        // another (`TableRef`); it is let go of before this face's caller lets the lock go.
+        #[cfg(not(wz_round))]
+        {
+            unsafe { self.members.read() }
+        }
+        #[cfg(wz_round)]
+        {
+            unsafe { self.shared.members::<MemberTable>() }
+        }
+    }
+
+    /// The group's member table, which the join that replaces this one takes over.
+    #[cfg(not(wz_round))]
+    pub(super) fn members(&self) -> Rc<MemberPlace> {
+        Rc::clone(&self.members)
     }
 
     /// Tell the group of `entity`, which the session declared, as the group's declarations say
@@ -1575,6 +1620,8 @@ struct GroupSessionSeed<T> {
     /// The word of the group's row the session holds its due in, lent by the read slot that
     /// builds it (`GroupPump`); `None` keeps a word of the session's own.
     due: Option<DueLend<LinkWord>>,
+    /// The group's member table, which the session is stepped over.
+    table: Rc<MemberPlace>,
 }
 
 /// The records of a group's replies, a set for each face, that the group's read hands out.
@@ -1591,14 +1638,6 @@ pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource> {
     rx: ReceiveHalf,
 }
 
-/// A group's dispatcher, its members' gates the type a link's are (`RxConduitWords`) in the
-/// dispatcher's own word, a cell: each member's frame is judged under the one hold of the place
-/// the dispatcher lies in (`GroupStep::run`), so no two judges meet at a gate, and the links'
-/// word, an atomic where threads share the session, would add a compare-and-swap to each frame
-/// for an order nothing needs. It is the group's member table, which its faces read.
-#[cfg(not(wz_round))]
-type GroupDispatcher = MemberTable;
-
 /// The place of a group's session, made once for the group and kept across its joins: the
 /// session core's dispatcher, built where it lies (a slot machine for each peer, kilobytes in
 /// all), and the rest of the session beside it. The read steps the dispatcher and the stage
@@ -1612,9 +1651,12 @@ type GroupDispatcher = MemberTable;
 /// is lent (`Self::step`).
 #[cfg(not(wz_round))]
 struct GroupPlace<T> {
-    dispatcher: MaybeUninit<GroupDispatcher>,
-    /// Whether the dispatcher was built: from the group's first session to the place's drop.
-    built: bool,
+    /// The group's member table, a dispatcher whose members' gates are the type a link's are
+    /// (`RxConduitWords`) in the dispatcher's own word, a cell: each member's frame is judged
+    /// under the session's lock, so no two judges meet at a gate, and the links' word, an atomic
+    /// where threads share the session, would add a compare-and-swap to each frame for an order
+    /// nothing needs. `None` before the group's first session.
+    table: Option<Rc<MemberPlace>>,
     run: Option<GroupRun<T>>,
 }
 
@@ -1703,8 +1745,7 @@ impl<T> GroupPlace<T> {
     /// A place that holds no session yet.
     fn empty() -> alloc::boxed::Box<Self> {
         alloc::boxed::Box::new(Self {
-            dispatcher: MaybeUninit::uninit(),
-            built: false,
+            table: None,
             run: None,
         })
     }
@@ -1723,28 +1764,6 @@ impl<T> GroupPlace<T> {
     /// member table.
     fn leave(&mut self) {
         self.run = None;
-    }
-
-    /// The member table, lent to the group's face (`GroupShared::lend_members`); `None` before
-    /// the group's first session.
-    fn table(&self) -> Option<core::ptr::NonNull<dyn core::any::Any>> {
-        if !self.built {
-            return None;
-        }
-        // SAFETY: the dispatcher is built (`Self::build`), and stays until the place is dropped.
-        let table: &(dyn core::any::Any + 'static) = unsafe { self.dispatcher.assume_init_ref() };
-        Some(core::ptr::NonNull::from(table))
-    }
-}
-
-#[cfg(not(wz_round))]
-impl<T> Drop for GroupPlace<T> {
-    fn drop(&mut self) {
-        self.leave();
-        if core::mem::take(&mut self.built) {
-            // SAFETY: the dispatcher is built while `built` says so, and is dropped once.
-            unsafe { self.dispatcher.assume_init_drop() };
-        }
     }
 }
 
@@ -1766,16 +1785,12 @@ impl<T: GroupTransport> GroupPlace<T> {
             #[cfg(feature = "connectivity")]
             watch,
             due,
+            table,
         } = seed;
-        let dispatcher = if self.built {
-            // SAFETY: the dispatcher is built while `built` says so.
-            let dispatcher = unsafe { self.dispatcher.assume_init_mut() };
-            dispatcher.renew(config);
-            dispatcher
-        } else {
-            self.built = true;
-            MulticastDispatcher::new_in_place(&mut self.dispatcher, config)
-        };
+        let table: &MemberPlace = self.table.insert(table);
+        // SAFETY: a session is built under the session's lock with no step of the group under way,
+        // so no handle of the table and no reader's reference to it is live.
+        let dispatcher = unsafe { table.prepare(config) };
         // The last session's transport goes once its stop was made.
         self.run = None;
         #[cfg(feature = "connectivity")]
@@ -1815,11 +1830,16 @@ impl<T: GroupTransport> GroupPlace<T> {
     where
         S: ChainStaging<SLOTS, CAP>,
     {
-        let Some(run) = self.run.as_mut() else {
+        let Self { table, run } = self;
+        let Some(run) = run.as_mut() else {
             return Some(MulticastOutcome::Stopped);
         };
-        // SAFETY: the dispatcher is built while a session is held (`Self::build`).
-        let mut dispatcher = TableRef::of(unsafe { self.dispatcher.assume_init_mut() });
+        // SAFETY: the step is made under the session's lock, which every reader of the table reads
+        // it under, and changes the table only between two hand-outs (`TableRef::exclusive`).
+        let Some(mut dispatcher) = table.as_deref().and_then(|table| unsafe { table.handle() })
+        else {
+            return Some(MulticastOutcome::Stopped);
+        };
         if core::mem::take(&mut run.fresh) {
             reasm.abort_every();
         }
@@ -2169,10 +2189,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// Lend the place's member table and the row's due word to the join the slot holds now, whose
     /// face reads them.
     fn lend_to_face(&self) {
-        // SAFETY: the table lies in the place's box, which the slot keeps until it is dropped,
-        // and the lend is withdrawn then (`Drop`) and when another join is seated (`rejoin`); a
-        // step changes the table only under the session's lock, which the face reads it under.
-        unsafe { self.reads.shared.lend_members(self.place.table()) };
         self.reads.shared.host().row_due.set(Some(RowDue {
             word: self.row_due,
             epoch_us: self.clock.us_at_ms(0),
@@ -2181,8 +2197,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
 
     /// Withdraw from the join the slot holds what `Self::lend_to_face` lent it.
     fn withdraw_from_face(&self) {
-        // SAFETY: withdrawing a lend makes no table readable.
-        unsafe { self.reads.shared.lend_members(None) };
         self.reads.shared.host().row_due.set(None);
     }
 
@@ -2990,15 +3004,84 @@ mod place_tests {
             #[cfg(feature = "connectivity")]
             watch: None,
             due: None,
+            table: member_place(),
         }
     }
 
-    /// The member table of `place`, as the place lends it to the group's face.
-    #[cfg(feature = "connectivity")]
-    fn table_of(place: &GroupPlace<Socket>) -> &MemberTable {
-        // SAFETY: the place's table stays while the place does, and nothing steps it meanwhile.
-        let table = unsafe { place.table().expect("the place built its table").as_ref() };
-        table.downcast_ref::<MemberTable>().expect("a member table")
+    /// The member table `members` holds, as the group's face reads it.
+    fn table_of(members: &MemberPlace) -> &MemberTable {
+        // SAFETY: read on this thread, while no step of the table is under way.
+        unsafe { members.read() }.expect("a session built the table")
+    }
+
+    /// A sink that, at each member the walk admits, reads how many members the group's table
+    /// holds, as the session's readers read it while a record is handed out.
+    struct Reading {
+        members: Rc<MemberPlace>,
+        seen: alloc::vec::Vec<usize>,
+    }
+
+    impl EventSink for Reading {
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+                self.seen.push(table_of(&self.members).members().count());
+            }
+        }
+    }
+
+    /// The first beacon of a member of the group, which another session in a place of its own
+    /// sends.
+    fn member_beacon(shell: &Shell) -> alloc::vec::Vec<u8> {
+        let member_wire = Rc::new(RefCell::new(Wire::default()));
+        let member_shared = GroupShared::new(());
+        let mut member = GroupPlace::empty();
+        member.build(GroupSessionSeed {
+            params: MulticastParams {
+                zid: wz_session_core::session_zid::SessionZid::from_array([0x11, 0x22, 0x33, 0x44]),
+                ..params()
+            },
+            ..seed(&member_wire, &member_shared)
+        });
+        assert!(shell.step(&mut member).is_none());
+        let join = member_wire.borrow().seen[0].clone();
+        join
+    }
+
+    /// The sink a step hands a member's arrival to reads the group's member table, as the face
+    /// reads it under the session's lock, and finds the member there: the step admits it before it
+    /// hands the arrival out, and holds the table shared while it does. The CONTROL is the read
+    /// before the step, which finds none. Turned red by an arrival handed out before the
+    /// admission, or a step that walks a table other than the face's (`GroupPlace::step`).
+    #[test]
+    fn a_sink_reading_the_table_during_a_hand_out_sees_the_admitted_member() {
+        let shell = Shell::new();
+        let join = member_beacon(&shell);
+        let members = member_place();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = GroupShared::new(());
+        let mut group = GroupPlace::empty();
+        group.build(GroupSessionSeed {
+            table: Rc::clone(&members),
+            ..seed(&wire, &shared)
+        });
+        assert_eq!(
+            table_of(&members).members().count(),
+            0,
+            "CONTROL: no member yet"
+        );
+        wire.borrow_mut()
+            .inbound
+            .push_back((join, SocketAddr::from(([127, 0, 0, 1], 7447))));
+        let mut reading = Reading {
+            members: Rc::clone(&members),
+            seen: alloc::vec::Vec::new(),
+        };
+        assert!(shell.step_into(&mut group, &mut reading).is_none());
+        assert_eq!(
+            reading.seen,
+            [1],
+            "the arriving member is in the table the sink reads"
+        );
     }
 
     /// The place's member table outlives its sessions: a member a session admitted, its arrival
@@ -3021,18 +3104,8 @@ mod place_tests {
         let shell = Shell::new();
 
         // A member of the group: another session's first beacon.
-        let member_wire = Rc::new(RefCell::new(Wire::default()));
-        let member_shared = GroupShared::new(());
-        let mut member = GroupPlace::empty();
-        member.build(GroupSessionSeed {
-            params: MulticastParams {
-                zid: wz_session_core::session_zid::SessionZid::from_array([0x11, 0x22, 0x33, 0x44]),
-                ..params()
-            },
-            ..seed(&member_wire, &member_shared)
-        });
-        assert!(shell.step(&mut member).is_none());
-        let join = member_wire.borrow().seen[0].clone();
+        let join = member_beacon(&shell);
+        let members = member_place();
 
         let first = Rc::new(RefCell::new(Wire::default()));
         let shared = GroupShared::new(());
@@ -3040,21 +3113,22 @@ mod place_tests {
         group.build(GroupSessionSeed {
             // SAFETY: the plane outlives the place, which this thread alone steps and reads.
             watch: Some(unsafe { MemberWatch::of(&*plane) }),
+            table: Rc::clone(&members),
             ..seed(&first, &shared)
         });
         let from = SocketAddr::from(([127, 0, 0, 1], 7447));
         first.borrow_mut().inbound.push_back((join, from));
         assert!(shell.step(&mut group).is_none());
-        let came = table_of(&group)
+        let came = table_of(&members)
             .members_in_arrival()
             .next()
             .expect("the member was admitted");
         assert_eq!(
-            table_of(&group).take_untold(),
+            table_of(&members).take_untold(),
             Some((FaceEventKind::Up, came))
         );
         assert_eq!(
-            table_of(&group).first_untold(),
+            table_of(&members).first_untold(),
             None,
             "CONTROL: everything told"
         );
@@ -3064,15 +3138,16 @@ mod place_tests {
         group.build(GroupSessionSeed {
             // SAFETY: as above.
             watch: Some(unsafe { MemberWatch::of(&*plane) }),
+            table: Rc::clone(&members),
             ..seed(&second, &again)
         });
         assert_eq!(
-            table_of(&group).members_in_arrival().count(),
+            table_of(&members).members_in_arrival().count(),
             0,
             "the member went with the last session"
         );
         assert_eq!(
-            table_of(&group).take_untold(),
+            table_of(&members).take_untold(),
             Some((FaceEventKind::Down, came)),
             "its departure is held in the renewed table"
         );
@@ -3157,6 +3232,15 @@ mod place_tests {
         }
 
         fn step(&self, place: &mut GroupPlace<Socket>) -> Option<MulticastOutcome> {
+            self.step_into(place, &mut Quiet)
+        }
+
+        /// A step of `place` whose events `events` is handed.
+        fn step_into(
+            &self,
+            place: &mut GroupPlace<Socket>,
+            events: &mut dyn EventSink,
+        ) -> Option<MulticastOutcome> {
             #[cfg(not(feature = "resource-snapshot"))]
             let _ = &self.runtime;
             place.step(
@@ -3169,7 +3253,7 @@ mod place_tests {
                     now_us: 0,
                 },
                 &mut *self.router.borrow_mut(),
-                &mut Quiet,
+                events,
             )
         }
 
