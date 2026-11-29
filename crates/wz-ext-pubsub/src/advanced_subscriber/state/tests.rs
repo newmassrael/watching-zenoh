@@ -138,8 +138,8 @@ fn recovery_buffers_forward_gap_and_drains_when_filled() {
         .ingest(sequenced(3, 0xA3), true, NOW)
         .expect("a forward gap with retransmission requests recovery");
     assert_eq!(
-        (req.zid.clone(), req.eid),
-        key,
+        req.source,
+        src(&key.0, key.1),
         "GET targets the gapped source"
     );
     assert_eq!(req.from_sn, 2, "GET starts at last_delivered+1 = 2");
@@ -151,7 +151,7 @@ fn recovery_buffers_forward_gap_and_drains_when_filled() {
 
     // The recovery GET returns sn 2 — drains 2 then the buffered 3.
     let _ = state.ingest(sequenced(2, 0xA2), false, NOW);
-    state.finish_recovery(&key);
+    state.finish_recovery(req.tag);
     assert_eq!(
         *delivered.lock().unwrap(),
         vec![0xA0, 0xA1, 0xA2, 0xA3],
@@ -244,7 +244,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
         .expect("a forward gap asks for its range");
     assert_eq!(request.from_sn, 1);
     let _ = state.ingest(sequenced(1, 0xA1), false, NOW);
-    state.finish_recovery(&(vec![0x02u8], 7u32));
+    state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA1, 0xA2]);
     // SAFETY: the state was written in the place above, and is dropped once, here.
     unsafe { place.assume_init_drop() };
@@ -267,8 +267,6 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
         0,
         usize::MAX,
     );
-    let key = (vec![0x02u8], 7u32);
-
     let _ = state.ingest(sequenced(0, 0xB0), true, NOW);
     // Gap at 1: sn 2 buffered, GET requested for _sn=1..
     let req = state
@@ -276,7 +274,7 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
         .expect("gap requests recovery");
     assert_eq!(req.from_sn, 1);
     // The GET finalises with NOTHING for sn 1 (the cache never had it).
-    state.finish_recovery(&key);
+    state.finish_recovery(req.tag);
     assert_eq!(
         *delivered.lock().unwrap(),
         vec![0xB0, 0xB2],
@@ -300,16 +298,16 @@ fn periodic_requests_reask_each_source_once() {
     state.sequenced.insert(src(&[0x02], 2), source_at(Some(0)));
 
     let mut reqs = state.periodic_requests();
-    reqs.sort_by_key(|r| r.eid);
+    reqs.sort_by_key(|r| r.source.eid());
     assert_eq!(reqs.len(), 2);
     assert_eq!(
-        (reqs[0].zid.clone(), reqs[0].eid, reqs[0].from_sn),
-        (vec![0x01], 1, 5),
+        (reqs[0].source, reqs[0].from_sn),
+        (src(&[0x01], 1), 5),
         "source A re-asks from last_delivered(4)+1"
     );
     assert_eq!(
-        (reqs[1].zid.clone(), reqs[1].eid, reqs[1].from_sn),
-        (vec![0x02], 2, 1),
+        (reqs[1].source, reqs[1].from_sn),
+        (src(&[0x02], 2), 1),
         "source B re-asks from last_delivered(0)+1"
     );
     assert!(
@@ -342,7 +340,7 @@ fn periodic_requests_come_in_the_order_the_sources_were_met() {
     let asked: Vec<u32> = state
         .periodic_requests()
         .into_iter()
-        .map(|r| r.eid)
+        .map(|r| r.source.eid())
         .collect();
     let expected: Vec<u32> = (0..met)
         .map(|eid| u32::try_from(eid).expect("at most 32 sources"))
@@ -451,6 +449,51 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
         state.sequenced[&live].retention.latest_access_ms >= now,
         "sparing a live source also REFRESHES its access, so it is not \
          re-examined every tick for the rest of the session"
+    );
+}
+
+/// A recovery get's end closes its source by the row's tag; with the sweep, a get whose source was
+/// let go of while it was in flight closes nothing, not even the source that took the row next.
+/// Turned red by a finish that reaches the row by its slot alone (`Sources::tagged_mut` without
+/// the generation): the old get would close the new source's get.
+#[cfg(feature = "advanced-retention")]
+#[test]
+fn a_get_whose_source_was_swept_closes_no_other_source() {
+    let mut state = silent(true);
+    let now: u64 = 1_000_000;
+    let gone = src(&[0xAA], 1);
+    state.sequenced.insert(gone, SourceState::new(now));
+    let old = state
+        .periodic_requests()
+        .pop()
+        .expect("the source is asked for");
+    assert_eq!(old.source, gone);
+    // Nobody heard from it since and no token calls it live: the sweep lets it go, get and all.
+    assert_eq!(
+        state.reclaim_expired_sources(now + 120_000, Duration::from_secs(60)),
+        1
+    );
+
+    let next = src(&[0xBB], 1);
+    state.sequenced.insert(next, SourceState::new(now));
+    let asked = state
+        .periodic_requests()
+        .pop()
+        .expect("the new source is asked for");
+    assert_eq!(
+        asked.tag.slot(),
+        old.tag.slot(),
+        "the new source took the row"
+    );
+    state.finish_recovery(old.tag);
+    assert_eq!(
+        state.sequenced[&next].pending_queries, 1,
+        "the old get closed nothing"
+    );
+    state.finish_recovery(asked.tag);
+    assert_eq!(
+        state.sequenced[&next].pending_queries, 0,
+        "its own get closes it"
     );
 }
 
@@ -825,6 +868,7 @@ fn recovery_completing_mid_history_defers_flush() {
     source.pending_queries = 1;
     state.sequenced.insert(src(&key.0, key.1), source);
     let (slot, _) = state.sequenced.get_mut(&src(&key.0, key.1)).unwrap();
+    let tag = state.sequenced.tag(slot);
     let ring = state.pending.ring();
     assert!(
         ring.is_some_and(|mut ring| ring.place(sequenced_owner(slot), &sequenced(1, 0xA1))),
@@ -832,7 +876,7 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 
     // The recovery GET completes mid-history -> must NOT flush.
-    state.finish_recovery(&key);
+    state.finish_recovery(tag);
     assert!(
         delivered.lock().unwrap().is_empty(),
         "no flush while history is pending (a flush would lose later history)"
@@ -858,13 +902,13 @@ fn handle_late_publisher_opens_one_slot_per_source() {
     let mut state = silent(false);
     let zid = vec![0x09u8];
     // First detection opens a slot.
-    assert!(state.handle_late_publisher(zid.clone(), 4, NOW));
+    assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
     assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
     // A second detection while the GET is in flight is a no-op.
-    assert!(!state.handle_late_publisher(zid.clone(), 4, NOW));
+    assert!(state.handle_late_publisher(&zid, 4, NOW).is_none());
     assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
     // A distinct publisher gets its own slot.
-    assert!(state.handle_late_publisher(zid.clone(), 5, NOW));
+    assert!(state.handle_late_publisher(&zid, 5, NOW).is_some());
     assert_eq!(state.sequenced[&src(&zid, 5)].pending_queries, 1);
 }
 
@@ -884,25 +928,29 @@ fn handle_late_timestamped_publisher_opens_one_slot_per_zid() {
     let other = vec![0x0Au8];
 
     // First detection opens a slot; a second while it is in flight does not.
-    assert!(state.handle_late_timestamped_publisher(zid.clone(), NOW));
+    let tag = state
+        .handle_late_timestamped_publisher(&zid, NOW)
+        .expect("a first detection opens a slot");
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
-    assert!(!state.handle_late_timestamped_publisher(zid.clone(), NOW));
+    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_none());
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
 
     // A SEQUENCED publisher on the SAME zid is a different source: its slot
     // is opened independently and leaves the timestamped one untouched.
-    assert!(state.handle_late_publisher(zid.clone(), 4, NOW));
+    assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
     assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
 
     // A distinct zid gets its own slot.
-    assert!(state.handle_late_timestamped_publisher(other.clone(), NOW));
+    assert!(state
+        .handle_late_timestamped_publisher(&other, NOW)
+        .is_some());
     assert_eq!(state.timestamped[&ts_src(&other)].pending_queries, 1);
 
     // The GET's terminal Final closes the slot, re-opening the gate.
-    state.finish_timestamped_recovery(&zid);
+    state.finish_timestamped_recovery(tag);
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 0);
-    assert!(state.handle_late_timestamped_publisher(zid.clone(), NOW));
+    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);
 }
 
@@ -914,8 +962,8 @@ fn a_source_has_at_most_one_get_in_flight() {
     let mut state = silent(false);
     let zid = vec![0x0Bu8];
     for _ in 0..1_000 {
-        state.handle_late_publisher(zid.clone(), 4, NOW);
-        state.handle_late_timestamped_publisher(zid.clone(), NOW);
+        state.handle_late_publisher(&zid, 4, NOW);
+        state.handle_late_timestamped_publisher(&zid, NOW);
     }
     assert_eq!(state.sequenced[&src(&zid, 4)].pending_queries, 1);
     assert_eq!(state.timestamped[&ts_src(&zid)].pending_queries, 1);

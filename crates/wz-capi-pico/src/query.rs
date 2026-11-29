@@ -1453,6 +1453,9 @@ pub(crate) struct QueryableKept {
     engine: EngineHandle,
 }
 
+// The row's release takes the whole part out, so its place ends nothing of it.
+impl crate::object_slot::KeptPast for QueryableKept {}
+
 /// A queryable's place: its state, which its owner lets go of, and what its row keeps past it; the
 /// last of the owner and the row gives the place back (`crate::object_slot::Answering`).
 pub(crate) type QueryablePlace = crate::object_slot::Answering<QueryableState, QueryableKept>;

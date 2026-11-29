@@ -14951,7 +14951,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos,
             size,
             class,
-            as_encoder(&|sink| writer.encode(sink)),
+            as_encoder(&|sink| writer.encode_tx(sink)),
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {

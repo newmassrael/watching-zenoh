@@ -16,7 +16,6 @@ use core::time::Duration;
 
 /// What keeps an entity's name declared ([`EntityForm::keeping`]).
 pub use wz_capi_port::lodge::Kept;
-use wz_capi_port::lodge::Strong;
 
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::locality::Locality;
@@ -549,24 +548,21 @@ pub trait DeclarationForms: Send + Sync {
 }
 
 /// A host's [`DeclarationForms`], shareable and printable, for
-/// [`AdvancedSubscriberOptions::forms`]: in a box of its own ([`Self::new`]) or lodged where the
-/// host put it ([`Self::lodged`]), so a host that keeps its forms in a place of its own takes no
-/// memory for them.
+/// [`AdvancedSubscriberOptions::forms`]: in a box of its own ([`Self::new`]) or lent by a host
+/// that keeps them where they lie past every copy of the handle ([`Self::lent`]), so a host that
+/// keeps its forms beside its subscriber takes no memory and no count for them.
 #[derive(Clone)]
 pub struct FormsHandle(FormsForm);
 
 #[derive(Clone)]
 enum FormsForm {
     Shared(Arc<dyn DeclarationForms>),
-    /// The forms where they are lodged, and the count that holds them there.
-    Lodged {
-        forms: NonNull<dyn DeclarationForms>,
-        _count: Kept,
-    },
+    /// The forms where their host keeps them, which outlive every copy of the handle.
+    Lent(NonNull<dyn DeclarationForms>),
 }
 
-// SAFETY: the lodged forms are read only through a shared borrow, which `DeclarationForms`'s own
-// `Sync` admits from any thread, and their count is `Send + Sync`.
+// SAFETY: the lent forms are read only through a shared borrow, which `DeclarationForms`'s own
+// `Sync` admits from any thread.
 unsafe impl Send for FormsForm {}
 // SAFETY: as `Send`.
 unsafe impl Sync for FormsForm {}
@@ -577,22 +573,25 @@ impl FormsHandle {
         Self(FormsForm::Shared(forms))
     }
 
-    /// The forms `forms` counts, lodged where the host put them.
-    pub fn lodged<T: DeclarationForms + 'static>(forms: Strong<T>) -> Self {
-        let at: &dyn DeclarationForms = &*forms;
-        let at = NonNull::from(at);
-        Self(FormsForm::Lodged {
-            forms: at,
-            _count: Kept::lodged(forms),
-        })
+    /// The forms at `forms`, lent with no count by a host that keeps them there: one whose forms
+    /// have a single holder, the subscriber they name, keeps them beside it and lets them go after
+    /// it, so nothing counts them.
+    ///
+    /// # Safety
+    /// The forms at `forms` stand there, unmoved and read only through shared borrows, until every
+    /// copy of the handle is dropped.
+    pub unsafe fn lent<T: DeclarationForms + 'static>(forms: NonNull<T>) -> Self {
+        let forms: NonNull<dyn DeclarationForms> = forms;
+        Self(FormsForm::Lent(forms))
     }
 
     /// The host's answers.
     pub fn forms(&self) -> &dyn DeclarationForms {
         match &self.0 {
             FormsForm::Shared(forms) => &**forms,
-            // SAFETY: the count kept beside the pointer holds the forms where they are lodged.
-            FormsForm::Lodged { forms, .. } => unsafe { forms.as_ref() },
+            // SAFETY: the host keeps the forms there past every copy of this handle
+            // (`Self::lent`).
+            FormsForm::Lent(forms) => unsafe { forms.as_ref() },
         }
     }
 }

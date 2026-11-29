@@ -50,7 +50,10 @@
 //! cannot finish while that callback is running. Upstream has the same
 //! property (its wait is on the same notifier), and it is named here rather
 //! than guarded because a guard would need to know which thread is inside
-//! which callback.
+//! which callback. A caller that knows it may be inside one, or under a lock
+//! the gets' calls take, cancels with
+//! [`CancellationToken::cancel_without_waiting`], and the fans are dropped as
+//! those calls end.
 //!
 //! ## Where it builds
 //!
@@ -155,6 +158,22 @@ impl CancellationToken {
     /// Cancel: cancel every registered fan, then wait until every registered fan has been
     /// dropped.
     pub fn cancel(&self) {
+        self.cancel_without_waiting();
+        let mut inner = self.lock();
+        while inner.active > 0 {
+            inner = self.idle.wait(inner);
+        }
+    }
+
+    /// Cancel every registered fan, as [`Self::cancel`] does, and return without waiting for them
+    /// to be dropped: for a caller inside a call that a registered fan's drop follows (its get's
+    /// own callback, below on this stack) or under a lock the gets' calls take, whose wait would
+    /// be for itself. Each fan is dropped as its get's calls end, and what the get reaches stands
+    /// until then by a count of its own. A cancel started before this one runs its fans' cancels
+    /// on its own thread, and this one returns at once.
+    // One body for both forms.
+    #[inline(never)]
+    pub fn cancel_without_waiting(&self) {
         let runs = {
             let mut inner = self.lock();
             let runs = !inner.started;
@@ -179,10 +198,6 @@ impl CancellationToken {
             if inner.active == 0 {
                 self.idle.notify_all();
             }
-        }
-        let mut inner = self.lock();
-        while inner.active > 0 {
-            inner = self.idle.wait(inner);
         }
     }
 
@@ -724,6 +739,39 @@ mod tests {
         assert_eq!(engine.taken(), vec![(key, "cancel")]);
         assert!(token.is_cancelled());
         assert_eq!(token.active(), 0);
+        assert!(
+            register_fan(&token).expect("the test's heap").is_none(),
+            "cancel has started"
+        );
+    }
+
+    /// A cancel that does not wait cancels every registered fan through its engine and returns
+    /// with a fan still standing; the fan's drop later closes the token's group as it would have
+    /// under a waiting cancel. Turned red by a cancel without waiting that waits for the fans
+    /// (the cancel returns only after the fan's drop here) or that leaves a fan uncancelled.
+    #[test]
+    fn a_cancel_without_waiting_returns_before_its_fans_are_dropped() {
+        let token = CancellationToken::new().expect("a token place is free");
+        let engine = engine();
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        assert!(fan.attach(canceller_of(engine)));
+        let key = fan.key();
+        let (done, returned) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                token.cancel_without_waiting();
+                let _ = done.send(());
+            });
+            let returned_first = returned.recv_timeout(Duration::from_secs(10)).is_ok();
+            // Dropped either way, so a cancel that waits is let go of and the scope ends.
+            drop(fan);
+            assert!(returned_first, "the cancel returned with the fan standing");
+        });
+        assert_eq!(engine.taken(), vec![(key, "cancel")]);
+        assert!(token.is_cancelled());
+        assert_eq!(token.active(), 0, "the fan's drop closed the group");
         assert!(
             register_fan(&token).expect("the test's heap").is_none(),
             "cancel has started"
