@@ -344,6 +344,12 @@
       "why": "the codec's sink reserves in the buffer it writes"
     },
     {
+      "id": "layout-past-sink",
+      "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
+      "callees": "SceSink>::write_bytes$",
+      "why": "a store a laid-out message finds no room for in a window is written to the codec sink the layout writes in turn (`Layout::past`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs` above), or the sink a caller hands a writer's `encode`; the layout is one body for every sink, so the site may reach the write_bytes of any sink the image holds"
+    },
+    {
       "id": "fmt-arg",
       "where": {"file": "fmt/mod.rs", "line": 1665, "library": "rustc"},
       "callees": "::fmt$",
