@@ -4477,13 +4477,16 @@ impl SharedSession {
         }
         if let Some(entry) = &removed {
             // Both steps run BEFORE the drop: the sinks that must receive the
-            // Deletes are owned by the entry being dropped.
+            // Deletes are owned by the entry being dropped. What the face's peer declared goes in
+            // the same step as its tokens: the faces share the node's half, so a matching watch a
+            // subscriber or queryable of this peer alone held flips to `false` now, and one another
+            // face's peer still holds keeps its verdict.
             let observer = entry.session.observer();
             let staged = match observer.lock() {
-                Ok(mut o) => o.flush_liveliness_on_link_loss(),
+                Ok(mut o) => o.flush_on_link_loss(),
                 // A panicking C callback poisons the mutex; recover rather
                 // than skip the flush, matching this file's other `lock()`.
-                Err(poisoned) => poisoned.into_inner().flush_liveliness_on_link_loss(),
+                Err(poisoned) => poisoned.into_inner().flush_on_link_loss(),
             };
             if staged > 0 {
                 // Runs the C callbacks, with the observer lock released.

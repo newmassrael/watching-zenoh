@@ -1111,6 +1111,19 @@ impl ApplicationLayerObserver {
             .with(|app| app.flush_declarations_on_link_loss(peers))
     }
 
+    /// The link of this face is lost: [`Self::flush_declarations_on_link_loss`] and
+    /// [`Self::flush_liveliness_on_link_loss`] in one hold of the application half. In a half the
+    /// faces share, a matching watch loses this face's peer's vote in the step that retracts what
+    /// the peer declared, so a watch that only this peer held flips to `false` and fires, and no
+    /// other face reads the half between the two. Returns the declarations and tokens retracted.
+    pub fn flush_on_link_loss(&mut self) -> usize {
+        let peers = &mut self.peers;
+        self.app.with(|app| {
+            let declarations = app.flush_declarations_on_link_loss(&mut *peers);
+            declarations.saturating_add(app.flush_liveliness_on_link_loss(&mut (), &mut *peers))
+        })
+    }
+
     /// R311gi gc-2c — fan an [`IterationEvent`] into the statechart
     /// switchboard, injecting the mapped SCXML domain event through
     /// `injector` for each inbound `FramePayload` Push whose resolved
@@ -1768,6 +1781,90 @@ mod tests {
             assert!(
                 told,
                 "and its peer's FUTURE answer was staged in that dispatch"
+            );
+        }
+    }
+
+    // A face that loses its link withdraws its peer's votes from the watches of a half it shares,
+    // in the step that retracts what its peer declared.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "session-matching",
+        feature = "declare-subscriber"
+    ))]
+    mod shared_half_link_loss {
+        use super::super::{ApplicationLayerObserver, HalfLock};
+        use super::decl_fixtures::declare_decl_subscriber;
+        use super::fixtures::make_outcome;
+        use crate::declare::matching::BoxedMatchingSink;
+        use crate::network_message::NetworkMessage;
+        use crate::slot_observer::SlotObserver;
+        use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+        use std::sync::Mutex;
+
+        struct TestHalf(Mutex<SlotObserver>);
+
+        // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+        unsafe impl HalfLock for TestHalf {
+            fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+                f(&mut self.0.lock().unwrap());
+            }
+        }
+
+        /// `face`'s peer declares subscriber `id` on `key`, dispatched as a frame of its link.
+        fn declares(face: &mut ApplicationLayerObserver, id: u64, key: &str) {
+            let outcome = make_outcome(vec![NetworkMessage::Declare(Box::new(
+                declare_decl_subscriber(id, key),
+            ))]);
+            crate::driver_loop::deliver_frame(&outcome, |event| face.dispatch_event(event));
+        }
+
+        /// A watch of the shared half that only the lost face's peer matched flips to `false`
+        /// and fires when that face's link is lost, and one another face's peer still matches
+        /// stays `true`. Red on a `flush_on_link_loss` that flushes the tokens and not the
+        /// declarations (`app.flush_declarations_on_link_loss` dropped): the lost peer's vote
+        /// stays in the watch and nothing fires.
+        #[test]
+        fn a_lost_face_withdraws_its_peers_votes_with_its_declarations() {
+            let limits = crate::limits::SessionLimits::defaults();
+            let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+            let mut kept = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+            let mut lost = ApplicationLayerObserver::sharing(half, &limits);
+            let log: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+            for key in ["home/lost", "home/both"] {
+                let log = Arc::clone(&log);
+                kept.with_parts(|app, face| {
+                    app.remote_subscribers.declare_matching_listener(
+                        &*face.remote_subscribers,
+                        key,
+                        BoxedMatchingSink::new(move |matching| {
+                            log.lock().unwrap().push((key, matching));
+                        }),
+                    )
+                })
+                .expect("a short key");
+            }
+            declares(&mut lost, 1, "home/lost");
+            declares(&mut lost, 2, "home/both");
+            declares(&mut kept, 1, "home/both");
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![("home/lost", true), ("home/both", true)],
+                "each watch is matched once its first peer declares"
+            );
+            assert_eq!(
+                lost.flush_on_link_loss(),
+                2,
+                "the lost peer's two declarations"
+            );
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    ("home/lost", true),
+                    ("home/both", true),
+                    ("home/lost", false)
+                ],
+                "the watch only the lost peer held flips; the kept peer still holds the other"
             );
         }
     }
