@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The listener rows a session holds for an extension: a program's callbacks an extension declares
+//! on one of its entities (the advanced subscriber's sample-miss listeners), each a row keyed by its
+//! owner, which the table holds and walks without reading the event it hands them.
+//!
+//! The calls of a row are counted under the table's lock, and a row's callback is written only while
+//! no call reads it, so a call reads it unlocked and a listener may retract itself from inside its
+//! own call. A row retracted while a call runs it is let go of by the last such call; the retraction
+//! waits for that unless its caller says it is made from inside a callback, where the call it would
+//! wait for may be its own (zenoh-pico's undeclare returns once its callback is finished,
+//! `_z_sync_group_wait`).
+//!
+//! A table lent with an engine's place holds a fixed number of rows ([`EXT_LISTENER_ROWS`]) and
+//! refuses one past them; a table of an engine whose entities are bounded on its heap only by what
+//! it is asked for grows by blocks of rows, each added under the lock and never moved or freed while
+//! the table stands, since a call reads its row by its address.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::ffi::c_void;
+use core::ptr::{addr_of_mut, NonNull};
+
+use wz_session_core::caps::{MAX_ADVANCED_SUBSCRIBERS, MAX_SAMPLE_MISS_LISTENERS};
+
+use crate::os::{condvar_in, mutex_in, Condvar, Mutex, MutexGuard};
+use crate::CDrop;
+
+/// The rows a table holds in its own place: as many as the session's advanced subscribers may each
+/// hold sample-miss listeners.
+pub const EXT_LISTENER_ROWS: usize =
+    MAX_ADVANCED_SUBSCRIBERS.saturating_mul(MAX_SAMPLE_MISS_LISTENERS);
+
+/// The rows of each block a growing table adds: one subscriber's listeners.
+const BLOCK: usize = if MAX_SAMPLE_MISS_LISTENERS == 0 {
+    1
+} else {
+    MAX_SAMPLE_MISS_LISTENERS
+};
+
+/// The function a row's callback is: the event, which the table does not read, and the context.
+pub type ExtCallFn = unsafe extern "C" fn(event: *const c_void, context: *mut c_void);
+
+/// A program's callback as a row holds it: its function, its context and the context's drop, run
+/// once, when the row lets the callback go.
+pub struct ExtListener {
+    call: ExtCallFn,
+    context: *mut c_void,
+    drop: Option<CDrop>,
+}
+
+// SAFETY: made only by `ExtListener::raw`, whose caller states that the function may be called with
+// the context, and the drop run, from any thread.
+unsafe impl Send for ExtListener {}
+// SAFETY: as `Send`: a shared callback hands out its function and its context, which any thread
+// may call with.
+unsafe impl Sync for ExtListener {}
+
+impl ExtListener {
+    /// The callback of `call` over `context`, let go of by `drop(context)`.
+    ///
+    /// # Safety
+    /// `call` may be called with `context` from any thread, and from several at once, until
+    /// `drop(context)` runs, once, on any thread, after the last call.
+    pub unsafe fn raw(call: ExtCallFn, context: *mut c_void, drop: Option<CDrop>) -> Self {
+        Self {
+            call,
+            context,
+            drop,
+        }
+    }
+
+    /// The function to call, with [`Self::context`].
+    pub fn function(&self) -> ExtCallFn {
+        self.call
+    }
+
+    /// The context the function is called with.
+    pub fn context(&self) -> *mut c_void {
+        self.context
+    }
+}
+
+impl Drop for ExtListener {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop.take() {
+            // SAFETY: `Self::raw`'s contract: this is the one drop, after the last call, as a call
+            // borrows the callback and the row lets it go only once no call is counted.
+            unsafe { drop(self.context) };
+        }
+    }
+}
+
+/// A row's name: where it lies and the id its declaration took, which no other declaration takes,
+/// so a name of a row let go of names nothing after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtRow {
+    index: usize,
+    id: u64,
+}
+
+impl ExtRow {
+    /// The name of the row at `index` declared with `id`, as [`Self::index`] and [`Self::id`]
+    /// read it.
+    pub fn from_parts(index: usize, id: u64) -> Self {
+        Self { index, id }
+    }
+
+    /// Where the row lies.
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    /// The id its declaration took.
+    pub fn id(self) -> u64 {
+        self.id
+    }
+}
+
+/// What the table's lock keeps of a row.
+#[derive(Clone, Copy)]
+struct RowState {
+    /// The id of the declaration that holds the row, `0` while it is free; ids grow, so a walk
+    /// reaches an owner's rows in the order they were declared.
+    id: u64,
+    owner: usize,
+    /// The calls reading the row's callback now.
+    calls: usize,
+    /// Retracted: no call starts on it, and the last one running lets its callback go.
+    leaving: bool,
+}
+
+const VACANT: RowState = RowState {
+    id: 0,
+    owner: 0,
+    calls: 0,
+    leaving: false,
+};
+
+/// One row: its state, read and written under the table's lock, and its callback, read by the calls
+/// the state counts and written only while none does.
+struct Row {
+    state: UnsafeCell<RowState>,
+    listener: UnsafeCell<Option<ExtListener>>,
+}
+
+impl Row {
+    fn vacant() -> Self {
+        Self {
+            state: UnsafeCell::new(VACANT),
+            listener: UnsafeCell::new(None),
+        }
+    }
+}
+
+/// What the table's lock holds besides the rows' states.
+struct Book {
+    /// The id the next declaration takes.
+    next_id: u64,
+    /// Whether a declaration that finds no free row adds a block of rows.
+    grows: bool,
+    blocks: Vec<Box<[Row; BLOCK]>>,
+}
+
+/// The listener rows of one session; see the module doc.
+pub struct ExtListenerRows {
+    book: Mutex<Book>,
+    vacated: Condvar,
+    rows: [Row; EXT_LISTENER_ROWS],
+}
+
+// SAFETY: a row's state is read and written under the book's lock alone; its callback is read only
+// by calls the state counts and written only while none does, under the lock; a callback is called
+// and let go of from any thread (`ExtListener`'s `Sync`).
+unsafe impl Sync for ExtListenerRows {}
+
+impl ExtListenerRows {
+    /// A table with every row free, made in `place`, where it stays: its lock and its condition
+    /// variable are made there. One that `grows` adds a block of rows when none is free; one that
+    /// does not refuses the declaration and allocates nothing.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self`, aligned for it and holds none; the table is not
+    /// moved from it until it is dropped there.
+    pub unsafe fn write_in(place: NonNull<Self>, grows: bool) {
+        let at = place.as_ptr();
+        // SAFETY: the caller's: each field is made once through a pointer to it, not null as it is
+        // inside the place.
+        unsafe {
+            mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).book)), |book| {
+                book.write(Book {
+                    next_id: 1,
+                    grows,
+                    blocks: Vec::new(),
+                })
+            });
+            condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
+            addr_of_mut!((*at).rows).write(core::array::from_fn(|_| Row::vacant()));
+        }
+    }
+
+    /// The row at `index`, which stays where it is while the table stands.
+    fn row_at(&self, book: &Book, index: usize) -> Option<*const Row> {
+        if let Some(row) = self.rows.get(index) {
+            return Some(core::ptr::from_ref(row));
+        }
+        let past = index.checked_sub(EXT_LISTENER_ROWS)?;
+        let block = book.blocks.get(past.checked_div(BLOCK)?)?;
+        block.get(past.checked_rem(BLOCK)?).map(core::ptr::from_ref)
+    }
+
+    /// How many rows the table holds now.
+    fn len(book: &Book) -> usize {
+        EXT_LISTENER_ROWS.saturating_add(book.blocks.len().saturating_mul(BLOCK))
+    }
+
+    /// Declare `listener` on `owner` in a free row: its name, or the callback handed back, for the
+    /// caller to let go of unlocked, when `owner` holds `bound` rows already or no row is free in a
+    /// table that does not grow.
+    pub fn insert(
+        &self,
+        owner: usize,
+        listener: ExtListener,
+        bound: usize,
+    ) -> Result<ExtRow, ExtListener> {
+        let mut book = self.book.lock();
+        let mut held = 0usize;
+        let mut free = None;
+        for index in 0..Self::len(&book) {
+            let Some(row) = self.row_at(&book, index) else {
+                break;
+            };
+            // SAFETY: the row stays while the table does; its state is read under the lock.
+            let state = unsafe { *(*row).state.get() };
+            if state.id == 0 {
+                if free.is_none() {
+                    free = Some((index, row));
+                }
+            } else if state.owner == owner {
+                held = held.saturating_add(1);
+            }
+        }
+        if held >= bound {
+            return Err(listener);
+        }
+        let (index, row) = match free {
+            Some(found) => found,
+            None if book.grows => {
+                let index = Self::len(&book);
+                book.blocks
+                    .push(Box::new(core::array::from_fn(|_| Row::vacant())));
+                match self.row_at(&book, index) {
+                    Some(row) => (index, row),
+                    None => return Err(listener),
+                }
+            }
+            None => return Err(listener),
+        };
+        let id = book.next_id;
+        book.next_id = book.next_id.wrapping_add(1).max(1);
+        // SAFETY: a free row's callback is read by no call, and both parts are written under the
+        // lock.
+        unsafe {
+            *(*row).listener.get() = Some(listener);
+            *(*row).state.get() = RowState {
+                id,
+                owner,
+                calls: 0,
+                leaving: false,
+            };
+        }
+        Ok(ExtRow { index, id })
+    }
+
+    /// Retract the row `row` names, if it still does: its callback goes now when no call runs it,
+    /// else with the last call, which this waits for when `wait` is set (the caller is not inside a
+    /// callback).
+    pub fn retract(&self, row: ExtRow, wait: bool) {
+        let book = self.book.lock();
+        let Some(at) = self.row_at(&book, row.index) else {
+            return;
+        };
+        // SAFETY: the row stays while the table does; its state is read under the lock.
+        let state = unsafe { *(*at).state.get() };
+        if state.id == 0 || state.id != row.id {
+            return;
+        }
+        self.leave(book, at, wait);
+    }
+
+    /// Retract every row of `owner`, and when `wait` is set wait for each call still running one of
+    /// them, a row already leaving included: the owner goes, and no row of it outlives it.
+    pub fn retract_owner(&self, owner: usize, wait: bool) {
+        let mut index = 0usize;
+        loop {
+            let book = self.book.lock();
+            if index >= Self::len(&book) {
+                return;
+            }
+            let Some(at) = self.row_at(&book, index) else {
+                return;
+            };
+            index = index.saturating_add(1);
+            // SAFETY: the row stays while the table does; its state is read under the lock.
+            let state = unsafe { *(*at).state.get() };
+            if state.id != 0 && state.owner == owner {
+                self.leave(book, at, wait);
+            }
+        }
+    }
+
+    /// Mark the row at `at`, held, leaving, its callback let go of now when no call reads it, else
+    /// waited for when `wait` is set, until the row is free or another declaration's.
+    fn leave(&self, mut book: MutexGuard<'_, Book>, at: *const Row, wait: bool) {
+        // SAFETY: the row stays while the table does; its state is written under the lock held.
+        let state = unsafe { &mut *(*at).state.get() };
+        let id = state.id;
+        state.leaving = true;
+        if state.calls == 0 {
+            // SAFETY: the row is leaving and no call reads it, so none will.
+            let listener = unsafe { (*(*at).listener.get()).take() };
+            drop(book);
+            // The callback's drop runs unlocked, as it may reach the session.
+            drop(listener);
+            self.vacate(at);
+            return;
+        }
+        if !wait {
+            return;
+        }
+        // SAFETY: as above, read under the lock each time the wait wakes.
+        while unsafe { (*(*at).state.get()).id } == id {
+            book = self.vacated.wait(book);
+        }
+    }
+
+    /// Call `call` with each row of `owner` as the walk reaches it, in the order they were declared,
+    /// the lock not held during a call: a row retracted during the walk and not reached yet is not
+    /// called, and one declared during it is not either.
+    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+        let end = self.book.lock().next_id;
+        let mut from = 1u64;
+        loop {
+            let book = self.book.lock();
+            let mut next: Option<(u64, *const Row)> = None;
+            for index in 0..Self::len(&book) {
+                let Some(row) = self.row_at(&book, index) else {
+                    break;
+                };
+                // SAFETY: the row stays while the table does; its state is read under the lock.
+                let state = unsafe { *(*row).state.get() };
+                let due = state.id >= from && state.id < end && state.owner == owner;
+                if due && !state.leaving && next.is_none_or(|(id, _)| state.id < id) {
+                    next = Some((state.id, row));
+                }
+            }
+            let Some((id, row)) = next else {
+                return;
+            };
+            // SAFETY: as above; the call is counted under the lock, so the callback is not written
+            // until it leaves.
+            unsafe {
+                let state = &mut *(*row).state.get();
+                state.calls = state.calls.saturating_add(1);
+            }
+            drop(book);
+            // SAFETY: this call is counted in the row, so its callback stands, unwritten, until the
+            // call leaves.
+            if let Some(listener) = unsafe { (*(*row).listener.get()).as_ref() } {
+                call(listener);
+            }
+            self.leave_call(row);
+            from = id.saturating_add(1);
+        }
+    }
+
+    /// A call of the row at `at` returned: the last call of a retracted row lets its callback go and
+    /// frees the row.
+    fn leave_call(&self, at: *const Row) {
+        let book = self.book.lock();
+        // SAFETY: the row stays while the table does; its state is written under the lock.
+        let state = unsafe { &mut *(*at).state.get() };
+        state.calls = state.calls.saturating_sub(1);
+        if !(state.leaving && state.calls == 0) {
+            return;
+        }
+        // SAFETY: the row is leaving and this was the last call reading it.
+        let listener = unsafe { (*(*at).listener.get()).take() };
+        drop(book);
+        drop(listener);
+        self.vacate(at);
+    }
+
+    /// The row at `at` is gone, its callback let go of: it is free, and a retraction waiting for it
+    /// returns.
+    fn vacate(&self, at: *const Row) {
+        {
+            let _book = self.book.lock();
+            // SAFETY: the row stays while the table does; its state is written under the lock.
+            unsafe { *(*at).state.get() = VACANT };
+        }
+        self.vacated.notify_all();
+    }
+
+    /// The rows of `owner` declared and not retracted.
+    #[cfg(test)]
+    fn declared(&self, owner: usize) -> usize {
+        let book = self.book.lock();
+        (0..Self::len(&book))
+            .filter_map(|index| self.row_at(&book, index))
+            // SAFETY: the rows stay while the table does; their states are read under the lock.
+            .map(|row| unsafe { *(*row).state.get() })
+            .filter(|state| state.id != 0 && state.owner == owner && !state.leaving)
+            .count()
+    }
+}
+
+#[cfg(test)]
+mod tests;

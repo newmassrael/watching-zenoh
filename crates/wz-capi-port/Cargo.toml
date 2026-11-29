@@ -91,6 +91,10 @@ key-anchors = ["owned-key-rests"]
 # length in the key it hands with it (`WireKey::aliased_tail`), so a build without it holds no
 # text in a key and a key has no drop.
 owned-key-rests = []
+# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
+# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
+# the event. An engine whose ABI hosts the advanced plane names it; a build without it has no table.
+ext-listeners = []
 
 [dependencies]
 # The lock of a build without `std` (src/sync.rs): the image links the implementation, as it does

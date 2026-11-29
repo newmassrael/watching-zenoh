@@ -83,6 +83,8 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays

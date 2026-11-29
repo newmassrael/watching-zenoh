@@ -471,6 +471,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
+    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
+    /// answer, from an engine built without them, whose ABI declares no such listener.
+    #[cfg(feature = "ext-listeners")]
+    fn ext_listeners(&self) -> Option<&crate::ext_listeners::ExtListenerRows> {
+        None
+    }
+
     /// Tell `sink` whether anything a write filter on `plane` counts matches `keyexpr`, now and
     /// each time that changes: a peer's subscriber, or its queryable (only a complete one when
     /// `plane` requires it); with `count_local`, the session's own too. It counts what that

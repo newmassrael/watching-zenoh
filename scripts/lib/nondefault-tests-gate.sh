@@ -739,6 +739,10 @@ files::decl_watch_doors::"
     # Rust API and the advanced subscriber's host make and a C library never does: the rest is
     # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
     "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
+    # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
+    # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, the
+    # retraction inside and outside a call (`ext_listeners::tests::`).
+    "wz-capi-port|hook|ext-listeners|ext_listeners::tests::"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
