@@ -322,7 +322,7 @@ mod stage;
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use stage::{GroupLink, GroupSender, GroupTxStage};
+pub use stage::{GroupLink, GroupLinkCell, GroupSender, GroupTxStage};
 // A group's send socket as the driver of the link its transmit state sends on: reached through the
 // link the group's face shares, or through the transport its holder lends for a call.
 mod driver;

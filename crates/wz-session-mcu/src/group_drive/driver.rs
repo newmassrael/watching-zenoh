@@ -26,9 +26,9 @@
 //! socket can be full but which gives no wait of its own answers it at once, and an offer after
 //! such an answer is an offer after none.
 //!
-//! How the driver reaches the socket is its port's ([`GroupPort`]): a weak handle on the
-//! transport the group's face shares (`GroupSender`, the heap profile's, whose senders
-//! write from any task), or the transport its holder lends it for the length of a call
+//! How the driver reaches the socket is its port's ([`GroupPort`]): the sender of the transport
+//! the group's holder placed beside the transmit state (`GroupSender`, the heap profile's, whose
+//! senders write from any task), or the transport its holder lends it for the length of a call
 //! ([`LentPort`], every profile's, whose one holder steps the group and sends from inside its
 //! step). Its slots are a store of the heap (`HeapTx`) or of fixed size ([`FixedTx`]).
 
@@ -656,7 +656,7 @@ mod tests {
     use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
-    use super::super::{GroupLink, GroupTxPace};
+    use super::super::{GroupLink, GroupLinkCell, GroupTxPace};
     use super::{GroupDriver, HeldFrame};
 
     /// What the socket took and was offered, how many more it takes before it is full, and what
@@ -722,10 +722,11 @@ mod tests {
     }
 
     /// The host the driver waits with: its passes and waits counted on the wire. It holds the
-    /// group's link as the group's face does, which the driver only reaches weakly.
+    /// group's placed transport, as the group's row does, which goes with the driver's pace, after
+    /// the driver's last send.
     struct Host {
         wire: Rc<RefCell<Wire>>,
-        _link: GroupLink<Socket>,
+        _cell: alloc::boxed::Box<GroupLinkCell<Socket>>,
     }
 
     impl GroupTxPace for Host {
@@ -760,13 +761,16 @@ mod tests {
             room,
             ..Wire::default()
         }));
-        let mut link = GroupLink::new(Socket(Rc::clone(&wire)));
+        let cell = alloc::boxed::Box::new(GroupLinkCell::new(Socket(Rc::clone(&wire))));
+        // SAFETY: the box does not move, and the host that owns it is the driver's pace, which the
+        // driver lets go of with itself.
+        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
         if open {
             assert!(link.open());
         }
         let host = Host {
             wire: Rc::clone(&wire),
-            _link: link.clone(),
+            _cell: cell,
         };
         (GroupDriver::new(link.sender(), host, 64), wire)
     }
