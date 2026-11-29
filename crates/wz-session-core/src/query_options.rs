@@ -1229,7 +1229,7 @@ mod tests {
             DeadlineTold::Silent
         );
         let lent = QueryOptionsOf::get()
-            .with_parameters_lent(b"a=1")
+            .with_payload_lent(b"a=1")
             .with_deadline_told(DeadlineTold::Silent);
         assert_eq!(lent.into_owned().deadline_told(), DeadlineTold::Silent);
     }
