@@ -53,7 +53,6 @@ use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 #[cfg(feature = "alloc")]
 use crate::bounded::{SeqBacking, Static};
 use crate::caps;
-#[cfg(feature = "alloc")]
 
 /// A table of values by the id the peer gave them.
 ///

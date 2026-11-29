@@ -1777,7 +1777,12 @@ pub(crate) struct SlotSpace {
 
 #[cfg(feature = "peer-row-pools")]
 impl SlotSpace {
-    /// No rows: the slot of a kind the build keeps none of.
+    /// No rows: the slot of a kind the build keeps none of (the repeats without `alloc`, the
+    /// interests without `interest-future`), compiled where a build leaves such a slot.
+    #[cfg(any(
+        not(feature = "alloc"),
+        not(all(feature = "declare-subscriber", feature = "interest-future"))
+    ))]
     pub(crate) const NONE: Self = Self {
         raw: RawSpace::NONE,
         shape: <Seq<u8> as RowKind>::SHAPE,
@@ -2168,10 +2173,14 @@ mod tests {
             slot.read(<Seq<u64> as RowKind>::SHAPE).0.is_none(),
             "another layout reads none"
         );
-        assert!(SlotSpace::NONE
-            .read(<Seq<u8> as RowKind>::SHAPE)
-            .0
-            .is_none());
+        let no_rows = SlotSpace {
+            raw: RawSpace::NONE,
+            shape: <Seq<u8> as RowKind>::SHAPE,
+        };
+        assert!(
+            no_rows.read(<Seq<u8> as RowKind>::SHAPE).0.is_none(),
+            "a slot of no rows reads none for its own layout too"
+        );
     }
 
     /// A table lent no space refuses every item, asking no pool; one lent a pool with no row left
