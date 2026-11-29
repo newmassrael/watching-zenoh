@@ -3062,10 +3062,31 @@ fn entity_row<K: DeclaredKind>(handle: Handle<K>) -> EntityRow {
     EntityRow::from_bits(DeclaredRow::of(handle).to_bits())
 }
 
-/// The row of kind `K` that `row` names, as [`entity_row`] made it: `None` for a row of another
-/// table, or a word no row writes. Whether it still stands is its table's to say.
-fn entity_handle<K: DeclaredKind>(row: EntityRow) -> Option<Handle<K>> {
-    DeclaredRow::from_bits(row.bits())?.handle()
+/// What the links are told when the entity `id` of a row of `table` is undeclared, its key named
+/// as `names` says: its kind's retraction, a liveliness subscriber's being its Interest's Final.
+/// Nothing for a table that keeps no entity.
+fn retraction_of(
+    table: DeclaredTable,
+    id: EntityId,
+    names: Option<(ExprId, &str)>,
+) -> Option<Retract<'_>> {
+    match table {
+        DeclaredTable::Subscribers => Some(Retract::Subscriber { id, names }),
+        #[cfg(feature = "queryable")]
+        DeclaredTable::Queryables => Some(Retract::Queryable { id, names }),
+        #[cfg(feature = "liveliness")]
+        DeclaredTable::Tokens => Some(Retract::Token { id, names }),
+        DeclaredTable::LivelinessSubscribers => Some(Retract::Interest(u64::from(id))),
+        _ => None,
+    }
+}
+
+/// Whether an entity of `table` is one a matching listener may count as the session's own: a
+/// subscriber with `local-subscriber`, a queryable with `local-queryable`. Its declaration and
+/// its undeclaration read the listeners again and deliver what they owe.
+fn counted_locally(table: DeclaredTable) -> bool {
+    (cfg!(feature = "local-subscriber") && table == DeclaredTable::Subscribers)
+        || (cfg!(feature = "local-queryable") && table == DeclaredTable::Queryables)
 }
 
 /// What a write filter or a matching listener on `plane` counts, as the session's tables name it.
@@ -11036,59 +11057,87 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Return once subscriber `handle`, undeclared while a call of it ran, is let go of: after
-    /// its last call has returned and its row, with the program's callback, was dropped (P11).
-    /// A thread that delivers now returns at once: the call that runs may be its own, below it on
-    /// its stack (a callback that undeclares its own subscriber), whose end lets the row go as the
-    /// delivery it is inside of ends.
-    fn wait_for_release(&self, handle: SubscriberHandle) {
-        self.wait_until_let_go(&|tables: &CoopTables| tables.subscribers().holds_slot(handle));
+    /// Undeclare the entity `row` names when its table is one of `tables`, the kinds the port's
+    /// call retracts; a row of another table, or a word no row writes, is let be.
+    fn undeclare_of(&self, row: EntityRow, tables: &[DeclaredTable]) {
+        if let Some(row) =
+            DeclaredRow::from_bits(row.bits()).filter(|row| tables.contains(&row.table))
+        {
+            self.undeclare_row(row);
+        }
     }
 
-    /// [`Self::wait_for_release`] for liveliness subscriber `handle`, whose calls the round of
-    /// deliveries ends as a subscriber's.
-    #[cfg(feature = "liveliness")]
-    fn wait_for_liveliness_release(&self, handle: LivelinessSubscriberHandle) {
-        self.wait_until_let_go(&|tables: &CoopTables| {
-            tables.liveliness_subscribers().holds_slot(handle)
-        });
-    }
-
-    /// Undeclare liveliness subscriber `handle`, which the port retracts as a subscriber
-    /// ([`SessionEngine::undeclare_subscriber`]): its row goes and its Interest ends, and its row
-    /// is let go of as a subscriber's is.
-    #[cfg(feature = "liveliness")]
-    fn undeclare_liveliness_subscriber(&self, handle: LivelinessSubscriberHandle) {
+    /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
+    /// of every kind's undeclaration. Its row goes from the tables under the lock, each link and
+    /// group is told its retraction and those of the key expression declarations it held last,
+    /// and the row, with the program's callback, is let go of after the lock. One a call of which
+    /// runs is let go of by the call that ends last, which this waits for (P11): after its last
+    /// call has returned and its row was dropped. A thread that delivers now returns at once: the
+    /// call that runs may be its own, below it on its stack (a callback that undeclares its own
+    /// entity), whose end lets the row go as the delivery it is inside of ends.
+    // Out of line: the port's undeclarations of every kind are this one call.
+    #[inline(never)]
+    fn undeclare_row(&self, row: DeclaredRow) {
         let undeclared = self
             .live_on_link(|core, tx| {
-                // A row of an earlier generation stands in no slot, and is retracted by nothing.
-                let standing = tables(&core.session.registry)
-                    .liveliness_subscribers()
-                    .get(handle)?;
-                let (id, prefix) = (standing.id(), standing.key().prefix());
+                // What the links are told is read while the row stands. A row of an earlier
+                // generation stands in no slot, and is retracted by nothing.
+                let (id, (prefix, named)) = tables(&core.session.registry).entity_of(row)?;
                 // The links are asked while the rows stand, which are their places in the replay's
-                // order: the subscriber's, then the declaration's its key is named by.
-                let place = core.place_of(DeclaredRow::of(handle));
+                // order: the entity's, then the declarations', which come before every entity.
+                let place = core.place_of(row);
                 let keyexpr_place = core.prefix_retraction(prefix);
-                // The groups asked for it are told the asking ended.
+                let named_place = core.prefix_retraction(named);
+                // A liveliness subscriber ends what it asked the groups; any other entity is
+                // retracted from them.
                 #[cfg(feature = "group")]
-                for group in &core.transport.groups {
-                    group.end_liveliness_ask(id);
+                {
+                    #[cfg(feature = "liveliness")]
+                    let asked = row.table == DeclaredTable::LivelinessSubscribers;
+                    #[cfg(not(feature = "liveliness"))]
+                    let asked = false;
+                    if !asked {
+                        core.transport.retract_from_groups(id);
+                    }
+                    #[cfg(feature = "liveliness")]
+                    if asked {
+                        for group in &core.transport.groups {
+                            group.end_liveliness_ask(id);
+                        }
+                    }
                 }
-                let undeclared = tables_mut(&mut core.session.registry)
-                    .undeclare_liveliness_subscriber(handle)?;
+                let undeclared = tables_mut(&mut core.session.registry).undeclare_row(row)?;
                 // The rows went before the links are told: a send never finds the tables borrowed.
-                core.retract_at(place, Some(Retract::Interest(u64::from(id))), tx);
+                // The retraction names the key as the row named it, holding the key past the row.
+                let names = undeclared
+                    .retraction
+                    .as_ref()
+                    .map(|retraction| retraction.names());
+                core.retract_at(place, retraction_of(row.table, id, names), tx);
                 core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
+                core.retract_keyexpr(named_place, undeclared.named, tx);
+                // An aggregate answer a subscriber alone stood for is retracted now, as it was
+                // declared.
+                #[cfg(wz_interest_answer)]
+                if row.table == DeclaredTable::Subscribers {
+                    core.settle_faces(tx);
+                }
+                // A listener that counted it may now match no more.
+                if counted_locally(row.table) {
+                    self.read_matching(core);
+                }
                 Some(undeclared.taken)
             })
             .flatten();
-        // The row, and its callback with it, is let go of here with no lock held; one a call of
-        // which runs is let go of by the call that ends last.
         match undeclared {
             Some(Some(taken)) => drop(taken),
-            Some(None) => self.wait_for_liveliness_release(handle),
+            Some(None) => {
+                self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+            }
             None => {}
+        }
+        if counted_locally(row.table) {
+            self.deliver();
         }
     }
 
@@ -11105,16 +11154,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         found.map(entity_row)
     }
 
-    /// [`Self::wait_for_release`] for queryable `handle`: a query queued for it holds a call of it
-    /// until a delivery hands the query out, which hands the undeclared queryable nothing.
-    #[cfg(feature = "queryable")]
-    fn wait_for_queryable_release(&self, handle: QueryableHandle) {
-        self.wait_until_let_go(&|tables: &CoopTables| tables.queryables().holds_slot(handle));
-    }
-
     /// Return once a row of the session's tables undeclared while a call of it ran is let go of:
     /// `held` reads whether its table still holds it. At once on a thread that delivers now (see
-    /// [`Self::wait_for_release`]).
+    /// [`Self::undeclare_row`]).
     // Inlined whole: where every call runs on the caller's thread this is one delivery, and `held`
     // is read by nothing.
     #[inline(always)]
@@ -11159,24 +11201,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Let go of the rows of the session's own declarations, which its close emptied: each row is
     /// taken out under the session's lock, and the row let go of after the lock, one at a time, so
-    /// the last holder of a callback, a C program's `drop`, never runs under it. A subscriber a
-    /// call of which runs is let go of once the call ends ([`Self::wait_for_release`]).
+    /// the last holder of a callback, a C program's `drop`, never runs under it. A row a call of
+    /// which runs is let go of once the call ends, as an undeclaration waits for it
+    /// ([`Self::undeclare_row`]). The kinds with a callback are walked by one loop, the kind read
+    /// off each table.
     fn let_go_of_rows(&self) {
-        loop {
-            let undeclared = {
-                let mut guard = self.core.lock();
-                let tables = tables_mut(&mut guard.0.session.registry);
-                let Some((handle, _)) = tables.subscribers().iter().next() else {
-                    break;
+        for table in [
+            DeclaredTable::Subscribers,
+            DeclaredTable::Queryables,
+            DeclaredTable::LivelinessSubscribers,
+        ] {
+            loop {
+                let undeclared = {
+                    let mut guard = self.core.lock();
+                    let tables = tables_mut(&mut guard.0.session.registry);
+                    // A table the build keeps none of has no slot, and ends its walk at once.
+                    let Some(row) = tables.slots_of(table).nth_live(0) else {
+                        break;
+                    };
+                    let row = DeclaredRow { table, row };
+                    tables
+                        .undeclare_row(row)
+                        .map(|undeclared| (row, undeclared.taken))
                 };
-                tables
-                    .undeclare_subscriber(handle)
-                    .map(|undeclared| (handle, undeclared.taken))
-            };
-            match undeclared {
-                Some((_, Some(row))) => drop(row),
-                Some((handle, None)) => self.wait_for_release(handle),
-                None => {}
+                match undeclared {
+                    Some((_, Some(taken))) => drop(taken),
+                    Some((row, None)) => {
+                        self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+                    }
+                    None => {}
+                }
             }
         }
         loop {
@@ -11192,46 +11246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             drop(row);
         }
-        #[cfg(feature = "queryable")]
-        loop {
-            let undeclared = {
-                let mut guard = self.core.lock();
-                let tables = tables_mut(&mut guard.0.session.registry);
-                let Some((handle, _)) = tables.queryables().iter().next() else {
-                    break;
-                };
-                tables
-                    .undeclare_queryable(handle)
-                    .map(|undeclared| (handle, undeclared.taken))
-            };
-            match undeclared {
-                Some((_, Some(row))) => drop(row),
-                Some((handle, None)) => self.wait_for_queryable_release(handle),
-                None => {}
-            }
-        }
-        #[cfg(feature = "liveliness")]
-        loop {
-            let undeclared = {
-                let mut guard = self.core.lock();
-                let tables = tables_mut(&mut guard.0.session.registry);
-                let Some((handle, _)) = tables.liveliness_subscribers().iter().next() else {
-                    break;
-                };
-                tables
-                    .undeclare_liveliness_subscriber(handle)
-                    .map(|undeclared| (handle, undeclared.taken))
-            };
-            match undeclared {
-                Some((_, Some(row))) => drop(row),
-                Some((handle, None)) => self.wait_for_liveliness_release(handle),
-                None => {}
-            }
-        }
     }
 
     /// Return once the get `handle` named, cancelled while a call of it ran, is let go of: as an
-    /// undeclared subscriber's (`Self::wait_for_release`), so a cancellation returns with no call
+    /// undeclared entity's (`Self::undeclare_row`), so a cancellation returns with no call
     /// of the get's callback running and none to come.
     #[cfg(feature = "query")]
     fn wait_for_get_release(&self, handle: PendingGetHandle) {
@@ -13030,66 +13048,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    #[inline(never)]
     fn undeclare_subscriber(&self, row: EntityRow) {
-        // The row names its table: a liveliness subscriber's names its own, whose row goes and
-        // whose Interest ends.
-        #[cfg(feature = "liveliness")]
-        if let Some(handle) = entity_handle::<kind::LivelinessSubscriber>(row) {
-            self.undeclare_liveliness_subscriber(handle);
-            return;
-        }
-        let Some(handle) = entity_handle::<kind::Subscriber>(row) else {
-            return;
-        };
-        // The row is taken out of the tables under the lock and let go of after it: what its key
-        // kept may reach the session as it goes (`KeyAnchor`). One a call of which runs is
-        // let go of once that call ends (`Self::wait_for_release`).
-        let undeclared = self
-            .live_on_link(|core, tx| {
-                // The declaration its key is named by goes with it when it is the last that holds
-                // it; what the links are told is read while the row stands. A row of an earlier
-                // generation stands in no slot, and is retracted by nothing.
-                let standing = tables(&core.session.registry).subscribers().get(handle)?;
-                let (id, (prefix, named)) = (standing.id(), standing.key().holds());
-                // The links are asked while the rows stand, which are their places in the
-                // replay's order: the subscriber's, then the declaration's, which comes before
-                // every subscriber.
-                let place = core.place_of(DeclaredRow::of(handle));
-                let keyexpr_place = core.prefix_retraction(prefix);
-                let named_place = core.prefix_retraction(named);
-                #[cfg(feature = "group")]
-                core.transport.retract_from_groups(id);
-                let undeclared =
-                    tables_mut(&mut core.session.registry).undeclare_subscriber(handle)?;
-                let taken = undeclared.taken;
-                // The rows went before the links are told: a send never finds the tables borrowed.
-                // The retraction names the key as the row named it, holding the key past the row.
-                let names = undeclared
-                    .retraction
-                    .as_ref()
-                    .map(|retraction| retraction.names());
-                core.retract_at(place, Some(Retract::Subscriber { id, names }), tx);
-                core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
-                core.retract_keyexpr(named_place, undeclared.named, tx);
-                // An aggregate answer it alone stood for is retracted now, as it was declared.
-                #[cfg(wz_interest_answer)]
-                core.settle_faces(tx);
-                // One that counted it may now match no more.
-                #[cfg(feature = "local-subscriber")]
-                self.read_matching(core);
-                Some(taken)
-            })
-            .flatten();
-        // The row, and its callback with it, is let go of here with no lock held; one a call of
-        // which runs is let go of by the call that ends last.
-        match undeclared {
-            Some(Some(taken)) => drop(taken),
-            Some(None) => self.wait_for_release(handle),
-            None => {}
-        }
-        #[cfg(feature = "local-subscriber")]
-        self.deliver();
+        // The port retracts a liveliness subscriber as a subscriber: either row names its table.
+        self.undeclare_of(
+            row,
+            &[
+                DeclaredTable::Subscribers,
+                DeclaredTable::LivelinessSubscribers,
+            ],
+        );
     }
 
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
@@ -13623,55 +13590,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
     #[cfg(feature = "queryable")]
     fn undeclare_queryable(&self, row: EntityRow) {
-        let Some(handle) = entity_handle::<kind::Queryable>(row) else {
-            return;
-        };
-        // The row is taken out of the tables under the lock and let go of after it: what its key
-        // kept may reach the session as it goes (`KeyAnchor`). One a call of which is owed,
-        // a query queued for it or handed to its callback now, is let go of once that call ends
-        // (`Self::wait_for_queryable_release`), and a query queued before is answered by nothing.
-        let undeclared = self
-            .live_on_link(|core, tx| {
-                // The declaration its key is named by goes with it when it is the last that holds
-                // it; what the links are told is read while the row stands. A row of an earlier
-                // generation stands in no slot, and is retracted by nothing.
-                let standing = tables(&core.session.registry).queryables().get(handle)?;
-                let (id, (prefix, named)) = (standing.id(), standing.key().holds());
-                // The links are asked while the rows stand, which are their places in the replay's
-                // order: the queryable's, then the declaration's, which comes before every
-                // queryable.
-                let place = core.place_of(DeclaredRow::of(handle));
-                let keyexpr_place = core.prefix_retraction(prefix);
-                let named_place = core.prefix_retraction(named);
-                #[cfg(feature = "group")]
-                core.transport.retract_from_groups(id);
-                let undeclared =
-                    tables_mut(&mut core.session.registry).undeclare_queryable(handle)?;
-                let taken = undeclared.taken;
-                // The rows went before the links are told: a send never finds the tables borrowed.
-                // The retraction names the key as the row named it, holding the key past the row.
-                let names = undeclared
-                    .retraction
-                    .as_ref()
-                    .map(|retraction| retraction.names());
-                core.retract_at(place, Some(Retract::Queryable { id, names }), tx);
-                core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
-                core.retract_keyexpr(named_place, undeclared.named, tx);
-                // One that counted it may now match no more.
-                #[cfg(feature = "local-queryable")]
-                self.read_matching(core);
-                Some(taken)
-            })
-            .flatten();
-        // The row, and its callback with it, is let go of here, with no lock held; one a call of
-        // which is owed is let go of by the call that ends last.
-        match undeclared {
-            Some(Some(taken)) => drop(taken),
-            Some(None) => self.wait_for_queryable_release(handle),
-            None => {}
-        }
-        #[cfg(feature = "local-queryable")]
-        self.deliver();
+        self.undeclare_of(row, &[DeclaredTable::Queryables]);
     }
 
     #[cfg(feature = "liveliness")]
@@ -13716,34 +13635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
 
     #[cfg(feature = "liveliness")]
     fn undeclare_liveliness_token(&self, row: EntityRow) {
-        let Some(handle) = entity_handle::<kind::Token>(row) else {
-            return;
-        };
-        let _ = self.live_on_link(|core, tx| {
-            // A row of an earlier generation stands in no slot, and is retracted by nothing.
-            let Some(standing) = tables(&core.session.registry).tokens().get(handle) else {
-                return;
-            };
-            let (id, prefix) = (standing.id(), standing.key().prefix());
-            // The links are asked while the rows stand, which are their places in the replay's
-            // order: the token's, then the declaration's, which comes before every token.
-            let token_place = core.place_of(DeclaredRow::of(handle));
-            let keyexpr_place = core.prefix_retraction(prefix);
-            let Some(undeclared) = tables_mut(&mut core.session.registry).undeclare_token(handle)
-            else {
-                return;
-            };
-            #[cfg(feature = "group")]
-            core.transport.retract_from_groups(id);
-            // The rows went before the links are told: a send never finds the tables borrowed.
-            // The retraction names the key as the row named it, holding the key past the row.
-            let names = undeclared
-                .retraction
-                .as_ref()
-                .map(|retraction| retraction.names());
-            core.retract_at(token_place, Some(Retract::Token { id, names }), tx);
-            core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
-        });
+        self.undeclare_of(row, &[DeclaredTable::Tokens]);
     }
 
     #[cfg(feature = "liveliness")]

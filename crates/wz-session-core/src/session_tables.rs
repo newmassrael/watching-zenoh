@@ -1845,6 +1845,43 @@ pub struct Undeclared<T, R = ()> {
 /// the key `K` the retraction holds past the row.
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
 
+impl<T, R> Undeclared<T, R> {
+    /// The same undeclaration, with what the caller drops made into `U` by `into`.
+    fn taking<U>(self, into: impl FnOnce(T) -> U) -> Undeclared<U, R> {
+        Undeclared {
+            id: self.id,
+            taken: self.taken.map(into),
+            keyexpr: self.keyexpr,
+            named: self.named,
+            retraction: self.retraction,
+        }
+    }
+}
+
+/// What the caller drops, where it holds no lock, of a row of any table of entities undeclared
+/// through [`SessionTables::undeclare_row`]: the callback of a kind that has one; a token has
+/// none. The kind is the variant, so one undeclaration serves every kind.
+pub enum TakenRow<F: RowCallbacks> {
+    /// A subscriber's callback.
+    Subscriber(F::Subscriber),
+    /// A queryable's callback.
+    Queryable(F::Queryable),
+    /// A liveliness token, which calls nothing.
+    Token,
+    /// A liveliness subscriber's callback.
+    LivelinessSubscriber(F::LivelinessSubscriber),
+}
+
+/// The id and the declarations held ([`EntityKey::holds`]) of the entity row `row` names in
+/// `table`, where the tables keep the table and the row stands.
+fn entity_facts<K: DeclaredKind, R: Entity, P: Storage, const N: usize>(
+    table: Option<&SlotMap<K, R, N, P>>,
+    row: DeclaredRow,
+) -> Option<(EntityId, KeyHolds)> {
+    let row = table?.get(row.handle::<K>()?)?;
+    Some((row.entity_id(), row.key_holds()))
+}
+
 /// What an entity's retraction names beside its id, read off its row as the row went: the
 /// declaration and the rest of the key past it ([`RetractionKey`]), with the key that rest is read
 /// against, so the retraction is told once the row and the declarations it held went. The key is
@@ -3134,6 +3171,71 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             |_, _, _| (),
             |(), row| (row.map(LivelinessSubscriberRow::into_callback), ()),
         )
+    }
+
+    /// The id of the entity `row` names and the declarations its row holds, the one its key is
+    /// named by and the one of its own key ([`EntityKey::holds`]): read before it is undeclared,
+    /// for a caller that tells the peers of a row of any kind by one body. `None` for a row that
+    /// stands no more, a row of a table the tables do not keep, and a row of a table that holds
+    /// no entity (the key expressions, the write filters).
+    pub fn entity_of(
+        &self,
+        row: DeclaredRow,
+    ) -> Option<(EntityId, (Option<KeyexprHandle>, Option<KeyexprHandle>))> {
+        match row.table {
+            DeclaredTable::Subscribers => entity_facts(Some(&self.subscribers), row),
+            DeclaredTable::Queryables => entity_facts(self.kept_queryables(), row),
+            DeclaredTable::Tokens => entity_facts(self.kept_tokens(), row),
+            DeclaredTable::LivelinessSubscribers => {
+                entity_facts(self.kept_liveliness_subscribers(), row)
+            }
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// Undeclare the entity `row` names, of whichever kind its table keeps, as that kind's own
+    /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
+    /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
+    /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
+    /// undeclaration answers none, and for a row of a table that holds no entity.
+    pub fn undeclare_row(
+        &mut self,
+        row: DeclaredRow,
+    ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
+        match row.table {
+            DeclaredTable::Subscribers => Some(
+                self.undeclare_subscriber(row.handle()?)?
+                    .taking(TakenRow::Subscriber),
+            ),
+            DeclaredTable::Queryables => Some(
+                self.undeclare_queryable(row.handle()?)?
+                    .taking(TakenRow::Queryable),
+            ),
+            DeclaredTable::Tokens => Some(
+                self.undeclare_token(row.handle()?)?
+                    .taking(|()| TakenRow::Token),
+            ),
+            DeclaredTable::LivelinessSubscribers => {
+                let undeclared = self
+                    .undeclare_liveliness_subscriber(row.handle()?)?
+                    .taking(TakenRow::LivelinessSubscriber);
+                Some(Undeclared {
+                    id: undeclared.id,
+                    taken: undeclared.taken,
+                    keyexpr: undeclared.keyexpr,
+                    named: undeclared.named,
+                    retraction: None,
+                })
+            }
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// Whether the table of `row` still holds it in a slot, live or retired while a call of it
+    /// runs ([`SlotMap::holds_slot`]): the wait of an undeclaration of any kind, read through the
+    /// slots of its table alone.
+    pub fn holds_row(&self, row: DeclaredRow) -> bool {
+        self.slots_of(row.table).holds(row.row)
     }
 
     // ---- write filters, the Interests they hold, and matching listeners --------------------

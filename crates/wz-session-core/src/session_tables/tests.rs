@@ -6177,3 +6177,123 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     assert!(tables.retire_get(timed.handle).is_some());
     assert!(!tables.owes_ended_get(), "every end was handed out");
 }
+
+/// The facts of the entity a row names, read by its table: its id and the declarations it holds,
+/// as bits to compare.
+fn facts_of(
+    tables: &Tables,
+    row: DeclaredRow,
+) -> Option<(EntityId, Option<core::num::NonZeroU32>, bool)> {
+    tables
+        .entity_of(row)
+        .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
+}
+
+/// One undeclaration serves every kind of entity, the kind read off the row's table: each row is
+/// answered with its own id and its own callback, its hold of its prefix let go, and its table no
+/// longer holds it.
+///
+/// # Control
+///
+/// A row of a table that keeps no entity (a key expression's) is answered by nothing. An arm of
+/// `SessionTables::undeclare_row` that undeclared another kind's table, or wrapped the callback
+/// in another kind's variant, reds the `taken` line.
+#[test]
+fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
+    let mut tables = Tables::new();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let alone = tables.keyexprs().get(prefix.handle).unwrap().holds();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, form, 1)
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("demo/q", Locality::Any, true, form, 2)
+        .unwrap();
+    let token = tables.declare_token("demo/t", form).unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("demo/l", true, form, 3)
+        .unwrap();
+    let rows = [
+        DeclaredRow::of(sub.handle),
+        DeclaredRow::of(qbl.handle),
+        DeclaredRow::of(token.handle),
+        DeclaredRow::of(live.handle),
+    ];
+    let ids = [sub.id, qbl.id, token.id, live.id];
+    for (row, id) in rows.iter().zip(ids) {
+        assert_eq!(
+            facts_of(&tables, *row),
+            Some((id, Some(prefix.handle.to_bits()), false)),
+            "each row is read by its own table"
+        );
+        assert!(tables.holds_row(*row));
+    }
+    let keyexpr = DeclaredRow::of(prefix.handle);
+    assert!(tables.entity_of(keyexpr).is_none());
+    assert!(tables.undeclare_row(keyexpr).is_none());
+    let taken: Vec<(EntityId, u8, u32)> = rows
+        .iter()
+        .map(|row| {
+            let undeclared = tables.undeclare_row(*row).unwrap();
+            let (kind, callback) = match undeclared.taken.unwrap() {
+                TakenRow::Subscriber(n) => (0, n),
+                TakenRow::Queryable(n) => (1, n),
+                TakenRow::Token => (2, 0),
+                TakenRow::LivelinessSubscriber(n) => (3, n),
+            };
+            (undeclared.id, kind, callback)
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            (sub.id, 0, 1),
+            (qbl.id, 1, 2),
+            (token.id, 2, 0),
+            (live.id, 3, 3)
+        ]
+    );
+    for row in rows {
+        assert!(!tables.holds_row(row), "the row left its slot");
+        assert!(tables.entity_of(row).is_none());
+        assert!(
+            tables.undeclare_row(row).is_none(),
+            "a stale row is undeclared once"
+        );
+    }
+    assert_eq!(
+        tables.keyexprs().get(prefix.handle).unwrap().holds(),
+        alone,
+        "each kind let its hold go"
+    );
+}
+
+/// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
+/// until the last call ended and the row was let go: the one wait every kind's undeclaration
+/// reads.
+///
+/// # Control
+///
+/// `holds_row` read off the live rows alone (`Slots::rank_of`) answers false while the call
+/// runs, which reds the line marked "a call keeps it".
+#[test]
+fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
+    let mut tables = latched_tables();
+    let qbl = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(5))
+        .unwrap();
+    let row = DeclaredRow::of(qbl.handle);
+    let call = tables.begin_queryable(qbl.handle).unwrap();
+    let undeclared = tables.undeclare_row(row).unwrap();
+    assert!(undeclared.taken.is_none(), "a call of it runs");
+    assert!(tables.holds_row(row), "a call keeps it");
+    assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
+    assert!(ended::<CClosure<u32>>(call));
+    assert!(tables.release_queryable(qbl.handle).is_some());
+    assert!(!tables.holds_row(row));
+}
