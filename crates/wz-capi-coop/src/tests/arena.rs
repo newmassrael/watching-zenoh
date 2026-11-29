@@ -3423,6 +3423,85 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
     });
 }
 
+/// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
+/// refuses), once its runtime was made of the place it read out of its lend, its ports were handed
+/// to its links and its rooms, faces and admission were made beside the lend, lets go of the lend
+/// once, where it lies: what it made beside the lend, then the tables, then the arena, given back
+/// once and every byte of it. Turned red by a refusal there that leaves the lend held (its arena
+/// kept), lets go of it twice, or keeps the runtime that holds a count of the arena's memory.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
+    use super::{host_links, PosixLinks, LOOPBACK};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
+    use crate::engine::heap_refused;
+    use crate::{LinkCount, OpenKeyIds};
+    use wz_runtime_coop::link_cells::CountKind;
+    use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+
+    /// The bytes the heap refuses the ports' book.
+    const BOOK_BYTES: usize = 64;
+
+    /// The host's links, whose book of udp ports the heap refuses.
+    struct BookRefused(PosixLinks);
+
+    impl SessionLinks<LinkCount> for BookRefused {
+        type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+
+        type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+
+        type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+
+        fn waits(&self) -> Self::Waits {
+            self.0.waits()
+        }
+
+        fn open_acceptor(
+            &self,
+            port: u16,
+        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+            self.0.open_acceptor(port)
+        }
+
+        fn open_initiator(
+            &self,
+            to: Locator,
+        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+            self.0.open_initiator(to)
+        }
+
+        // The plan lays the links' cells out by the host's links, as an open over them does.
+        const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        fn link_cell_bytes(&self) -> usize {
+            self.0.link_cell_bytes()
+        }
+
+        fn lend_ports(&mut self, _ports: <LinkCount as CountKind>::Ports) -> Result<(), usize> {
+            Err(BOOK_BYTES)
+        }
+    }
+
+    let recorded = Recorded::leaked();
+    let refused = CoopEngine::open_made_in(
+        BookRefused(host_links(LOOPBACK, PosixTcpDial).waited_by_owner()),
+        PosixClock,
+        PosixEntropy,
+        client_config,
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        OpenStorage {
+            memory: recorded,
+            plan: PlanFrom::config(&HeldPlaces::NONE),
+        },
+    )
+    .err();
+    assert_eq!(refused, Some(heap_refused(BOOK_BYTES)));
+    recorded.given_back_once();
+}
+
 /// A plan laid out when the build is compiled is the plan an open lays out at run time, row by
 /// row: for a client of the build's limits, and for a client of the pico preset that dials as many
 /// endpoints as the build admits, the shape a build of fixed limits lays its arena out by. Turned
