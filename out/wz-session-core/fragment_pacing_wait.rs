@@ -15,6 +15,7 @@ use super::fragment_pacing_step;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn fragment_pacing_wait(fragment: bool, run: u32, burst: u32, gap_us: u64, written_at_us: u64, now_us: u64) -> fragment_pacing_step::FragmentPacingStepPayload {
     if !fragment {
         let other = fragment_pacing_step::FragmentPacingStepPayload { wait_us: 0, run: 0 };

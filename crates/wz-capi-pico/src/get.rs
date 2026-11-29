@@ -2843,7 +2843,11 @@ mod tests {
     /// kind: the place is taken from the kind's pool, held while a leg holds it, and given back
     /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
     /// from one pool whatever the kind, or one that mints a leg without holding the place.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness-get"
+    ))]
     #[test]
     fn a_query_and_a_snapshot_are_fanned_by_one_body() {
         use crate::object_slot::{Kind, Slot};

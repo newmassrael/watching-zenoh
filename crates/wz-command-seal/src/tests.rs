@@ -155,11 +155,11 @@ impl Es256Signer for Fixed {
     }
 }
 
-fn pinned_command() -> Command {
+fn pinned_command() -> Command<'static> {
     Command {
         verb: Verb::Reset,
         node: NODE,
-        object: Object {
+        object: Object::Peer {
             peer: PEER,
             generation: Some(7),
         },
@@ -168,9 +168,35 @@ fn pinned_command() -> Command {
     }
 }
 
+/// A key of the node's configuration, as a sealed write names it.
+const CONFIG_KEY: &str = "@/101112131415161718191a1b1c1d1e1f/peer/config/connect/endpoints";
+
+/// The value written to [`CONFIG_KEY`] in the tests.
+const CONFIG_VALUE: &[u8] = br#"["tls/192.168.100.1:7449"]"#;
+
+/// An object that fits `verb`: a write of [`CONFIG_VALUE`] to [`CONFIG_KEY`], or [`PEER`] with
+/// `generation` on a reset.
+fn object_of(verb: Verb, generation: u64) -> Object<'static> {
+    if verb.writes() {
+        Object::Write {
+            key: CONFIG_KEY,
+            value: digest_of(CONFIG_VALUE),
+        }
+    } else {
+        Object::Peer {
+            peer: PEER,
+            generation: verb.takes_generation().then_some(generation),
+        }
+    }
+}
+
 /// Open an object of these headers and payload, signed with zeros, under a verifier that accepts
-/// every signature: what the reader refuses on its own.
-fn open_unsigned(protected: &str, payload: &str) -> Result<Sealed, SealError> {
+/// every signature: what the reader refuses on its own, or the verb, the generation and the echo
+/// of what it opened.
+fn open_unsigned(
+    protected: &str,
+    payload: &str,
+) -> Result<(Verb, Option<u64>, Option<Echo>), SealError> {
     let bytes = assemble(&hex(protected), &hex(payload), &[0u8; SIGNATURE_LEN]);
     open_sealed(
         &bytes,
@@ -178,6 +204,7 @@ fn open_unsigned(protected: &str, payload: &str) -> Result<Sealed, SealError> {
         &mut granting(&[pinned_commander()]),
         &Recording::answering(true),
     )
+    .map(|sealed| (sealed.verb, sealed.object.generation(), sealed.echo))
 }
 
 #[test]
@@ -196,13 +223,14 @@ fn the_test_helpers_assemble_the_pinned_object() {
 fn the_pinned_object_opens_to_its_commander_and_its_command() {
     let verifier = Recording::answering(true);
     let mut window = granting(&[pinned_commander()]);
-    let sealed = open_sealed(&hex(PINNED_SEALED_HEX), &NODE, &mut window, &verifier)
-        .expect("the pinned object opens");
+    let bytes = hex(PINNED_SEALED_HEX);
+    let sealed =
+        open_sealed(&bytes, &NODE, &mut window, &verifier).expect("the pinned object opens");
     assert_eq!(zid_text(&sealed.commander), PINNED_ZID_TEXT);
     assert_eq!(sealed.verb, Verb::Reset);
     assert_eq!(
         sealed.object,
-        Object {
+        Object::Peer {
             peer: PEER,
             generation: Some(7)
         }
@@ -295,7 +323,8 @@ fn a_verified_command_of_a_commander_no_grant_names_takes_no_slot() {
     let other: Zid = [0x77; 16];
     let mut window = granting(&[other]);
     assert_eq!(window.accept(&other, 1), Ok(()));
-    let verified = verify_sealed(&hex(PINNED_SEALED_HEX), &NODE, &verifier).expect("verifies");
+    let bytes = hex(PINNED_SEALED_HEX);
+    let verified = verify_sealed(&bytes, &NODE, &verifier).expect("verifies");
     assert_eq!(verified.take(&mut window), Err(SealError::NoContext));
     assert_eq!(window.last(&other), Some(1));
     assert_eq!(
@@ -420,14 +449,16 @@ fn a_header_out_of_order_or_unprotected_is_not_the_format() {
 #[test]
 fn an_object_untagged_detached_or_followed_by_bytes_is_not_the_format() {
     let pinned = hex(PINNED_SEALED_HEX);
-    let open = |bytes: &[u8]| {
+    // A function and not a closure: the object it opens borrows the bytes it is handed, and a
+    // closure's signature cannot say so.
+    fn open(bytes: &[u8]) -> Result<Sealed<'_>, SealError> {
         open_sealed(
             bytes,
             &NODE,
             &mut granting(&[pinned_commander()]),
             &Recording::answering(true),
         )
-    };
+    }
     assert_eq!(open(&pinned[1..]), Err(SealError::Malformed), "untagged");
     let mut trailing = pinned.clone();
     trailing.push(0x00);
@@ -485,7 +516,7 @@ fn a_payload_that_does_not_match_its_verb_is_not_the_format() {
     }
     let close = payload_hex(CLOSE_HEX, "f6", "182a");
     assert_eq!(
-        open_unsigned(&protected, &close).map(|sealed| (sealed.verb, sealed.object.generation)),
+        open_unsigned(&protected, &close).map(|(verb, generation, _)| (verb, generation)),
         Ok((Verb::Close, None)),
         "the control: the same shape with null opens"
     );
@@ -498,10 +529,7 @@ fn every_verb_seals_and_opens_with_its_word() {
         let command = Command {
             verb,
             node: NODE,
-            object: Object {
-                peer: PEER,
-                generation: verb.takes_generation().then_some(3),
-            },
+            object: object_of(verb, 3),
             counter: at as u64,
             echo: None,
         };
@@ -526,7 +554,7 @@ fn the_longest_command_fills_the_stated_bounds_exactly() {
     let command = Command {
         verb: Verb::Reset,
         node: NODE,
-        object: Object {
+        object: Object::Peer {
             peer: PEER,
             generation: Some(u64::MAX),
         },
@@ -535,11 +563,25 @@ fn the_longest_command_fills_the_stated_bounds_exactly() {
     };
     let signer = Fixed::pinned();
     let mut out = [0u8; MAX_SEALED_LEN];
-    assert_eq!(seal(&command, &signer, &mut out), Ok(MAX_SEALED_LEN));
+    assert_eq!(seal(&command, &signer, &mut out), Ok(233));
+    assert_eq!(signer.signed.borrow()[0].len(), 177);
+
+    // The longest command of all is a write of the longest key.
+    let longest_key = "k".repeat(MAX_KEY_LEN);
+    let write = Command {
+        verb: Verb::Configure,
+        object: Object::Write {
+            key: &longest_key,
+            value: digest_of(b"v"),
+        },
+        ..command
+    };
+    let signer = Fixed::pinned();
+    assert_eq!(seal(&write, &signer, &mut out), Ok(MAX_SEALED_LEN));
     assert_eq!(signer.signed.borrow()[0].len(), MAX_TO_BE_SIGNED_LEN);
     let mut short = [0u8; MAX_SEALED_LEN - 1];
     assert_eq!(
-        seal(&command, &signer, &mut short),
+        seal(&write, &signer, &mut short),
         Err(SealError::BufferTooSmall)
     );
 }
@@ -548,7 +590,10 @@ fn the_longest_command_fills_the_stated_bounds_exactly() {
 fn seal_refuses_a_command_it_could_not_open_and_a_signer_that_does_not_sign() {
     let mut out = [0u8; MAX_SEALED_LEN];
     let mut no_generation = pinned_command();
-    no_generation.object.generation = None;
+    no_generation.object = Object::Peer {
+        peer: PEER,
+        generation: None,
+    };
     assert_eq!(
         seal(&no_generation, &Fixed::pinned(), &mut out),
         Err(SealError::Malformed)
@@ -573,6 +618,163 @@ fn seal_refuses_a_command_it_could_not_open_and_a_signer_that_does_not_sign() {
         seal(&pinned_command(), &silent, &mut out),
         Err(SealError::Signer)
     );
+}
+
+/// The payload of a write of [`CONFIG_VALUE`] to [`CONFIG_KEY`] at [`NODE`], counter 42, as
+/// `docs/command-seal.md` spells it: `["configure", node, [key, digest], counter]`, the key in its
+/// two-byte text head and the digest a byte string of 32.
+fn configure_payload_hex(key: &str, digest: &[u8]) -> String {
+    let mut text = std::format!("8469{}50{NODE_HEX}82", hex_of(b"configure"));
+    text.push_str(&std::format!(
+        "78{:02x}{}",
+        key.len(),
+        hex_of(key.as_bytes())
+    ));
+    text.push_str(&std::format!("58{:02x}{}", digest.len(), hex_of(digest)));
+    text.push_str("182a");
+    text
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| std::format!("{byte:02x}"))
+        .collect()
+}
+
+/// A write is sealed as its object says, `[key, digest]` with the key as written and the SHA-256 of
+/// the value, and opens to that object. Red if the digest were of anything but the value, or the
+/// object were written in another order or shape.
+#[test]
+fn a_write_seals_its_key_and_the_digest_of_its_value() {
+    // SHA-256 of "abc" (FIPS 180-2, appendix B.1): the digest is SHA-256 and nothing else.
+    assert_eq!(
+        hex_of(&digest_of(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let command = Command {
+        verb: Verb::Configure,
+        node: NODE,
+        object: object_of(Verb::Configure, 0),
+        counter: 42,
+        echo: None,
+    };
+    let signer = Fixed::pinned();
+    let mut out = [0u8; MAX_SEALED_LEN];
+    let len = seal(&command, &signer, &mut out).expect("seals");
+    let payload = hex(&configure_payload_hex(CONFIG_KEY, &digest_of(CONFIG_VALUE)));
+    assert_eq!(
+        signer.signed.borrow().as_slice(),
+        [to_be_signed(&hex(&protected_hex()), &payload)]
+    );
+    assert_eq!(
+        out[..len],
+        assemble(&hex(&protected_hex()), &payload, &pinned_signature())[..]
+    );
+    let sealed = open_sealed(
+        &out[..len],
+        &NODE,
+        &mut granting(&[pinned_commander()]),
+        &Recording::answering(true),
+    )
+    .expect("opens");
+    assert_eq!(sealed.verb, Verb::Configure);
+    assert_eq!(
+        sealed.object,
+        Object::Write {
+            key: CONFIG_KEY,
+            value: digest_of(CONFIG_VALUE),
+        }
+    );
+    assert_eq!(sealed.object.peer(), None);
+    assert_eq!(sealed.object.generation(), None);
+}
+
+/// An object of the other shape, an empty key, a key longer than the bound, a key that is not
+/// UTF-8 and a digest that is not 32 bytes are each refused, sealing and opening alike.
+#[test]
+fn a_write_whose_object_is_not_a_key_and_a_digest_is_not_the_format() {
+    let mut out = [0u8; MAX_SEALED_LEN];
+    let write = Command {
+        verb: Verb::Configure,
+        node: NODE,
+        object: object_of(Verb::Configure, 0),
+        counter: 42,
+        echo: None,
+    };
+    let long = "k".repeat(MAX_KEY_LEN + 1);
+    for object in [
+        object_of(Verb::Close, 0),
+        Object::Write {
+            key: "",
+            value: digest_of(CONFIG_VALUE),
+        },
+        Object::Write {
+            key: &long,
+            value: digest_of(CONFIG_VALUE),
+        },
+    ] {
+        let command = Command { object, ..write };
+        assert_eq!(
+            seal(&command, &Fixed::pinned(), &mut out),
+            Err(SealError::Malformed),
+            "{object:?}"
+        );
+    }
+    // A lifecycle verb that carries a write's object.
+    let close = Command {
+        verb: Verb::Close,
+        ..write
+    };
+    assert_eq!(
+        seal(&close, &Fixed::pinned(), &mut out),
+        Err(SealError::Malformed)
+    );
+
+    let protected = protected_hex();
+    let digest = digest_of(CONFIG_VALUE);
+    assert_eq!(
+        open_unsigned(&protected, &configure_payload_hex(CONFIG_KEY, &digest)),
+        Ok((Verb::Configure, None, None)),
+        "the control: the format opens"
+    );
+    let cases = [
+        (
+            configure_payload_hex(CONFIG_KEY, &digest[..31]),
+            "a digest of 31 bytes",
+        ),
+        (
+            configure_payload_hex(&long, &digest),
+            "a key longer than the bound",
+        ),
+        (
+            configure_payload_hex(CONFIG_KEY, &digest).replacen(
+                &std::format!("78{:02x}40", CONFIG_KEY.len()),
+                &std::format!("78{:02x}ff", CONFIG_KEY.len()),
+                1,
+            ),
+            "a key that is not UTF-8",
+        ),
+        (
+            configure_payload_hex(CONFIG_KEY, &digest).replacen(
+                &std::format!(
+                    "78{:02x}{}",
+                    CONFIG_KEY.len(),
+                    hex_of(CONFIG_KEY.as_bytes())
+                ),
+                &std::format!("50{PEER_HEX}"),
+                1,
+            ),
+            "a peer in place of the key",
+        ),
+    ];
+    for (payload, why) in cases {
+        assert_eq!(
+            open_unsigned(&protected, &payload),
+            Err(SealError::Malformed),
+            "{why}"
+        );
+    }
 }
 
 /// The node's echo of its last start.
@@ -622,7 +824,7 @@ fn an_echo_of_another_length_or_a_sixth_item_is_not_the_format() {
     }
     let good = std::format!("85{items}{echo_hex}");
     assert_eq!(
-        open_unsigned(&protected_hex(), &good).map(|sealed| sealed.echo),
+        open_unsigned(&protected_hex(), &good).map(|(_, _, echo)| echo),
         Ok(Some(BOOT_ECHO))
     );
 }
@@ -634,7 +836,8 @@ fn an_echo_of_another_length_or_a_sixth_item_is_not_the_format() {
 fn after_a_start_the_echo_is_asked_then_taken_then_a_replay_refused() {
     let mut fresh = Freshness::started(granting(&[pinned_commander()]), BOOT_ECHO);
     let verifier = Recording::answering(true);
-    let first = verify_sealed(&sealed_with_echo(43, None), &NODE, &verifier).expect("verifies");
+    let unechoed = sealed_with_echo(43, None);
+    let first = verify_sealed(&unechoed, &NODE, &verifier).expect("verifies");
     assert_eq!(
         fresh.take(first),
         Err(SealError::EchoRequired { echo: BOOT_ECHO })
@@ -655,13 +858,13 @@ fn after_a_start_the_echo_is_asked_then_taken_then_a_replay_refused() {
 mod with_ring {
     use super::*;
 
-    fn sealed_by(signer: &RingSigner, command: &Command) -> Vec<u8> {
+    fn sealed_by(signer: &RingSigner, command: &Command<'_>) -> Vec<u8> {
         let mut out = [0u8; MAX_SEALED_LEN];
         let len = seal(command, signer, &mut out).expect("seals");
         out[..len].to_vec()
     }
 
-    fn reset(counter: u64) -> Command {
+    fn reset(counter: u64) -> Command<'static> {
         Command {
             counter,
             ..pinned_command()
@@ -685,8 +888,9 @@ mod with_ring {
 
     #[test]
     fn the_pinned_object_an_independent_signer_made_verifies() {
+        let bytes = hex(PINNED_SEALED_HEX);
         let sealed = open_sealed(
-            &hex(PINNED_SEALED_HEX),
+            &bytes,
             &NODE,
             &mut granting(&[pinned_commander()]),
             &RingEs256,
@@ -703,20 +907,12 @@ mod with_ring {
             let command = Command {
                 verb,
                 node: NODE,
-                object: Object {
-                    peer: PEER,
-                    generation: verb.takes_generation().then_some(9),
-                },
+                object: object_of(verb, 9),
                 counter: counter as u64,
                 echo: None,
             };
-            let sealed = open_sealed(
-                &sealed_by(&signer, &command),
-                &NODE,
-                &mut window,
-                &RingEs256,
-            )
-            .expect("opens");
+            let bytes = sealed_by(&signer, &command);
+            let sealed = open_sealed(&bytes, &NODE, &mut window, &RingEs256).expect("opens");
             assert_eq!(sealed.commander, zid_of_point(&signer.point()));
             assert_eq!(
                 (sealed.verb, sealed.object, sealed.counter),

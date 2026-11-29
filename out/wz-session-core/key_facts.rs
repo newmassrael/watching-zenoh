@@ -15,6 +15,7 @@ use super::key_facts_schema;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn key_facts(text: &[u8], bounded: bool, chunk_bound: u32) -> key_facts_schema::KeyFactsSchemaPayload {
     let mut wild: bool = false;
     let mut doubled: bool = false;

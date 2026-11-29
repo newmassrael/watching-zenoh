@@ -547,7 +547,9 @@ LINE_BUDGET = 280
 #: mention of upstream's reply module became a needle on the struct it counts.
 #: 53 -> 52. S6 steps 3 to 5 removed the engine's POSIX shared-memory files, and a
 #: bare mention of upstream's segment module went with them.
-BARE_BUDGET = 52
+#: 52 -> 51. The peer tables' note of upstream's drop of an unknown undeclaration
+#: became a needle on one line.
+BARE_BUDGET = 51
 #: The root-less axis, after R2317 repaired the 49 citations that named a file
 #: gone at the pin. Same two-directional ratchet as LINE and BARE.
 #:
@@ -935,7 +937,8 @@ ROOTLESS_TOTAL_BUDGET = 465
 #: too, and is held by the same ratchet, since a path that moved breaks it the
 #: same way.
 #: 311 -> 309: two line citations of pico sources went with the code they annotated.
-PICO_LINE_BUDGET = 309
+#: 309 -> 308: the write-filter citations of the peer tables written as anchors.
+PICO_LINE_BUDGET = 308
 PICO_BARE_BUDGET = 126
 #: The basename axis, held both ways. MEASURED with the same grep: 2079
 #: `BASENAME_LINE_CITE` tokens over `tracked_files()`, of which 1187 name a file
@@ -951,7 +954,8 @@ PICO_BARE_BUDGET = 126
 #: serial parser and tty open by rooted path and needle instead of by file name and line.
 #: 1180 -> 1170: ten went with the code the twelfth pico ABI integration removed.
 #: 1170 -> 1169: a pico transport line citation went with the code it annotated.
-BASENAME_LINE_BUDGET = 1169
+#: 1169 -> 1164: line citations of foreign files went with the code they annotated.
+BASENAME_LINE_BUDGET = 1164
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete

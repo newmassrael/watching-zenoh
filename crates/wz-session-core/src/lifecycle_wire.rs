@@ -550,6 +550,84 @@ impl StatusVerdict {
     pub const WORDS: [&'static str; 2] = ["status", "refused"];
 }
 
+/// What a node's configuration write path did with a write the monitor permitted (decision D22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureOutcome {
+    /// The value was written to the key.
+    Written,
+    /// The key is not of this node's configuration space.
+    NotThisNode,
+    /// The node does not take that value for that key: a key it does not know, or a value that
+    /// does not read.
+    ValueRefused,
+}
+
+/// Why a write of the node's configuration was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureRefusal {
+    /// The node's authority does not admit writing that key.
+    NotPermitted,
+    /// The key is not of this node's configuration space.
+    NotThisNode,
+    /// The node does not take that value for that key.
+    ValueRefused,
+}
+
+impl ConfigureRefusal {
+    /// The sentence a querier is shown: plain ASCII with no quote or backslash.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::NotPermitted => "this node does not permit writing that key of its configuration",
+            Self::NotThisNode => "the key is not of this node's configuration",
+            Self::ValueRefused => "this node does not take that value for that key",
+        }
+    }
+}
+
+/// The answer to a write of the node's configuration (decision D22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureVerdict {
+    /// The value was written.
+    Configured,
+    /// The value was not written.
+    Refused(ConfigureRefusal),
+}
+
+impl ConfigureVerdict {
+    /// The verdict a write path's outcome amounts to.
+    pub const fn of(outcome: ConfigureOutcome) -> Self {
+        match outcome {
+            ConfigureOutcome::Written => Self::Configured,
+            ConfigureOutcome::NotThisNode => Self::Refused(ConfigureRefusal::NotThisNode),
+            ConfigureOutcome::ValueRefused => Self::Refused(ConfigureRefusal::ValueRefused),
+        }
+    }
+
+    /// Write the reply document: `{"verdict":"configured"}` or
+    /// `{"verdict":"refused","reason":"..."}`.
+    pub fn write_json<W: TextOut + ?Sized>(&self, out: &mut W) {
+        match self {
+            Self::Configured => out.push_str("{\"verdict\":\"configured\"}"),
+            Self::Refused(refusal) => {
+                out.push_str("{\"verdict\":\"refused\",\"reason\":\"");
+                out.push_str(refusal.words());
+                out.push_str("\"}");
+            }
+        }
+    }
+
+    /// The `verdict` word, for a declared set to be held to.
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Self::Configured => "configured",
+            Self::Refused(_) => "refused",
+        }
+    }
+
+    /// Every `verdict` word, for a declared set to be held to.
+    pub const WORDS: [&'static str; 2] = ["configured", "refused"];
+}
+
 /// The key of an open query, `@/<zid>/<whatami>/session/open/<peer-zid>`, read.
 ///
 /// The same six chunks `drive::LifecycleKey` reads, for the one verb a node

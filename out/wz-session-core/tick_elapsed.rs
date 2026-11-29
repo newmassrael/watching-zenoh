@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn tick_elapsed(now: u32, last: u32, timeout: u32) -> bool {
     return u32::wrapping_sub(now, last) >= timeout;
 }

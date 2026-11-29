@@ -12,22 +12,9 @@
 //! [`crate::keyexpr_match::keyexpr_intersects`] directly —
 //! no extension-trait split (R311dn-pre lift made this possible).
 
-// R311gb (Track 2) — String / Vec back the `alloc` wire side (the dispatch
-// params); the peer `declared` membership table is a `DeclaredQueryables` (S9a):
-// the map it always was on the growable backing and a bounded table on the fixed
-// one. The no-alloc control plane stores observers in a `BoundedVec` and fires
-// through the borrowed `DeclView` seam.
-#[cfg(feature = "storage-profile")]
-use crate::bounded::EpochCounter;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::bounded::KeyUnkept;
+// The peer's declarations, the observers and the matching watches are the one body of
+// `super::remote`, which every kind shares; this table and this peer pass the queryable's kind.
 use crate::bounded::{Profile, Static, Storage};
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::id_map::key_text_within;
-#[cfg(feature = "storage-profile")]
-use crate::id_map::{DeclaredQueryable, DeclaredQueryables, FixedIdMap, IdMap, IdRead, PeerIds};
-#[cfg(feature = "storage-profile")]
-use crate::row_pool::PeerSlot;
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
@@ -38,16 +25,12 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
 ))]
 use wz_codecs::lent::DeclareVariant;
 
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::decl_sink::BorrowedDecl;
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
-use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
+use crate::decl_sink::{DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
-use crate::declare::matching::{BoxedMatchingSink, MatchingWatchList};
+use crate::declare::matching::BoxedMatchingSink;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::driver_loop::DriverLoopOutcome;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::driver_loop::IterationEvent;
 #[cfg(feature = "storage-profile")]
@@ -55,32 +38,33 @@ use crate::locality::Locality;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
+use crate::wireexpr_resolve::MappingSpaces;
 
-// R311y797 — one peer-declared queryable, as the membership table holds
-// it, is a `DeclaredQueryable` (`crate::id_map`, S9a): the resolved keyexpr
-// AND the completeness the peer advertised on the declaration's
-// `QueryableInfo` ext.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-declare", feature = "session-matching")
+))]
+use super::remote::Criterion;
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
+use super::remote::DeclKind;
+use super::remote::{RemoteDeclPeer, RemoteDeclTable};
+
+/// The kind every body of this table and this peer is passed.
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
+const KIND: DeclKind = DeclKind::Queryable;
+
+// One peer-declared queryable, as the membership table holds it, is a
+// `PeerDeclaration` (`crate::id_map`): the resolved keyexpr AND the
+// completeness the peer advertised on the declaration's `QueryableInfo` ext.
 //
 // `complete` is not decoration. A querier targeting
-// [`QueryTarget::AllComplete`](crate::query_mode::QueryTarget) is asking
+// `QueryTarget::AllComplete` (`crate::query_mode::QueryTarget`) is asking
 // for responders that can answer its WHOLE keyexpr by themselves, so an
 // incomplete peer queryable is not a match for it however well the
 // keyexprs overlap — pico drops such a declaration from the write
 // filter's target list outright
-// (`vendor/zenoh-pico/src/net/filtering.c:206-207`). Until this round wz
-// stored the keyexpr alone, so every peer queryable read as complete and
-// an `AllComplete` querier was told `true` by responders that would
-// answer it partially or not at all. The flag is zenoh's
+// (`vendor/zenoh-pico/src/net/filtering.c:206-207`). The flag is zenoh's
 // `ext_info.complete` bit on `DeclareQueryable`
 // (`zenoh-protocol/src/network/declare.rs:440-460`); a declaration carrying
 // no such ext reads as `false`, which is upstream's own default
@@ -207,121 +191,18 @@ impl QuerierCriterion {
     }
 }
 
-/// R311y797 — the queryable-plane membership consult, the completeness-
-/// aware counterpart of [`crate::declare::declared_intersects`]. A free fn
-/// for the same reason that one is: the watch-list sweep consults the
-/// membership table while the watch list itself is mutably borrowed, which
-/// only disjoint FIELD borrows allow.
-///
-/// The two arms are upstream's, and they are NOT the same predicate:
-///
-/// * ordinary target — the declared keyexpr must INTERSECT the querier's
-///   (some literal key both would carry). zenoh
-///   `matching_status_local`'s `Queryables(false)` arm
-///   (`zenoh/src/api/session.rs:1887-1890`), pico's `!ctx->is_complete`
-///   short-circuit (`filtering.c:206`).
-/// * `AllComplete` — the declared queryable must itself be `complete` AND
-///   its keyexpr must INCLUDE the querier's (`declared ⊇ querier`), i.e.
-///   it can answer the whole question alone. zenoh's `Queryables(true)`
-///   arm (`session.rs:1891-1894`: `q.complete && q.key_expr.includes(..)`)
-///   and pico's (`filtering.c:207`,
-///   `msg->is_complete && _z_keyexpr_includes(msg->key, &ctx->key)`).
-///
-/// Inclusion is STRICTLY STRONGER than intersection, so a `true` under the
-/// `AllComplete` arm still predicts a real delivery — the dispatch filter
-/// [`Queryable::matches`](crate::query::QueryableRegistry) admits on
-/// intersection plus the same completeness conjunct, and every keyexpr
-/// pair this arm admits the dispatch admits too.
-///
-/// pico's `ctx->is_aggregate` escape (`filtering.c:207`, which waives the
-/// inclusion test for an AGGREGATE interest) has no counterpart here on
-/// purpose: wz never sets the AG bit — `InterestKinds` deliberately has no
-/// aggregate member (see the `declare-interest` atom) — so the waiver
-/// could only ever fire on a flag wz cannot emit.
-#[cfg(feature = "alloc")]
-fn declared_answers<'a, M, V>(declared: &M, criterion: &QuerierCriterion) -> bool
-where
-    M: IdRead<'a, V>,
-    V: DeclaredRow + 'a,
-{
-    declared_answers_for(
-        declared,
-        &criterion.keyexpr,
-        criterion.locality,
-        criterion.complete_required,
-        criterion.remote_includes,
-    )
-}
-
-/// [`declared_answers`] over the three knobs themselves, so a build with no
-/// owned [`QuerierCriterion`] (the slot profile) asks the same question with
-/// a borrowed keyexpr and no allocation.
-#[cfg(feature = "storage-profile")]
-fn declared_answers_for<'a, M, V>(
-    declared: &M,
-    keyexpr: &str,
-    locality: Locality,
-    complete_required: bool,
-    remote_includes: bool,
-) -> bool
-where
-    M: IdRead<'a, V>,
-    V: DeclaredRow + 'a,
-{
-    // R311y797 — the querier's own locality gates this half BEFORE the
-    // membership is consulted at all: a `Locality::SessionLocal` querier
-    // is not answered by any peer, so no peer declaration can make it
-    // match. pico refuses the same way, per remote target
-    // (`_z_write_filter_peer_allowed`, `net/filtering.c:66`).
-    if !locality.allows_remote() {
-        return false;
-    }
-    // On the fixed backing a keyexpr deeper than the chunk bound matches
-    // nothing, as the sibling scans answer an over-deep key; the matcher
-    // applies that bound itself, on both arms below.
-    if complete_required || remote_includes {
-        #[cfg(feature = "keyexpr-includes")]
-        {
-            IdRead::into_entries(*declared).any(|(_, candidate)| {
-                (candidate.complete() || !complete_required)
-                    && crate::keyexpr_match::keyexpr_includes(candidate.keyexpr(), keyexpr)
-            })
-        }
-        // `session-matching` forwards `keyexpr-includes` (Cargo.toml), and
-        // the poll's own `AllComplete` arm is reachable only through this
-        // fn, so this branch is unreachable in every build that can ask the
-        // question. It exists so the module still compiles for a consumer
-        // depending on the registry without the matching atom.
-        #[cfg(not(feature = "keyexpr-includes"))]
-        {
-            false
-        }
-    } else {
-        IdRead::into_entries(*declared).any(|(_, candidate)| {
-            crate::keyexpr_match::keyexpr_intersects(candidate.keyexpr(), keyexpr)
-        })
-    }
-}
-
-/// What the membership consult reads of a declared queryable, whichever storage policy
-/// holds it: the keyexpr it answers on and whether it answers for it completely.
-#[cfg(feature = "storage-profile")]
-trait DeclaredRow {
-    fn keyexpr(&self) -> &str;
-    /// Read only by the inclusion test, which `keyexpr-includes` builds.
-    #[cfg(feature = "keyexpr-includes")]
-    fn complete(&self) -> bool;
-}
-
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> DeclaredRow for DeclaredQueryable<P> {
-    fn keyexpr(&self) -> &str {
-        crate::bounded::KeyBacking::as_str(&self.keyexpr)
-    }
-
-    #[cfg(feature = "keyexpr-includes")]
-    fn complete(&self) -> bool {
-        self.complete
+/// The session's own half of a querier's verdict, as the one table asks it of a criterion: a
+/// publisher's criterion is not this table's.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-declare", feature = "session-matching")
+))]
+fn querier_half<'l>(
+    local: &'l dyn Fn(&QuerierCriterion) -> bool,
+) -> impl Fn(&Criterion) -> bool + 'l {
+    move |criterion: &Criterion| match criterion {
+        Criterion::Querier(querier) => local(querier),
+        Criterion::Publisher(_) => false,
     }
 }
 
@@ -358,150 +239,20 @@ pub struct RemoteQueryableTable<
     U: UndeclSink,
     P: Storage = Profile,
     M: MatchingReport = DefaultMatchingReport,
-> {
-    /// R311gb (Track 2) — shared 2-list observer machinery composed from
-    /// [`crate::decl_sink::DeclObserverPair`] (SSOT across the three
-    /// `DeclSink` registries). `D = BoxedDeclSink` / `U = BoxedUndeclSink`
-    /// on AP, consumer-supplied closed `enum`s on MCU.
-    observers: DeclObserverPair<D, U, P>,
-    /// R311kh — matching-listener watches (pico `Z_FEATURE_MATCHING`),
-    /// the Q-side mirror of the subscriber registry's list: re-evaluated
-    /// against the peer's `declared` table on every membership mutation, firing
-    /// each watch's sink on a verdict flip (the listener form of the
-    /// polling `Querier::get_matching_status`).
-    /// R311y797 — keyed by [`QuerierCriterion`] rather than a bare
-    /// keyexpr, so an `AllComplete` querier's watch keeps re-evaluating
-    /// under ITS target.
-    ///
-    /// A table that serves several peers keeps each watch's votes by peer, as
-    /// the subscriber twin does.
-    #[cfg(all(feature = "session-matching", feature = "alloc"))]
-    matching_watches: MatchingWatchList<M, QuerierCriterion>,
-    /// The sink type of a build with no matching listener, which keeps none.
-    #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-    matching_watches: core::marker::PhantomData<M>,
-}
+>(RemoteDeclTable<D, U, P, M>);
 
 /// What ONE peer has declared as queryables to this session: the table a peer
 /// writes. See [`RemoteQueryableRegistry`].
-pub struct RemoteQueryablePeer<P: Storage = Profile> {
-    /// R288 — peer-declared queryables tracked by `{id -> resolved
-    /// keyexpr}`. Populated on every inbound `DeclQueryable` whose
-    /// keyexpr resolves through the peer's alias table, and entries
-    /// removed on the matching `UndeclQueryable`. Backbone for
-    /// `Querier::get_matching_status` which iterates this map at
-    /// consult time to decide whether any currently-declared peer
-    /// queryable's keyexpr intersects the querier's keyexpr.
-    ///
-    /// Why a by-id table (rather than a Vec or BTreeMap): the membership
-    /// invariant is by id, undeclare removal is keyed by id, and the
-    /// only iteration consumer ([`Self::has_matching`]) does not
-    /// depend on ordering.
-    ///
-    /// R311gb (Track 2) — wire-side membership state (populated by
-    /// `dispatch_declare` consuming owned `Declare` records, read by
-    /// `has_matching`); `alloc`-gated per the borrow boundary.
-    /// R311y797 — the value is a [`DeclaredQueryable`], not a bare keyexpr:
-    /// the peer's advertised completeness is part of the membership fact.
-    ///
-    /// S9a — a [`DeclaredQueryables`]: a `HashMap` on the growable backing and,
-    /// on the fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`] rows whose
-    /// full state refuses a NEW id, counts it, and announces nothing for it.
-    #[cfg(feature = "storage-profile")]
-    declared: DeclaredQueryables<P>,
-    /// The most declarations `declared` holds (`MAX_REMOTE_DECLS`): what the creator of the
-    /// session's tables resolved ([`Self::limit_to`]), the build's value until it does. A
-    /// growable table refuses nothing by its room, so this is what bounds it; where the build
-    /// fixes the bound to the table's capacity it is held in no byte and the table refuses
-    /// alone.
-    #[cfg(feature = "storage-profile")]
-    quota: crate::limits::MaxRemoteDeclsHeld,
-    /// The longest keyexpr a row holds (`MAX_KEYEXPR_BYTES`): what the creator of the session's
-    /// tables resolved ([`Self::limit_keys_to`]), the build's value until it does. A
-    /// `DeclQueryable` whose keyexpr is longer is refused and counted in `oversize`, as one a fixed
-    /// row cannot hold is.
-    #[cfg(feature = "storage-profile")]
-    key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// `DeclQueryable`s refused because their keyexpr is longer than a row's
-    /// text. Counted with the table's own refusals.
-    #[cfg(feature = "storage-profile")]
-    oversize: u32,
-    /// `UndeclQueryable`s that named an id the table does not hold ([`Self::unknown_undeclares`]).
-    #[cfg(feature = "storage-profile")]
-    unknown_undeclares: u32,
-    /// Where the rows keep their keys ([`Storage::Keys`]): the session's key arena on the lent
-    /// policy, handed over with the session's other tables ([`Self::keep_keys_in`]). A
-    /// `DeclQueryable` whose key finds no room there is dropped and counted with the table's
-    /// refusals, as one the table has no room for is.
-    #[cfg(feature = "storage-profile")]
-    keys: P::Keys,
-    /// Moves after every change to `declared`: a shared counter on a policy that can
-    /// share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
-    #[cfg(feature = "storage-profile")]
-    epoch: P::Epoch,
-    /// The declarations that name a keyexpr the peer had already declared under another id and
-    /// with the same completeness, `{id -> the id the application was told it under}`: the
-    /// queryable twin of `RemoteSubscriberPeer::aliases`. A change of completeness is news and
-    /// is announced; a repeat of what the application knows is not.
-    #[cfg(feature = "alloc")]
-    aliases: crate::id_map::DeclaredAliases<P>,
-    /// The vote this peer's declarations give the matching watches of the application half it is
-    /// dispatched with: a half several faces share counts each face's peer apart. A build that
-    /// shares no half keeps none (`Self::voter`).
-    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
-    voter: crate::declare::matching::MatchingVoter,
-    /// Names the policy where no field above does (a build without the session
-    /// machinery). Zero-sized.
-    _policy: core::marker::PhantomData<P>,
-}
+pub struct RemoteQueryablePeer<P: Storage = Profile>(RemoteDeclPeer<P>);
 
 impl<P: Storage> Default for RemoteQueryablePeer<P> {
     fn default() -> Self {
-        Self {
-            #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::default(),
-            #[cfg(feature = "storage-profile")]
-            declared: DeclaredQueryables::<P>::default(),
-            #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            oversize: 0,
-            #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
-            #[cfg(feature = "storage-profile")]
-            keys: Default::default(),
-            #[cfg(feature = "storage-profile")]
-            epoch: <P::Epoch as Default>::default(),
-            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
-            voter: crate::declare::matching::MatchingVoter::next(),
-            _policy: core::marker::PhantomData,
-        }
-    }
-}
-
-impl<P: Storage> RemoteQueryablePeer<P> {
-    /// The vote this peer's declarations give a matching watch: its own where the build shares an
-    /// application half among several faces, and the one voter every peer shares where it does not.
-    #[cfg(feature = "session-matching")]
-    fn voter(&self) -> crate::declare::matching::MatchingVoter {
-        #[cfg(feature = "shared-application-half")]
-        {
-            self.voter
-        }
-        #[cfg(not(feature = "shared-application-half"))]
-        {
-            crate::declare::matching::MatchingVoter::SOLE
-        }
+        Self(RemoteDeclPeer::default())
     }
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the declared queryables are its ids table and the repeated declarations its pooled sequence (both
-// `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states
-// them; the key arena handle is its key handle of none; every count is zero, the epoch is its
-// epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
+// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteQueryablePeer<P> {}
 
 #[cfg(feature = "storage-profile")]
@@ -509,7 +260,7 @@ impl<P: crate::bounded::LaidOut> RemoteQueryablePeer<P> {
     /// Where a table at `at` keeps its handle to the key arena: the key line of a description
     /// ([`place_region`](crate::key_arena::place_region)) that hands it the arena.
     pub const fn key_line(at: usize) -> usize {
-        at.wrapping_add(core::mem::offset_of!(Self, keys))
+        RemoteDeclPeer::<P>::key_line(at.wrapping_add(core::mem::offset_of!(Self, 0)))
     }
 }
 
@@ -517,27 +268,7 @@ impl RemoteQueryablePeer<Static> {
     /// A peer of the static policy that has declared nothing. `const`, so a session
     /// slot that holds one can be a `static`.
     pub const fn new_static() -> Self {
-        Self {
-            #[cfg(feature = "storage-profile")]
-            declared: FixedIdMap::new(),
-            #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            oversize: 0,
-            #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
-            #[cfg(feature = "storage-profile")]
-            keys: crate::bounded::InlineKeys,
-            #[cfg(feature = "storage-profile")]
-            epoch: (),
-            #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::new_static(),
-            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
-            voter: crate::declare::matching::MatchingVoter::SOLE,
-            _policy: core::marker::PhantomData,
-        }
+        Self(RemoteDeclPeer::new_static())
     }
 }
 
@@ -565,10 +296,10 @@ impl RemoteQueryablePeer<crate::bounded::Lent> {
     pub fn keep_rows_in(
         &mut self,
         rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<DeclaredQueryable<crate::bounded::Lent>>,
+            crate::row_pool::Keyed<crate::id_map::PeerDeclaration<crate::bounded::Lent>>,
         >,
     ) {
-        self.declared.attach(&rows);
+        self.0.keep_rows_in(rows);
     }
 
     /// Keep the repeats of the queryables the peer declares from here on in rows of `repeats`, the
@@ -578,7 +309,7 @@ impl RemoteQueryablePeer<crate::bounded::Lent> {
         &mut self,
         repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
     ) {
-        self.aliases.attach(&repeats);
+        self.0.keep_repeat_rows_in(repeats);
     }
 }
 
@@ -591,38 +322,23 @@ impl RemoteQueryablePeer<crate::bounded::Heap> {
     /// The counter that moves after every change to what this peer has declared, to be
     /// read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        self.epoch.clone()
+        self.0.epoch()
     }
 }
 
 impl<P: Storage> RemoteQueryablePeer<P> {
-    /// Move the counter: what a change to `declared` ends with.
-    #[cfg(feature = "storage-profile")]
-    #[inline]
-    fn changed(&self) {
-        self.epoch.moved();
-    }
-
-    /// R288 — count of currently-declared peer queryables (those whose
-    /// inbound `DeclQueryable` has been dispatched and whose
-    /// `UndeclQueryable` has not). Exposed for diagnostic surfaces
-    /// (test fixtures, metrics) and for the `get_matching_status`
-    /// implementation that wants to short-circuit when no peer is
-    /// declared at all.
+    /// Count of currently-declared peer queryables (those whose inbound `DeclQueryable` has
+    /// been dispatched and whose `UndeclQueryable` has not).
     #[cfg(feature = "storage-profile")]
     pub fn declared_count(&self) -> usize {
-        Self::declared_ref(&self.declared, &self.keys).count()
+        self.0.declared_count(KIND)
     }
 
-    /// R288 — iterate over currently-declared peer queryables as
-    /// `(id, resolved_keyexpr)` pairs. Ordering is unspecified. Useful for
-    /// debug surfaces that want to enumerate every peer-side declaration; the
-    /// `has_matching` accessor below is the production consult path.
+    /// The currently-declared peer queryables as `(id, resolved_keyexpr)` pairs, in no stated
+    /// order.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .map(|(id, q)| (id, q.keyexpr.as_ref()))
+        self.0.iter_declared(KIND)
     }
 
     /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
@@ -631,137 +347,83 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     pub fn iter_declared_held(
         &self,
     ) -> impl Iterator<Item = (u64, &str, Option<&crate::key_arena::KeyRef>)> + '_ {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .map(|(id, q)| {
-                (
-                    id,
-                    q.keyexpr.as_ref(),
-                    crate::bounded::KeyBacking::held(&q.keyexpr),
-                )
-            })
+        self.0.iter_declared_held(KIND)
     }
 
-    /// R311y797 — [`Self::iter_declared`] carrying the third fact the
-    /// membership table now holds: the peer's advertised
-    /// `QueryableInfo::complete`. Separate from `iter_declared` rather
-    /// than replacing it because every existing consumer wants the pair
-    /// and would otherwise have to destructure a flag it ignores.
+    /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared_info(&self) -> impl Iterator<Item = (u64, &str, bool)> + '_ {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .map(|(id, q)| (id, q.keyexpr.as_ref(), q.complete))
+        self.0.iter_declared_info(KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
     /// resolved: a `DeclQueryable` for a NEW id that would leave more declarations than
     /// `quota` admits is refused and counted as a full table refuses it ([`Self::refusals`]),
-    /// and the declarations already held are kept, as a lowered soft limit keeps what it holds.
+    /// and the declarations already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
-        self.quota = quota;
+        self.0.limit_to(quota);
     }
 
     /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
     /// resolved: a `DeclQueryable` whose keyexpr is longer than `quota` admits is refused and
-    /// counted ([`Self::refusals`]), as one longer than a fixed row holds is, and the
-    /// declarations already held are kept.
+    /// counted ([`Self::refusals`]), and the declarations already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
-        self.key_quota = quota;
+        self.0.limit_keys_to(quota);
     }
 
-    /// The quota the peer's declared keyexprs are held to (`MAX_KEYEXPR_BYTES`): what the
-    /// creator of the session's tables stated ([`Self::limit_keys_to`]), the build's value until
-    /// it did.
+    /// The quota the peer's declared keyexprs are held to (`MAX_KEYEXPR_BYTES`).
     #[cfg(feature = "storage-profile")]
     pub fn key_quota(&self) -> crate::limits::MaxKeyexprBytesHeld {
-        self.key_quota
+        self.0.key_quota()
     }
 
     /// Keep the keys of the rows the peer declares from here on in `keys`: the session's key
     /// arena, on the lent policy. Rows lent from the space the keys before name are given back
-    /// first, through them, as no other keys reach them; rows a table keeps itself are kept.
+    /// first, through them; rows a table keeps itself are kept.
     #[cfg(feature = "storage-profile")]
     pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.release();
-        self.keys = keys;
+        self.0.keep_keys_in(KIND, keys);
     }
 
-    /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`): what the creator of the
-    /// session's tables stated ([`Self::limit_to`]), the build's value until it did.
+    /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`).
     #[cfg(feature = "storage-profile")]
     pub fn quota(&self) -> crate::limits::MaxRemoteDeclsHeld {
-        self.quota
+        self.0.quota()
     }
 
-    /// How many `DeclQueryable` this peer's table refused: for a NEW id because
-    /// it was full ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator
-    /// stated ([`Self::limit_to`]), or for a keyexpr longer than a row's text. Zero on
-    /// the growable backing while no quota is stated, as its room refuses nothing.
+    /// How many `DeclQueryable` this peer's table refused: for a NEW id because it was full
+    /// ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
+    /// ([`Self::limit_to`]), or for a keyexpr longer than a row's text.
     #[cfg(feature = "storage-profile")]
     pub fn refusals(&self) -> u32 {
-        Self::declared_ref(&self.declared, &self.keys)
-            .refusals()
-            .saturating_add(self.oversize)
+        self.0.refusals(KIND)
     }
 
-    /// How many `UndeclQueryable` named an id this peer's table does not hold: one the peer never
-    /// declared, one it already withdrew, or one the table refused when it was declared. Each
-    /// changed nothing and was told to no observer, as upstream drops it
-    /// (`zenoh/src/api/session.rs` @ `Undeclare Queryable for unknown id`; `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`). Kept when the table is forgotten.
+    /// How many `UndeclQueryable` named an id this peer's table does not hold. Each changed
+    /// nothing and was told to no observer. Kept when the table is forgotten.
     #[cfg(feature = "storage-profile")]
     pub fn unknown_undeclares(&self) -> u32 {
-        self.unknown_undeclares
+        self.0.unknown_undeclares()
     }
 
-    /// Backbone for `Querier::get_matching_status` (R288 surfaced
-    /// the API; R293 lifted the underlying matcher to honest
-    /// wildcard-vs-wildcard intersection). Returns `true` iff at
-    /// least one currently-declared peer queryable's keyexpr
-    /// intersects `query_keyexpr` under
-    /// [`crate::keyexpr_match::keyexpr_intersects`] — i.e.
-    /// there exists at least one literal `/`-separated keyexpr that
-    /// both sides match.
-    ///
-    /// The semantic covers every textbook case:
-    ///
-    /// * both literals — intersect iff byte-equal,
-    /// * one-side pattern covering the other-side literal (any
-    ///   `**` / `*` / `$*` shape) — intersect via the asymmetric
-    ///   pattern-vs-literal walk inside `keyexpr_intersects`,
-    /// * two-pattern overlap where neither contains the other
-    ///   (e.g. `home/*/temp` vs `*/sensor/temp` share
-    ///   `home/sensor/temp`) — intersect via the two-side
-    ///   `**`-backtracking recursion. This case was the R288
-    ///   bidirectional-asymmetric approximation's gap; R293 closed
-    ///   it.
-    ///
-    /// `peer-declared` keyexprs arrive over the wire as runtime
-    /// strings (resolved by `resolve_wireexpr` against the peer
-    /// keyexpr alias table); the wz spec's "compile-time fixed
-    /// KeyExpr set + O(1) table lookup" promise (Appendix C of the
-    /// SCE-forge RFC) governs wz's *own* declared keyexprs, not the
-    /// peer-side. The matcher here is therefore the production
-    /// answer for the peer-declared domain.
-    /// R311y797 — `has_matching` is the ordinary-target consult; a
-    /// querier whose target demands COMPLETE responders must ask through
-    /// [`Self::has_matching_for`], which reads the completeness this
-    /// registry now stores.
+    /// Backbone for `Querier::get_matching_status`, the ordinary-target consult: whether at
+    /// least one currently-declared peer queryable's keyexpr intersects `query_keyexpr` under
+    /// [`crate::keyexpr_match::keyexpr_intersects`]. A querier whose target demands COMPLETE
+    /// responders asks through [`Self::has_matching_for`].
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, query_keyexpr: &str) -> bool {
-        let declared = Self::declared_ref(&self.declared, &self.keys);
-        declared_answers_for(&declared, query_keyexpr, Locality::Any, false, false)
+        self.0
+            .reaches(KIND, query_keyexpr, Locality::Any, false, false)
     }
 
     /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
-    /// peers, under the pico rule: `has_matching_for` of that querier's criterion, asked
-    /// from the borrowed key with no criterion built, as a poll of what the peers declare is.
+    /// peers, under the pico rule, asked from the borrowed key with no criterion built.
     #[cfg(feature = "storage-profile")]
     pub fn answers_query(&self, query_keyexpr: &str, complete_required: bool) -> bool {
-        declared_answers_for(
-            &Self::declared_ref(&self.declared, &self.keys),
+        self.0.reaches(
+            KIND,
             query_keyexpr,
             Locality::Remote,
             complete_required,
@@ -769,14 +431,17 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         )
     }
 
-    /// R311y797 — the criterion-aware consult behind
-    /// `Querier::get_matching_status`: does any currently-declared peer
-    /// queryable ANSWER a querier described by `criterion`? See the
-    /// module-private `declared_answers` for the two arms and their
-    /// upstream sites.
+    /// The criterion-aware consult behind `Querier::get_matching_status`: does any
+    /// currently-declared peer queryable ANSWER a querier described by `criterion`?
     #[cfg(feature = "alloc")]
     pub fn has_matching_for(&self, criterion: &QuerierCriterion) -> bool {
-        declared_answers(&Self::declared_ref(&self.declared, &self.keys), criterion)
+        self.0.reaches(
+            KIND,
+            &criterion.keyexpr,
+            criterion.locality,
+            criterion.complete_required,
+            criterion.remote_includes,
+        )
     }
 
     /// [`Self::has_matching_for`] over the querier's own knobs, the keyexpr borrowed: a poll
@@ -789,111 +454,15 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         complete_required: bool,
         remote_includes: bool,
     ) -> bool {
-        declared_answers_for(
-            &Self::declared_ref(&self.declared, &self.keys),
-            keyexpr,
-            locality,
-            complete_required,
-            remote_includes,
-        )
+        self.0
+            .reaches(KIND, keyexpr, locality, complete_required, remote_includes)
     }
 
     /// Drop everything the peer declared, in place; the refusal count is kept.
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
     pub fn forget(&mut self) -> usize {
-        let dropped = {
-            let mut declared = Self::declared_mut(&mut self.declared, &self.keys);
-            let dropped = declared.count();
-            declared.reset();
-            dropped
-        };
-        #[cfg(feature = "alloc")]
-        Self::aliases_mut(&mut self.aliases, &self.keys).clear();
-        self.changed();
-        dropped
-    }
-
-    /// The id the application was told the queryable of `key` under, when the peer already holds
-    /// the same keyexpr with the same completeness, under `id` itself or another id.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "alloc",
-        feature = "codec-declare"
-    ))]
-    fn told_as(&self, key: &str, complete: bool) -> Option<u64> {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .find(|(_, held)| held.complete == complete && held.keyexpr.as_ref() == key)
-            .map(|(other, _)| {
-                Self::aliases_ref(&self.aliases, &self.keys)
-                    .told_as(other)
-                    .unwrap_or(other)
-            })
-    }
-}
-
-/// The peer's tables lent the space its keys name for each: the one place a view of each is made.
-/// A table and the keys are borrowed apart, so the peer's other fields stay usable beside a view.
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> RemoteQueryablePeer<P> {
-    /// The declarations lent their space, to bind and unbind.
-    fn declared_mut<'a>(
-        declared: &'a mut DeclaredQueryables<P>,
-        keys: &'a P::Keys,
-    ) -> <DeclaredQueryables<P> as PeerIds<DeclaredQueryable<P>, P::Keys>>::Mut<'a> {
-        // SAFETY: the peer attaches each of its tables only to the space its keys name for that
-        // table's slot (`keep_rows_in`, `keep_repeat_rows_in`), and `keep_keys_in` gives every row
-        // back through the old keys before it changes them, so the keys lend each table the space
-        // it was attached to.
-        unsafe { PeerIds::lend(declared, keys, PeerSlot::Queryables) }
-    }
-
-    /// The declarations lent their space, to read.
-    fn declared_ref<'a>(
-        declared: &'a DeclaredQueryables<P>,
-        keys: &'a P::Keys,
-    ) -> <DeclaredQueryables<P> as PeerIds<DeclaredQueryable<P>, P::Keys>>::Ref<'a> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { PeerIds::lend_ref(declared, keys, PeerSlot::Queryables) }
-    }
-
-    /// The repeats lent their space, to record and forget.
-    #[cfg(feature = "alloc")]
-    fn aliases_mut<'a>(
-        aliases: &'a mut crate::id_map::DeclaredAliases<P>,
-        keys: &'a P::Keys,
-    ) -> crate::id_map::LentAliases<'a, P> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend(keys, PeerSlot::QueryableRepeats) }
-    }
-
-    /// The repeats lent their space, to read.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "alloc",
-        feature = "codec-declare"
-    ))]
-    fn aliases_ref<'a>(
-        aliases: &'a crate::id_map::DeclaredAliases<P>,
-        keys: &'a P::Keys,
-    ) -> crate::id_map::LentAliasesRef<'a, P> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend_ref(keys, PeerSlot::QueryableRepeats) }
-    }
-
-    /// Give every lent row back through the keys that name its space; rows a table keeps itself
-    /// are kept.
-    fn release(&mut self) {
-        // SAFETY: as `declared_mut`'s.
-        unsafe {
-            PeerIds::release(&mut self.declared, &self.keys, PeerSlot::Queryables);
-        }
-        // SAFETY: as `declared_mut`'s.
-        #[cfg(feature = "alloc")]
-        unsafe {
-            self.aliases.release(&self.keys, PeerSlot::QueryableRepeats);
-        }
+        self.0.forget(KIND)
     }
 }
 
@@ -902,7 +471,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> Drop for RemoteQueryablePeer<P> {
     fn drop(&mut self) {
-        self.release();
+        self.0.release(KIND);
     }
 }
 
@@ -919,13 +488,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
     for RemoteQueryableTable<D, U, P, M>
 {
     fn default() -> Self {
-        Self {
-            observers: DeclObserverPair::default(),
-            #[cfg(all(feature = "session-matching", feature = "alloc"))]
-            matching_watches: MatchingWatchList::new(),
-            #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-            matching_watches: core::marker::PhantomData,
-        }
+        Self(RemoteDeclTable::default())
     }
 }
 
@@ -1176,11 +739,10 @@ impl<D: DeclSink, U: UndeclSink> RemoteQueryableTable<D, U, Profile> {
 
 /// The lines a region's description holds for one [`RemoteQueryableTable`] of the region policy: its
 /// watchers'.
-pub const REMOTE_QUERYABLE_TABLE_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
+pub const REMOTE_QUERYABLE_TABLE_LINES: usize = super::remote::REMOTE_DECL_TABLE_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the watchers are a `DeclObserverPair` of the
-// region policy (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none (`ZeroEmpty`) or no
-// field at all. Nothing drops a value, every list holding none.
+// SAFETY: of the region policy, at all zero bytes: the one application side is
+// (`RemoteDeclTable`'s), and the kind is no byte of it.
 unsafe impl<D: DeclSink, U: UndeclSink, M: MatchingReport> crate::bounded::ZeroEmpty
     for RemoteQueryableTable<D, U, crate::bounded::Region, M>
 {
@@ -1195,13 +757,7 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
         at: usize,
         rows: usize,
     ) -> crate::bounded::RegionLines<REMOTE_QUERYABLE_TABLE_LINES> {
-        crate::bounded::RegionLines::EMPTY.with(
-            &DeclObserverPair::<D, U, P>::places(
-                at.wrapping_add(core::mem::offset_of!(Self, observers)),
-                rows,
-            ),
-            0,
-        )
+        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)), rows)
     }
 }
 
@@ -1210,15 +766,9 @@ impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
     RemoteQueryableTable<D, U, crate::bounded::OnUse, M>
 {
     /// A table with no observer whose two observer lists hold at most `rows` rows each, taken at
-    /// each list's first observer ([`DeclObserverPair::counted`]).
+    /// each list's first observer ([`crate::decl_sink::DeclObserverPair::counted`]).
     pub fn counted(rows: usize) -> Self {
-        Self {
-            observers: DeclObserverPair::counted(rows),
-            #[cfg(all(feature = "session-matching", feature = "alloc"))]
-            matching_watches: MatchingWatchList::new(),
-            #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-            matching_watches: core::marker::PhantomData,
-        }
+        Self(RemoteDeclTable::counted(rows))
     }
 }
 
@@ -1226,63 +776,52 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
     pub fn limit_observers_to(&mut self, quota: crate::limits::MaxDeclObserversHeld) {
-        self.observers.limit_to(quota);
+        self.0.limit_observers_to(quota);
     }
 
-    /// R311gb-3d — install an explicit [`DeclSink`] observer (the
-    /// seam-native entry point; works on every profile). The `alloc`-only
-    /// [`on_queryable_declared`](RemoteQueryableTable::on_queryable_declared)
-    /// convenience wrapper funnels through here. Duplicate sinks allowed;
-    /// dispatch fires them in registration order. R311lb — returns the
-    /// registry-local observer id for
+    /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
+    /// profile). The `alloc`-only
+    /// [`on_queryable_declared`](RemoteQueryableTable::on_queryable_declared) wrapper funnels
+    /// through here. Duplicate sinks are allowed; dispatch fires them in registration order.
+    /// Returns the registry-local observer id for
     /// [`remove_queryable_declared_sink`](Self::remove_queryable_declared_sink).
     pub fn on_queryable_declared_sink(&mut self, sink: D) -> Result<u64, RegisterError> {
-        self.observers.install_decl(sink)
+        self.0.on_declared_sink(sink)
     }
 
-    /// R311gb-3d — install an explicit [`UndeclSink`] observer. The
-    /// `alloc`-only
-    /// [`on_queryable_undeclared`](RemoteQueryableTable::on_queryable_undeclared)
-    /// convenience wrapper funnels through here. R311lb — returns the
-    /// registry-local observer id for
+    /// Install an explicit [`UndeclSink`] observer. Returns the registry-local observer id for
     /// [`remove_queryable_undeclared_sink`](Self::remove_queryable_undeclared_sink).
     pub fn on_queryable_undeclared_sink(&mut self, sink: U) -> Result<u64, RegisterError> {
-        self.observers.install_undecl(sink)
+        self.0.on_undeclared_sink(sink)
     }
 
-    /// R311lb — remove the declaration observer keyed by `id` (the
-    /// return of
-    /// [`on_queryable_declared_sink`](Self::on_queryable_declared_sink)).
-    /// Returns whether one was removed; double removal is a `false`
-    /// no-op. The removal half of the Session-tier decl-listener
-    /// surface (R311lc).
+    /// Remove the declaration observer keyed by `id` (the return of
+    /// [`on_queryable_declared_sink`](Self::on_queryable_declared_sink)). Returns whether one
+    /// was removed; double removal is a `false` no-op.
     pub fn remove_queryable_declared_sink(&mut self, id: u64) -> bool {
-        self.observers.uninstall_decl(id)
+        self.0.remove_declared_sink(id)
     }
 
-    /// R311lb — remove the undeclaration observer keyed by `id`. Same
-    /// contract as
+    /// Remove the undeclaration observer keyed by `id`. Same contract as
     /// [`remove_queryable_declared_sink`](Self::remove_queryable_declared_sink).
     pub fn remove_queryable_undeclared_sink(&mut self, id: u64) -> bool {
-        self.observers.uninstall_undecl(id)
+        self.0.remove_undeclared_sink(id)
     }
 
     /// Number of installed `on_queryable_declared` callbacks.
     pub fn on_decl_len(&self) -> usize {
-        self.observers.decl_len()
+        self.0.on_decl_len()
     }
 
     /// Number of installed `on_queryable_undeclared` callbacks.
     pub fn on_undecl_len(&self) -> usize {
-        self.observers.undecl_len()
+        self.0.on_undecl_len()
     }
 
-    /// R311kh — register a matching-listener watch over `keyexpr`, the
-    /// Q-side mirror of the subscriber registry's
-    /// `declare_matching_listener`: fires on every verdict flip of
-    /// [`RemoteQueryablePeer::has_matching`]`(keyexpr)` caused by an inbound
-    /// `DeclQueryable` / `UndeclQueryable`, seeded with the current
-    /// verdict (registration fires only when already matching).
+    /// Register a matching-listener watch over `keyexpr` (pico `Z_FEATURE_MATCHING`): fires on
+    /// every verdict flip of [`RemoteQueryablePeer::has_matching`]`(keyexpr)` an inbound
+    /// `DeclQueryable` / `UndeclQueryable` causes. Returns the watch id for
+    /// [`Self::undeclare_matching_listener`].
     ///
     /// # Errors
     ///
@@ -1303,18 +842,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         ))
     }
 
-    /// R311y797 — [`Self::declare_matching_listener`] carrying the
-    /// querier's full criterion and the SESSION-LOCAL half of the current
-    /// verdict, the queryable-plane twin of the subscriber registry's
-    /// `declare_matching_listener_seeded` (R311y788).
-    ///
-    /// The seed decides whether registration fires (pico fires `true` at
-    /// registration when already matching,
-    /// `vendor/zenoh-pico/src/net/filtering.c:341-357`), so it must be the
-    /// SAME verdict the poll reports — including the local half, or a
-    /// querier whose only match is a queryable on its own session polls
-    /// `true` and is then told `true` again by a spurious registration
-    /// fire.
+    /// [`Self::declare_matching_listener`] with the querier's whole criterion and the
+    /// session-local half of the current verdict supplied by the caller. The seed decides
+    /// whether registration fires (pico fires `true` at registration when already matching,
+    /// `vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_ctx_add_callback(`),
+    /// so it is the verdict the poll reports.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
@@ -1323,98 +855,74 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         local_matching: bool,
         sink: M,
     ) -> u64 {
-        let matching_peer = peer.has_matching_for(&criterion).then_some(peer.voter());
-        self.matching_watches
-            .register(criterion, matching_peer, local_matching, sink)
+        self.0.declare_matching_listener_seeded(
+            KIND,
+            &peer.0,
+            Criterion::Querier(criterion),
+            local_matching,
+            sink,
+        )
     }
 
-    /// R311y797 — re-evaluate every matching watch after a change this
-    /// registry cannot see: a queryable declared or undeclared on THIS
-    /// session. The remote half is read from this registry's own
-    /// membership; `local_matching` supplies the local half, and receives
-    /// the watch's whole criterion because the local answer depends on the
-    /// querier's target too. Returns the number of watches that flipped.
+    /// Re-evaluate every matching watch after a change this registry cannot see: a queryable
+    /// declared or undeclared on THIS session. `local_matching` supplies the local half. Returns
+    /// the number of watches whose verdict flipped. An inbound declaration needs no such call:
+    /// [`Self::dispatch_declare_with_local`] re-evaluates.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
         peer: &RemoteQueryablePeer<Q>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
-        let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-        self.matching_watches.reevaluate(
-            peer.voter(),
-            |c| declared_answers(&held, c),
-            local_matching,
-        )
+        self.0
+            .reevaluate_matching(KIND, &peer.0, &querier_half(local_matching))
     }
 
-    /// R311y799 — the queryable-plane twin of
-    /// [`RemoteSubscriberRegistry::flush_declarations_on_link_loss`](crate::declare::subscriber::RemoteSubscriberRegistry::flush_declarations_on_link_loss);
-    /// read that one for pico's arm, for why a purge needs no `peer` key (the
-    /// side passed in is one session's), and for why the decl-listener surface
-    /// stays silent. pico makes no distinction between the two planes here — its
-    /// connection-dropped sweep drops SUBSCRIBER and QUERYABLE targets
-    /// alike, because both live in the same target list.
+    /// The peer's link died: drop every declaration it had made and re-evaluate the matching
+    /// watches. Returns the number of declarations dropped. The decl-listener surface
+    /// (`on_queryable_undeclared`) is not fired: pico's connection-dropped arm touches the
+    /// write-filter targets and nothing else
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `case _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED: {`).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
-        let _ = &local_matching;
-        let dropped = peer.forget();
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_answers(&held, c),
-                local_matching,
-            );
-        }
-        dropped
+        self.0
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, &querier_half(local_matching))
     }
 
-    /// R311kh — remove a matching-listener watch. Returns whether one
-    /// was removed.
+    /// Remove a matching-listener watch. Returns whether one was removed (pico
+    /// `_z_matching_listener_undeclare`).
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn undeclare_matching_listener(&mut self, id: u64) -> bool {
-        self.matching_watches.unregister(id)
+        self.0.undeclare_matching_listener(id)
     }
 
     /// Number of registered matching-listener watches.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn matching_listener_len(&self) -> usize {
-        self.matching_watches.len()
+        self.0.matching_listener_len()
     }
 
-    /// Route an inbound `Declare` envelope's inner body through the
-    /// remote-queryable callbacks. Same scope rules as
-    /// [`crate::declare::subscriber::RemoteSubscriberRegistry::dispatch_declare`]:
-    /// only `DeclQueryable` / `UndeclQueryable` arms route here,
-    /// others (Subscriber, Token, Kexpr, Final) are no-ops at this
-    /// layer.
-    /// R311gb (Track 2) — no-heap declaration fire: hand each installed
-    /// `on_decl` observer the borrowed [`DeclView`]. The MCU no-heap
-    /// fan-out SSOT; the wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) funnels through here
-    /// after updating the `declared` table. Returns the count fired.
+    /// No-heap declaration fire: hand each installed `on_decl` observer the borrowed
+    /// [`DeclView`]. Returns the count of observers fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
-        self.observers.fire_declared(view)
+        self.0.dispatch_declared_borrowed(view)
     }
 
-    /// R311gb (Track 2) — no-heap undeclaration fire: hand each installed
-    /// `on_undecl` observer the bare `id`. Returns the count fired.
+    /// No-heap undeclaration fire: hand each installed `on_undecl` observer the bare `id`.
+    /// Returns the count of observers fired.
     pub fn dispatch_undeclared(&mut self, id: u64) -> usize {
-        self.observers.fire_undeclared(id)
+        self.0.dispatch_undeclared(id)
     }
 
-    /// R311gb (Track 2) — `all(codec-declare, alloc)`-gated wire dispatch;
-    /// updates the `alloc` `declared` table then funnels through the
-    /// no-heap fire SSOT.
-    ///
-    /// S9a — `peer` is the declaring peer's side (its `declared` table), passed in
-    /// so one table serves many sessions.
+    /// Route an inbound `Declare` envelope's inner body through the remote-queryable callbacks.
+    /// Arms other than `DeclQueryable` / `UndeclQueryable` are other tables'. A keyexpr whose
+    /// mapping id is not declared yet drops the dispatch rather than firing on a partial keyexpr.
+    /// `peer` is the declaring peer's side, passed in so one table serves many sessions.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1425,24 +933,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.dispatch_declare_with_local(peer, body, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y797 — [`Self::dispatch_declare`] with the SESSION-LOCAL half
-    /// of the matching verdict supplied by the caller; the queryable-plane
-    /// twin of the subscriber registry's `dispatch_declare_with_local`
-    /// (R311y788).
-    ///
-    /// It is needed for the same reason that one is, and the failure it
-    /// prevents is the same: a watch is a predicate over "does ANYTHING
-    /// answer", so an inbound REMOTE undeclare that leaves a session-local
-    /// queryable still answering must not flip the watch to `false`. The
-    /// local half lives in a sibling observer field and is passed in
-    /// rather than mirrored here, so the fact stays in one place.
-    ///
-    /// S9a — a `DeclQueryable` the peer's table has no room for, or whose keyexpr
-    /// is longer than a row's text, is REFUSED: counted
-    /// ([`RemoteQueryablePeer::refusals`]), not recorded and not announced, so what
-    /// the application is told is what the table holds. The keyexpr resolves into
-    /// a bounded buffer, so the fixed backing absorbs a declaration without the
-    /// heap.
+    /// [`Self::dispatch_declare`] with the SESSION-LOCAL half of the matching verdict supplied by
+    /// the caller: a watch held `true` by a local queryable must not be flipped to `false` by an
+    /// unrelated remote undeclaration. A `DeclQueryable` the peer's table has no room for, or
+    /// whose keyexpr is longer than a row's text, is refused: counted
+    /// ([`RemoteQueryablePeer::refusals`]), not recorded and not announced.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1451,49 +946,18 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareOwnedVariant::CodecZenohDeclQueryable(decl) => {
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_into(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        peer.oversize = peer.oversize.saturating_add(1);
-                        return;
-                    }
-                };
-                // R311y797 — the completeness rides the SAME insert, read
-                // off this declaration's own `QueryableInfo` ext through
-                // the production `read_queryable_info` SSOT. A re-declare
-                // that only flips completeness (`false -> true`) therefore
-                // updates the stored flag in place, which is exactly the
-                // case upstream reuses the id for
-                // (`build_declare_queryable_reply_with_id`, pico
-                // `net/filtering.c:202`).
-                let complete =
-                    crate::queryable_info::read_queryable_info(decl.extensions.as_deref()).complete;
-                self.apply_declared(peer, decl.id, resolved, complete, local_matching);
-            }
-            DeclareOwnedVariant::CodecZenohUndeclQueryable(undecl) => {
-                self.apply_undeclared(peer, undecl.id, local_matching);
-            }
-            // Other sub-variants do not reach this registry.
-            _ => {}
-        }
+        self.0.dispatch_declare_with_local(
+            KIND,
+            &mut peer.0,
+            body,
+            peer_keyexpr_table,
+            &querier_half(local_matching),
+        );
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive
-    /// path lends ([`IterationEvent::InPlace`]): the same two arms, refusals and
-    /// fan-out over the declaration as it is decoded where its frame lies. The
-    /// keyexpr is resolved by [`resolve_wireexpr_view`] and the completeness is
-    /// read by the projection both forms share
-    /// ([`crate::queryable_info::read_queryable_info_in`]); what is done with them
-    /// is `apply_declared` for both.
+    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
+    /// as it is decoded where its frame lies.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -1506,202 +970,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareVariant::CodecZenohDeclQueryable(decl) => {
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        peer.oversize = peer.oversize.saturating_add(1);
-                        return;
-                    }
-                };
-                let complete = crate::queryable_info::read_queryable_info_in(
-                    crate::held_list::HeldList::entries(&decl.extensions),
-                )
-                .complete;
-                self.apply_declared(peer, decl.id, resolved, complete, local_matching);
-            }
-            DeclareVariant::CodecZenohUndeclQueryable(undecl) => {
-                self.apply_undeclared(peer, undecl.id, local_matching);
-            }
-            // Other sub-variants do not reach this registry.
-            _ => {}
-        }
+        self.0.dispatch_declare_view_with_local(
+            KIND,
+            &mut peer.0,
+            body,
+            peer_keyexpr_table,
+            &querier_half(local_matching),
+        );
     }
 
-    /// What a declared peer queryable does once its keyexpr and completeness are
-    /// read, whichever form carried the declaration: bind it in the peer's table
-    /// (refusing and counting past the table's room or a row's text), fan it to the
-    /// observers through the no-heap SSOT, and flip-fire the matching watches.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn apply_declared<Q: Storage>(
-        &mut self,
-        peer: &mut RemoteQueryablePeer<Q>,
-        id: u64,
-        resolved: &str,
-        complete: bool,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        // Consumed only by the `session-matching` re-evaluation below.
-        let _ = &local_matching;
-        #[cfg(feature = "alloc")]
-        let told_as = peer.told_as(resolved, complete);
-        // A repeat is kept as an alias, whose rows may be taken at their first alias: one they
-        // find no memory for is refused before anything of it is kept, as a declaration the
-        // table has no room for, so no id stands that the application was not told of.
-        #[cfg(feature = "alloc")]
-        if told_as.is_some_and(|told| told != id)
-            && !RemoteQueryablePeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).take_rows()
-        {
-            RemoteQueryablePeer::<Q>::declared_mut(&mut peer.declared, &peer.keys).count_refused();
-            return;
-        }
-        // R288 — track peer-declared queryable so
-        // get_matching_status can consult the membership at
-        // a later point. Late-arrival semantics — a
-        // subsequent declare with the same id overwrites
-        // the prior entry (peer renamed the keyexpr), which
-        // matches zenoh-pico's same-id-replaces behaviour.
-        let text = match key_text_within::<Q>(&peer.keys, resolved, peer.key_quota) {
-            Ok(text) => text,
-            Err(KeyUnkept::TooLong) => {
-                peer.oversize = peer.oversize.saturating_add(1);
-                return;
-            }
-            // No room where the rows keep their keys: dropped and counted as a declaration the
-            // table has no room for, as zenoh-pico drops one its heap cannot hold.
-            Err(KeyUnkept::NoRoom) => {
-                RemoteQueryablePeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-                    .count_refused();
-                return;
-            }
-        };
-        // Past the room or the quota: refused and counted by the table, and announced to no
-        // observer, so what they are told is what the table holds.
-        let quota = peer.quota;
-        if RemoteQueryablePeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-            .bind_within(
-                id,
-                DeclaredQueryable {
-                    keyexpr: text,
-                    complete,
-                },
-                |count| quota.admits(count),
-            )
-            .is_err()
-        {
-            return;
-        }
-        peer.changed();
-        // A queryable the peer already declared with this completeness is not news: the row is
-        // kept for a withdrawal by either id and the application hears of it once.
-        #[cfg(feature = "alloc")]
-        match told_as {
-            Some(told) => {
-                if told != id {
-                    RemoteQueryablePeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys)
-                        .insert(id, told);
-                }
-                return;
-            }
-            None => {
-                RemoteQueryablePeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).remove(id);
-            }
-        }
-        // The key as the row just bound keeps it, so a holder that reads it past the call holds
-        // its block rather than copy it.
-        let view = BorrowedDecl {
-            id,
-            keyexpr: resolved,
-            held: RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys)
-                .find(id)
-                .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
-        };
-        self.dispatch_declared_borrowed(&view);
-        // R311kh — membership changed: flip-fire the matching
-        // watches (disjoint field borrows via the free-fn consult).
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_answers(&held, c),
-                local_matching,
-            );
-        }
-    }
-
-    /// What an undeclared peer queryable does, whichever form carried the
-    /// undeclaration: drop the membership entry first (so a `get_matching_status`
-    /// fired from inside the `on_undecl` chain observes the post-undeclare state;
-    /// a missing id is counted and silent), fan it to the observers, and flip-fire the
-    /// matching watches.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn apply_undeclared<Q: Storage>(
-        &mut self,
-        peer: &mut RemoteQueryablePeer<Q>,
-        id: u64,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        let _ = &local_matching;
-        // Whether another declaration still names the queryable `id` named, read before the row
-        // goes and by reference (the receive of a record costs the heap nothing).
-        #[cfg(feature = "alloc")]
-        let remains = {
-            let declared = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            declared.find(id).is_some_and(|row| {
-                declared.into_entries().any(|(other, held)| {
-                    other != id
-                        && held.complete == row.complete
-                        && held.keyexpr.as_ref() == row.keyexpr.as_ref()
-                })
-            })
-        };
-        // An id the table does not hold changes nothing, so neither the observers nor the
-        // matching watches hear of it and the counter stands.
-        if RemoteQueryablePeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-            .unbind(id)
-            .is_none()
-        {
-            peer.unknown_undeclares = peer.unknown_undeclares.saturating_add(1);
-            return;
-        }
-        peer.changed();
-        // Told gone when the last declaration of the queryable goes, under the id it was told
-        // by (`RemoteSubscriberPeer::aliases` for the reading).
-        #[cfg(feature = "alloc")]
-        let report = {
-            let told =
-                RemoteQueryablePeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).remove(id);
-            if remains {
-                return;
-            }
-            told.unwrap_or(id)
-        };
-        #[cfg(not(feature = "alloc"))]
-        let report = id;
-        self.dispatch_undeclared(report);
-        // R311kh — see `apply_declared`.
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteQueryablePeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_answers(&held, c),
-                local_matching,
-            );
-        }
-    }
-
-    /// Drain a `Vec<NetworkMessage>` through [`Self::dispatch_declare`].
-    /// Mirror of the sibling registries.
+    /// Drain a `Vec<NetworkMessage>` (typically the `FramePayload.messages` field the
+    /// production driver loop surfaces) through [`Self::dispatch_declare`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1712,8 +991,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.dispatch_messages_with_local(peer, messages, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y797 — [`Self::dispatch_messages`] threading the session-local
-    /// half through to [`Self::dispatch_declare_with_local`].
+    /// [`Self::dispatch_messages`] carrying the session-local half of the matching verdict; see
+    /// [`Self::dispatch_declare_with_local`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1722,20 +1001,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        for message in messages {
-            if let NetworkMessage::Declare(decl) = message {
-                self.dispatch_declare_with_local(
-                    peer,
-                    &decl.body,
-                    peer_keyexpr_table,
-                    local_matching,
-                );
-            }
-        }
+        self.0.dispatch_messages_with_local(
+            KIND,
+            &mut peer.0,
+            messages,
+            peer_keyexpr_table,
+            &querier_half(local_matching),
+        );
     }
 
-    /// `IterationEvent` adapter; mirror of the sibling registries.
+    /// Pulls the records out of an iteration event and forwards them to
+    /// [`Self::dispatch_messages`]; other events are no-ops.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1746,12 +1022,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.dispatch_iteration_event_with_local(peer, event, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y797 — [`Self::dispatch_iteration_event`] threading the
-    /// session-local half; the entry point the observer fan uses, so an
-    /// inbound frame's declarations re-evaluate against BOTH halves.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
+    /// [`Self::dispatch_iteration_event`] carrying the session-local half of the matching
+    /// verdict; see [`Self::dispatch_declare_with_local`]. The entry point the production
+    /// observer fan uses.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1760,33 +1033,59 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with_local(
-                        peer,
-                        messages,
-                        peer_keyexpr_table,
-                        local_matching,
-                    );
-                }
-            }
-            // A Declare the in-place receive path lends where its frame lies.
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    self.dispatch_declare_view_with_local(
-                        peer,
-                        &declare.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        local_matching,
-                    );
-                }
-            }
-            _ => {}
-        }
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            &querier_half(local_matching),
+        );
+    }
+
+    /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
+    /// as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        messages: &[NetworkMessage],
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
+    }
+
+    /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
+    /// verdict, as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) -> usize {
+        self.0
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
+    }
+
+    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
+    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
+    /// own kind's criteria alone, so the caller writes no half of this kind's.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        event: IterationEvent<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            local,
+        );
     }
 }
 

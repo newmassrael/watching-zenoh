@@ -14,7 +14,6 @@
 
 mod one_thread_lock;
 
-use core::mem::MaybeUninit;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
 
@@ -60,16 +59,19 @@ pub(crate) trait LockForm: ThreadForm {
     /// `place` is valid for writes of a [`Self::Lock`] and aligned for it, and what it held is
     /// overwritten without being dropped. The lock is not moved from `place` until it is dropped
     /// there (`drop_in_place`).
+    // Its callers are the faces of the read that steps each face itself (`engine::direct`, a
+    // build without the round) and the form's own tests; every other lock is made in two steps.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     unsafe fn init_at<T>(
         place: NonNull<Self::Lock<T>>,
-        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
     ) {
         // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands back is
         // written by `make` before anything reads it.
         unsafe {
             let field = Self::init_lock_at(place);
-            let made: *const T = make(&mut *field.as_ptr().cast::<MaybeUninit<T>>());
+            let made: *const T = make(&mut *field.as_ptr().cast::<core::mem::MaybeUninit<T>>());
             assert!(
                 core::ptr::eq(made, field.as_ptr()),
                 "the value is written in the place it was handed"
@@ -77,12 +79,12 @@ pub(crate) trait LockForm: ThreadForm {
         }
     }
 
-    /// [`Self::init_at`] in two steps: the lock, nobody holding it, made in `place` now, and the
+    /// `Self::init_at` in two steps: the lock, nobody holding it, made in `place` now, and the
     /// place of its value handed back for the caller to write there, so a value of many parts is
     /// written part by part where it stays and never whole in a frame on its way.
     ///
     /// # Safety
-    /// As for [`Self::init_at`]; and the caller writes a whole `T` at the place handed back before
+    /// As for `Self::init_at`; and the caller writes a whole `T` at the place handed back before
     /// the lock is taken, dropped, or reached by another thread.
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
