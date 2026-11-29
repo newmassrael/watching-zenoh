@@ -4238,6 +4238,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
+                links: RowLinks::ANY,
                 complete: row.complete,
             };
             if query.reaches(found) {
@@ -5122,6 +5123,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> QueryableRows
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                     complete: row.complete,
                 };
                 f(found, handle, RowAccess::InPlace(&row.callback));
@@ -5135,6 +5137,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> QueryableRows
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                     complete: row.complete,
                 };
                 f(found, handle, RowAccess::Held(&mut row.callback));
@@ -5151,6 +5154,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> QueryableRows
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
+                links: RowLinks::ANY,
                 complete: row.complete,
             })
         })
@@ -5211,7 +5215,7 @@ impl<T: crate::query::LocalQueryables> crate::query::LocalQueryables for AbsentT
         &mut self,
         _keyexpr: &str,
         _keyexpr_facts: KeyFacts,
-        _is_remote: bool,
+        _heard: HeardFrom,
         _target: Option<crate::query_mode::QueryTarget>,
         _deliver: D,
     ) -> usize {
@@ -5247,11 +5251,11 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> crate::query::LocalQueryables
         &mut self,
         keyexpr: &str,
         keyexpr_facts: KeyFacts,
-        is_remote: bool,
+        heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, is_remote, target, deliver)
+        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
     }
 }
 

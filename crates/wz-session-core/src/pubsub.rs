@@ -2588,7 +2588,7 @@ pub(crate) struct RowRef<'a> {
 /// Where a message the subscribers are matched against comes from: the session itself, or a peer
 /// through the face whose link [`FaceLink`] names, which a row hears only when its links admit it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HeardFrom {
+pub enum HeardFrom {
     /// The session's own publish.
     Session,
     /// A peer's message, through the face of this link.
@@ -2597,7 +2597,7 @@ pub(crate) enum HeardFrom {
 
 impl HeardFrom {
     /// From a peer through `face` when `remote`, else from the session.
-    pub(crate) const fn remote_through(remote: bool, face: FaceLink) -> Self {
+    pub const fn remote_through(remote: bool, face: FaceLink) -> Self {
         if remote {
             Self::Peer(face)
         } else {

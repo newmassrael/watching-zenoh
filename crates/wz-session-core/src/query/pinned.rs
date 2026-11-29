@@ -98,9 +98,11 @@ impl PinnedQuery<'_> {
         self.next
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query.
+    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query. The walk
+    /// is over the table set's rows, which state no links, so no face is named.
     pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
-        row.reaches(self.keyexpr, self.facts, true, self.target)
+        let heard = crate::pubsub::HeardFrom::Peer(crate::link_restriction::FaceLink::UNNAMED);
+        row.reaches(self.keyexpr, self.facts, heard, self.target)
     }
 
     /// The walk reached the queryable at `place`, and goes on after it.

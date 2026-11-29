@@ -4100,7 +4100,10 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let fired = tables.queryables.fire_matching_queryables(
             "q/a",
             KeyFacts::of("q/a"),
-            remote,
+            crate::pubsub::HeardFrom::remote_through(
+                remote,
+                crate::link_restriction::FaceLink::UNNAMED,
+            ),
             target,
             |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
         );
