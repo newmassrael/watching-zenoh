@@ -140,6 +140,26 @@ generated one and each second copy per output, not the message's bytes.
   laid.is_ok())`), if the `None if windowless` arm loses its guard, or if the counted window is
   not filled to `Some(0)`); `lent_response::tests` and `lent_request::tests` as before hold the two
   writers' places.
+- **F2.** The reply is written by the codec's generated writer: `ResponseWriter::write_layout` is
+  `ResponseWire::write_source` over the reply's parts (`with_parts`, the codec's `ResponseParts`,
+  `ReplyParts`, `MsgPutParts`, `MsgDelParts`, `ErrParts` over the stage's borrowed fields) into
+  `Layout`, out of line, so the generated envelope, Reply, Put, Del and Err writers are one copy
+  over one sink for the count, the slot and the sink in turn. The hand layout (`BodyView`,
+  `BodyExtras`, `write_encoding`, `direct_view`, `direct_bounds`, the header flag constants) is
+  gone; a field past its bound is refused by the parts' own construction (`codec_owned::sent`,
+  `sent_suffix`), `LengthOutOfRange` before a byte is laid out, which `store_tx` keeps nothing of.
+  The parts' construction was the tests' reference; the tests' `encode_generic` is now the same
+  parts through the codec's `encode_source` into a vector, and the independent reference is the
+  owned path (`QueryReply::into_response`). Tests as before: `a_reply_is_written_as_the_owned_path_writes_it`
+  and `an_err_is_written_as_the_owned_path_writes_it` (red if `with_reply_parts` drops the
+  timestamp, the encoding or an entry, or `with_envelope` names the key or the QoS otherwise than
+  the owned reply), `a_reply_past_a_protocol_bound_is_refused_by_both_paths` (red if a bound's
+  `sent` is taken out), `a_reply_that_does_not_fit_is_refused_whole` and
+  `a_buffer_that_hands_out_no_window_is_written_in_turn` (the layout's places). Expected: codec
+  -800 to +600 B in the `queryable` step and the full case (section 4), `pico-client-coop-nostd`
+  byte for byte (no `codec-response`), receive Ir unchanged; the reply's send Ir is to be read by
+  `opprofile` (the generated walk reads its parts through the source trait where the hand layout
+  stored bytes directly).
 
 ## 6. Verification (the main session's)
 
@@ -150,3 +170,9 @@ Listed per step with the commit, in section 5.
   and `... --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
   (as twin-query section 5 counts them); clippy of `wz-session-core` with `--features codec-response --all-targets`
   and `--no-default-features --features alloc,codec-request --all-targets`.
+- F2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response,transport-fragmentation lent_response::`
+  (8), `... --features codec-response,pubsub-timestamp,pubsub-attachment,reply-source-info,pubsub-encoding,query-reply-err,transport-fragmentation lent_response::`
+  (10), `... --features shared-key-ids,codec-response lent_response::` (9); clippy of `wz-session-core`
+  with `--features codec-response --all-targets`, with `--no-default-features --features alloc,codec-response --all-targets`
+  and with `--no-default-features --features codec-response,transport-shm` (the parts' shared-memory arm);
+  the group's reply: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
