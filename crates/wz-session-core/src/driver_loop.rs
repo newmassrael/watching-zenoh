@@ -1805,6 +1805,14 @@ pub trait EventSink {
     /// One event of the session's drive loop.
     fn event(&mut self, event: IterationEvent<'_, '_>);
 
+    /// Whether `record`, read by the one receive walk, is handed at all ([`Self::record`]): a
+    /// host whose ingress refuses it answers [`Admission::Drop`], and the walk goes on to the
+    /// next record. Asked once for each record, before it is handed. Defaults to delivering every
+    /// record, which is the whole of the question for a host that states no ingress.
+    fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
+        Admission::Deliver
+    }
+
     /// One record of an inbound frame, lent for the call. Defaults to the event that
     /// carries it ([`IterationEvent::InPlace`]).
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
@@ -1964,6 +1972,10 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         self.sink.event(event)
     }
 
+    fn admit(&mut self, record: &InPlaceRecord<'_, '_>) -> Admission {
+        self.sink.admit(record)
+    }
+
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.sink.record(record)
     }
@@ -2111,8 +2123,19 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             Some(member) => scope_lent_record(record, member, &mut scoped),
             None => record,
         };
-        sink.record(record);
+        if sink.admit(&record) == Admission::Deliver {
+            sink.record(record);
+        }
     }
+}
+
+/// What a host answers of one record before it is handed ([`EventSink::admit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Hand the record ([`EventSink::record`]).
+    Deliver,
+    /// Hand it nowhere: the host's ingress refuses it.
+    Drop,
 }
 
 /// The record a walk LENT ([`crate::network_message::try_for_each_record`]) carries, with the
@@ -2912,5 +2935,82 @@ mod record_view_tests {
             crate::qos::Priority::DEFAULT,
         );
         assert!(none.is_none());
+    }
+}
+
+/// The admission the one receive walk asks of its host before it hands a record.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "codec-declare",
+    feature = "session-unicast",
+    feature = "rx-lent-control",
+    feature = "rx-control"
+))]
+mod admission_tests {
+    use super::{report_lent_record, Admission, EventSink, InPlaceRecord, IterationEvent};
+
+    /// A host that counts the records it was handed, refusing all of them when `refuses`.
+    struct Host {
+        refuses: bool,
+        handed: usize,
+    }
+
+    impl EventSink for Host {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn admit(&mut self, _record: &InPlaceRecord<'_, '_>) -> Admission {
+            if self.refuses {
+                Admission::Drop
+            } else {
+                Admission::Deliver
+            }
+        }
+
+        fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+            self.handed += 1;
+        }
+    }
+
+    /// A record the host admits is handed, and one it refuses is not. Red on a walk that hands a
+    /// record without asking (`report_lent_record`'s admission), which hands the refused one too.
+    #[test]
+    fn a_record_the_host_refuses_is_handed_nowhere() {
+        use sce_forge_runtime::codec::SceCursor;
+        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        for refuses in [false, true] {
+            let mut host = Host { refuses, handed: 0 };
+            report_lent_record(
+                crate::network_message::WalkedRecord::Lent(super::RecordView::Declare(&declare)),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+                #[cfg(all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "session-unicast",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate"),
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                None,
+                &mut host,
+            );
+            assert_eq!(host.handed, usize::from(!refuses), "refused: {refuses}");
+        }
     }
 }
