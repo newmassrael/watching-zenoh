@@ -187,6 +187,17 @@ generated one and each second copy per output, not the message's bytes.
   (`lent_response`, `lent_request`, `LentDeclaration::write_wire`) calls under the module's own
   cfg. Expected: no bytes (a dead item), `lent_layout::` 7 tests in every build.
 
+- **F4, read: taken by F3.** The `DeclKexprWire`, `DeclTokenWire` and `DeclSubscriberWire`
+  bodies over `TxSink` of section 1.1 are `write_source::<DeclXIn<Lent>, TxSink>`: the body
+  writers `DeclareWire::encode_source` calls for a `DeclarationOf<DeclX>`, whose body is the
+  kind's lent value. Their one caller in a build with no heap was `WriteDeclaration` over
+  `TxSink`, which F3 replaced by `LayDeclaration` over `Layout`; a grep of the session crates
+  and the C ABI engines finds no other writer of a `Declare` in such a build (the owned
+  `DeclareOwned` items of `multicast_tx` and `frame_encode` are `alloc`'s, measured and written
+  by the owned form). So F4 has no code of its own. Expected in the next explain run: no
+  `write_source::<_, TxSink>` of a declaration kind, and `write_source::<_, Layout>` once per
+  kind the build declares, in both cases; if one is still there, its caller is the finding.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
