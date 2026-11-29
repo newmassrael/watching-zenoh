@@ -2940,20 +2940,21 @@ mod split_tests {
         fn close(&mut self) {}
     }
 
-    /// The face's link, opened, the session's side of it over a half that failed or not, and what
-    /// the link sent.
-    fn joined(
-        failed: bool,
-    ) -> (
-        FaceLink<Socket>,
-        GroupSide<Socket>,
-        Rc<RefCell<Vec<Vec<u8>>>>,
-    ) {
+    /// A group joined for a test: the face's link, opened, the session's side of it, and what the
+    /// link sent.
+    struct Joined {
+        link: FaceLink<Socket>,
+        side: GroupSide<Socket>,
+        sent: Rc<RefCell<Vec<Vec<u8>>>>,
+    }
+
+    /// The face's link, opened, and the session's side of it over a half that failed or not.
+    fn joined(failed: bool) -> Joined {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut link: FaceLink<Socket> = GroupLink::new(Socket(Rc::clone(&sent)));
         assert!(link.open());
         let side = GroupSide::new(&link, Box::new(Half { failed }));
-        (link, side, sent)
+        Joined { link, side, sent }
     }
 
     /// The session's side of a group reads on the half split out of its transport, apart from the
@@ -2963,7 +2964,11 @@ mod split_tests {
     /// it held), or a carrier that does not read the half (`GroupSide::carrier_up`).
     #[test]
     fn a_reply_sent_inside_the_sessions_read_leaves_on_the_socket() {
-        let (link, mut side, sent) = joined(false);
+        let Joined {
+            link,
+            mut side,
+            sent,
+        } = joined(false);
         let mut face = link.clone();
         let mut answered = None;
         assert!(side.recv_with(&mut |bytes, from| {
@@ -2973,7 +2978,11 @@ mod split_tests {
         assert_eq!(answered, Some(GroupSend::Sent));
         assert_eq!(sent.borrow().as_slice(), [b"reply".to_vec()]);
         assert!(side.carrier_up());
-        let (_link, broken, _sent) = joined(true);
+        let Joined {
+            link: _link,
+            side: broken,
+            sent: _sent,
+        } = joined(true);
         assert!(!broken.carrier_up(), "a failed receive half ends the link");
     }
 }
