@@ -18,12 +18,11 @@
 
 use super::*;
 
+use super::registry::{Lent, RecordRoom};
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
-use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
-use wz_session_core::reply::{InboundReply, LentReply, ReplyRoom};
-#[cfg(feature = "liveliness-get")]
-use wz_session_core::wireexpr_resolve::{KeyexprOut, KeyexprRow};
+use wz_session_core::driver_loop::InPlaceRecord;
+use wz_session_core::reply::{InboundReply, LentReply};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// Hand the reply of the Response `record` of face `face` lends to the get it answers, with
@@ -31,29 +30,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// represent, its owned projection. A reply the get's consolidation holds, or that reaches no
     /// get, is handed to none here. A closed session hands nothing.
     pub(super) fn hand_lent_reply(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let mut room = ReplyRoom::default();
+        let mut room = RecordRoom::default();
         let lent: LentReply<'_, '_>;
         let owned: InboundReply;
         let Some(mut held) = self.live() else {
             return;
         };
-        let read = held.0.session.registry.lend_reply(face, record, &mut room);
+        let read = held.0.session.registry.lend_record(face, record, &mut room);
         let reply: &dyn ReplyView = match read {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
             // is neither written nor let go of while it runs (see the module's docs).
-            Ok(Some(reply)) => {
+            Lent::Reply(reply) => {
                 lent = unsafe { reply_past_the_read(reply, record) };
                 &lent
             }
-            Ok(None) => return,
-            Err(OwedToProjection) => match held.0.session.registry.project_reply(face, record) {
+            Lent::Owed => match held.0.session.registry.project_reply(face, record) {
                 Some(projected) => {
                     owned = projected;
                     &owned
                 }
                 None => return,
             },
+            _ => return,
         };
         self.hand_reply(held, face, reply);
     }
@@ -89,32 +88,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    /// Hand the alive token the Declare `record` of face `face` lends to the liveliness get it
-    /// answers, with the session let go of, as a peer's reply is handed (`Self::hand_reply`). The
-    /// session, still held, for a record that answers no pending get, which the caller dispatches
-    /// as any other; nothing for one handed, and in a closed session.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) fn hand_lent_token(
-        &self,
-        face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
-    ) -> Option<LiveCore<'_, L, C>> {
-        // Of the static policy whatever the build's profile: a token claimed after the open takes no
-        // heap.
-        let mut room = KeyexprRow::new_static();
-        let mut held = self.live()?;
-        let Some(interest_id) = held
-            .0
-            .session
-            .registry
-            .claim_lent_token(face, record, &mut room)
-        else {
-            return Some(held);
-        };
-        self.hand_token(held, face, interest_id, KeyexprOut::as_str(&room));
-        None
     }
 
     /// Hand the alive token at `keyexpr`, claimed under `held` for the pending liveliness get

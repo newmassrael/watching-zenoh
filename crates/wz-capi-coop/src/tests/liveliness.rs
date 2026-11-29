@@ -402,3 +402,60 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
     });
     SessionDrive::close(&*engine);
 }
+
+/// A token that answers a pending snapshot is the snapshot's alone, and a token announced after it
+/// is the liveliness subscribers': the read lends a declaration once, asking the snapshots first,
+/// and the subscribers' table binds only a token no pending snapshot names. The CONTROL is the
+/// announced token, which the subscriber hears. Turned red by a lend that tells a claimed token
+/// to the subscribers too, or that claims a token no snapshot asked for.
+#[cfg(all(feature = "liveliness-get", not(wz_round)))]
+#[test]
+fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscribers() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    router.send(Command::HoldToken(6, "demo/ls/held"));
+    until(&engine, "the router to hold its token", || {
+        router.seen(|s| s.held == 1)
+    });
+    let (_, heard) = subscribe(&engine, "demo/ls/**", false);
+    until(
+        &engine,
+        "the router to see the subscriber's Interest",
+        || router.seen(|s| s.interests >= 1),
+    );
+    let answered: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = answered.clone();
+    let issued = engine.liveliness_get_on_wire(
+        wz_capi_port::LivelinessGetAsk {
+            keyexpr: "demo/ls/**",
+            wire: &WireKey::literal(),
+            timeout_ms: 0,
+            told: DeadlineTold::Reply,
+        },
+        None,
+        ReplyCallback::shared(move |view: &dyn ReplyView| {
+            into.lock().unwrap().push(view.keyexpr().to_owned());
+        }),
+    );
+    assert_eq!(issued, Ok(1), "one leg: the link's peer");
+    until(&engine, "the snapshot's answer", || {
+        !answered.lock().unwrap().is_empty()
+    });
+    router.send(Command::DeclareToken(7, "demo/ls/new"));
+    until(&engine, "the announced token to be heard", || {
+        !heard.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [put("demo/ls/new")],
+        "the snapshot's answer is told to no subscriber"
+    );
+    assert_eq!(
+        *answered.lock().unwrap(),
+        ["demo/ls/held"],
+        "the announced token answers no snapshot"
+    );
+}

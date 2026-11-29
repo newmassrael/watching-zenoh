@@ -4739,23 +4739,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         let face = records.face;
-        #[cfg(feature = "liveliness-get")]
-        let held = self.hand_lent_token(face, record);
-        #[cfg(not(feature = "liveliness-get"))]
-        let held = self.live();
-        let Some(mut held) = held else {
+        let mut room = super::registry::RecordRoom::default();
+        let Some(mut held) = self.live() else {
             return;
         };
-        let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-        let told = held
-            .0
-            .session
-            .registry
-            .take_lent_token(face, record, &mut news);
+        let lent = held.0.session.registry.lend_record(face, record, &mut room);
+        #[cfg(feature = "liveliness-get")]
+        let claimed = match lent {
+            super::registry::Lent::Token(interest_id) => Some(interest_id),
+            _ => None,
+        };
+        let told = matches!(lent, super::registry::Lent::TokenNews);
+        #[cfg(feature = "liveliness-get")]
+        if let Some(interest_id) = claimed {
+            self.hand_token(held, face, interest_id, room.token_key());
+            return;
+        }
         self.dispatch_record(&mut held, records, record);
         drop(held);
-        if told {
-            self.hand_peer_token(&news, false);
+        if let Some(news) = room.news().filter(|_| told) {
+            self.hand_peer_token(news, false);
         }
     }
 

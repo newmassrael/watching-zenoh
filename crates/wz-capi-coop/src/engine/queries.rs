@@ -28,12 +28,12 @@
 use super::*;
 
 use wz_session_core::bounded::{BoundedVec, Static};
-use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent, OwedToProjection};
+use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
-use wz_session_core::wireexpr_resolve::KeyexprBuf;
 
 use super::direct::{RecordActions, RecordsLent};
 use super::query::QueryableCall;
+use super::registry::{Lent, RecordRoom};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation, and the calls that answer through the face's kind (a link's
@@ -99,7 +99,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         record: &InPlaceRecord<'_, '_>,
         event: &IterationEvent<'_, '_>,
     ) {
-        let mut room = KeyexprBuf::new();
+        let mut room = RecordRoom::default();
         let Some(mut held) = self.live() else {
             return;
         };
@@ -108,19 +108,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .0
             .session
             .registry
-            .pin_lent_query(records.face(), record, &mut room);
+            .lend_record(records.face(), record, &mut room);
         let mut query = match pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
             // call: the frame is lent by the pump the read holds through it, `room` stays in this
             // frame, and the face's peer and its buffer are neither written nor let go of while it
             // runs (see the module's docs).
-            Ok(Some(query)) => unsafe { past_the_lock(query, record) },
-            Ok(None) => {
-                records.owe_staged_finals(&mut held.0.session.registry);
+            Lent::Query(query) => unsafe { past_the_lock(query, record) },
+            Lent::Owed => {
+                self.hand_projected_query(held, records, record);
                 return;
             }
-            Err(OwedToProjection) => {
-                self.hand_projected_query(held, records, record);
+            _ => {
+                records.owe_staged_finals(&mut held.0.session.registry);
                 return;
             }
         };
