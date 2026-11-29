@@ -218,38 +218,6 @@ fn count_rx_record<R: SessionRuntime, T: TimeSource>(
     actions.count_network_message(rx, &actions.link.tx, record.priority, &class);
 }
 
-/// [`count_rx_network_messages`] for a frame read on the plain-Put lane, whose records are not
-/// decoded into owned messages: each is counted as the owned `Push` of the same parts would be,
-/// its class by `plain_put_stats_class` and its band by the `ext_qos` rule every reader maps the
-/// extension by, so the counters do not depend on which lane read the frame.
-#[cfg(all(
-    feature = "transport-stats",
-    feature = "pubsub-put",
-    not(feature = "bounded-heapless")
-))]
-fn count_rx_plain_puts<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    payload: &[u8],
-    puts: &[crate::plain_push::PlainPut],
-) {
-    let rx = crate::stats_registry::StatsDirection::Rx;
-    for put in puts {
-        let suffix = put.suffix.and_then(|(start, end)| {
-            core::str::from_utf8(payload.get(start as usize..end as usize)?).ok()
-        });
-        let pl_bytes = put.payload.1.saturating_sub(put.payload.0) as usize;
-        let class =
-            crate::network_message::plain_put_stats_class(put.id, suffix, pl_bytes, |_id| None);
-        let class = actions.stats_keys_of(class, || {
-            crate::network_message::stats_keyexpr_of_key(put.id, suffix, &|_id| None)
-        });
-        actions.tx.stats.inc_rx_network(&class);
-        let priority = crate::declare_ext_qos::qos_of_raw(put.qos.map(u64::from)).priority();
-        actions.observe_payload(rx, priority, &class);
-        actions.count_network_message(rx, &actions.link.tx, priority, &class);
-    }
-}
-
 /// R2825 — count one received TRANSPORT message, on the JSON counters and on
 /// the receiving link's registry cell: one per message decoded out of a unit,
 /// as upstream's batch walk counts
@@ -845,27 +813,6 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
                                 park_the_batch_after_a_refused_frame(actions, &payload);
                             }
                             return refused;
-                        }
-                        // The lane of a data stream: a frame every record of which is a plain
-                        // Put is reported as where its records lie, and the generic decode
-                        // below never runs for it. One record that is anything else sends the
-                        // whole frame down the generic path, so this reads what the codec
-                        // reads or declines. The network counters count each record as its
-                        // owned message (`count_rx_plain_puts`). Not on the fixed backing, whose
-                        // bounded keyexpr buffer cannot hold every key a Put names.
-                        #[cfg(all(feature = "pubsub-put", not(feature = "bounded-heapless")))]
-                        if actions.plain_put_lane_open() {
-                            if let Some(puts) = crate::plain_push::read_plain_puts(&payload) {
-                                #[cfg(feature = "transport-stats")]
-                                count_rx_plain_puts(actions, &payload, &puts);
-                                return DriverLoopOutcome::FramePlainPuts {
-                                    reliable,
-                                    sn,
-                                    priority,
-                                    payload,
-                                    puts,
-                                };
-                            }
                         }
                         match parse_frame_payload_out_of_line(&payload) {
                             // `payload` is a range of the unit when the unit was

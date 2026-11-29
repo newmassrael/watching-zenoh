@@ -1539,7 +1539,6 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
     match event {
         IterationEvent::InPlace(_) => 1,
         IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages.len(),
-        IterationEvent::Poll(DriverLoopOutcome::FramePlainPuts { puts, .. }) => puts.len(),
         _ => 0,
     }
 }

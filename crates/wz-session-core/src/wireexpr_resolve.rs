@@ -1331,9 +1331,9 @@ pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage
     resolve_parts(arm, id, suffix, spaces, own, out)
 }
 
-/// [`resolve_wireexpr_view`] over the parts [`crate::plain_push`] reads out of a
-/// record: `sender_mapping` is the `M` flag (the id is in the sender's space), and the
-/// rule and the answer are the same as for the codec's own forms.
+/// [`resolve_wireexpr_view`] over the parts a reader took out of a record before: `sender_mapping`
+/// is the `M` flag (the id is in the sender's space), and the rule and the answer are the same as
+/// for the codec's own forms.
 pub fn resolve_plain_parts<'k, P: Storage, O: Storage>(
     sender_mapping: bool,
     id: crate::wire_id::ExprId,

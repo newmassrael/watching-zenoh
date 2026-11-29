@@ -3756,19 +3756,10 @@ impl SharedSession {
         // what is sent over it names its keys in that form.
         #[cfg(feature = "shared-key-ids")]
         session.install_link_keys(self.key_ids.link_keys(id, &self.session_limits));
-        // This face's events are dispatched through the face session's own subscriber
-        // registry (`Self::dispatch`) and nothing here filters or forwards the owned
-        // messages of a frame, so the drive loop may report a frame of plain Puts as the
-        // places of its records and skip building a message for each.
-        //
-        // Unless the node states a traffic policy: a verdict is read from a message, and a
-        // frame reported as places in the datagram has none to read, so a policy that sat
-        // beside this lane would be stepped around by exactly the traffic the lane exists for
-        // (the receive bypass `tests/interceptors.rs` measures). The policy is installed on the
-        // face's session first, both flows, and the lane stays off for this node's faces only.
+        // The node's traffic policy is installed on the face's session, both flows, before the
+        // face carries anything: every record its receive reads is judged by it.
         #[cfg(feature = "interceptors")]
         self.policy.install_on(&session);
-        actions.set_plain_put_lane(!self.has_policy());
         // R3065 -- the face reads what its peer sends through the node's own clients.
         install_shm_reader(&session, &self.shm_clients);
         // Before the replay below declares anything on the face: the entities it replays are

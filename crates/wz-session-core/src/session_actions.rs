@@ -1146,16 +1146,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// own and never while the cache is.
     #[cfg(feature = "session-reconnect")]
     declaration_sync: R::Mutex<DeclarationSync>,
-    /// Whether the drive loop may read a frame whose every record is a plain `Put`
-    /// with [`crate::plain_push`] and report it as
-    /// [`DriverLoopOutcome::FramePlainPuts`](crate::driver_loop::DriverLoopOutcome::FramePlainPuts),
-    /// instead of decoding it into owned messages. Off until the host that dispatches
-    /// the session's events through a subscriber registry turns it on
-    /// ([`SessionLinkActions::set_plain_put_lane`]): the outcome is that registry's to
-    /// read, and a host that filters, forwards or counts the owned messages must keep
-    /// getting them.
-    #[cfg(feature = "alloc")]
-    pub plain_put_lane: core::sync::atomic::AtomicBool,
     /// R239 — monotonic outbound `Request.request_id` allocator.
     /// Mirrors zenoh-pico's `_z_session_t._query_id` slot
     /// (`vendor/zenoh-pico/src/session/query.c:99` —
@@ -3940,8 +3930,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 declaration_cache: R::new_mutex(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
                 declaration_sync: R::new_mutex(DeclarationSync::new()),
-                #[cfg(feature = "alloc")]
-                plain_put_lane: core::sync::atomic::AtomicBool::new(false),
                 next_outbound_request_id: AtomicU32::new(0),
                 app_wake_deadline_ms: AtomicU64::new(u64::MAX),
                 // From 1: the id 0 is a router's (`alloc_next_token_id`).
@@ -7801,37 +7789,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-qos")]
     pub fn is_qos(&self) -> bool {
         self.fact_is_qos(|s| *s)
-    }
-
-    /// Allow the drive loop to report a frame of plain `Put`s as one
-    /// [`DriverLoopOutcome::FramePlainPuts`](crate::driver_loop::DriverLoopOutcome::FramePlainPuts)
-    /// (see [`SessionCore::plain_put_lane`]). The host that sets it dispatches this
-    /// session's events through a subscriber registry and applies no per-message policy
-    /// of its own to them.
-    #[cfg(feature = "alloc")]
-    pub fn set_plain_put_lane(&self, on: bool) {
-        self.core
-            .plain_put_lane
-            .store(on, core::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the drive loop may take the plain-`Put` lane for the next frame: the host
-    /// asked for it, and nothing rewrites a message's key on its way in (a routing
-    /// namespace strips the owned messages, which the lane does not build).
-    #[cfg(feature = "alloc")]
-    pub fn plain_put_lane_open(&self) -> bool {
-        if !self
-            .core
-            .plain_put_lane
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
-            return false;
-        }
-        #[cfg(feature = "routing-namespace")]
-        if self.core.fact_namespace_ingress(|slot| slot.is_some()) {
-            return false;
-        }
-        true
     }
 
     /// R2924 — [`Self::is_qos`] in every build: a build without
@@ -12551,9 +12508,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `None`, with nothing sent, when this session rewrites what it originates: a session with
     /// a routing namespace prefixes the key of each message on its way out, which the caller's
     /// owned send does ([`Self::rewrites_originated_keys`]), so the caller sends the owned
-    /// message. That is a fact about the session and not the build, as the receive side's
-    /// [`Self::plain_put_lane_open`] is: a build that can carry a namespace keeps this send for
-    /// every session that has none.
+    /// message. That is a fact about the session and not the build: a build that can carry a
+    /// namespace keeps this send for every session that has none.
     ///
     /// One body for every form, so a sender that may hand any of them compiles one dispatch
     /// around its writers and not one per form.

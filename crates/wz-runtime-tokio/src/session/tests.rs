@@ -1609,40 +1609,38 @@ fn inbound_push_aliased_in_our_space(
     }
 }
 
-/// A frame of plain Puts as the drive loop reports it on the lane: `puts` encoded back to
-/// back as the wire carries them, then read by the same reader the loop uses.
+/// A frame of Puts as an owned batch: `(id, suffix, payload)` each, a literal key for id 0 and
+/// an alias of the sending peer's for any other.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 fn plain_puts_frame(
     puts: &[(wz_session_core::wire_id::ExprId, Option<&str>, &[u8])],
 ) -> wz_session_core::driver_loop::DriverLoopOutcome {
-    let mut batch = Vec::new();
-    for (id, suffix, payload) in puts {
-        let push = wz_session_core::lent_push::put_with_qos(
-            *id,
-            *suffix,
-            payload,
-            wz_session_core::sample::QosLevel::DEFAULT,
-        )
-        .expect("within the bounds");
-        let mut one = Vec::new();
-        push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-            .expect("a Vec grows");
-        batch.extend_from_slice(&one);
-    }
-    let frame = wz_session_core::link::RxBytes::from(batch);
-    let puts = wz_session_core::plain_push::read_plain_puts(&frame).expect("every record is plain");
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePlainPuts {
+    let messages = puts
+        .iter()
+        .map(|(id, suffix, payload)| {
+            let push = match (*id, *suffix) {
+                (0, Some(key)) => wz_session_core::push_build::build_push_literal(key, payload),
+                (id, suffix) => {
+                    wz_session_core::push_build::build_push_aliased(id, suffix, payload)
+                }
+            }
+            .expect("a Put within the bounds");
+            wz_session_core::network_message::NetworkMessage::Push(Box::new(push))
+        })
+        .collect();
+    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
+        priority: wz_session_core::qos::Priority::DEFAULT,
         reliable: true,
         sn: 0,
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        payload: frame,
-        puts,
+        messages,
+        has_ext: false,
+        extensions: Vec::new(),
     }
 }
 
-/// The lane through a whole session: a frame of plain Puts calls the subscriber's callback
-/// once per Put that routes, in the order they lie in the frame, with the key, the payload
-/// and the reliability the owned path would give it; a key nobody declared is dropped.
+/// A frame of Puts through a whole session calls the subscriber's callback once per Put that
+/// routes, in the order they lie in the frame, with its key, payload and reliability; a key
+/// nobody declared is dropped.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 #[test]
 fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
@@ -1675,51 +1673,6 @@ fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
             ("home/a".to_string(), b"333".to_vec(), true),
         ]
     );
-}
-
-/// The callback of a frame of plain Puts is told that a Put's key is the one it was handed in
-/// the call before only when it is: never for the first Put of a frame, and not across a Put
-/// to another key, however many calls the frame makes.
-#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
-#[test]
-fn a_frame_of_plain_puts_tells_the_callback_when_a_key_repeats_the_one_before() {
-    let (session, _driver) = build_session();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
-    let seen_cb = seen.clone();
-    let _sub = session
-        .declare_subscriber("home/**", SubscribeOptions::default(), move |sample| {
-            seen_cb
-                .lock()
-                .unwrap()
-                .push((sample.keyexpr().to_string(), sample.keyexpr_unchanged()));
-        })
-        .expect("declared");
-
-    let first = plain_puts_frame(&[
-        (0, Some("home/a"), b"1"),
-        (0, Some("home/a"), b"2"),
-        (0, Some("home/b"), b"3"),
-        (0, Some("home/a"), b"4"),
-        (0, Some("home/a"), b"5"),
-    ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&first));
-    // The next frame starts on the key the last one ended on, which is not said to repeat.
-    let second = plain_puts_frame(&[(0, Some("home/a"), b"6"), (0, Some("home/a"), b"7")]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
-
-    let want: Vec<(String, bool)> = [
-        ("home/a", false),
-        ("home/a", true),
-        ("home/b", false),
-        ("home/a", false),
-        ("home/a", true),
-        ("home/a", false),
-        ("home/a", true),
-    ]
-    .iter()
-    .map(|(key, same)| (key.to_string(), *same))
-    .collect();
-    assert_eq!(*seen.lock().unwrap(), want);
 }
 
 /// A callback that undeclares its own subscriber in the middle of a frame is not called for
@@ -1757,23 +1710,21 @@ fn a_callback_that_undeclares_itself_is_not_called_again_in_the_same_frame() {
     );
 }
 
-/// A shared callback hears a frame of plain Puts from the dispatch that matched it, before the
+/// A shared callback hears a frame of Puts from the dispatch that matched it, before the
 /// dispatch returns: once a Put that routes, in the order they lie in the frame, with its key and
-/// payload, told that a key repeats only when it repeats the one it was handed just before. Red
-/// on a dispatch whose span does not hand over what its rows owed it.
+/// payload. Red on a dispatch whose span does not hand over what its rows owed it.
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 #[test]
 fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_it() {
     let (session, _driver) = build_session();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let seen_cb = seen.clone();
     let _sub = session
         .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |sample| {
-            seen_cb.lock().unwrap().push((
-                sample.keyexpr().to_string(),
-                sample.payload().to_vec(),
-                sample.keyexpr_unchanged(),
-            ));
+            seen_cb
+                .lock()
+                .unwrap()
+                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
         })
         .expect("declared");
 
@@ -1787,14 +1738,14 @@ fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_
     let second = plain_puts_frame(&[(0, Some("home/b"), b"4")]);
     session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
 
-    let want: Vec<(String, Vec<u8>, bool)> = [
-        ("home/a", "1", false),
-        ("home/a", "2", true),
-        ("home/b", "3", false),
-        ("home/b", "4", false),
+    let want: Vec<(String, Vec<u8>)> = [
+        ("home/a", "1"),
+        ("home/a", "2"),
+        ("home/b", "3"),
+        ("home/b", "4"),
     ]
     .iter()
-    .map(|(key, payload, same)| (key.to_string(), payload.as_bytes().to_vec(), *same))
+    .map(|(key, payload)| (key.to_string(), payload.as_bytes().to_vec()))
     .collect();
     assert_eq!(*seen.lock().unwrap(), want);
 }
@@ -1857,51 +1808,6 @@ fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
         .publish("home/loop", b"x", PublishOptions::put())
         .unwrap();
     assert_eq!(heard.load(Ordering::SeqCst), 1);
-}
-
-/// The lane reads an `M=0` alias, an id this session declared, as the owned path does.
-#[cfg(all(
-    feature = "codec-push",
-    feature = "declare-keyexpr",
-    feature = "pubsub-put"
-))]
-#[test]
-fn a_plain_put_on_an_alias_in_our_own_space_fires_a_subscriber() {
-    let (session, _driver) = build_session();
-    session
-        .actions()
-        .send_declare_keyexpr(7, "home/temp")
-        .expect("hardcoded canonical literal keyexpr");
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let seen_cb = seen.clone();
-    let _sub = session
-        .declare_subscriber("home/temp", SubscribeOptions::default(), move |sample| {
-            seen_cb
-                .lock()
-                .unwrap()
-                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
-        })
-        .expect("declared");
-
-    // Header 0x1d (Push, no N, M=0), id 7, Put header, length, payload: the bytes of
-    // `inbound_push_aliased_in_our_space`'s Push.
-    let bytes = vec![0x1du8, 7, 0x01, 4, b'2', b'2', b'.', b'5'];
-    let frame = wz_session_core::link::RxBytes::from(bytes);
-    let puts = wz_session_core::plain_push::read_plain_puts(&frame).expect("a plain put");
-    assert!(!puts[0].sender_mapping, "M=0: the id is in OUR space");
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePlainPuts {
-        reliable: true,
-        sn: 0,
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        payload: frame,
-        puts,
-    };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
-
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec![("home/temp".to_string(), b"22.5".to_vec())]
-    );
 }
 
 /// R311y739 — THE WIRING PROOF, and it is deliberately end-to-end rather than a

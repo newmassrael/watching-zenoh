@@ -1399,12 +1399,6 @@ pub mod encoded_push;
 #[cfg(feature = "codec-push")]
 pub mod lent_push;
 
-/// The lane of a data stream: a frame every record of which is a plain `Put` (a `Push`
-/// carrying a `Put` with at most the QoS extension), read by the one reader of a Push and kept
-/// as the places of each record's key and payload; `None` for a frame with any other record,
-/// which the owned parse reads.
-pub mod plain_push;
-
 /// The payload of a Put body and the one rule that picks between its two wire
 /// layouts (a length and bytes, or the slices a shared-memory Put carries).
 /// `MsgPutOwned` holds the chain and the payload as one of two arms; every site
