@@ -5449,6 +5449,63 @@ mod group_tx_tests {
         );
     }
 
+    /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not
+    /// taken, its body is not written and the link is asked nothing, even under a queue profile that
+    /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
+    /// the link for room, or writes behind the holder.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
+        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::tx_deadline::PushDeadline;
+
+        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
+        let probed = core::cell::Cell::new(None);
+        let holding = |sink: &mut TxSink<'_>| {
+            link.full.store(true, Ordering::SeqCst);
+            let written = core::cell::Cell::new(false);
+            let probe_body = |sink: &mut TxSink<'_>| {
+                written.set(true);
+                body(sink)
+            };
+            let deadline = core::cell::Cell::new(PushDeadline::new(true, &limits().tx_queue));
+            let pushed = group.route().push(
+                ConduitTake::Once,
+                PushOn {
+                    priority: Priority::DEFAULT,
+                    held: false,
+                    reserved: false,
+                },
+                FrameEmit {
+                    ext_qos: None,
+                    sn: 0,
+                    reliable: true,
+                    mtu: limits().frame_budget,
+                    sn_mask: limits().sn_mask,
+                    max_reassembly_bytes: usize::MAX,
+                    deadline: deadline.get(),
+                    worst_case_payload: 2,
+                },
+                &deadline,
+                &probe_body,
+            );
+            probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
+            body(sink)
+        };
+        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            probed.take(),
+            Some((true, false)),
+            "not taken, and its body not written"
+        );
+        let close_us = limits().tx_queue.wait_before_close_us;
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [close_us],
+            "only the holder asked for room"
+        );
+    }
+
     /// Under zenoh's profile a droppable message behind another sender asks the link for room
     /// within its own wait and is a congestion drop when there is none, while a message sent at
     /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once

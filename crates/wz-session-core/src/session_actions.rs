@@ -10360,16 +10360,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
-        // lock.
-        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-        let congested = || {
-            let mut left = deadline.get();
-            let full =
-                self.route()
-                    .congested_within(wire_reliability, priority, reserved, &mut left);
-            deadline.set(left);
-            full
-        };
+        // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
         // before it and the data staged after. With the link's writer pulling what the conduits
         // stage, each conduit's open frame leaves on its own: a data frame that fills leaves at
@@ -10433,97 +10424,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let held = conduit.held;
         #[cfg(not(feature = "transport-batching"))]
         let held = false;
-        let stage_and_emit = |batch: &mut crate::transport_tx::BatchTx| {
-            self.route().write(
-                batch,
-                held,
-                priority,
-                reserved,
-                crate::transport_tx::FrameEmit {
-                    ext_qos,
-                    sn: 0,
-                    reliable,
-                    mtu,
-                    sn_mask,
-                    max_reassembly_bytes,
-                    deadline: deadline.get(),
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload,
-                },
-                encode_body,
-            )
-        };
-        // The lock is this conduit's own, and a sender holds it across its wait for room, up to
-        // `wait_before_close` for a blocking message. A probe asked once and without waiting for
-        // room, and does not wait for the lock either, which would be the same wait by another
-        // name (measured: the registration of a face on a node whose own puts kept the link
-        // full took 4.9 s, all of it in the flood of link state, and no wait for room was seen):
-        // a lane that is held has no room for it, and the message is the caller's to send again.
+        // The conduit's lock is taken as the message's class asks, in the body a group's send takes
+        // it in too (`TxRoute::push`). A probe asked once and without waiting for room, and does
+        // not wait for the lock either, which would be the same wait by another name (measured:
+        // the registration of a face on a node whose own puts kept the link full took 4.9 s, all
+        // of it in the flood of link state, and no wait for room was seen): a lane that is held has
+        // no room for it, and the message is the caller's to send again.
         //
         // A droppable message waits `wait_before_drop` in all, and the wait for its conduit is
         // part of it (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`): taken
         // by waiting, the lock would hold it behind a blocking sender for that sender's whole
         // `wait_before_close`, and deliver it once the link drained. Upstream's pipeline does
         // queue it so, behind the stage lock a blocking push keeps across its wait
-        // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`);
-        // zenoh-pico's dropping send tries its lock and returns (`vendor/zenoh-pico/src/transport/common/tx.c`
-        // @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So
-        // it takes the lock only when the lock is free, and while it is held it waits for room
-        // out of its own deadline, without the lock: no room within it is a congestion drop, and
-        // room means the holder is about to let go. A sender under a reservation holds room
-        // already and waits for the lock as before. Whether a droppable message behind a held
-        // conduit waits for room at all is the queue profile's (`HeldDrop`): the pico profile
-        // drops it at once and asks the link nothing, as pico's try-lock does, and tells the
-        // sender so (`SendWireError::HeldConduit`), as pico's put does. A build without the wait
-        // (`tx-held-wait`) drops it so whatever the profile.
+        // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+        // So it tries the lock, and behind another sender waits for room out of its own deadline
+        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop
+        // is told to the sender (`SendWireError::HeldConduit`), as pico's put tells it. A sender
+        // under a reservation holds room already and waits for the lock. A build without the heap
+        // waits for it whatever the message.
         #[cfg(feature = "alloc")]
-        let mut held_dropped = false;
-        #[cfg(feature = "alloc")]
-        let push = if probing {
-            match R::try_with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit) {
-                Some(push) => push,
-                None => return Ok(Dispatched::NoRoom),
-            }
+        let take = if probing {
+            crate::transport_tx::ConduitTake::Once
         } else if droppable && !reserved {
-            let mut stage = Some(stage_and_emit);
-            loop {
-                let taken = R::try_with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
-                    stage.take().map(|stage_and_emit| stage_and_emit(batch))
-                });
-                match taken {
-                    Some(Some(push)) => break push,
-                    // The stage runs in the one call that takes the lock, which leaves the loop
-                    // with what it sent: a call that finds it gone has nothing to send.
-                    Some(None) => break Ok(crate::transport_tx::UnicastPush::Congested),
-                    None => {}
-                }
-                #[cfg(feature = "tx-held-wait")]
-                if self.params.tx_queue.held_drop
-                    == crate::session_init_params::HeldDrop::WaitForRoom
-                {
-                    if congested() {
-                        break Ok(crate::transport_tx::UnicastPush::Congested);
-                    }
-                    core::hint::spin_loop();
-                    continue;
-                }
-                // Dropped only behind another SENDER, as pico's try-lock fails only on a lock
-                // another send holds; a holder that is not one (the writer's flush of what is
-                // staged) lets go once it has written, and is waited for.
-                if crate::runtime_cell::FlagCell::load(
-                    self.tx.conduits.sender_flag(priority),
-                    core::sync::atomic::Ordering::Relaxed,
-                ) {
-                    held_dropped = true;
-                    break Ok(crate::transport_tx::UnicastPush::Congested);
-                }
-                core::hint::spin_loop();
-            }
+            crate::transport_tx::ConduitTake::Try(self.params.tx_queue.held_drop)
         } else {
-            R::with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit)
+            crate::transport_tx::ConduitTake::Wait
         };
         #[cfg(not(feature = "alloc"))]
-        let push = R::with_mutex_mut(self.tx.conduits.conduit(priority), stage_and_emit);
+        let take = crate::transport_tx::ConduitTake::Wait;
+        let pushed = self.route().push(
+            take,
+            crate::transport_tx::PushOn {
+                priority,
+                held,
+                reserved,
+            },
+            crate::transport_tx::FrameEmit {
+                ext_qos,
+                sn: 0,
+                reliable,
+                mtu,
+                sn_mask,
+                max_reassembly_bytes,
+                deadline: deadline.get(),
+                #[cfg(not(feature = "tx-lend-only"))]
+                worst_case_payload,
+            },
+            &deadline,
+            encode_body,
+        );
+        #[cfg(feature = "alloc")]
+        let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
+        let push = match pushed {
+            crate::transport_tx::Pushed::Written(push) => push,
+            #[cfg(feature = "alloc")]
+            crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
+            crate::transport_tx::Pushed::NotTaken => {
+                Ok(crate::transport_tx::UnicastPush::Congested)
+            }
+        };
         // The window is the link's (`set_auto_batching`): a frame may now be open in
         // a conduit, and the link's writer flushes it when it has nothing else to
         // write. Told here, once the conduit's lock is released, because the writer's
