@@ -477,7 +477,7 @@ mod tests {
             key: DeclaredKeyexpr::literal_only(BASE).expect("the test's heap"),
             announced: DeclaredKeyexpr::literal_only(BASE).expect("the test's heap"),
         };
-        let taken = crate::connectivity::tests::allocations(|| {
+        let taken = crate::test_heap::allocations(|| {
             // SAFETY: the room is vacant, lodged in by this thread alone, and the rooms outlive
             // every count taken here.
             let lodged = unsafe { rooms.lodge(Entity::Heartbeat, anchor, None) };

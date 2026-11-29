@@ -64,7 +64,6 @@ use crate::advanced_forms::{AnchorRooms, PicoSubscriberForms};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
-use crate::prelude::*;
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure,
@@ -76,6 +75,10 @@ use crate::result::{
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
 use crate::zid::z_id_t;
+// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
+// tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionEngine as _;
 
 // ---------------------------------------------------------------------------
 // the miss closure + ze_miss_t
@@ -2801,7 +2804,7 @@ mod tests {
             as *const ze_loaned_advanced_subscriber_t;
         let bound = wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
         let dropped = AtomicUsize::new(0);
-        let mut listeners: Vec<ze_owned_sample_miss_listener_t> = (0..bound)
+        let mut listeners: alloc::vec::Vec<ze_owned_sample_miss_listener_t> = (0..bound)
             .map(|_| ze_owned_sample_miss_listener_t::null_value())
             .collect();
         // SAFETY: `loaned` points at a live subscriber on this frame; every listener slot is a
@@ -2941,7 +2944,7 @@ mod tests {
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         // How many advanced publisher places `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedPublisher))
                     .collect();
             claimed.len()
@@ -2969,7 +2972,7 @@ mod tests {
         assert_eq!(code, Z_OK);
         assert_eq!(free(&engine), places, "its undeclare gives the place back");
 
-        let held: Vec<Slot<u64>> =
+        let held: alloc::vec::Vec<Slot<u64>> =
             core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher))
                 .collect();
         // SAFETY: as the declaration above.
@@ -3247,7 +3250,7 @@ mod tests {
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         // How many places of `kind` `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold, kind: Kind| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, kind)).collect();
             claimed.len()
         };
@@ -3302,7 +3305,7 @@ mod tests {
             "the undeclare returns with the closure let go of"
         );
 
-        let held: Vec<Slot<u64>> =
+        let held: alloc::vec::Vec<Slot<u64>> =
             core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedSubscriber))
                 .collect();
         let refused_drops = AtomicUsize::new(0);
@@ -3385,7 +3388,7 @@ mod tests {
         // How many advanced subscribers' places `engine` has free: each claimed, then all given
         // back.
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedSubscriber))
                     .collect();
             claimed.len()
@@ -3481,7 +3484,7 @@ mod tests {
         let handle = unsafe { session_handle(loaned) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedSubscriber))
                     .collect();
             claimed.len()
@@ -3558,7 +3561,7 @@ mod tests {
         let handle = unsafe { session_handle(loaned) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedSubscriber))
                     .collect();
             claimed.len()
@@ -3651,7 +3654,7 @@ mod tests {
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         // How many places of `kind` `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold, kind: Kind| {
-            let claimed: Vec<Slot<u64>> =
+            let claimed: alloc::vec::Vec<Slot<u64>> =
                 core::iter::from_fn(|| Slot::<u64>::take_entity(engine, kind)).collect();
             claimed.len()
         };

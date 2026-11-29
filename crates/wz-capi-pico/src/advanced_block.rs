@@ -18,7 +18,11 @@ use alloc::sync::{Arc, Weak};
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use wz_capi_port::{EntityRow, QueryHolder, QueryableSink, Tick, TickerId, Tickers};
+// The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
+// the tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::Tickers as _;
+use wz_capi_port::{EntityRow, QueryHolder, QueryableSink, Tick, TickerId};
 use wz_ext_pubsub::advanced_cache::{CacheBytes, CacheConfig, CacheStore, Retained, SampleBody};
 use wz_ext_pubsub::advanced_publisher::{heartbeat_due, proposed_stamp, Sequencing};
 use wz_node_time::node_clock::NodeHlc;
