@@ -289,20 +289,37 @@ pub trait GroupReceive {
     }
 
     /// One receive of the half's socket, made by a reader that holds nothing of its session after
-    /// a wait found the half's input ready ([`Self::input_wait`]): `true` when the session's
-    /// step has something to read (a member's datagram, kept for the next [`Self::recv_with`] to
-    /// lend, or a receive that failed, which [`Self::failed`] then says), `false` when the
-    /// socket held nothing, or held only what the group's own sender sent, which is dropped with no
-    /// receive after it: the next wait tells whether more is queued. A datagram of the group's
-    /// own then costs that receive and no step of the session, whose lock its sender may hold
-    /// while the host loops the datagram back. The provided form receives nothing and answers
-    /// `true`, so a half that does not tell is stepped as it was.
-    fn read_ready(&mut self) -> bool {
-        true
+    /// a wait found the half's input ready ([`Self::input_wait`]): what it found ([`ReadyRead`]).
+    /// A datagram the group's own sender sent is dropped with no receive after it, the next wait
+    /// telling whether more is queued, so it costs that receive and no step of the session, whose
+    /// lock its sender may hold while the host loops the datagram back. The provided form
+    /// receives nothing and answers [`ReadyRead::Unread`], so a half that does not tell is
+    /// stepped as it was.
+    fn read_ready(&mut self) -> ReadyRead {
+        ReadyRead::Unread
     }
 
     /// Receive nothing more: this half's part of [`GroupTransport::close`].
     fn close(&mut self);
+}
+
+/// What one receive of a group's ready socket found ([`GroupReceive::read_ready`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyRead {
+    /// A member's datagram, kept for the next [`GroupReceive::recv_with`] to lend: the step that
+    /// follows reads it and need receive nothing more.
+    Kept,
+    /// Nothing for the session: the socket held nothing, or only what the group's own sender
+    /// sent, which was dropped.
+    Nothing,
+    /// Not read: the half does not tell (the provided form), or its receive failed, which
+    /// [`GroupReceive::failed`] then says; the session's step reads the socket as it always has.
+    Unread,
 }
 
 /// What a group's socket did with a datagram it was offered ([`GroupTransport::try_send_to_group`]).
