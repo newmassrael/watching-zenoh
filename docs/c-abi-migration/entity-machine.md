@@ -326,3 +326,21 @@ tables, row types, region lines and presence switches go.
 Target for the family, fixed before the code: the twin's undeclare bodies from 13,282 to at most
 9,000 (zenoh-pico 7,056; the rest is the doors' and the group's, other lanes' rows), receive Ir
 unchanged (no step touches the receive), the client not grown.
+
+Reading of U1 and U2 (main's per-body dumps at `d6f4c47f00`, against the base the target was
+fixed from; the base is not an ancestor of the lane, so only the bodies the lane wrote are read):
+
+| family | twin before | twin after | client before | client after |
+|---|---:|---:|---:|---:|
+| undeclare bodies (names holding `undeclare`) | 7,701 | 5,673 | 3,656 | 3,870 |
+| `Retract::tell` | 1,412 | 1,316 | 598 | 577 |
+
+- `SessionTables::undeclare_row` (3,296) and `undeclare_token` (400) are gone from the twin; the
+  one `undeclare_retracted` instance (830) is out of line and `CoopEngine::undeclare_row` grew by
+  838 as the tables' half folded into it: the family fell by 2,028.
+- **U3 is dropped.** Each image links one `Retract::tell` instance: no per-link copy exists to fold,
+  and a send passed as data would move its bytes, not remove them.
+- The same reading found the declarations' row writes inlined once per kind into
+  `declare_entity_on_wire` (+1,209 in the twin) and the one-caller costs of the walks (`declared_value`
+  kept apart for its one caller, two holds in the pinned walk) in the client: `64a72ae2f2` admits
+  and writes every kind's row by one body each, `cae4d41765` takes the one-caller costs back out.
