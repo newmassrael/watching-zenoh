@@ -660,6 +660,35 @@ impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
 }
 
 impl StreamReadDriver<crate::link_pipeline::TcpRead> {
+    /// Give the link's read to a thread of its own (`crate::face_pump::StreamLink::with_held`):
+    /// its socket, a duplicate of the descriptor, and the bytes this driver read past the last
+    /// unit it handed, which a handshake's read can hold. A link this driver reads in a way that
+    /// thread's link does not is given back as it is: a lowlatency prefix, the ring, a hearing the
+    /// writer reads, a certificate's expiry raced against the read; so is one whose descriptor
+    /// cannot be duplicated.
+    #[cfg(unix)]
+    pub fn hand_over(self) -> Result<(std::net::TcpStream, Vec<u8>), Self> {
+        if self.lowlatency.load(Ordering::Acquire)
+            || self.hearing.is_some()
+            || self.expiry.is_some()
+        {
+            return Err(self);
+        }
+        #[cfg(all(
+            feature = "runtime-tokio-uring",
+            feature = "transport-link-tcp",
+            target_os = "linux"
+        ))]
+        if matches!(self.ring, RingChoice::Ring(_)) {
+            return Err(self);
+        }
+        let Ok(stream) = self.reader.std_stream() else {
+            return Err(self);
+        };
+        let held = self.read_state.held().to_vec();
+        Ok((stream, held))
+    }
+
     /// Give the socket to the reactor of the runtime the caller runs in
     /// ([`crate::link_pipeline::TcpRead::rebind_to_current_runtime`]), for a driver whose reads
     /// are polled by a thread that has a reactor of its own. A link whose reads go through the

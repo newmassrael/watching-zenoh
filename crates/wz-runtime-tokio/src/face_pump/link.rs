@@ -241,6 +241,21 @@ impl StreamLink {
         })
     }
 
+    /// The link over `stream`, holding `held` as bytes already read: what the reader that read
+    /// the stream before held past the last unit it handed (a handshake's read can bring in the
+    /// peer's first batch), which the next waits hand before they poll. `held` is at most one
+    /// unit and what was read past it. The stream may be in either mode: a read the poll sent to
+    /// finds nothing on a non-blocking one and the wait polls again.
+    pub fn with_held(stream: TcpStream, held: &[u8]) -> io::Result<Self> {
+        let mut link = Self::new(stream)?;
+        let Some(room) = link.buf.get_mut(..held.len()) else {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        };
+        room.copy_from_slice(held);
+        link.end = held.len();
+        Ok(link)
+    }
+
     /// What ends this link's waits from another thread.
     pub fn waker(&self) -> LinkWaker {
         self.wake.waker.clone()
@@ -275,7 +290,14 @@ impl StreamLink {
                 self.end += read;
                 Ok(())
             }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(())
+            }
             Err(_) => Err(LostCause::OsError),
         }
     }
@@ -397,6 +419,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A link handed the bytes another reader held past its last unit hands them first: a whole
+    /// unit with no poll, then the unit they began, once the peer's write ends it. Red on a link
+    /// that drops what it was handed (the first wait, bounded by 0, would end at its bound) or
+    /// reads the stream before it (the second unit would lose its start).
+    #[test]
+    fn the_bytes_held_before_the_hand_over_are_handed_first() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+        let mut peer = TcpStream::connect(listener.local_addr().expect("its address"))
+            .expect("the loopback connects");
+        let (accepted, _) = listener.accept().expect("the connection is accepted");
+        let mut link = StreamLink::with_held(accepted, &[2, 0, 7, 8, 3, 0, 1]).expect("a waker");
+        assert_eq!(unit_of(link.wait_unit(Some(0))), vec![7, 8]);
+        peer.write_all(&[2, 3])
+            .expect("the rest of the second unit");
+        assert_eq!(unit_of(link.wait_unit(None)), vec![1, 2, 3]);
     }
 
     /// Two units read together are handed one a wait, each without its prefix, the second with
