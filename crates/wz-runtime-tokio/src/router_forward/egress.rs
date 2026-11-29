@@ -593,16 +593,16 @@ impl RouterForwarder {
     /// [`Self::held_push_lane`] of the carrier of a fan-out, by what the carrier read off the Put:
     /// its QoS, and whether its payload may name shared memory.
     #[cfg(not(feature = "pubsub-ts-stack"))]
-    pub(super) fn held_leaf_lane(
+    pub(super) fn held_relay_lane(
         &self,
-        leaf: &wz_session_core::encoded_push::LeafPush<'_>,
+        relay: &wz_session_core::encoded_push::RelayPush<'_>,
     ) -> Option<Lane> {
         self.credit.source()?;
         #[cfg(feature = "transport-shm")]
-        if leaf.carries_shared_memory() {
+        if relay.carries_shared_memory() {
             return None;
         }
-        Self::held_unless_droppable(leaf.qos())
+        Self::held_unless_droppable(relay.qos())
     }
 
     /// The data lane for a message whose QoS may not drop it; `None` for one it may.

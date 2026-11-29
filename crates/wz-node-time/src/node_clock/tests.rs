@@ -1289,7 +1289,7 @@ mod forward_stamp {
     #[cfg(feature = "time-hlc")]
     #[test]
     fn a_lent_put_is_sent_to_a_leaf_with_the_stamp_its_held_twin_carries() {
-        use wz_session_core::encoded_push::LeafPush;
+        use wz_session_core::encoded_push::{RelayPush, Rewrite};
         let put =
             wz_session_core::push_build::build_push_aliased(5, None, b"v").expect("an aliased put");
         let wire = put.encode_to_vec();
@@ -1299,7 +1299,9 @@ mod forward_stamp {
         let (lent_node, held_node) = (frozen_node(&[0x01]), frozen_node(&[0x01]));
         let lent = ForwardStamp::relayed(&lent_node, RoutedPush::Lent(&view, tail));
         let held = ForwardStamp::relayed(&held_node, RoutedPush::Held(&put));
-        let leaf = lent.for_leaf("demo/hlc").expect("a bare Put is relayed");
+        let leaf = lent
+            .for_relay("demo/hlc", Rewrite::LEAF)
+            .expect("a bare Put is relayed");
         let stamped = held.for_egress().expect("a bare Put is relayed");
         assert!(
             read_push_timestamp(stamped).is_some(),
@@ -1307,13 +1309,13 @@ mod forward_stamp {
         );
         assert_eq!(
             leaf.encode(),
-            LeafPush::new(stamped, "demo/hlc")
+            RelayPush::leaf(stamped, "demo/hlc")
                 .expect("a literal key")
                 .encode(),
             "the bytes of the stamped twin"
         );
         let t = lent_node.stamp().expect("stamping").time;
-        assert!(lent.for_leaf("demo/hlc").is_some());
+        assert!(lent.for_relay("demo/hlc", Rewrite::LEAF).is_some());
         assert!(lent.for_egress().is_some());
         assert_eq!(
             lent_node.stamp().expect("stamping").time,
@@ -1335,7 +1337,9 @@ mod forward_stamp {
         let t0 = node.stamp().expect("stamping").time;
         let far = stamped_put(t0 + (10u64 << 32), &[0xB2]);
         let stamp = ForwardStamp::relayed(&node, RoutedPush::Held(&far));
-        assert!(stamp.for_leaf("demo/hlc").is_none());
+        assert!(stamp
+            .for_relay("demo/hlc", wz_session_core::encoded_push::Rewrite::LEAF)
+            .is_none());
         assert!(stamp.for_egress().is_none());
     }
 }

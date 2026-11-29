@@ -1425,7 +1425,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// The bytes of the Push after its key expression as they arrived, its extensions and its body,
-    /// which a router relays without making the Push whole (`encoded_push::LeafPush::of`). `None`
+    /// which a router relays without making the Push whole (`encoded_push::RelayPush::of`). `None`
     /// when the record is of another kind, and always in a build whose lent Push keeps no bytes
     /// (one that only lends).
     #[cfg(feature = "codec-push")]

@@ -4,7 +4,7 @@
 //! A Push a router received, encoded once for its fan-out to leaf sessions.
 //!
 //! A client is a leaf: it is sent a Put under its key as a literal and naming no routing source
-//! ([`LeafPush`]). [`LeafPush::encode`] makes that message's bytes from the bytes the Put arrived
+//! ([`RelayPush`]). [`RelayPush::encode`] makes that message's bytes from the bytes the Put arrived
 //! as, without making the Put whole: a literal head is written for the key, the extensions are
 //! copied but the routing source's, and the body is copied, with the timestamp the router stamps
 //! written into a Put's. A Put the receive lent is read where its frame lies
@@ -31,6 +31,7 @@ use wz_codecs::wireexpr_local::{WireexprLocalParts, WireexprLocalWire};
 
 use crate::ext_header::{ext_eid, EXT_FLAG_Z};
 use crate::ext_nodeid::NODEID_EXT_HEADER;
+use crate::push_routing_context::HOPLIMIT_EXT_HEADER;
 use crate::routed_push::RoutedPush;
 use crate::sample::{QosLevel, TimestampHint};
 use crate::wire::PushOwned;
@@ -44,21 +45,67 @@ const FLAG_PUSH_Z: u8 = 0x80;
 /// The `T` flag of a Put's header: a timestamp follows it.
 const FLAG_PUT_T: u8 = 0x20;
 
-/// A Push a router received, as it is delivered to a leaf: under its key as a literal, naming no
-/// routing source, and with the timestamp the router stamped it with. The message
-/// [`Self::to_push`] makes, and the bytes [`Self::encode`] writes without making it.
+/// What a router rewrites of a Push it relays: the key form it is sent under, the routing source
+/// it names and the hop budget it carries. Every other byte of it is sent as it came, but the
+/// timestamp the router stamps a Put with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rewrite {
+    /// Whether a literal the Push came under is kept as it came
+    /// ([`crate::push_build::reliteralize_push`]), or every key is written as the sender's literal
+    /// ([`crate::push_build::set_push_keyexpr_literal`]). An alias is written as a literal either way.
+    pub keeps_literal: bool,
+    /// The routing source the Push names, `0` for none ([`crate::push_routing_context::set_push_source`]).
+    pub source: u16,
+    /// The hop budget it carries, `None` to leave the one it came with
+    /// ([`crate::push_routing_context::set_push_hoplimit`]).
+    pub hop: Option<u16>,
+}
+
+impl Rewrite {
+    /// A Push delivered to a leaf: under a literal, naming no source, its hop budget as it came.
+    pub const LEAF: Self = Self {
+        keeps_literal: true,
+        source: 0,
+        hop: None,
+    };
+
+    /// A Push this node re-forwards on a mesh: as a literal, naming `source`, this node's id for
+    /// its origin in the mesh's tree, with `hop` hops left.
+    pub const fn transit(source: u16, hop: u16) -> Self {
+        Self {
+            keeps_literal: false,
+            source,
+            hop: Some(hop),
+        }
+    }
+
+    /// A Push this node sends into a mesh as its own origin: naming no source, with a fresh budget
+    /// of `hop` hops.
+    pub const fn originated(hop: u16) -> Self {
+        Self {
+            keeps_literal: true,
+            source: 0,
+            hop: Some(hop),
+        }
+    }
+}
+
+/// A Push a router received, as it relays it: under its key as a literal, with the routing source
+/// and the hop budget of its [`Rewrite`], and with the timestamp the router stamped it with. The
+/// message [`Self::to_push`] makes, and the bytes [`Self::encode`] writes without making it.
 #[derive(Debug, Clone)]
-pub struct LeafPush<'a> {
-    /// The received Push when it is held whole and is already what a leaf is sent.
+pub struct RelayPush<'a> {
+    /// The received Push when it is held whole and is already what it is relayed as.
     as_received: Option<&'a PushOwned>,
-    /// The header and key expression the leaf is sent, the header's `Z` flag clear.
+    /// The header and key expression the Push is relayed under, the header's `Z` flag clear.
     head: Vec<u8>,
     /// The received bytes after the key expression: the chain, `chain_len` bytes, then the body.
     tail: Cow<'a, [u8]>,
     chain_len: usize,
+    rewrite: Rewrite,
     /// The timestamp written into the Put's body, and the bytes of the one it replaces.
     stamp: Option<(TimestampHint, usize)>,
-    /// The timestamp the leaf is sent: the stamp, else the one the Put arrived with.
+    /// The timestamp the Push is relayed with: the stamp, else the one the Put arrived with.
     timestamp: Option<TimestampHint>,
     keyexpr: &'a str,
     qos: QosLevel,
@@ -68,34 +115,37 @@ pub struct LeafPush<'a> {
     class: crate::stats::NetworkStatsClass,
 }
 
-impl<'a> LeafPush<'a> {
+impl<'a> RelayPush<'a> {
     /// `received`, held whole, as it is delivered to a leaf under `keyexpr`, the key the router
-    /// resolved it to, with no timestamp of the router's ([`Self::of`]).
-    pub fn new(received: &'a PushOwned, keyexpr: &'a str) -> Result<Self, CodecError> {
-        Self::of(RoutedPush::Held(received), keyexpr, None)
+    /// resolved it to, with no timestamp of the router's ([`Self::of`], [`Rewrite::LEAF`]).
+    pub fn leaf(received: &'a PushOwned, keyexpr: &'a str) -> Result<Self, CodecError> {
+        Self::of(RoutedPush::Held(received), keyexpr, None, Rewrite::LEAF)
     }
 
-    /// `received` as it is delivered to a leaf under `keyexpr`, a Put stamped with `stamp`. A
-    /// Push whose key is already a literal keeps it, and `keyexpr` is not read for its bytes. A
-    /// stamp is written into a Put only, and only by a build that carries a timestamp, as
-    /// [`crate::push_build::set_push_timestamp`] writes it. `LengthOutOfRange` for a key past the
-    /// protocol's `u16` length, which no literal carries; a codec error for received bytes that
-    /// do not hold the chain and body their view was read with.
+    /// `received` as it is relayed under `keyexpr`, the key the router resolved it to, rewritten
+    /// by `rewrite`, a Put stamped with `stamp`. A Push whose key is a literal kept as it came
+    /// does not read `keyexpr` for its bytes. A stamp is written into a Put only, and only by a
+    /// build that carries a timestamp, as [`crate::push_build::set_push_timestamp`] writes it.
+    /// `LengthOutOfRange` for a key past the protocol's `u16` length, which no literal carries;
+    /// a codec error for received bytes that do not hold the chain and body their view was read
+    /// with.
     pub fn of<'f: 'a>(
         received: RoutedPush<'a, 'f>,
         keyexpr: &'a str,
         stamp: Option<TimestampHint>,
+        rewrite: Rewrite,
     ) -> Result<Self, CodecError> {
         let key = received.key();
-        let (head, keyexpr) = match key.id {
-            0 => (
+        let kept = key.id == 0 && rewrite.keeps_literal;
+        let (head, keyexpr) = match kept {
+            true => (
                 match received {
                     RoutedPush::Lent(push, _) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
                     RoutedPush::Held(push) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
                 },
                 key.suffix.unwrap_or_default(),
             ),
-            _ => (literal_head(received_header(received), keyexpr)?, keyexpr),
+            false => (literal_head(received_header(received), keyexpr)?, keyexpr),
         };
         let tail: Cow<'a, [u8]> = match received {
             RoutedPush::Lent(_, tail) => Cow::Borrowed(tail),
@@ -127,8 +177,9 @@ impl<'a> LeafPush<'a> {
             Some((stamp, _)) => Some(stamp.clone()),
             None => received.timestamp(),
         };
+        let unchanged = kept && !names_source && rewrite.source == 0 && rewrite.hop.is_none();
         let as_received = match received {
-            RoutedPush::Held(push) if key.id == 0 && !names_source && stamp.is_none() => Some(push),
+            RoutedPush::Held(push) if unchanged && stamp.is_none() => Some(push),
             _ => None,
         };
         Ok(Self {
@@ -136,6 +187,7 @@ impl<'a> LeafPush<'a> {
             head,
             tail,
             chain_len,
+            rewrite,
             stamp,
             timestamp,
             keyexpr,
@@ -147,14 +199,14 @@ impl<'a> LeafPush<'a> {
         })
     }
 
-    /// The received Push itself when it is held whole and already what a leaf is sent: a literal
-    /// that names no source and that the router stamped with nothing.
+    /// The received Push itself when it is held whole and already what it is relayed as: a literal
+    /// kept as it came, naming no source and none to be named, its hop budget left, and the router
+    /// stamped it with nothing.
     pub fn as_received(&self) -> Option<&'a PushOwned> {
         self.as_received
     }
 
-    /// Whether the received Push is already what a leaf is sent: held whole, a literal that names
-    /// no source, and not stamped by the router.
+    /// Whether the received Push is already what it is relayed as ([`Self::as_received`]).
     pub fn is_as_received(&self) -> bool {
         self.as_received.is_some()
     }
@@ -171,24 +223,25 @@ impl<'a> LeafPush<'a> {
         self.shared_memory
     }
 
-    /// The timestamp the leaf is sent: the router's when it stamped the Put, else the one the Put
-    /// arrived with.
+    /// The timestamp the Push is relayed with: the router's when it stamped the Put, else the one
+    /// the Put arrived with.
     pub fn timestamp(&self) -> Option<&TimestampHint> {
         self.timestamp.as_ref()
     }
 
-    /// The message a leaf is sent: the bytes [`Self::encode`] writes, read back as the owned
-    /// message, for a destination that must hold one of its own.
+    /// The message relayed: the bytes [`Self::encode`] writes, read back as the owned message, for
+    /// a destination that must hold one of its own.
     pub fn to_push(&self) -> Result<PushOwned, CodecError> {
         let encoded = self.encode();
         let view = PushView::decode(&mut SceCursor::new(encoded.as_bytes()))?;
         crate::wire::push_of_view(&view)
     }
 
-    /// The bytes of the message a leaf is sent: the literal head, the received extensions but the
-    /// routing source's, each with its chain flag set but the last's, then the received body,
-    /// stamped when the router stamped it. The vector refuses no write, so the encode has no
-    /// failure.
+    /// The bytes of the message relayed: the literal head, the received extensions but the routing
+    /// source's (and the hop budget's when it is rewritten), then the source and the hop budget the
+    /// rewrite names, appended as the owned setters append them, each entry with its chain flag set
+    /// but the last's, then the received body, stamped when the router stamped it. The vector
+    /// refuses no write, so the encode has no failure.
     pub fn encode(&self) -> EncodedPush {
         let body = self.tail.get(self.chain_len..).unwrap_or_default();
         let mut bytes = Vec::with_capacity(
@@ -201,15 +254,24 @@ impl<'a> LeafPush<'a> {
         let tail_at = bytes.len();
         let mut last = None;
         for entry in chain_entries(self.tail.get(..self.chain_len).unwrap_or_default()) {
-            if names_the_source(entry.first().copied().unwrap_or_default()) {
+            let header = entry.first().copied().unwrap_or_default();
+            if names_the_source(header) || (self.rewrite.hop.is_some() && names_the_hop(header)) {
                 continue;
             }
-            let at = bytes.len();
-            bytes.extend_from_slice(entry);
-            if let Some(header) = bytes.get_mut(at) {
-                *header |= EXT_FLAG_Z;
-            }
-            last = Some(at);
+            last = Some(append_entry(&mut bytes, entry));
+        }
+        let mut appended = [0u8; Z64_ENTRY_ROOM];
+        if self.rewrite.source != 0 {
+            let entry = z64_entry(
+                &mut appended,
+                NODEID_EXT_HEADER,
+                u64::from(self.rewrite.source),
+            );
+            last = Some(append_entry(&mut bytes, entry));
+        }
+        if let Some(hop) = self.rewrite.hop {
+            let entry = z64_entry(&mut appended, HOPLIMIT_EXT_HEADER, u64::from(hop));
+            last = Some(append_entry(&mut bytes, entry));
         }
         if let Some(at) = last {
             if let Some(header) = bytes.get_mut(at) {
@@ -251,7 +313,7 @@ impl<'a> LeafPush<'a> {
 
 /// The most bytes a stamp adds to a Put: the time and the id's length as integers of the protocol,
 /// and an id of sixteen bytes.
-const STAMP_ROOM: usize = 10 + 1 + 16;
+const STAMP_ROOM: usize = 27;
 
 /// The header of the received Push.
 fn received_header(received: RoutedPush<'_, '_>) -> u8 {
@@ -362,6 +424,38 @@ fn write_timestamp(bytes: &mut Vec<u8>, stamp: &TimestampHint) {
 fn names_the_source(header: u8) -> bool {
     ext_eid(header) == ext_eid(NODEID_EXT_HEADER)
 }
+
+/// Whether `header` is the hop budget's, by the extension's identity, as
+/// [`crate::ext_nodeid::set_z64_ext`] tells the entry it replaces.
+fn names_the_hop(header: u8) -> bool {
+    ext_eid(header) == ext_eid(HOPLIMIT_EXT_HEADER)
+}
+
+/// Append `entry` to `bytes` with its chain flag set, as an entry that another follows: where it
+/// starts, for the last one appended to have the flag taken off.
+fn append_entry(bytes: &mut Vec<u8>, entry: &[u8]) -> usize {
+    let at = bytes.len();
+    bytes.extend_from_slice(entry);
+    if let Some(header) = bytes.get_mut(at) {
+        *header |= EXT_FLAG_Z;
+    }
+    at
+}
+
+/// The entry of a 64-bit integer extension of `header` holding `value`, written into `room`, as
+/// [`crate::ext_nodeid::set_z64_ext`] makes one: the header, then the value as an integer of the
+/// protocol.
+fn z64_entry(room: &mut [u8; Z64_ENTRY_ROOM], header: u8, value: u64) -> &[u8] {
+    let (head, body) = room.split_at_mut(1);
+    if let Some(first) = head.first_mut() {
+        *first = header;
+    }
+    let len = wz_codecs::vle::encode_zint(body, value);
+    room.get(..len.saturating_add(1)).unwrap_or_default()
+}
+
+/// The most bytes an entry [`z64_entry`] writes takes: its header and the longest integer.
+const Z64_ENTRY_ROOM: usize = 11;
 
 /// A Push encoded once for every session of a fan-out, kept split where its key expression ends:
 /// the header and key expression of the key form it was encoded under, then the extensions and the
@@ -618,7 +712,7 @@ mod tests {
     #[test]
     fn a_leaf_push_encodes_to_the_message_a_leaf_is_sent() {
         for (case, received, keyexpr) in received_puts() {
-            let leaf = LeafPush::new(&received, keyexpr).expect("a literal key");
+            let leaf = RelayPush::leaf(&received, keyexpr).expect("a literal key");
             let message = leaf_message(&received, keyexpr);
             assert!(!push_names_a_source(&message), "{case}");
             assert_eq!(
@@ -652,7 +746,7 @@ mod tests {
     fn a_leaf_push_carries_what_the_send_decides_by() {
         for (case, received, keyexpr) in received_puts() {
             let message = leaf_message(&received, keyexpr);
-            let encoded = LeafPush::new(&received, keyexpr)
+            let encoded = RelayPush::leaf(&received, keyexpr)
                 .expect("a literal key")
                 .encode();
             assert_eq!(
@@ -698,7 +792,7 @@ mod tests {
         ];
         for (case, received, keyexpr) in received_puts() {
             let message = leaf_message(&received, keyexpr);
-            let encoded = LeafPush::new(&received, keyexpr)
+            let encoded = RelayPush::leaf(&received, keyexpr)
                 .expect("a literal key")
                 .encode();
             for (form, key) in &forms {
@@ -743,7 +837,7 @@ mod tests {
                 ("qos, source", vec![qos_entry(), source_entry()]),
             ] {
                 let received = with_chain(push.clone(), entries);
-                let encoded = LeafPush::new(&received, keyexpr)
+                let encoded = RelayPush::leaf(&received, keyexpr)
                     .expect("a literal key")
                     .encode();
                 assert_eq!(
@@ -762,15 +856,15 @@ mod tests {
     #[test]
     fn only_a_literal_that_names_no_source_is_sent_as_it_came() {
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
-        let leaf = LeafPush::new(&literal, "ignored/key").expect("its own key");
+        let leaf = RelayPush::leaf(&literal, "ignored/key").expect("its own key");
         assert!(leaf.is_as_received());
         assert_eq!(leaf.encode().as_bytes(), &literal.encode_to_vec()[..]);
         let sourced = with_chain(literal.clone(), vec![source_entry()]);
-        assert!(!LeafPush::new(&sourced, KEY)
+        assert!(!RelayPush::leaf(&sourced, KEY)
             .expect("its own key")
             .is_as_received());
         let aliased = build_push_aliased(5, None, PAYLOAD).expect("an aliased push");
-        assert!(!LeafPush::new(&aliased, KEY)
+        assert!(!RelayPush::leaf(&aliased, KEY)
             .expect("a literal key")
             .is_as_received());
     }
@@ -783,7 +877,7 @@ mod tests {
         let long = "k".repeat(usize::from(u16::MAX) + 1);
         let aliased = build_push_aliased(5, None, PAYLOAD).expect("an aliased push");
         assert_eq!(
-            LeafPush::new(&aliased, &long).err(),
+            RelayPush::leaf(&aliased, &long).err(),
             Some(CodecError::LengthOutOfRange)
         );
         assert!(
@@ -791,7 +885,7 @@ mod tests {
             "the copy agrees"
         );
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
-        assert!(LeafPush::new(&literal, &long).is_ok());
+        assert!(RelayPush::leaf(&literal, &long).is_ok());
     }
     /// The Push read where `wire` lies, and its bytes after the key expression.
     fn lent_of(wire: &[u8]) -> (PushView<'_>, &[u8]) {
@@ -809,9 +903,9 @@ mod tests {
         for (case, received, keyexpr) in received_puts() {
             let wire = received.encode_to_vec();
             let (view, tail) = lent_of(&wire);
-            let lent =
-                LeafPush::of(RoutedPush::Lent(&view, tail), keyexpr, None).expect("a literal key");
-            let held = LeafPush::new(&received, keyexpr).expect("a literal key");
+            let lent = RelayPush::of(RoutedPush::Lent(&view, tail), keyexpr, None, Rewrite::LEAF)
+                .expect("a literal key");
+            let held = RelayPush::leaf(&received, keyexpr).expect("a literal key");
             assert_eq!(lent.encode(), held.encode(), "{case}");
             assert_eq!(
                 lent.to_push().expect("the message"),
@@ -843,11 +937,21 @@ mod tests {
             for (form, leaf) in [
                 (
                     "lent",
-                    LeafPush::of(RoutedPush::Lent(&view, tail), keyexpr, Some(stamp.clone())),
+                    RelayPush::of(
+                        RoutedPush::Lent(&view, tail),
+                        keyexpr,
+                        Some(stamp.clone()),
+                        Rewrite::LEAF,
+                    ),
                 ),
                 (
                     "held",
-                    LeafPush::of(RoutedPush::Held(&received), keyexpr, Some(stamp.clone())),
+                    RelayPush::of(
+                        RoutedPush::Held(&received),
+                        keyexpr,
+                        Some(stamp.clone()),
+                        Rewrite::LEAF,
+                    ),
                 ),
             ] {
                 let leaf = leaf.expect("a literal key");
@@ -868,12 +972,14 @@ mod tests {
     fn a_stamped_literal_is_not_sent_as_it_came() {
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
         let stamp = crate::sample::TimestampHint::new(9, &[0x01]).unwrap();
-        assert!(LeafPush::new(&literal, KEY)
+        assert!(RelayPush::leaf(&literal, KEY)
             .expect("its own key")
             .is_as_received());
-        assert!(!LeafPush::of(RoutedPush::Held(&literal), KEY, Some(stamp))
-            .expect("its own key")
-            .is_as_received());
+        assert!(
+            !RelayPush::of(RoutedPush::Held(&literal), KEY, Some(stamp), Rewrite::LEAF)
+                .expect("its own key")
+                .is_as_received()
+        );
     }
 
     /// Received bytes cut inside the chain their view was read with are refused, not relayed.
@@ -886,6 +992,58 @@ mod tests {
         );
         let wire = received.encode_to_vec();
         let (view, tail) = lent_of(&wire);
-        assert!(LeafPush::of(RoutedPush::Lent(&view, &tail[..1]), KEY, None).is_err());
+        assert!(RelayPush::of(
+            RoutedPush::Lent(&view, &tail[..1]),
+            KEY,
+            None,
+            Rewrite::LEAF
+        )
+        .is_err());
+    }
+    /// A Put re-forwarded on a mesh and one sent into a mesh as this node's own are encoded into
+    /// the bytes the owned setters make of the received Put, whatever routing source and hop
+    /// budget it came with. Turned red by a source or hop entry kept beside the one appended, an
+    /// entry appended in another order than the setters append it, a literal kept where the
+    /// transit writes the sender's literal, or a chain flag left on the last entry.
+    #[test]
+    fn a_relayed_push_is_rewritten_as_the_owned_setters_rewrite_it() {
+        use crate::push_build::set_push_keyexpr_literal;
+        use crate::push_routing_context::set_push_hoplimit;
+        let mut cases = received_puts();
+        for (case, received, keyexpr) in received_puts() {
+            let mut hopped = received.clone();
+            set_push_hoplimit(&mut hopped, 2).expect("room for the hop limit");
+            cases.push((alloc::format!("{case}, hop came"), hopped, keyexpr));
+        }
+        for (case, received, keyexpr) in cases {
+            let mut transit = received.clone();
+            set_push_source(&mut transit, 9).expect("room for the source");
+            set_push_hoplimit(&mut transit, 4).expect("room for the hop limit");
+            set_push_keyexpr_literal(&mut transit, keyexpr).expect("a literal key");
+            let mut originated = reliteralize_push(&received, keyexpr).expect("re-keyed");
+            set_push_source(&mut originated, 0).expect("the source taken out");
+            set_push_hoplimit(&mut originated, 6).expect("room for the hop limit");
+            let wire = received.encode_to_vec();
+            let (view, tail) = lent_of(&wire);
+            for (rewrite, want) in [
+                (Rewrite::transit(9, 4), &transit),
+                (Rewrite::originated(6), &originated),
+            ] {
+                for (form, routed) in [
+                    ("lent", RoutedPush::Lent(&view, tail)),
+                    ("held", RoutedPush::Held(&received)),
+                ] {
+                    let relay =
+                        RelayPush::of(routed, keyexpr, None, rewrite).expect("a literal key");
+                    assert_eq!(
+                        relay.encode().as_bytes(),
+                        &want.encode_to_vec()[..],
+                        "{case}, {form}, {rewrite:?}"
+                    );
+                    assert_eq!(relay.to_push().expect("read back"), *want, "{case}, {form}");
+                    assert!(!relay.is_as_received(), "{case}, {form}: rewritten");
+                }
+            }
+        }
     }
 }

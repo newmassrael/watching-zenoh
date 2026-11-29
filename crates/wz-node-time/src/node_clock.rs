@@ -1151,7 +1151,7 @@ impl NodeHlc {
 ///
 /// The Push is held as the receive read it ([`RoutedPush`]): a route reads its facts off that, and
 /// the stamp is a verdict on those facts. A destination sent the bytes a leaf is sent has them
-/// made from the received bytes with the stamp written in ([`for_leaf`](Self::for_leaf)); the Push is
+/// made from the received bytes with the stamp written in ([`for_relay`](Self::for_relay)); the Push is
 /// made whole only for a destination that is sent the owned message ([`for_egress`](Self::for_egress)).
 #[cfg(feature = "codec-push")]
 pub struct ForwardStamp<'a, 'f: 'a> {
@@ -1228,15 +1228,17 @@ impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
             .as_deref()
     }
 
-    /// The Push as a leaf is sent it under `keyexpr`, stamped, made from the bytes it arrived as
-    /// ([`LeafPush::of`](wz_session_core::encoded_push::LeafPush::of)), or `None` when the node
+    /// The Push as it is relayed under `keyexpr`, rewritten by `rewrite` and stamped, made from the
+    /// bytes it arrived as
+    /// ([`RelayPush::of`](wz_session_core::encoded_push::RelayPush::of)), or `None` when the node
     /// drops it or no literal carries `keyexpr`. It takes the stamp as [`Self::for_egress`] does.
-    pub fn for_leaf(
+    pub fn for_relay(
         &self,
         keyexpr: &'a str,
-    ) -> Option<wz_session_core::encoded_push::LeafPush<'a>> {
+        rewrite: wz_session_core::encoded_push::Rewrite,
+    ) -> Option<wz_session_core::encoded_push::RelayPush<'a>> {
         let stamp = self.verdict().clone()?;
-        wz_session_core::encoded_push::LeafPush::of(self.received, keyexpr, stamp).ok()
+        wz_session_core::encoded_push::RelayPush::of(self.received, keyexpr, stamp, rewrite).ok()
     }
 
     /// Take the stamp for a route that has destinations it then sends nothing to, as upstream's

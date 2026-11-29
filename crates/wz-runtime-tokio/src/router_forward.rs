@@ -1233,7 +1233,7 @@ impl PushTime for PushOwned {
 
 impl PushTime for SharedCarrier<'_> {
     fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        self.leaf().timestamp().cloned()
+        self.relay().timestamp().cloned()
     }
 }
 
@@ -6983,6 +6983,31 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         Ok(sent)
     }
 
+    /// Send `carrier`, a relayed Push, to each face of `tier` that `admits` takes, returning the
+    /// count of faces that accepted it: the twin of [`fan_out_tier_qos`](Self::fan_out_tier_qos)
+    /// for a carrier encoded once for every face that can be sent its bytes
+    /// ([`egress_shared`](Self::egress_shared)), where each face was handed a copy of the message.
+    fn fan_out_tier_shared(
+        &self,
+        tier: Region,
+        reliable: bool,
+        priority: Priority,
+        express: bool,
+        carrier: &SharedCarrier<'_>,
+        mut admits: impl FnMut(FaceId, Option<Zid>) -> bool,
+    ) -> usize {
+        let mut sent = 0;
+        for (id, state) in self.tables.faces.of_tier(tier) {
+            self.fan_out_face_visits.bump();
+            if admits(id, state.peer_zid)
+                && self.egress_shared(id, state, carrier, reliable, express, priority)
+            {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     /// Send to each of `targets` that is a face of `tier` the carrier `build` names for it,
     /// returning the count of faces that accepted one — the TARGETED twin of
     /// [`fan_out_tier_qos`](Self::fan_out_tier_qos), for a caller that already knows which faces
@@ -7125,7 +7150,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         express: bool,
         priority: Priority,
     ) -> bool {
-        if !self.sends_shared(carrier.leaf(), reliable) {
+        if !self.sends_shared(carrier.relay(), reliable) {
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
@@ -7156,6 +7181,50 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         }
     }
 
+    /// [`egress_held_shared`](Self::egress_held_shared) for a face of the tables, through
+    /// [`egress_to_face`](Self::egress_to_face) where the face is sent a message of its own.
+    fn egress_shared(
+        &self,
+        id: FaceId,
+        state: &RouterFaceState,
+        carrier: &SharedCarrier<'_>,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> bool {
+        if !self.sends_shared(carrier.relay(), reliable) {
+            let Some(message) = carrier.message(|| {}) else {
+                return false;
+            };
+            return self.egress_to_face(
+                id,
+                state,
+                message.into_message(),
+                reliable,
+                express,
+                priority,
+                None,
+            );
+        }
+        let send = state.send_face();
+        route_event!(
+            "node {} sends to face {:?} (remote {:?}): {}",
+            self.own_zid,
+            id,
+            send.peer_zid,
+            Crossing::Push(carrier)
+        );
+        let encoded = carrier.encoded(|| {});
+        match self.credited_send_shared(id, send, carrier, encoded, reliable, express, priority) {
+            egress::Credited::Sent => {
+                self.note_sent(true);
+                true
+            }
+            egress::Credited::Held => true,
+            egress::Credited::Refused => false,
+        }
+    }
+
     /// Whether a face of a fan-out is sent the carrier's shared bytes rather than a message of its
     /// own: the Put goes through the credit stage (reliable, not droppable, sent on behalf of a face
     /// that can be gated, no shared memory), and no egress interceptor is installed to read it or
@@ -7163,11 +7232,11 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     #[cfg(not(feature = "pubsub-ts-stack"))]
     fn sends_shared(
         &self,
-        leaf: &wz_session_core::encoded_push::LeafPush<'_>,
+        relay: &wz_session_core::encoded_push::RelayPush<'_>,
         reliable: bool,
     ) -> bool {
         reliable
-            && self.held_leaf_lane(leaf).is_some()
+            && self.held_relay_lane(relay).is_some()
             && self.egress_interceptors.read().is_empty()
     }
 
@@ -7176,7 +7245,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     #[cfg(feature = "pubsub-ts-stack")]
     fn sends_shared(
         &self,
-        _leaf: &wz_session_core::encoded_push::LeafPush<'_>,
+        _relay: &wz_session_core::encoded_push::RelayPush<'_>,
         _reliable: bool,
     ) -> bool {
         false
@@ -9935,7 +10004,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             inbound_link,
             push,
             keyexpr,
-            || stamp.for_egress(),
+            |rewrite| stamp.for_relay(keyexpr, rewrite).map(SharedCarrier::new),
         ) else {
             return;
         };
@@ -9945,11 +10014,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // aggregated QoS multilink mesh peer pins the relay onto the band link. The
         // router twin of the peer plane's `forward_push` (R311y221). DEFAULT under a
         // non-QoS session (the `dispatch_push` clamp).
-        let _ = self.fan_out_tier_qos(tier, reliable, priority, false, |id, zid| {
-            Ok(
-                is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
-                    .then(|| NetworkMessage::Push(Box::new(carrier.clone()))),
-            )
+        self.fan_out_tier_shared(tier, reliable, priority, false, &carrier, |id, zid| {
+            is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
         });
     }
 
@@ -10043,7 +10109,11 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // Faithful to zenoh pubsub.rs (a client-sub data-route direction node-id is
         // NodeId::default()=0). The DATA-plane twin of the R311y179
         // forward_request_to_client_queryables source-reset fix.
-        let carry = || stamp.for_leaf(keyexpr).map(SharedCarrier::new);
+        let carry = || {
+            stamp
+                .for_relay(keyexpr, wz_session_core::encoded_push::Rewrite::LEAF)
+                .map(SharedCarrier::new)
+        };
         let mut carrier: Option<SharedCarrier<'_>> = None;
         // R311y225 — preserve the received band on the CLIENT-face egress (the y224
         // residual): route through `fan_out_tier_qos` on the frame's `priority`, so a
@@ -10181,12 +10251,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             keyexpr,
             stamp.received().names_a_declaration(),
             !gateways.is_empty(),
-            || {
-                stamp
-                    .for_egress()
-                    .map(|push| reliteralize_push(push, keyexpr))
-                    .transpose()
-            },
+            |rewrite| Ok(stamp.for_relay(keyexpr, rewrite).map(SharedCarrier::new)),
         );
         let Ok(Some((carrier, children))) = carrier_children else {
             return; // no interested mesh sub / no tree direction / dropped / build err
@@ -10205,10 +10270,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         //
         // One send per FACE: a gateway that also declared a matching subscriber is a child too,
         // and is reached once.
-        let _ = self.fan_out_tier_qos(tier, reliable, priority, express, |id, zid| {
-            let reached =
-                gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z));
-            Ok(reached.then(|| NetworkMessage::Push(Box::new(carrier.clone()))))
+        self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, zid| {
+            gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z))
         });
     }
 
@@ -21610,7 +21673,7 @@ mod tests {
         let asked = RefCell::new(Vec::new());
         let put = literal_put("demo/c1");
         let carrier = SharedCarrier::new(
-            wz_session_core::encoded_push::LeafPush::new(&put, "demo/c1").expect("a literal key"),
+            wz_session_core::encoded_push::RelayPush::leaf(&put, "demo/c1").expect("a literal key"),
         );
         let (visits, skips) = (fwd.fan_out_face_visits(), fwd.held_route_closed_skips());
         let sent = fwd.on_tables().fan_out_to_held_faces(
@@ -21674,7 +21737,7 @@ mod tests {
             let skips = fwd.held_route_closed_skips();
             let put = literal_put("demo/held");
             let carrier = SharedCarrier::new(
-                wz_session_core::encoded_push::LeafPush::new(&put, "demo/held")
+                wz_session_core::encoded_push::RelayPush::leaf(&put, "demo/held")
                     .expect("a literal key"),
             );
             let sent = fwd.on_tables().fan_out_to_held_faces(
@@ -21759,7 +21822,7 @@ mod tests {
         /// copies made for it; the carrier's bytes are checked to be the message's.
         fn copied(push: &PushOwned, keyexpr: &str) -> (PushOwned, bool, usize) {
             let carrier = SharedCarrier::new(
-                wz_session_core::encoded_push::LeafPush::new(push, keyexpr).expect("a carrier"),
+                wz_session_core::encoded_push::RelayPush::leaf(push, keyexpr).expect("a carrier"),
             );
             let copies = Cell::new(0usize);
             let message = carrier
@@ -21953,6 +22016,50 @@ mod tests {
         );
     }
 
+    /// A Put relayed within the router mesh reaches every child as the same message, re-keyed as a
+    /// literal and carrying the hop budget the transit gives it, made of the bytes the Put came as.
+    /// Turned red by a transit carrier that keeps the received hop entry beside the new one, drops
+    /// the hop budget, or sends one child other bytes than another.
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    #[test]
+    fn a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER);
+        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER);
+        let (d, sink_d) = face(zid(0xDD), WIRE_ROUTER);
+        fwd.register(FaceId(0), &a);
+        fwd.register(FaceId(1), &c);
+        fwd.register(FaceId(2), &d);
+        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xCC, 5);
+        advertise_link_back(&fwd, FaceId(2), 0x01, 0xDD, 5);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub("demo/mesh"));
+        forward_one(&fwd, FaceId(2), declare_sub("demo/mesh"));
+        sink_c.reset();
+        sink_d.reset();
+        forward_one(&fwd, FaceId(0), blocking_put_of("demo/mesh"));
+        assert_eq!(sink_c.frame_count(), 1, "relayed to the child C");
+        assert_eq!(sink_d.frame_count(), 1, "relayed to the child D");
+        let (to_c, to_d) = (
+            frame_messages(&sink_c.frame_bytes(0)),
+            frame_messages(&sink_d.frame_bytes(0)),
+        );
+        assert_eq!(to_c, to_d, "every child is sent the same message");
+        let view = wz_codecs::push::PushView::decode(&mut wz_codecs::SceCursor::new(&to_c))
+            .expect("the relayed message is a Push");
+        let push = wz_session_core::wire::push_of_view(&view).expect("its owned form");
+        assert_eq!(
+            id_and_suffix(&push.keyexpr.body),
+            (0, Some("demo/mesh")),
+            "re-keyed as a literal"
+        );
+        assert!(
+            wz_session_core::push_routing_context::read_push_hoplimit(&push).is_some(),
+            "carrying the hop budget the transit gives it"
+        );
+    }
+
     /// With `pubsub-ts-stack` a fan-out is not shared: the router records its routing on the message
     /// for each destination, so it encodes no shared carrier, and every subscriber is still sent the
     /// Put once with its payload. Turned red by a timestamp-stack build that shares one encoding
@@ -21989,7 +22096,7 @@ mod tests {
     /// frames. Turned red by a shared send that frames anything but the encoding it is handed.
     #[test]
     fn a_push_sent_as_its_encoding_is_framed_as_the_push_itself() {
-        use wz_session_core::encoded_push::LeafPush;
+        use wz_session_core::encoded_push::RelayPush;
         let push = match blocking_put_of("demo/framed") {
             NetworkMessage::Push(push) => *push,
             _ => unreachable!("blocking_put_of builds a Push"),
@@ -22004,7 +22111,7 @@ mod tests {
                 Priority::DEFAULT,
             )
             .expect("the message is sent");
-        let encoded = LeafPush::new(&push, "demo/framed")
+        let encoded = RelayPush::leaf(&push, "demo/framed")
             .expect("a literal key")
             .encode();
         as_bytes
