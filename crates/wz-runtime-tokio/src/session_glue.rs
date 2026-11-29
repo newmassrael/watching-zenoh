@@ -4984,6 +4984,79 @@ mod rx_sn_gate_tests {
         assert_eq!(reasm.active_chains(), 1, "CONTROL: the chain goes on");
     }
 
+    /// A Fragment is staged under the chain-boundary rule its session's admitted Open settled,
+    /// read off the receive state and not off the facts: a session whose InitAck carried no patch
+    /// level settles no markers, and a marker-less chain start is staged even once its facts are
+    /// moved to a level with markers after the Open, into a Router built armed. CONTROL: the
+    /// facts do say markers. Turned red by a staging that reads the level off the facts again
+    /// (`drive::fragment_in_place`), which refuses the start as one missing its marker.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "session-unicast-open",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_fragment_is_staged_under_the_rule_its_open_settled() {
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+        use wz_session_wire_fixtures::craft_initack_wire;
+
+        let (actions, _driver) =
+            crate::test_fixtures::handshaking_actions_with_params(fixture_session_init_params());
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
+            let _ = wz_session_core::drive::dispatch_link_event(
+                crate::LinkEvent::Rx(crate::RxFrame::new(wire)),
+                &actions,
+                &mut engine,
+            );
+        }
+        assert_eq!(
+            engine.get_current_state(),
+            crate::session_fsm_unicast::SessionFsmUnicastState::Established,
+            "the Open was admitted"
+        );
+        assert!(
+            !actions.fragmentation_markers_negotiated(),
+            "CONTROL: an InitAck with no patch level settles no markers"
+        );
+        actions
+            .fact_negotiated_patch(|slot| *slot = Some(wz_session_core::extpatch::CURRENT_PATCH));
+        assert!(
+            actions.fragmentation_markers_negotiated(),
+            "CONTROL: the facts now say markers"
+        );
+        let mut reasm: ReassemblyDispatcher<4, 4096> = ReassemblyDispatcher::new(
+            ReassemblyConfig::new(2, 5_000).with_fragmentation_markers(true),
+        );
+        let mut reader = DatagramReader::new();
+        let mut sink = |_e: IterationEvent<'_, '_>| {};
+        // A reliable Fragment with more to come (`0x06 | R | M`) at the announced SN 5, unmarked.
+        dispatch_datagram_reassembling(
+            &[0x66, 5, 0xAB],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut reasm,
+            0,
+            &mut sink,
+        );
+        assert!(
+            !reasm.fragmentation_markers(),
+            "the receive state's rule is the one written into the Router"
+        );
+        assert_eq!(
+            reasm.active_chains(),
+            1,
+            "an unmarked start is staged under a rule of no markers"
+        );
+    }
+
     /// The unicast reporter raises the chain an ingest evicted, beside the
     /// fragment's own admission: under oldest-wins a one-slot pool gives the
     /// slot of the open chain to the next chain start, and the observer is told
