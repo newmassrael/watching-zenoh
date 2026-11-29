@@ -204,6 +204,11 @@ impl DatagramWriteFault {
 }
 
 impl DatagramWriteWatch {
+    /// Whether a write on this link has failed: what a reader that does not await asks.
+    pub fn has_tripped(&self) -> bool {
+        *self.tripped.borrow()
+    }
+
     /// Resolves once a write on this link has failed, at once if one already
     /// has. Cancel-safe.
     pub async fn tripped(&mut self) {
@@ -1000,6 +1005,33 @@ impl UdpReadDriver {
             },
             write_fault,
         }
+    }
+
+    /// Give the link's read to a thread of its own (`crate::face_pump::DatagramLink`): its
+    /// socket, a duplicate of the descriptor of the dial's connected socket, and the watch on
+    /// its writer's latch, which that thread asks as this driver races it. An accepted link,
+    /// whose datagrams come through the listener's demux, and one read through the ring are
+    /// given back as they are; so is one whose descriptor cannot be duplicated.
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the descriptor duplicated is the one the link was
+    // wired with, whose options the seam already applied; a duplicate shares the socket.
+    #[cfg(unix)]
+    pub fn hand_over(self) -> Result<(std::net::UdpSocket, DatagramWriteWatch), Self> {
+        use std::os::fd::AsFd;
+        #[cfg(all(
+            feature = "runtime-tokio-uring",
+            feature = "transport-link-tcp",
+            target_os = "linux"
+        ))]
+        if matches!(self.ring, DatagramRing::Ring(_)) {
+            return Err(self);
+        }
+        let UdpRxSource::Socket(socket) = &self.source else {
+            return Err(self);
+        };
+        let Ok(owned) = socket.as_fd().try_clone_to_owned() else {
+            return Err(self);
+        };
+        Ok((std::net::UdpSocket::from(owned), self.write_fault))
     }
 
     /// The same driver over a reactor the caller owns, for a witness that must

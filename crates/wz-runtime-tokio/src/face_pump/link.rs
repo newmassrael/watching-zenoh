@@ -331,6 +331,9 @@ pub struct DatagramLink {
     socket: UdpSocket,
     wake: Wake,
     buf: Box<[u8]>,
+    /// Whether the link's writer found a write it could not make, which loses the link: asked
+    /// at each turn of a wait, and none for a link whose writer reports nothing here.
+    faulted: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl DatagramLink {
@@ -341,7 +344,15 @@ impl DatagramLink {
             socket,
             wake: Wake::new()?,
             buf: vec![0u8; DATAGRAM_MAX].into_boxed_slice(),
+            faulted: None,
         })
+    }
+
+    /// The link, lost at the first turn of a wait that finds `faulted` true: what its writer
+    /// says of a write it could not make (`crate::udp_pipeline::DatagramWriteWatch`).
+    pub fn watching(mut self, faulted: impl Fn() -> bool + Send + 'static) -> Self {
+        self.faulted = Some(Box::new(faulted));
+        self
     }
 
     /// What ends this link's waits from another thread.
@@ -354,6 +365,9 @@ impl BlockingLink for DatagramLink {
     fn wait_unit(&mut self, wait_ms: Option<u64>) -> Waited {
         let bound = Bound::new(wait_ms);
         loop {
+            if self.faulted.as_ref().is_some_and(|faulted| faulted()) {
+                return Waited::Lost(LostCause::OsError);
+            }
             match self.wake.poll_with(handle_of(&self.socket), &bound) {
                 Polled::Readable => match self.socket.recv(&mut self.buf) {
                     Ok(read) => return Waited::Unit(RxFrame::new(self.buf[..read].to_vec())),
@@ -524,5 +538,36 @@ mod tests {
         let mut link = DatagramLink::new(socket).expect("a waker");
         peer.send(&[2, 0, 7, 8]).expect("the datagram is sent");
         assert_eq!(unit_of(link.wait_unit(None)), vec![2, 0, 7, 8]);
+    }
+
+    /// A link whose writer says a write failed is lost at its next wait, before it hands a
+    /// datagram that waits to be read; one whose writer says nothing hands it. Red on a wait that
+    /// does not ask the writer (the first wait would hand the datagram).
+    #[test]
+    fn a_link_whose_writer_failed_is_lost_at_its_next_wait() {
+        let pair = || {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+            let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+            socket
+                .connect(peer.local_addr().expect("its address"))
+                .expect("connected to the peer");
+            peer.connect(socket.local_addr().expect("its address"))
+                .expect("connected to the link");
+            peer.send(&[1]).expect("the datagram is sent");
+            (socket, peer)
+        };
+        let (socket, _peer) = pair();
+        let mut failed = DatagramLink::new(socket)
+            .expect("a waker")
+            .watching(|| true);
+        assert!(matches!(
+            failed.wait_unit(None),
+            Waited::Lost(LostCause::OsError)
+        ));
+        let (socket, _peer) = pair();
+        let mut sound = DatagramLink::new(socket)
+            .expect("a waker")
+            .watching(|| false);
+        assert_eq!(unit_of(sound.wait_unit(None)), vec![1]);
     }
 }
