@@ -429,6 +429,17 @@ B2's owner, or after B2 has landed.
   `session_actions`'s lent frame tests (`WRITER_RUNS`), `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers`
   (red if `IdentityBody::new` writes a sequence number for a responder).
 
+- **F5's Interest and final again.** `lent_control::InterestOf`, the one writer of a lent
+  Interest a link (`dispatch_interest_lent`) and a group (`multicast_tx_interest`) send, stores
+  it over `Layout` (`store_tx`); `ResponseFinalOf` does the same, and `response_final_len` is
+  the final run into `Layout::count`, so the codec's writer of each is one copy, over the layout,
+  for its count and its store. `lent_layout` is compiled wherever the storage profile is.
+  Neither codec has a variant, so no arm entry is involved. Tests:
+  `lent_control::tests::the_one_writer_of_an_interest_writes_the_borrowed_interests_bytes` (new;
+  red if `InterestOf` lays out another Interest than it holds) and
+  `the_one_writer_of_a_final_writes_the_borrowed_finals_bytes`, which now holds
+  `response_final_len` to the bytes (red if the count runs another final).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
