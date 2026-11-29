@@ -2274,15 +2274,17 @@ pub trait PlaceStore: sealed::Sealed {
     /// [`Self::place`], to change the place.
     fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place>;
 
-    /// Each place of the walk with where it lies, the dial role's first: never empty.
+    /// Each place of the walk with where it lies, the dial role's first: never empty. Bounded by
+    /// the store's own lifetime, which bounds each place's (a projection outlives what its inputs
+    /// do), so every store's bound is the trait's whatever its places are.
     fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
     where
-        Self::Place: 'a;
+        Self: 'a;
 
     /// [`Self::walked`], to change each place.
     fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
     where
-        Self::Place: 'a;
+        Self: 'a;
 
     /// The place `at` past the dial role's, short of [`Self::places`], brought into the walk
     /// with the free places before it.
@@ -2331,7 +2333,7 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     #[inline(always)]
     fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a DialRolePlace<F, D>)>
     where
-        Self::Place: 'a,
+        Self: 'a,
     {
         self.0.iter().enumerate()
     }
@@ -2339,7 +2341,7 @@ impl<F, D> PlaceStore for OneRow<F, D> {
     #[inline(always)]
     fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut DialRolePlace<F, D>)>
     where
-        Self::Place: 'a,
+        Self: 'a,
     {
         self.0.iter_mut().enumerate()
     }
@@ -2507,7 +2509,7 @@ impl<R: LentPlaces> PlaceStore for LentRows<R> {
 
     fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
     where
-        Self::Place: 'a,
+        Self: 'a,
     {
         // SAFETY: as `Self::place`.
         (0..self.walk).filter_map(|at| Some((at, unsafe { self.rows.place(at)?.as_ref() })))
@@ -2515,7 +2517,7 @@ impl<R: LentPlaces> PlaceStore for LentRows<R> {
 
     fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
     where
-        Self::Place: 'a,
+        Self: 'a,
     {
         let rows = &self.rows;
         // SAFETY: as `Self::place_mut`; each row's place is a value apart from the others and
