@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use wz_session_core::drive::SessionEngine;
-use wz_session_core::driver_loop::{EventSink, IterationEvent};
+use wz_session_core::driver_loop::EventSink;
 use wz_session_core::link::{LostCause, RxFrame};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::unicast_rx::RxReassembly;
@@ -69,6 +69,10 @@ pub struct FacePump<R = FaceRouter> {
     transport: UnicastTransport<R>,
     engine: FaceEngine,
     actions: Arc<SessionLinkActions>,
+    // The host's deadline last stated as the session's application wake. The transport spends a
+    // stated wake once it is due, so a deadline is stated again only when the host's moves: a
+    // past one its sweep did not take away is not told a second time.
+    stated_wake: Option<u64>,
 }
 
 impl FacePump {
@@ -93,6 +97,7 @@ impl FacePump {
             transport,
             engine,
             actions,
+            stated_wake: None,
         }
     }
 }
@@ -109,23 +114,32 @@ impl<R: RxReassembly> FacePump<R> {
     }
 
     /// How long the link may wait at `now_ms` before something is due: the first of the
-    /// transport's deadlines (the handshake's, the lease's, the keep-alive's) and `extra_ms`,
-    /// the host's own (its earliest pending get), both on the session's clock, less `now_ms`;
-    /// `None` when nothing is armed. A deadline already past is a wait of 0.
-    pub fn wait_ms(&mut self, now_ms: u64, extra_ms: Option<u64>) -> Option<u64> {
-        let due = self.transport.due_ms(&self.engine, &self.actions, now_ms);
-        let first = match (due, extra_ms) {
-            (Some(due), Some(extra)) => Some(due.min(extra)),
-            (Some(at), None) | (None, Some(at)) => Some(at),
-            (None, None) => None,
-        };
-        first.map(|at| at.saturating_sub(now_ms))
+    /// transport's deadlines (the handshake's, the lease's, the keep-alive's, and the
+    /// application wake not yet spent, where the host's own deadline is stated), on the session's
+    /// clock, less `now_ms`; `None` when nothing is armed. A deadline already past is a wait
+    /// of 0.
+    pub fn wait_ms(&mut self, now_ms: u64) -> Option<u64> {
+        self.transport
+            .due_ms(&self.engine, &self.actions, now_ms)
+            .map(|at| at.saturating_sub(now_ms))
+    }
+
+    /// State `extra_ms`, the host's own deadline, as the session's application wake when it
+    /// differs from the one last stated. The transport raises `IterationEvent::AppWake` once
+    /// when the stated wake is due and spends it; the host's sweep at that wake moves its
+    /// deadline, which is stated at the next step.
+    fn state_host_wake(&mut self, extra_ms: Option<u64>) {
+        if extra_ms != self.stated_wake {
+            self.actions.set_app_wake_deadline_ms(extra_ms);
+            self.stated_wake = extra_ms;
+        }
     }
 
     /// One step of the session: the end of a finished session, a request from outside the loop,
     /// the rest of the last batch before the link is waited on, or one wait of the link and what
     /// it returned, then the session's timers at the time the wait ended. `now` reads the
-    /// session's clock; `extra_ms` is the host's own deadline ([`Self::wait_ms`]). Every event is
+    /// session's clock; `extra_ms` is the host's own deadline (its earliest pending get), told as
+    /// the application wake once it is reached and not again until it moves. Every event is
     /// handed to `on_event`. `Some(outcome)` once the session is finished, `None` to step again.
     pub fn step<L, N, F>(
         &mut self,
@@ -145,6 +159,7 @@ impl<R: RxReassembly> FacePump<R> {
         if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
             return None;
         }
+        self.state_host_wake(extra_ms);
         let before_ms = now();
         // A batch's second message is in hand already: waiting on the link first would hold it
         // until the peer next speaks.
@@ -155,15 +170,12 @@ impl<R: RxReassembly> FacePump<R> {
                 return None;
             }
         }
-        let wait_ms = self.wait_ms(before_ms, extra_ms);
+        let wait_ms = self.wait_ms(before_ms);
         let waited = link.wait_unit(wait_ms);
-        // The time of the turn is when the link returned, which what it read is stamped with.
+        // The time of the turn is when the link returned, which what it read is stamped with. The
+        // turn raises the application wake, if due, before the unit, so a due get is swept
+        // whatever ended the wait.
         let now_ms = now();
-        // The host's own deadline (its earliest get) is the application layer's: told as the
-        // transport tells its own, before the unit, so a due get is swept whatever ended the wait.
-        if extra_ms.is_some_and(|at| at <= now_ms) {
-            on_event.event(IterationEvent::AppWake);
-        }
         let mut turn = self
             .transport
             .begin_input(&self.actions, now_ms, &mut *on_event);
@@ -187,6 +199,7 @@ mod tests {
     use crate::test_fixtures::handshaking_actions_with_params;
     use std::collections::VecDeque;
     use wz_runtime_tokio_test_support::fixture_params_with_zid;
+    use wz_session_core::driver_loop::IterationEvent;
 
     /// A link that hands what the test scripted, one entry a wait, and keeps the bound of each.
     #[derive(Default)]
@@ -268,9 +281,9 @@ mod tests {
         assert_eq!(driver.frame_count(), 1, "the session answered the InitSyn");
     }
 
-    /// The host's deadline, once reached, is told as the application wake, once a step, and a
-    /// deadline still ahead is not. Red on a step that leaves the host's deadline to the
-    /// transport's timers (`FacePump::step`'s `AppWake`), which raise nothing at it.
+    /// The host's deadline, once reached, is told as the application wake, and a deadline still
+    /// ahead is not. Red on a step that does not state the host's deadline as the session's
+    /// application wake (`FacePump::state_host_wake`), which the transport raises nothing for.
     #[test]
     fn a_host_deadline_reached_is_told_as_the_application_wake() {
         let (mut pump, _driver) = listening(0x02);
@@ -284,6 +297,41 @@ mod tests {
         assert!(pump.step(&mut link, &|| 5, Some(6), &mut events).is_none());
         assert!(pump.step(&mut link, &|| 5, Some(5), &mut events).is_none());
         assert_eq!(wakes, 1, "told at the deadline and not before it");
+    }
+
+    /// A host deadline that has passed is told once: the step that reaches it raises the
+    /// application wake, and a later step handed the same deadline (the host's sweep took nothing
+    /// away) raises none and waits on the session's own deadlines rather than not at all; a
+    /// deadline that moved is told again once reached. Red on a step that states the host's
+    /// deadline at every step (the comparison in `FacePump::state_host_wake`), or that bounds its
+    /// wait by the host's deadline whether or not it was spent.
+    #[test]
+    fn a_past_host_deadline_is_told_once_until_it_moves() {
+        let (mut pump, _driver) = listening(0x02);
+        let mut link = Scripted::default();
+        let mut wakes = 0;
+        let mut events = |event: IterationEvent<'_, '_>| {
+            if matches!(event, IterationEvent::AppWake) {
+                wakes += 1;
+            }
+        };
+        assert!(pump.step(&mut link, &|| 5, Some(5), &mut events).is_none());
+        assert!(pump.step(&mut link, &|| 5, Some(5), &mut events).is_none());
+        assert!(pump.step(&mut link, &|| 8, Some(7), &mut events).is_none());
+        assert_eq!(
+            wakes, 2,
+            "told at the first deadline once, and at the moved one"
+        );
+        assert_eq!(
+            link.waits[0],
+            Some(0),
+            "a deadline reached is not waited for"
+        );
+        let after_spent = link.waits[1].expect("the handshake still bounds the wait");
+        assert!(
+            after_spent > 0,
+            "a spent deadline does not bound the next wait: {after_spent}"
+        );
     }
 
     /// A link that is gone is told to the session, whose machine leaves the handshake, and the
