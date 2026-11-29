@@ -615,18 +615,22 @@ fn lay_push(
     });
     let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
     let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
-    let put_parts;
-    let del_parts;
-    let message = if put {
-        let encoding = body
-            .encoding
+    // Bound before the message, which borrows it; a Del carries no encoding.
+    let encoding = if put {
+        body.encoding
             .map(|encoding| {
                 Ok::<_, CodecError>(EncodingParts {
                     packed_id: encoding.packed_id,
                     schema: encoding.schema.map(crate::codec_owned::sent).transpose()?,
                 })
             })
-            .transpose()?;
+            .transpose()?
+    } else {
+        None
+    };
+    let put_parts;
+    let del_parts;
+    let message = if put {
         put_parts = MsgPutParts {
             header: PUT_HEADER,
             timestamp: timestamp.as_ref(),
