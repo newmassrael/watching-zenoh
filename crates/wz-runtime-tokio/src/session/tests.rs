@@ -10354,6 +10354,54 @@ fn a_registration_staging_dropped_unfinished_runs_its_own_fires() {
     assert_eq!(ran.load(Ordering::SeqCst), 11);
 }
 
+/// A loopback publish through one face of a node over a shared half delivers to its own
+/// subscriber before it returns and runs no fire another face staged on the half's queue, which
+/// that face's drain runs. Red on a loopback drain that takes the whole queue
+/// (`Session::drain_local_fires_if_inline` over a shared half), or on a publish that opens no
+/// staging of its own (`Session::local_delivery_staging`): the face's fire would run inside it.
+#[cfg(all(feature = "codec-push", feature = "pubsub-allow-loop"))]
+#[test]
+fn a_loopback_publish_over_a_shared_half_runs_its_own_fires_and_no_faces() {
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let (actions, _driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::sharing(half.lock(), &limits),
+    ));
+    let face = TokioSession::new(actions, observer, Arc::new(TokioTime::new()))
+        .with_local_delivery_drain(LocalDeliveryDrain::Caller)
+        .over_shared_half(&half);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = Arc::clone(&told);
+    let _subscriber = face
+        .register_subscriber_row_shared("demo/own/loop", SubscribeOptions::default(), move |_| {
+            heard.lock().unwrap().push("its own sample");
+        })
+        .expect("the table has room for one subscriber");
+    face.drain_deferred_fires();
+    let staged_by_face = Arc::clone(&told);
+    half.fires().stage(Box::new(move || {
+        staged_by_face.lock().unwrap().push("another face's sample");
+    }));
+    face.publish("demo/own/loop", b"x", PublishOptions::put())
+        .expect("the loopback publish is sent");
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["its own sample"],
+        "the publish delivered its own sample and ran no face's fire"
+    );
+    assert!(
+        face.has_pending_fires(),
+        "the other face's fire waits for a face's drain"
+    );
+    assert_eq!(face.drain_deferred_fires(), 1);
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec!["its own sample", "another face's sample"]
+    );
+}
+
 /// A matching row one face of a node registers hears a subscriber another face registers in the
 /// half they share, and its going: the registering face's row path re-judges the half's watches.
 /// A row that counts as zenoh's session does also hears a subscriber that hears peers alone, which

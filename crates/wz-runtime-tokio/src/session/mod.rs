@@ -2175,6 +2175,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let delivered =
                 if opts.allowed_destination.allows_local() && self.has_local_subscriber(keyexpr) {
                     let sample = build_loopback_sample(keyexpr, payload, &opts);
+                    let staging = self.local_delivery_staging();
                     let delivered = R::with_mutex_mut(&self.observer, |observer| {
                         observer.with_app(|app| {
                             wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -2197,7 +2198,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     // and the drive loop delivers. Ordering survives either way,
                     // because the queue is FIFO and this call stages before it
                     // returns.
-                    self.drain_local_fires_if_inline();
+                    self.drain_local_fires_if_inline(staging);
                     delivered
                 } else {
                     0
@@ -3056,6 +3057,18 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         })
     }
 
+    /// Open the staging of a loopback delivery this thread is about to stage, for
+    /// [`Self::drain_local_fires_if_inline`]: kept apart only on a session over a shared half whose
+    /// policy runs the delivery on the caller. Under [`LocalDeliveryDrain::DriveTask`] nothing is
+    /// marked, since a face's drain, which never takes a call's own jobs, is to run them.
+    #[cfg(feature = "pubsub-allow-loop")]
+    fn local_delivery_staging(&self) -> RegistrationStaging<R> {
+        match (&self.shared_half, self.local_delivery) {
+            (Some(_), LocalDeliveryDrain::Caller) => RegistrationStaging::open(&self.fires),
+            _ => RegistrationStaging { own: None },
+        }
+    }
+
     /// Run the caller-thread half of the deferred drain, subject to this
     /// session's [`LocalDeliveryDrain`] policy.
     ///
@@ -3070,11 +3083,18 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// (all three loopback-publish legs), and a helper whose cfg is wider than
     /// its callers' is dead code in the subset build — the class R311y537's
     /// hosted-red block was four fifths made of.
+    ///
+    /// Over a shared application half the caller runs only what its own delivery staged
+    /// (`staging`, from [`Self::local_delivery_staging`]): the half's queue holds the faces'
+    /// batches too, which their drains run, and a publish neither runs them on the
+    /// application's thread nor waits for them.
     #[cfg(feature = "pubsub-allow-loop")]
-    fn drain_local_fires_if_inline(&self) -> usize {
-        match self.local_delivery {
-            LocalDeliveryDrain::Caller => self.drain_deferred_fires_settled(),
-            LocalDeliveryDrain::DriveTask => {
+    fn drain_local_fires_if_inline(&self, staging: RegistrationStaging<R>) -> usize {
+        let own = staging.finish();
+        match (&self.shared_half, self.local_delivery) {
+            (Some(_), LocalDeliveryDrain::Caller) => own,
+            (None, LocalDeliveryDrain::Caller) => self.drain_deferred_fires_settled(),
+            (_, LocalDeliveryDrain::DriveTask) => {
                 // R2932 — the wake this policy owes, paid where every loopback
                 // publish passes. A spurious one (nothing matched) costs the
                 // drive loop one empty drain.
@@ -4910,6 +4930,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         if let Some(shared) = payload.into_view() {
             sample.payload = shared;
         }
+        let staging = self.local_delivery_staging();
         let delivered = R::with_mutex_mut(&self.observer, |o| {
             o.with_app(|app| {
                 wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -4920,7 +4941,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             })
         });
         // R311y554 — same policy gate as `Session::publish`.
-        self.drain_local_fires_if_inline();
+        self.drain_local_fires_if_inline(staging);
         delivered
     }
 
@@ -5565,6 +5586,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 && self.has_local_subscriber(loopback_keyexpr)
             {
                 let sample = build_loopback_sample(loopback_keyexpr, payload, &opts);
+                let staging = self.local_delivery_staging();
                 let delivered = R::with_mutex_mut(&self.observer, |observer| {
                     observer.with_app(|app| {
                         wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -5577,7 +5599,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // R311lh / R311lj — drain the loopback-staged fires;
                 // gated on the local-delivery path, see `Session::publish`.
                 // R311y554 — and on the session's `LocalDeliveryDrain`.
-                self.drain_local_fires_if_inline();
+                self.drain_local_fires_if_inline(staging);
                 delivered
             } else {
                 0
