@@ -1940,59 +1940,39 @@ pub(crate) enum WalkedRecord<'r, 'f> {
         any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
     ))]
     Owned(&'r mut RecordBuf),
-    /// A Push read where the payload lies, valid for the call: its view, which holds its extension
-    /// chains as the bytes they occupy and not as entries, so it is a few words however long a
-    /// chain the protocol lets a peer send, and the extensions its delivery reads, picked out as
-    /// they were decoded. A chain longer than the node stores inline is lent like any other, on a
-    /// build with no allocator too (the slot profile): the protocol bounds a chain by nothing and
-    /// upstream reads it whole, as a lent Request's is read.
-    #[cfg(all(
-        feature = "codec-push",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
-            feature = "rx-push"
-        )
-    ))]
-    Push(&'r PushRead<'f>),
-    /// A Request read where the payload lies, valid for the call: its view, which holds its extension
-    /// chains as the bytes they occupy and not as entries (the eager record is 1.8 KB).
-    #[cfg(feature = "codec-request")]
-    Request(&'r wz_codecs::request::RequestView<'f>),
-    /// A Response decoded where the payload lies, valid for the call.
-    #[cfg(all(
-        feature = "codec-response",
-        any(
-            all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ),
+    /// A record read where the payload lies, valid for the call, as the one view every receiver
+    /// reads ([`crate::driver_loop::RecordView`]): the walk hands it on as it was read, and the
+    /// sink is lent the same view with the frame's place, so no kind is matched to be handed on.
+    #[cfg(any(
+        all(
+            feature = "codec-push",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-push"
+            )
+        ),
+        feature = "codec-request",
+        all(
+            feature = "codec-response",
+            any(
+                all(
+                    feature = "alloc",
+                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                ),
+                feature = "rx-response"
+            )
+        ),
+        all(feature = "rx-lent-control", feature = "rx-control"),
+        all(
+            feature = "rx-lent-control",
+            feature = "codec-response-final",
             feature = "rx-response"
         )
     ))]
-    Response(&'r wz_codecs::response::ResponseView<'f>),
-    /// A Declare decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-declare",
-        feature = "rx-control"
-    ))]
-    Declare(&'r wz_codecs::lent::Declare<'f>),
-    /// A ResponseFinal decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(
-        feature = "rx-lent-control",
-        feature = "codec-response-final",
-        feature = "rx-response"
-    ))]
-    ResponseFinal(&'r wz_codecs::lent::ResponseFinal<'f>),
-    /// An Interest decoded where the payload lies, valid for the call
-    /// ([`RecordForm::LentControl`]).
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-    Interest(&'r wz_codecs::lent::Interest<'f>),
+    Lent(crate::driver_loop::RecordView<'r, 'f>),
     /// An Oam decoded where the payload lies, valid for the call
     /// ([`RecordForm::LentControl`]), in a build with the transport counters: no consumer reads
     /// it further, and it is handed over as itself so the counters read the band it carries, as
@@ -2774,7 +2754,9 @@ fn lend_push<'f>(
 ) -> Result<bool, crate::parse_error::InboundParseError> {
     let mut push = PushRead::<'f>::default();
     read_push(cursor, &mut push)?;
-    each.take_record(WalkedRecord::Push(&push))
+    each.take_record(WalkedRecord::Lent(crate::driver_loop::RecordView::Push(
+        &push,
+    )))
 }
 
 #[cfg(all(
@@ -2797,7 +2779,9 @@ fn lend_request<'f>(
 ) -> Result<bool, crate::parse_error::InboundParseError> {
     let mut request = wz_codecs::request::RequestView::<'f>::default();
     read_request(cursor, &mut request)?;
-    each.take_record(WalkedRecord::Request(&request))
+    each.take_record(WalkedRecord::Lent(crate::driver_loop::RecordView::Request(
+        &request,
+    )))
 }
 
 #[cfg(all(
@@ -2820,7 +2804,9 @@ fn lend_response<'f>(
 ) -> Result<bool, crate::parse_error::InboundParseError> {
     let mut response = wz_codecs::response::ResponseView::<'f>::default();
     read_response(cursor, &mut response)?;
-    each.take_record(WalkedRecord::Response(&response))
+    each.take_record(WalkedRecord::Lent(
+        crate::driver_loop::RecordView::Response(&response),
+    ))
 }
 
 /// R311y578 — why a batch parse stopped short of the payload's end.
@@ -3446,7 +3432,9 @@ mod chain_saturation_tests {
             let mut record = new_record_buf();
             let mut seen: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
             let result = for_each_record(&wire, &mut record, RecordForm::Lent, |one| match one {
-                WalkedRecord::Push(push) => seen.push(put_view_reading(&push.view)),
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
+                    seen.push(put_view_reading(&push.view))
+                }
                 #[allow(unreachable_patterns)]
                 _ => panic!("only Pushes were encoded, and each is lent"),
             });
@@ -3488,7 +3476,7 @@ mod chain_saturation_tests {
         let mut record = new_record_buf();
         let mut seen = Vec::new();
         let result = for_each_record(&wire, &mut record, RecordForm::Lent, |one| {
-            if let WalkedRecord::Push(push) = one {
+            if let WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) = one {
                 seen.push(push.view.clone());
             } else {
                 panic!("only Pushes were encoded, and each is lent");
@@ -3510,7 +3498,7 @@ mod chain_saturation_tests {
         let mut record = new_record_buf();
         let mut chains: Vec<usize> = Vec::new();
         let result = for_each_record(&wire, &mut record, RecordForm::LentControl, |one| {
-            if let WalkedRecord::Push(push) = one {
+            if let WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) = one {
                 chains.push(put_view_reading(&push.view).0.len());
             }
         });
@@ -4330,6 +4318,44 @@ impl<'k> RecordClass<'k> {
                 any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
             ))]
             WalkedRecord::Owned(_) => None,
+            #[cfg(any(
+                all(
+                    feature = "codec-push",
+                    any(
+                        all(
+                            feature = "alloc",
+                            any(
+                                test,
+                                not(feature = "rx-lent-control"),
+                                feature = "routing-namespace"
+                            )
+                        ),
+                        feature = "rx-push"
+                    )
+                ),
+                feature = "codec-request",
+                all(
+                    feature = "codec-response",
+                    any(
+                        all(
+                            feature = "alloc",
+                            any(
+                                test,
+                                not(feature = "rx-lent-control"),
+                                feature = "routing-namespace"
+                            )
+                        ),
+                        feature = "rx-response"
+                    )
+                ),
+                all(feature = "rx-lent-control", feature = "rx-control"),
+                all(
+                    feature = "rx-lent-control",
+                    feature = "codec-response-final",
+                    feature = "rx-response"
+                )
+            ))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Never(never, _)) => match *never {},
             #[cfg(all(
                 feature = "codec-push",
                 any(
@@ -4340,9 +4366,13 @@ impl<'k> RecordClass<'k> {
                     feature = "rx-push"
                 )
             ))]
-            WalkedRecord::Push(push) => Some(lent_push_class(&push.view)),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
+                Some(lent_push_class(&push.view))
+            }
             #[cfg(feature = "codec-request")]
-            WalkedRecord::Request(request) => Some(lent_request_class(request)),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
+                Some(lent_request_class(request))
+            }
             #[cfg(all(
                 feature = "codec-response",
                 any(
@@ -4353,48 +4383,56 @@ impl<'k> RecordClass<'k> {
                     feature = "rx-response"
                 )
             ))]
-            WalkedRecord::Response(response) => Some(lent_response_class(response)),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
+                Some(lent_response_class(response))
+            }
             #[cfg(all(
                 feature = "rx-lent-control",
                 feature = "codec-declare",
                 feature = "rx-control"
             ))]
-            WalkedRecord::Declare(declare) => Some(Self::control(
-                crate::stats::MessageLabel::Declare,
-                declare
-                    .extensions
-                    .as_ref()
-                    .map_or(&[][..], |chain| {
-                        sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                    })
-                    .iter(),
-            )),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::Declare,
+                    declare
+                        .extensions
+                        .as_ref()
+                        .map_or(&[][..], |chain| {
+                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
+                        })
+                        .iter(),
+                ))
+            }
             #[cfg(all(
                 feature = "rx-lent-control",
                 feature = "codec-response-final",
                 feature = "rx-response"
             ))]
-            WalkedRecord::ResponseFinal(response_final) => Some(Self::control(
-                crate::stats::MessageLabel::ResponseFinal,
-                response_final
-                    .extensions
-                    .as_ref()
-                    .map_or(&[][..], |chain| {
-                        sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                    })
-                    .iter(),
-            )),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(response_final)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::ResponseFinal,
+                    response_final
+                        .extensions
+                        .as_ref()
+                        .map_or(&[][..], |chain| {
+                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
+                        })
+                        .iter(),
+                ))
+            }
             #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-            WalkedRecord::Interest(interest) => Some(Self::control(
-                crate::stats::MessageLabel::Interest,
-                interest
-                    .extensions
-                    .as_ref()
-                    .map_or(&[][..], |chain| {
-                        sce_forge_runtime::codec::SceList::as_slice(chain.inner())
-                    })
-                    .iter(),
-            )),
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(interest)) => {
+                Some(Self::control(
+                    crate::stats::MessageLabel::Interest,
+                    interest
+                        .extensions
+                        .as_ref()
+                        .map_or(&[][..], |chain| {
+                            sce_forge_runtime::codec::SceList::as_slice(chain.inner())
+                        })
+                        .iter(),
+                ))
+            }
             #[cfg(all(
                 feature = "rx-lent-control",
                 feature = "rx-control",
@@ -5271,7 +5309,7 @@ mod record_walk_tests {
         let mut record = new_record_buf();
         let mut seen: Vec<(char, alloc::string::String)> = Vec::new();
         let result = for_each_record(&payload, &mut record, RecordForm::Lent, |one| match one {
-            WalkedRecord::Push(push) => {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
                 let (_, suffix, _) =
                     crate::wireexpr_resolve::id_suffix_and_space_viewed(&push.view.keyexpr.body);
                 seen.push(('p', suffix.expect("a key").into()));
@@ -5469,13 +5507,17 @@ mod record_walk_tests {
         /// names the record.
         fn tag(one: WalkedRecord<'_, '_>) -> (char, u64) {
             match one {
-                WalkedRecord::Declare(d) => match &d.body {
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(d)) => match &d.body {
                     DeclareVariant::CodecZenohDeclSubscriber(s) => ('s', s.id),
                     DeclareVariant::CodecZenohDeclFinal(_) => ('f', 0),
                     other => panic!("an unexpected declaration {other:?}"),
                 },
-                WalkedRecord::Interest(i) => ('i', i.interest_id),
-                WalkedRecord::ResponseFinal(r) => ('r', u64::from(r.request_id)),
+                WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(i)) => {
+                    ('i', i.interest_id)
+                }
+                WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(r)) => {
+                    ('r', u64::from(r.request_id))
+                }
                 WalkedRecord::Skipped => ('-', 0),
                 #[cfg(all(feature = "rx-control", feature = "transport-stats", feature = "alloc"))]
                 WalkedRecord::Oam(_) => ('-', 0),
@@ -5787,11 +5829,11 @@ mod record_walk_tests {
         let mut record = new_record_buf();
         let mut seen: Vec<char> = Vec::new();
         let result = for_each_record(&payload, &mut record, RecordForm::Lent, |one| match one {
-            WalkedRecord::Request(request) => {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 assert_eq!(request.rid, 3);
                 seen.push('q');
             }
-            WalkedRecord::Response(response) => {
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
                 assert_eq!(response.request_id, 3);
                 seen.push('r');
             }

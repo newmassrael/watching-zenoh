@@ -132,7 +132,7 @@ impl<'f> RecordBody<'f> for PushBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Push(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Push(view))
     }
 }
 
@@ -153,7 +153,7 @@ impl<'f> RecordBody<'f> for RequestBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Request(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Request(view))
     }
 }
 
@@ -174,7 +174,7 @@ impl<'f> RecordBody<'f> for ResponseBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Response(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Response(view))
     }
 }
 
@@ -195,7 +195,7 @@ impl<'f> RecordBody<'f> for ResponseFinalBody {
     where
         'f: 'v,
     {
-        WalkedRecord::ResponseFinal(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(view))
     }
 }
 
@@ -216,7 +216,7 @@ impl<'f> RecordBody<'f> for DeclareBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Declare(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(view))
     }
 }
 
@@ -237,7 +237,7 @@ impl<'f> RecordBody<'f> for InterestBody {
     where
         'f: 'v,
     {
-        WalkedRecord::Interest(view)
+        WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(view))
     }
 }
 

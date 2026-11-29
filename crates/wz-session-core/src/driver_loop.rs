@@ -1124,7 +1124,7 @@ pub struct InPlaceRecord<'a, 'f> {
             )
         )
     ))]
-    record: LentRecord<'a, 'f>,
+    record: RecordView<'a, 'f>,
     // The member of a group that sent the record, by whose own ids the keys it names are read
     // (0: the one peer of a link), and whether the keyexpr it declares is past what that member
     // may hold. Only a group that lends its records and keeps its members apart has a member.
@@ -1155,7 +1155,11 @@ pub struct InPlaceRecord<'a, 'f> {
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
-/// The record an [`InPlaceRecord`] lends, by kind.
+/// A record of a frame read where the frame lies, by kind: the one record type of the receive.
+/// The walk hands it on as it read it (`WalkedRecord::Lent`), and an [`InPlaceRecord`] lends the
+/// same view with the frame's place, as zenoh-pico's walk hands each receiver the one
+/// `_z_network_message_t` it decoded (`vendor/zenoh-pico/src/session/rx.c` @
+/// `z_result_t _z_handle_network_message(`).
 ///
 /// Only the unicast receive path builds one (and the tests that stand in for
 /// it, each under its own registry's features); a build without it still has
@@ -1182,7 +1186,7 @@ pub struct InPlaceRecord<'a, 'f> {
     allow(dead_code)
 )]
 #[derive(Clone, Copy, Debug)]
-enum LentRecord<'a, 'f> {
+pub(crate) enum RecordView<'a, 'f> {
     /// Never made: it holds the lifetimes in a build that reads no kind of record.
     #[allow(dead_code)]
     Never(
@@ -1199,8 +1203,11 @@ enum LentRecord<'a, 'f> {
             feature = "rx-push"
         )
     ))]
+    /// A Push: its view, which holds its extension chains as the bytes they occupy, and the
+    /// extensions its delivery reads, picked out as they were decoded.
     Push(&'a crate::network_message::PushRead<'f>),
     #[cfg(feature = "codec-request")]
+    /// A Request: its view, its extension chains as the bytes they occupy.
     Request(&'a wz_codecs::request::RequestView<'f>),
     #[cfg(all(
         feature = "codec-response",
@@ -1212,12 +1219,14 @@ enum LentRecord<'a, 'f> {
             feature = "rx-response"
         )
     ))]
+    /// A Response: its view.
     Response(&'a wz_codecs::response::ResponseView<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-declare",
         feature = "rx-control"
     ))]
+    /// A Declare, where control records are lent.
     Declare(&'a wz_codecs::lent::Declare<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
@@ -1225,12 +1234,14 @@ enum LentRecord<'a, 'f> {
         feature = "codec-response-final",
         feature = "rx-response"
     ))]
+    /// A ResponseFinal, where control records are lent.
     ResponseFinal(&'a wz_codecs::lent::ResponseFinal<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-frame",
         feature = "rx-control"
     ))]
+    /// An Interest, where control records are lent.
     Interest(&'a wz_codecs::lent::Interest<'f>),
 }
 
@@ -1268,7 +1279,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     // Unused in a slot build that reads no kind of record (no `rx-*`, no request codec).
     #[allow(dead_code)]
     fn of_frame(
-        record: LentRecord<'a, 'f>,
+        record: RecordView<'a, 'f>,
         reliable: bool,
         sn: u64,
         priority: crate::qos::Priority,
@@ -1335,7 +1346,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self::of_frame(LentRecord::Push(push), reliable, sn, priority)
+        Self::of_frame(RecordView::Push(push), reliable, sn, priority)
     }
 
     /// A Request record of a frame.
@@ -1360,7 +1371,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self::of_frame(LentRecord::Request(request), reliable, sn, priority)
+        Self::of_frame(RecordView::Request(request), reliable, sn, priority)
     }
 
     /// A Response record of a frame.
@@ -1392,7 +1403,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self::of_frame(LentRecord::Response(response), reliable, sn, priority)
+        Self::of_frame(RecordView::Response(response), reliable, sn, priority)
     }
 
     /// A Declare record of a frame, where control records are lent.
@@ -1419,7 +1430,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self::of_frame(LentRecord::Declare(declare), reliable, sn, priority)
+        Self::of_frame(RecordView::Declare(declare), reliable, sn, priority)
     }
 
     /// A ResponseFinal record of a frame, where control records are lent.
@@ -1448,7 +1459,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         priority: crate::qos::Priority,
     ) -> Self {
         Self::of_frame(
-            LentRecord::ResponseFinal(response_final),
+            RecordView::ResponseFinal(response_final),
             reliable,
             sn,
             priority,
@@ -1479,7 +1490,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self::of_frame(LentRecord::Interest(interest), reliable, sn, priority)
+        Self::of_frame(RecordView::Interest(interest), reliable, sn, priority)
     }
 
     /// Whether the carrying frame rode the reliable channel.
@@ -1606,7 +1617,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 ),
                 feature = "rx-push"
             ))]
-            LentRecord::Push(push) => Some(&push.view),
+            RecordView::Push(push) => Some(&push.view),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1629,7 +1640,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 ),
                 feature = "rx-push"
             ))]
-            LentRecord::Push(push) => Some(push),
+            RecordView::Push(push) => Some(push),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1641,7 +1652,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-request")]
     pub fn request(&self) -> Option<&'a wz_codecs::request::RequestView<'f>> {
         match self.record {
-            LentRecord::Request(request) => Some(request),
+            RecordView::Request(request) => Some(request),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1661,7 +1672,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 ),
                 feature = "rx-response"
             ))]
-            LentRecord::Response(response) => Some(response),
+            RecordView::Response(response) => Some(response),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1677,7 +1688,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-declare")]
     pub fn declare(&self) -> Option<&'a wz_codecs::lent::Declare<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-        if let LentRecord::Declare(declare) = self.record {
+        if let RecordView::Declare(declare) = self.record {
             return Some(declare);
         }
         None
@@ -1689,7 +1700,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
     pub fn response_final(&self) -> Option<&'a wz_codecs::lent::ResponseFinal<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-response"))]
-        if let LentRecord::ResponseFinal(response_final) = self.record {
+        if let RecordView::ResponseFinal(response_final) = self.record {
             return Some(response_final);
         }
         None
@@ -1716,7 +1727,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-frame")]
     pub fn interest(&self) -> Option<&'a wz_codecs::lent::Interest<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-        if let LentRecord::Interest(interest) = self.record {
+        if let RecordView::Interest(interest) = self.record {
             return Some(interest);
         }
         None
@@ -2118,57 +2129,37 @@ pub(crate) fn lent_in_place<'r, 'f>(
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
         WalkedRecord::Owned(_) => None,
-        #[cfg(all(
-            feature = "codec-push",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
-                feature = "rx-push"
-            )
-        ))]
-        WalkedRecord::Push(push) => {
-            Some(InPlaceRecord::push_of_frame(push, reliable, sn, priority))
-        }
-        #[cfg(feature = "codec-request")]
-        WalkedRecord::Request(request) => Some(InPlaceRecord::request_of_frame(
-            request, reliable, sn, priority,
-        )),
-        #[cfg(all(
-            feature = "codec-response",
-            any(
-                all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ),
+        // The view the walk read is the record the sink is lent, whatever its kind.
+        #[cfg(any(
+            all(
+                feature = "codec-push",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-push"
+                )
+            ),
+            feature = "codec-request",
+            all(
+                feature = "codec-response",
+                any(
+                    all(
+                        feature = "alloc",
+                        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+                    ),
+                    feature = "rx-response"
+                )
+            ),
+            all(feature = "rx-lent-control", feature = "rx-control"),
+            all(
+                feature = "rx-lent-control",
+                feature = "codec-response-final",
                 feature = "rx-response"
             )
         ))]
-        WalkedRecord::Response(response) => Some(InPlaceRecord::response_of_frame(
-            response, reliable, sn, priority,
-        )),
-        // The control records, lent as the data records are (`rx-lent-control`).
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "codec-declare",
-            feature = "rx-control"
-        ))]
-        WalkedRecord::Declare(declare) => Some(InPlaceRecord::declare_of_frame(
-            declare, reliable, sn, priority,
-        )),
-        #[cfg(all(
-            feature = "rx-lent-control",
-            feature = "codec-response-final",
-            feature = "rx-response"
-        ))]
-        WalkedRecord::ResponseFinal(response_final) => Some(
-            InPlaceRecord::response_final_of_frame(response_final, reliable, sn, priority),
-        ),
-        #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-        WalkedRecord::Interest(interest) => Some(InPlaceRecord::interest_of_frame(
-            interest, reliable, sn, priority,
-        )),
+        WalkedRecord::Lent(view) => Some(InPlaceRecord::of_frame(view, reliable, sn, priority)),
         // Read and judged, and nothing reads it further: no event, and the walk
         // counts it as a record dispatched.
         #[cfg(all(
@@ -2824,5 +2815,49 @@ mod reassembled_batch_tests {
             reassembled_frame_outcome(true, 1, priority, &push_with_put_ext(0x13)),
             DriverLoopOutcome::ParseError(InboundParseError::UnknownMandatoryExt { eid: 0x13 })
         ));
+    }
+}
+
+// The walk's view of a record is the record the sink is lent: no kind is matched on the way.
+#[cfg(all(
+    test,
+    feature = "session-unicast",
+    feature = "codec-push",
+    feature = "alloc"
+))]
+mod record_view_tests {
+    use super::*;
+    use crate::network_message::{PushRead, WalkedRecord};
+
+    /// A Push the walk lends reaches the sink as the very view the walk read, at its frame's place.
+    /// Turned red by a `lent_in_place` whose `WalkedRecord::Lent` arm drops the view or makes the
+    /// record of anything but the view the walk read.
+    #[test]
+    fn a_lent_record_is_the_view_the_walk_read_at_its_frames_place() {
+        let push = PushRead::default();
+        let record = lent_in_place(
+            WalkedRecord::Lent(RecordView::Push(&push)),
+            true,
+            9,
+            crate::qos::Priority::DEFAULT,
+        )
+        .expect("a lent Push is a record of its frame");
+        assert!(core::ptr::eq(record.push().expect("the Push"), &push.view));
+        assert_eq!((record.reliable(), record.sn()), (true, 9));
+        assert_eq!(record.priority(), crate::qos::Priority::DEFAULT);
+    }
+
+    /// A record the walk read and no consumer reads further is lent to no sink. Turned red by a
+    /// `lent_in_place` that makes a record of `WalkedRecord::Skipped`.
+    #[cfg(feature = "rx-lent-control")]
+    #[test]
+    fn a_skipped_record_is_lent_to_no_sink() {
+        let none = lent_in_place(
+            WalkedRecord::Skipped,
+            false,
+            1,
+            crate::qos::Priority::DEFAULT,
+        );
+        assert!(none.is_none());
     }
 }
