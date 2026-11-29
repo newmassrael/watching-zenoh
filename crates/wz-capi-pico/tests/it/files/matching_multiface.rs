@@ -100,9 +100,17 @@ unsafe extern "C" fn on_flag_drop(ctx: *mut c_void) {
 
 // --- helpers ---------------------------------------------------------------
 
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_runtime_tokio_test_support::free_port;
 
-unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
+/// Open a session of `role` on `port`, its config stating `limits` when the session holds
+/// more than it opens with (`ZEXT_CONFIG_LIMITS_KEY`).
+unsafe fn open_role_stating(
+    port: u16,
+    key: u8,
+    role: &str,
+    limits: Option<&CStr>,
+) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -110,6 +118,16 @@ unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
         zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
         Z_OK
     );
+    if let Some(limits) = limits {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                limits.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -120,11 +138,11 @@ unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
 }
 
 unsafe fn open_listen(port: u16) -> z_owned_session_t {
-    open_role(port, Z_CONFIG_LISTEN_KEY, "listener")
+    open_role_stating(port, Z_CONFIG_LISTEN_KEY, "listener", None)
 }
 
 unsafe fn open_connect(port: u16) -> z_owned_session_t {
-    open_role(port, Z_CONFIG_CONNECT_KEY, "dialer")
+    open_role_stating(port, Z_CONFIG_CONNECT_KEY, "dialer", None)
 }
 
 unsafe fn declare_publisher(session: &z_owned_session_t, keyexpr: &CStr) -> z_owned_publisher_t {
@@ -771,7 +789,15 @@ fn a_querier_matches_on_remote_queryables_not_remote_subscribers() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     unsafe {
-        let mut listener = open_listen(port);
+        // The listener holds two matching listeners, the querier's and the publisher's, past
+        // the one a session opens with: the node's one application half holds each listener's
+        // row and refuses one past the limits the session was opened with.
+        let mut listener = open_role_stating(
+            port,
+            Z_CONFIG_LISTEN_KEY,
+            "listener",
+            Some(c"MAX_MATCHING_LISTENERS=2"),
+        );
 
         // A QUERIER and a PUBLISHER on the SAME keyexpr, each with its own
         // matching listener. Same key, different scope — so the two logs
