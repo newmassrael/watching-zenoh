@@ -375,3 +375,31 @@ them:
    linked. The composite and its plane trait still serve the zenoh-c ABI (`CPlane`, `NodePlane`)
    and the Rust API (`SessionPlane`); moving those onto the block is P2, which moves neither nostd
    image. Whether P2 belongs to this lane's finish is the owner's call.
+
+### 9.5 The owner's rulings, and P2
+
+| commit | what | measurement point |
+|---|---|---|
+| `9c1b7b7175` | ruling 2, the `_time` grammar as a build switch (`advanced-time-grammar`): on in wz's profiles, off in the zenoh-pico preset, where the cache reads a range as zenoh-pico's `_z_time_range_from_str` does (`now(...)` bounds alone, the number C's `strtod` reads at a duration's head) and links none of the grammar | yes: expected `pico-api-coop-nostd` down by most of the grammar's 4,874 B |
+| `7b792d1671` | ruling 2, the self-retracting miss listeners as a build switch (`advanced-miss-self-retract`, the port's `ext-listeners-reentrant`): off in the zenoh-pico preset, the rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers under its subscriber's lock | yes: expected `pico-api-coop-nostd` down by most of the 1,846 B over zenoh-pico's 742 |
+| `db8854f6dd` | ruling 4 (P2): the zenoh-c ABI's session and node publishers and the Rust API's publisher are each their host's plain declarations and `wz-ext-pubsub`'s block (`PublisherPlan` refuses before anything is declared, `PublisherBlock` stamps, keeps and decides the beacon); `AdvancedPublisherOn`, `AdvancedPublisherPlane` and the recording plane's tests are deleted, the block's own tests in their place | neither nostd image moves; the zenoh-c and Rust API builds lose the composite's generic copies |
+
+Ruling 1 (the get family `engine-host` turns on, attributed to the query step) has no owner map to
+go in: `size_ledger_gate.py --per-feature` reads each step as a build (`feature_steps`), and its
+owner rules place bytes in areas, not in steps. The query step already comes before `advanced`
+in the twin's feature order (`deploy/wz-config.toml`), and the cooperative engine's `query`
+already turns on the same session-core features (`crates/wz-capi-coop/Cargo.toml` `query`):
+`engine-host` adds only `reply-source-info` and `ext-pubsub-serde-codec`. The bytes the advanced
+step adds there are code the subscriber's host reaches through the port's get that the plain
+`z_get` does not link. Moving them needs either a step attribution in the ledger (a gate change for
+main) or the host's gets on the plain get's path; this is main's call.
+
+What is left after P2:
+
+- The pico block (`crates/wz-capi-pico/src/advanced_block.rs`) stamps its puts with its own
+  `publish`, beside `PublisherBlock::put_sample`: it orders its times through the session
+  (`order_data_stamp`) and keeps its samples as rows of the session's ring (`CacheRows`), which
+  the shared block does not. One stamping body for both needs the block to take the session's
+  order and the ring's cache; the next structural step of this lane.
+- The named bodies of 9.3 are single bodies over the shared machine with no second path; what
+  remains in them is what they inline, which main's per-body explain at `7b792d1671` names.
