@@ -741,19 +741,6 @@ enum RowRead<'a> {
     Ready,
 }
 
-/// What a quiet run's read of the groups its wait found ready came to
-/// (`CoopEngine::read_ready_groups`).
-#[cfg(all(feature = "threads", feature = "group"))]
-enum ReadyGroups {
-    /// Each such group's half was read: whether a group was stepped, and the reading of the
-    /// session's clock taken after the last half read, where one was.
-    Read { stepped: bool, read_us: Option<u64> },
-    /// Another read holds a group's row.
-    Held,
-    /// The session closed.
-    Closed,
-}
-
 /// The reading of the clock a quiet run waits again from with nothing of the session taken,
 /// after it read the groups whose input its wait found (`CoopEngine::read_ready_groups`): where
 /// no group was stepped, the wait found no input but the groups' (`only_groups`), a half was read,
@@ -3164,25 +3151,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // with that lock not taken.
             #[cfg(feature = "group")]
             if let Some(found) = found.filter(|_| groups_ready) {
-                match self.read_ready_groups(found) {
-                    ReadyGroups::Read { stepped, read_us } => {
-                        let only_groups = found.iter().all(of_group);
-                        if let Some(read_us) = waits_again(stepped, read_us, only_groups, until_us)
-                        {
-                            now_us = read_us;
-                            continue;
-                        }
-                    }
-                    ReadyGroups::Held => {
-                        #[cfg(test)]
-                        self.takes.end_quiet(super::QuietEnd::SlotHeld);
-                        return;
-                    }
-                    ReadyGroups::Closed => {
-                        #[cfg(test)]
-                        self.takes.end_quiet(super::QuietEnd::Closed);
-                        return;
-                    }
+                let Some((stepped, read_us)) = self.read_ready_groups(found) else {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Group);
+                    return;
+                };
+                let only_groups = found.iter().all(of_group);
+                if let Some(read_us) = waits_again(stepped, read_us, only_groups, until_us) {
+                    now_us = read_us;
+                    continue;
                 }
             }
             let now_ms = {
@@ -3308,15 +3285,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// read is not woken into that lock at each publish. A member's datagram the half kept is
     /// stepped alone (`StepReads::Ready`), the next wait telling whether more is queued, and a
     /// half that does not tell is stepped as a whole read steps it; what the steps left is handed
-    /// out once.
+    /// out once. Whether a group was stepped and the reading of the clock taken after the last
+    /// half read, where one was; `None` where the run ends: another read holds a group's row, or
+    /// the session closed.
     #[cfg(all(feature = "threads", feature = "group"))]
-    fn read_ready_groups(&self, found: &[LinkWait]) -> ReadyGroups {
+    fn read_ready_groups(&self, found: &[LinkWait]) -> Option<(bool, Option<u64>)> {
         let mut stepped = false;
         let mut read_us = None;
-        let mut ended = None;
+        let mut goes = true;
         for (_, row) in self.direct.group_rows() {
             let Some(mut held_row) = <CoopForm as LockForm>::try_lock(&row.slot) else {
-                ended = Some(ReadyGroups::Held);
+                goes = false;
                 break;
             };
             let slot = &mut held_row.0;
@@ -3336,14 +3315,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             stepped = true;
             if !self.step_group_slot(slot, Some(now_us), read) {
-                ended = Some(ReadyGroups::Closed);
+                goes = false;
                 break;
             }
         }
         if stepped {
             self.deliver();
         }
-        ended.unwrap_or(ReadyGroups::Read { stepped, read_us })
+        goes.then_some((stepped, read_us))
     }
 
     /// Step each group's session once (`Self::step_groups`) and read what the steps left
@@ -3417,7 +3396,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// [`Self::step_group_row`] of the row whose slot the read holds, `slot`, its reads as `read`
     /// says. Whether the walk that reached the row goes on.
+    // Out of line: a read's walk of the rows and a quiet run's read of a ready group step a row
+    // by this one body, where a copy in each was the step's whole body twice.
     #[cfg(feature = "group")]
+    #[inline(never)]
     fn step_group_slot(
         &self,
         slot: &mut DirectSlot<L, C>,
@@ -3466,34 +3448,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .group_steps_own_clock
                 .fetch_add(1, Ordering::Relaxed);
         }
+        let now_us = now_us.unwrap_or_else(|| pump.now_us());
         // A burst read to its bound leaves the group's mark of input for the next read's
-        // wait, so that read does not wait for what the socket already holds.
-        let ended = match read {
-            RowRead::Bound(awaited_us) => match *awaited_us {
-                Some(timeout_us) if pump.awaits_input() => {
-                    *awaited_us = None;
-                    let since_us = now_us.unwrap_or_else(|| pump.now_us());
-                    super::group::read_awaited(
-                        &mut AwaitedGroup {
-                            engine: self,
-                            pump: &mut *pump,
-                            router: &mut *router,
-                        },
-                        most,
-                        since_us.saturating_add(timeout_us),
-                        since_us,
-                    )
-                }
-                _ => {
-                    let now_us = now_us.unwrap_or_else(|| pump.now_us());
-                    self.step_group(pump, router, StepReads::UpTo(most), now_us)
-                }
-            },
+        // wait, so that read does not wait for what the socket already holds. The first group
+        // whose receive waits takes the time the read made no wait for.
+        let (bound, awaited) = match read {
+            RowRead::Bound(awaited_us) => (
+                StepReads::UpTo(most),
+                match *awaited_us {
+                    Some(_) if pump.awaits_input() => awaited_us.take(),
+                    _ => None,
+                },
+            ),
             #[cfg(feature = "threads")]
-            RowRead::Ready => {
-                let now_us = now_us.unwrap_or_else(|| pump.now_us());
-                self.step_group(pump, router, StepReads::Ready, now_us)
-            }
+            RowRead::Ready => (StepReads::Ready, None),
+        };
+        // One step of the session for every way a row is read, so its body is made once.
+        let ended = match awaited {
+            Some(timeout_us) => super::group::read_awaited(
+                &mut AwaitedGroup {
+                    engine: self,
+                    pump: &mut *pump,
+                    router: &mut *router,
+                },
+                most,
+                now_us.saturating_add(timeout_us),
+                now_us,
+            ),
+            None => self.step_group(pump, router, bound, now_us),
         };
         // What the row shares with the group's face is let go of under the session's lock,
         // closed or not: a close let go of the face's handles under it.

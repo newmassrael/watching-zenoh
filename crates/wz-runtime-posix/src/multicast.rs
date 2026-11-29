@@ -1046,9 +1046,13 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     }
 
     /// Lend the next datagram a member sent to `f`, where it lies in the buffer: the one kept
-    /// first, then one queued on the joined socket, past every datagram the group's own send
-    /// socket sent. `false` when none is queued, the half was released, or the receive failed.
-    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+    /// first, then one queued on the joined socket. A datagram the group's own send socket sent
+    /// is dropped, and the receive goes on past it where `past_own` says so, and answers `false`
+    /// otherwise. `false` when none is queued, the half was released, or the receive failed.
+    // Out of line: the transport's receive, its half's and the read of a ready socket share the
+    // one body, a system call each, where a copy in each caller was the body three times.
+    #[inline(never)]
+    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr), past_own: bool) -> bool {
         // A datagram kept lies in the receive buffer still: it is lent again from there.
         if let Some((len, from)) = self.kept.take() {
             f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
@@ -1062,7 +1066,13 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         let own = self.own;
         loop {
             match socket.try_recv(self.rx.as_mut_slice()) {
-                Ok(Some((_, from))) if own.is_some_and(|own| sent_by_own(own, from)) => {}
+                Ok(Some((_, from))) if own.is_some_and(|own| sent_by_own(own, from)) => {
+                    // The buffer no longer holds what the last receive lent.
+                    self.lent = None;
+                    if !past_own {
+                        return false;
+                    }
+                }
                 Ok(Some((len, from))) => {
                     f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
                     self.lent = Some((len, from));
@@ -1109,35 +1119,16 @@ wz_runtime_coop::with_heap_link_seams! {
         /// A receive that fails marks the half failed and is left to the step to read.
         pub fn read_once(&mut self) -> wz_runtime_coop::group_transport::ReadyRead {
             use wz_runtime_coop::group_transport::ReadyRead;
-            if self.kept.is_some() {
-                return ReadyRead::Kept;
-            }
-            if self.failed {
+            if self.kept.is_none() && self.failed {
                 return ReadyRead::Unread;
             }
-            let Some(socket) = &self.read else {
-                return ReadyRead::Nothing;
-            };
-            match socket.try_recv(self.rx.as_mut_slice()) {
-                Ok(Some((len, from))) => {
-                    // The buffer no longer holds what the last receive lent.
-                    self.lent = None;
-                    if self.own.is_some_and(|own| sent_by_own(own, from)) {
-                        return ReadyRead::Nothing;
-                    }
-                    self.kept = Some((len, from));
-                    ReadyRead::Kept
-                }
-                // Nothing queued, or a signal cut the read short.
-                Ok(None) => ReadyRead::Nothing,
-                Err(e) => {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {e:?}",
-                        AddrText(self.group)
-                    );
-                    self.failed = true;
-                    ReadyRead::Unread
-                }
+            if self.receive(&mut |_, _| {}, false) {
+                self.keep_lent();
+                ReadyRead::Kept
+            } else if self.failed {
+                ReadyRead::Unread
+            } else {
+                ReadyRead::Nothing
             }
         }
     }
@@ -1254,7 +1245,7 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         match &mut self.receive {
-            Some(receive) => receive.receive(f),
+            Some(receive) => receive.receive(f, true),
             None => false,
         }
     }
@@ -1263,7 +1254,7 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 wz_runtime_coop::with_heap_link_seams! {
     impl<S: MulticastSocket> wz_runtime_coop::group_transport::GroupReceive for HostGroupReceive<S> {
         fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            self.receive(f)
+            self.receive(f, true)
         }
 
         fn keeps_input(&self) -> bool {
@@ -1487,7 +1478,10 @@ wz_runtime_coop::with_heap_link_seams! {
             assert_eq!(ready.read_once(), ReadyRead::Kept, "kept: no receive");
             assert_eq!(script.receives.get(), 3);
             let mut seen = None;
-            assert!(ready.receive(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
+            assert!(ready.receive(
+                &mut |bytes, from| seen = Some((bytes.to_vec(), from)),
+                true
+            ));
             assert_eq!(seen, Some((b"member".to_vec(), member())));
             assert_eq!(script.receives.get(), 3, "lent from where it was kept");
         }
@@ -1652,7 +1646,10 @@ mod tests {
                 half.await_member(left_us, 0, &mut || 0),
                 "the member's datagram, queued before the wait"
             );
-            assert!(half.receive(&mut |_, _| {}), "lent by the next receive");
+            assert!(
+                half.receive(&mut |_, _| {}, true),
+                "lent by the next receive"
+            );
             half.armed_ms
         };
         assert_eq!(
