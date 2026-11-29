@@ -91,9 +91,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// frame's dispatch takes it. What the frame's other planes take follows
     /// (`Planes::BesideSubscribers`). A session closed meanwhile takes no record after the one
     /// whose callback closed it.
-    pub(super) fn hand_copied_records<A: super::direct::RecordActions>(
+    pub(super) fn hand_copied_records<X: super::direct::RecordActions>(
         &self,
-        records: &super::direct::FaceRecords<A>,
+        records: &super::direct::RecordsLent<'_, X>,
         messages: &[wz_session_core::network_message::NetworkMessage],
         reliable: bool,
     ) {
@@ -114,7 +114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 held.0
                     .session
                     .registry
-                    .dispatch_declare_message(face, message, || records.actions.record_peer());
+                    .dispatch_declare_message(face, message, || records.answer.record_peer());
                 drop(held);
                 self.deliver();
                 let Some(again) = self.live() else {

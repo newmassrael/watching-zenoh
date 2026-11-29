@@ -352,6 +352,11 @@ pub mod timestamp_visibility;
 /// never cut short in silence) on the fixed one. Unconditional, like [`bounded`].
 pub mod text_out;
 
+/// The one reader of address text: a socket address of either family, a port and a bare
+/// address, each as `core::net`'s `FromStr` reads it, for every reader of a locator, a scouting
+/// group and an interface's address. Unconditional, no_std and no_alloc.
+pub mod address_text;
+
 /// Fixed-memory step S9a — the id-keyed tables a PEER writes (its keyexpr
 /// aliases, the subscribers, queryables and tokens it declares to us), as ONE
 /// container over two backings: the `hashbrown` map the AP always held, and
@@ -1542,6 +1547,15 @@ pub mod lent_control;
 /// ([`slot_observer`]) sends through it.
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub mod lent_response;
+
+/// The one layout of a message written from its borrowed parts, into a window of a transmit
+/// buffer, into the codec's sink in turn, or counted: what a lent writer lays its message out over
+/// once, so its count and its writes are one compiled body.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-response", feature = "codec-request")
+))]
+mod lent_layout;
 
 /// A `get` written into the slot its link lends from its borrowed description
 /// ([`query_parts::GetParts`]), with nothing allocated. Byte-equal to the owned builder, which

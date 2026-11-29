@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A lifecycle command sealed by its commander: decision D17 of
-//! `docs/session-lifecycle-intent.md`, object security in place of channel security.
+//! `docs/session-lifecycle-intent.md`, object security in place of channel security. A write of
+//! the node's configuration is one more verb (decision D22): its object is the key written and the
+//! SHA-256 of the value ([`digest_of`]), which the node checks against the value it was sent.
 //!
 //! A channel proves its next hop only, so a command that crossed a router arrives with the
 //! router's key, which stands for every commander behind it. A sealed command carries its own
@@ -15,7 +17,9 @@
 //!
 //! [`open_sealed`] is what a node calls, or [`verify_sealed`] and then [`Verified::take`] when it
 //! judges the commander before it takes the counter; [`seal`] is what a commander or a test
-//! calls. All run without an allocator. The signature primitives are ports ([`Es256`], [`Es256Signer`]), so a
+//! calls. The node answers a command whose signature verified with a reply sealed by its own key
+//! and bound to the request ([`seal_reply`], ruling D21), which the commander opens with
+//! [`open_reply`] before it acts on it. All run without an allocator. The signature primitives are ports ([`Es256`], [`Es256Signer`]), so a
 //! node verifies with what its own TLS library links; the host's are `ring`'s (feature `ring`).
 
 #![no_std]
@@ -41,6 +45,7 @@ mod cbor;
 mod fresh;
 mod key;
 mod replay;
+mod reply;
 #[cfg(feature = "ring")]
 mod ring_es256;
 
@@ -51,15 +56,42 @@ pub use key::{
     P256_SPKI_PREFIX, POINT_LEN, UNCOMPRESSED, ZID_LEN,
 };
 pub use replay::{ReplayWindow, Slot};
+pub use reply::{
+    open_reply, seal_reply, sealed_reply_len, OpenedReply, Request, Sequence, REPLY_OVERHEAD,
+};
 #[cfg(feature = "ring")]
 pub use ring_es256::{RingEs256, RingSigner};
 
 /// The length of an ES256 signature: r and s, 32 bytes each, big-endian (RFC 9053, section 2.1).
 pub const SIGNATURE_LEN: usize = 64;
 
-/// The most bytes a sealed command takes: a reset whose generation and counter need eight bytes
-/// each and that carries an echo. A buffer this long holds every command [`seal`] writes.
-pub const MAX_SEALED_LEN: usize = 233;
+/// The most bytes a sealed command takes: a write of a key of [`MAX_KEY_LEN`] bytes whose counter
+/// needs eight bytes and that carries an echo. A buffer this long holds every command [`seal`]
+/// writes; a command of a peer verb takes at most 233.
+pub const MAX_SEALED_LEN: usize = 375;
+
+/// The longest key a sealed write names, in bytes: the bound of the admin image's key expressions
+/// (`CONFIG_WZ_LIMIT_MAX_KEYEXPR_BYTES`), which holds every key of a node's configuration. It
+/// bounds the buffers a node opens a sealed command in on its stack.
+pub const MAX_KEY_LEN: usize = 128;
+
+/// The length of the digest of a written value: SHA-256 (decision D22).
+pub const DIGEST_LEN: usize = 32;
+
+/// The SHA-256 of a written value, as a sealed write carries it.
+pub type ValueDigest = [u8; DIGEST_LEN];
+
+/// The digest a sealed write carries for `value`: its SHA-256. A node compares it with the digest
+/// of the value the write was sent with before it judges the write.
+pub fn digest_of(value: &[u8]) -> ValueDigest {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(value);
+    let mut out = [0u8; DIGEST_LEN];
+    for (into, byte) in out.iter_mut().zip(digest.iter()) {
+        *into = *byte;
+    }
+    out
+}
 
 /// The length of an echo: the value a node hands a commander it holds no counter for, which the
 /// commander's next command carries (RFC 8613, appendix B.1.2; RFC 9175, section 2).
@@ -77,12 +109,14 @@ const SIGNATURE1_CONTEXT: &str = "Signature1";
 /// The protected header's length: every item in it has a fixed size.
 const PROTECTED_LEN: usize = 83;
 
-/// The longest payload: a reset whose generation and counter need eight bytes each, with an echo.
-const MAX_PAYLOAD_LEN: usize = 77;
+/// The longest payload: a write of a key of [`MAX_KEY_LEN`] bytes whose counter needs eight bytes,
+/// with an echo: the array's head, the verb (10), the node (17), the object's head, the key (2 and
+/// 128), the digest (34), the counter (9) and the echo (17). A reset's longest is 77.
+const MAX_PAYLOAD_LEN: usize = 219;
 
 /// The longest Sig_structure: the context, both headers' strings, the empty external data and
 /// the longest payload.
-const MAX_TO_BE_SIGNED_LEN: usize = 177;
+const MAX_TO_BE_SIGNED_LEN: usize = 319;
 
 /// A COSE label or value that is a small integer, as its CBOR head.
 type Int = (u8, u64);
@@ -113,7 +147,8 @@ const CRV_P256: Int = (MAJOR_UINT, 1);
 pub enum SealError {
     /// The bytes are not the format: an item of another kind or count where the format has one,
     /// a map's keys in another order, an unknown verb, a generation on a verb that takes none or
-    /// none on a reset, a zid not of sixteen bytes, or bytes after the object.
+    /// none on a reset, a zid not of sixteen bytes, a written key that is empty, not UTF-8 or
+    /// longer than [`MAX_KEY_LEN`], a digest not of thirty-two bytes, or bytes after the object.
     Malformed,
     /// Well-formed CBOR, but not its deterministic encoding (RFC 8949, section 4.2.1): an
     /// argument longer than its value needs, or an indefinite length.
@@ -122,7 +157,8 @@ pub enum SealError {
     Algorithm,
     /// The key is not an uncompressed P-256 key in an EC2 COSE_Key, or a signer has no such key.
     Key,
-    /// The command is for another node.
+    /// The command is for another node; or a reply is sealed by, or for, a key that is not the
+    /// key of the node the command was sealed for.
     WrongNode,
     /// The signature does not verify under the key the object carries.
     BadSignature,
@@ -180,16 +216,19 @@ pub enum Verb {
     Reset,
     /// Read what the node holds for the peer.
     Status,
+    /// Write a key of the node's configuration (decision D22).
+    Configure,
 }
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Open,
         Self::OpenPassive,
         Self::Close,
         Self::Reset,
         Self::Status,
+        Self::Configure,
     ];
 
     /// The word the payload carries.
@@ -200,6 +239,7 @@ impl Verb {
             Self::Close => "close",
             Self::Reset => "reset",
             Self::Status => "status",
+            Self::Configure => "configure",
         }
     }
 
@@ -214,26 +254,76 @@ impl Verb {
     pub const fn takes_generation(self) -> bool {
         matches!(self, Self::Reset)
     }
+
+    /// Whether this verb writes the node's configuration, so its object is a key and the digest of
+    /// a value ([`Object::Write`]) and not a peer.
+    pub const fn writes(self) -> bool {
+        matches!(self, Self::Configure)
+    }
+
+    /// Whether `object` is of the shape this verb's object is: a write's key, of one to
+    /// [`MAX_KEY_LEN`] bytes, for a write; a peer otherwise, with a generation on a reset and on
+    /// no other verb.
+    pub fn fits(self, object: &Object<'_>) -> bool {
+        match *object {
+            Object::Peer { generation, .. } => {
+                !self.writes() && self.takes_generation() == generation.is_some()
+            }
+            Object::Write { key, .. } => {
+                self.writes() && !key.is_empty() && key.len() <= MAX_KEY_LEN
+            }
+        }
+    }
 }
 
-/// What a verb acts on: the peer, and a reset's generation.
+/// What a verb acts on: a peer, with a reset's generation, or for a write the key written and the
+/// digest of its value. The value itself is not in the object: it travels as the request's payload,
+/// and the digest binds it to the signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Object {
-    /// The peer the verb acts on.
-    pub peer: Zid,
-    /// The generation of a reset; `None` for every other verb.
-    pub generation: Option<u64>,
+pub enum Object<'a> {
+    /// The peer a lifecycle verb acts on.
+    Peer {
+        /// The peer the verb acts on.
+        peer: Zid,
+        /// The generation of a reset; `None` for every other verb.
+        generation: Option<u64>,
+    },
+    /// The key a write names and the SHA-256 of the value it writes ([`digest_of`]).
+    Write {
+        /// The key as written.
+        key: &'a str,
+        /// The SHA-256 of the value.
+        value: ValueDigest,
+    },
+}
+
+impl Object<'_> {
+    /// The peer of a lifecycle verb's object; `None` for a write's.
+    pub const fn peer(&self) -> Option<&Zid> {
+        match self {
+            Self::Peer { peer, .. } => Some(peer),
+            Self::Write { .. } => None,
+        }
+    }
+
+    /// The generation of a reset's object; `None` for every other object.
+    pub const fn generation(&self) -> Option<u64> {
+        match *self {
+            Self::Peer { generation, .. } => generation,
+            Self::Write { .. } => None,
+        }
+    }
 }
 
 /// A command as its commander writes it, before it is sealed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Command {
+pub struct Command<'a> {
     /// The verb.
     pub verb: Verb,
     /// The node commanded.
     pub node: Zid,
     /// What the verb acts on.
-    pub object: Object,
+    pub object: Object<'a>,
     /// The commander's counter, above every one it sealed before.
     pub counter: u64,
     /// The echo the node handed the commander, when the command repeats one the node refused
@@ -241,15 +331,16 @@ pub struct Command {
     pub echo: Option<Echo>,
 }
 
-/// A sealed command a node opened: who commanded what.
+/// A sealed command a node opened: who commanded what. A write's key is lent from the bytes the
+/// command was opened from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sealed {
+pub struct Sealed<'a> {
     /// The zid of the key that signed the command.
     pub commander: Zid,
     /// The verb.
     pub verb: Verb,
     /// What the verb acts on.
-    pub object: Object,
+    pub object: Object<'a>,
     /// The counter the node took.
     pub counter: u64,
     /// The echo the command carried, if any.
@@ -272,7 +363,8 @@ pub trait Es256 {
     ) -> bool;
 }
 
-/// Signs ES256 with one key.
+/// Signs ES256 with one key: a commander's, which seals its commands, or a node's, the key of its
+/// zid, which seals its replies to them ([`seal_reply`]).
 pub trait Es256Signer {
     /// The key's uncompressed point.
     fn point(&self) -> [u8; POINT_LEN];
@@ -289,12 +381,12 @@ pub trait Es256Signer {
 ///
 /// [`verify_sealed`] and [`Verified::take`] are the same two steps apart, for a node that
 /// judges the commander between them.
-pub fn open_sealed<E, S>(
-    bytes: &[u8],
+pub fn open_sealed<'a, E, S>(
+    bytes: &'a [u8],
     this_node: &Zid,
     window: &mut ReplayWindow<S>,
     es256: &E,
-) -> Result<Sealed, SealError>
+) -> Result<Sealed<'a>, SealError>
 where
     E: Es256 + ?Sized,
     S: AsRef<[Slot]> + AsMut<[Slot]>,
@@ -309,14 +401,14 @@ where
 /// slot, and a refused command moves no counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a verified command is not fresh until its counter is taken"]
-pub struct Verified {
-    sealed: Sealed,
+pub struct Verified<'a> {
+    sealed: Sealed<'a>,
 }
 
-impl Verified {
+impl<'a> Verified<'a> {
     /// Who commanded what, as the object says. Not yet fresh: a replay verifies as well as the
     /// first copy did.
-    pub const fn sealed(&self) -> &Sealed {
+    pub const fn sealed(&self) -> &Sealed<'a> {
         &self.sealed
     }
 
@@ -325,7 +417,7 @@ impl Verified {
     pub fn take<S: AsRef<[Slot]> + AsMut<[Slot]>>(
         self,
         window: &mut ReplayWindow<S>,
-    ) -> Result<Sealed, SealError> {
+    ) -> Result<Sealed<'a>, SealError> {
         window.accept(&self.sealed.commander, self.sealed.counter)?;
         Ok(self.sealed)
     }
@@ -333,7 +425,11 @@ impl Verified {
 
 /// Verify the sealed command `bytes` sent to the node `this_node`, taking no counter: the
 /// refusals of [`open_sealed`] but the replay window's.
-pub fn verify_sealed<E>(bytes: &[u8], this_node: &Zid, es256: &E) -> Result<Verified, SealError>
+pub fn verify_sealed<'a, E>(
+    bytes: &'a [u8],
+    this_node: &Zid,
+    es256: &E,
+) -> Result<Verified<'a>, SealError>
 where
     E: Es256 + ?Sized,
 {
@@ -361,15 +457,16 @@ where
 
 /// Seal `command` with `signer`'s key into `out`: how many bytes the sealed command took.
 ///
-/// Refused as [`SealError::Malformed`] for a command whose generation does not match its verb
-/// (a reset carries one, no other verb does), as [`SealError::Key`] for a signer whose point is
-/// not uncompressed, and as [`SealError::BufferTooSmall`] when `out` cannot hold the object
-/// ([`MAX_SEALED_LEN`] always can).
-pub fn seal<S>(command: &Command, signer: &S, out: &mut [u8]) -> Result<usize, SealError>
+/// Refused as [`SealError::Malformed`] for a command whose object does not fit its verb
+/// ([`Verb::fits`]: a reset carries a generation and no other verb does, a write carries a key of
+/// one to [`MAX_KEY_LEN`] bytes and no other verb does), as [`SealError::Key`] for a signer whose
+/// point is not uncompressed, and as [`SealError::BufferTooSmall`] when `out` cannot hold the
+/// object ([`MAX_SEALED_LEN`] always can).
+pub fn seal<S>(command: &Command<'_>, signer: &S, out: &mut [u8]) -> Result<usize, SealError>
 where
     S: Es256Signer + ?Sized,
 {
-    if command.verb.takes_generation() != command.object.generation.is_some() {
+    if !command.verb.fits(&command.object) {
         return Err(SealError::Malformed);
     }
     let point = signer.point();
@@ -392,7 +489,7 @@ struct Parts<'a> {
     protected: &'a [u8],
     payload: &'a [u8],
     point: [u8; POINT_LEN],
-    command: Command,
+    command: Command<'a>,
     signature: [u8; SIGNATURE_LEN],
 }
 
@@ -470,9 +567,10 @@ fn point_of(x: &[u8; COORDINATE_LEN], y: &[u8; COORDINATE_LEN]) -> [u8; POINT_LE
     point
 }
 
-/// Read the payload, `[verb, node, [peer, generation or null], counter]`, with the echo as a
-/// fifth item when the command carries one.
-fn read_payload(bytes: &[u8]) -> Result<Command, SealError> {
+/// Read the payload, `[verb, node, object, counter]`, with the echo as a fifth item when the
+/// command carries one. The object is `[peer, generation or null]` for a lifecycle verb and
+/// `[key, digest]` for a write.
+fn read_payload(bytes: &[u8]) -> Result<Command<'_>, SealError> {
     let mut reader = Reader::new(bytes);
     let echoed = match reader.head()? {
         (MAJOR_ARRAY, 4) => false,
@@ -482,8 +580,15 @@ fn read_payload(bytes: &[u8]) -> Result<Command, SealError> {
     let verb = Verb::of_word(reader.tstr()?).ok_or(SealError::Malformed)?;
     let node = reader.bstr_array::<ZID_LEN>()?;
     reader.expect((MAJOR_ARRAY, 2))?;
-    let peer = reader.bstr_array::<ZID_LEN>()?;
-    let generation = reader.uint_or_null()?;
+    let object = if verb.writes() {
+        let key = core::str::from_utf8(reader.tstr()?).map_err(|_| SealError::Malformed)?;
+        let value = reader.bstr_array::<DIGEST_LEN>()?;
+        Object::Write { key, value }
+    } else {
+        let peer = reader.bstr_array::<ZID_LEN>()?;
+        let generation = reader.uint_or_null()?;
+        Object::Peer { peer, generation }
+    };
     let counter = reader.uint()?;
     let echo = if echoed {
         Some(reader.bstr_array::<ECHO_LEN>()?)
@@ -491,13 +596,13 @@ fn read_payload(bytes: &[u8]) -> Result<Command, SealError> {
         None
     };
     reader.end()?;
-    if verb.takes_generation() != generation.is_some() {
+    if !verb.fits(&object) {
         return Err(SealError::Malformed);
     }
     Ok(Command {
         verb,
         node,
-        object: Object { peer, generation },
+        object,
         counter,
         echo,
     })
@@ -532,17 +637,25 @@ fn write_protected(point: &[u8; POINT_LEN], out: &mut [u8]) -> Result<usize, Sea
     Ok(writer.len())
 }
 
-fn write_payload(command: &Command, out: &mut [u8]) -> Result<usize, SealError> {
+fn write_payload(command: &Command<'_>, out: &mut [u8]) -> Result<usize, SealError> {
     let mut writer = Writer::new(out);
     let items = if command.echo.is_some() { 5 } else { 4 };
     writer.head((MAJOR_ARRAY, items))?;
     writer.tstr(command.verb.word())?;
     writer.bstr(&command.node)?;
     writer.head((MAJOR_ARRAY, 2))?;
-    writer.bstr(&command.object.peer)?;
-    match command.object.generation {
-        Some(generation) => writer.head((MAJOR_UINT, generation))?,
-        None => writer.null()?,
+    match command.object {
+        Object::Peer { peer, generation } => {
+            writer.bstr(&peer)?;
+            match generation {
+                Some(generation) => writer.head((MAJOR_UINT, generation))?,
+                None => writer.null()?,
+            }
+        }
+        Object::Write { key, value } => {
+            writer.tstr(key)?;
+            writer.bstr(&value)?;
+        }
     }
     writer.head((MAJOR_UINT, command.counter))?;
     if let Some(echo) = &command.echo {
@@ -551,10 +664,21 @@ fn write_payload(command: &Command, out: &mut [u8]) -> Result<usize, SealError> 
     Ok(writer.len())
 }
 
-/// The Sig_structure of a COSE_Sign1 (RFC 9052, section 4.4): `["Signature1", protected,
-/// external_aad, payload]`, with no external data.
+/// The Sig_structure of a sealed command, with no external data.
 fn write_to_be_signed(
     protected: &[u8],
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, SealError> {
+    write_to_be_signed_with(protected, &[], payload, out)
+}
+
+/// The Sig_structure of a COSE_Sign1 (RFC 9052, section 4.4): `["Signature1", protected,
+/// external_aad, payload]`. A sealed command has no external data; a sealed reply's is the request
+/// it answers ([`Request`]).
+fn write_to_be_signed_with(
+    protected: &[u8],
+    external: &[u8],
     payload: &[u8],
     out: &mut [u8],
 ) -> Result<usize, SealError> {
@@ -562,7 +686,7 @@ fn write_to_be_signed(
     writer.head((MAJOR_ARRAY, 4))?;
     writer.tstr(SIGNATURE1_CONTEXT)?;
     writer.bstr(protected)?;
-    writer.bstr(&[])?;
+    writer.bstr(external)?;
     writer.bstr(payload)?;
     Ok(writer.len())
 }

@@ -88,7 +88,9 @@ use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::RowCallback;
 use crate::sink::RowAccess;
-use crate::slot_map::{Handle, Removal, SlotMap, SlotRows, Slots, Vacant};
+use crate::slot_map::{
+    Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
+};
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 
@@ -667,7 +669,7 @@ impl<Key> EntityKey<Key> {
 
     /// The declarations the row holds, each once: the one the key is named by, and the one of the
     /// entity's own key when that is another.
-    pub fn holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    pub fn holds(&self) -> HeldKeyexprs {
         (
             self.prefix,
             self.named.filter(|&named| Some(named) != self.prefix),
@@ -1133,6 +1135,9 @@ impl<'a> InterestName<'a> {
 /// where in `key` its rest lies, read there rather than copied. A rest is the tail of the key it
 /// names, so it is found at the end of `key`, else anywhere in it; one found nowhere is named as
 /// `key` whole by no declaration, the same key. `None` for a key too long to be told by a range.
+// Inlined into its one caller, the write filter's admission: out of line it adds a call and a
+// frame of its own to the bytes it was inlined as there.
+#[inline(always)]
 fn kept_name(key: &str, name: InterestName<'_>) -> Option<KeptName> {
     let range = |at: usize, len: usize| Some((u16::try_from(at).ok()?, u16::try_from(len).ok()?));
     let kept = |mapping_id, suffix| KeptName {
@@ -1211,6 +1216,19 @@ enum FilterOwner {
     KeyListener,
 }
 
+/// What numbers a write filter on the wire, as its admission takes an id for it or none.
+#[derive(Clone, Copy)]
+enum FilterNumber<'a> {
+    /// The Interest it asks the peers, named so and numbered by the id the filter takes.
+    Asks(InterestName<'a>),
+    /// No Interest, and an id spent all the same, as zenoh-pico's `_z_add_interest` takes one
+    /// before it decides whether to send: an entity's filter, which the session's groups are
+    /// asked for their members' declarations by.
+    Spends,
+    /// No Interest and no id: nothing names the filter on the wire.
+    Quiet,
+}
+
 /// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
 /// the facts it is sent from and the head they write. The declaration that names the entity's key
 /// is not kept here: the entity names it on every write (its wire key), and the row holds it
@@ -1239,7 +1257,8 @@ pub struct PlannedPut<'r> {
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 impl<'r> PlannedPut<'r> {
-    /// The filter's key, named by the declaration the head was written for.
+    /// The filter's key, named by the declaration the head was written for, on the text the
+    /// sender gave ([`WriteFilterRow::planned_put`]).
     pub fn key(&self) -> crate::named_key::NamedKey<'r> {
         self.key
     }
@@ -1247,16 +1266,6 @@ impl<'r> PlannedPut<'r> {
     /// The Put's head.
     pub fn head(&self) -> crate::lent_push::PutHead {
         self.head
-    }
-
-    /// The filter's key as [`Self::key`] names it, lent by `text`, a text equal to it that the
-    /// caller holds itself (the put's own key): a send made once the tables are let go of names the
-    /// key as the plan does. `None` for a text that is not the filter's key.
-    pub fn key_on<'k>(&self, text: &'k str) -> Option<crate::named_key::NamedKey<'k>> {
-        if text != self.key.text() {
-            return None;
-        }
-        crate::named_key::NamedKey::by_head(text, &self.head)
     }
 
     /// The facts the Put is sent from.
@@ -1336,9 +1345,11 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// The put of the plain way on `key` as planned at `epoch`, while the plan stands there:
     /// `None` for a row planned at another epoch or never, which the sender plans again, and for a
-    /// put on a key other than the row's, whose way the plan says nothing of.
+    /// put on a key other than the row's, whose way the plan says nothing of. Its key is named on
+    /// `key`, the text the sender holds itself, so a send made once the tables are let go of names
+    /// the key as the plan does.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn planned_put(&self, epoch: u64, key: &str) -> Option<PlannedPut<'_>> {
+    pub fn planned_put<'k>(&self, epoch: u64, key: &'k str) -> Option<PlannedPut<'k>> {
         if self.planned.get() != Some(epoch) {
             return None;
         }
@@ -1352,7 +1363,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         let way = self.plain.get()?;
         let head = way.head?;
         Some(PlannedPut {
-            key: crate::named_key::NamedKey::by_head(own, &head)?,
+            key: crate::named_key::NamedKey::by_head(key, &head)?,
             head,
             params: way.params,
         })
@@ -1450,6 +1461,9 @@ pub struct PendingGetRow<Key, Cb> {
     /// `u64::MAX` for a get that waits with no deadline.
     deadline: u64,
     end: GetEnd,
+    /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
+    /// alignment leaves beside the row's other small columns.
+    told: crate::reply_sink::DeadlineTold,
     /// Which bound it counts against, where the table holds more than one kind.
     #[cfg(feature = "liveliness-get")]
     kind: GetKind,
@@ -1518,6 +1532,11 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// Whether it still takes replies, or how it ended.
     pub fn end(&self) -> GetEnd {
         self.end
+    }
+
+    /// How its caller is told that its deadline ended it.
+    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
+        self.told
     }
 
     /// Its callback.
@@ -1760,6 +1779,29 @@ pub struct Declared<K> {
     pub key: RowKey,
 }
 
+impl<K: DeclaredKind> Declared<K> {
+    /// The same declaration, its row named by its table ([`DeclaredRow`]).
+    fn entity(self) -> DeclaredEntity {
+        DeclaredEntity {
+            row: DeclaredRow::of(self.handle),
+            id: self.id,
+            key: self.key,
+        }
+    }
+}
+
+/// An entity of any kind declared ([`SessionTables::declare_entity`]): its row, named by its
+/// table, and the id the wire names it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclaredEntity {
+    /// Its row.
+    pub row: DeclaredRow,
+    /// Its entity id.
+    pub id: EntityId,
+    /// Its key as the row keeps it, read where the row was put.
+    pub key: RowKey,
+}
+
 /// An entity's key as its row keeps it: where its text lies, and the declaration the row holds
 /// that the key is lent with, the one of the entity's own key or else the one the key is named by.
 /// Read off the row where it is put (`Declared::key`), so a declaration lends its key with no
@@ -1828,6 +1870,16 @@ pub struct Refused<C> {
     pub callback: C,
 }
 
+impl<C> Refused<C> {
+    /// The same refusal, with what the caller drops made into `U` by `into`.
+    fn taking<U>(self, into: impl FnOnce(C) -> U) -> Refused<U> {
+        Refused {
+            why: self.why,
+            callback: into(self.callback),
+        }
+    }
+}
+
 impl<C> fmt::Debug for Refused<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Refused").field("why", &self.why).finish()
@@ -1857,6 +1909,106 @@ pub struct Undeclared<T, R = ()> {
 /// An entity undeclared whose retraction is read off the row it removes ([`Retracting`]), with
 /// the key `K` the retraction holds past the row.
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
+
+impl<T, R> Undeclared<T, R> {
+    /// The same undeclaration, with what the caller drops made into `U` by `into`.
+    fn taking<U>(self, into: impl FnOnce(T) -> U) -> Undeclared<U, R> {
+        Undeclared {
+            id: self.id,
+            taken: self.taken.map(into),
+            keyexpr: self.keyexpr,
+            named: self.named,
+            retraction: self.retraction,
+        }
+    }
+}
+
+/// What the caller drops, where it holds no lock, of a row of any table of entities undeclared
+/// through [`SessionTables::undeclare_row`]: the callback of a kind that has one; a token has
+/// none. The kind is the variant, so one undeclaration serves every kind.
+pub enum TakenRow<F: RowCallbacks> {
+    /// A subscriber's callback.
+    Subscriber(F::Subscriber),
+    /// A queryable's callback.
+    Queryable(F::Queryable),
+    /// A liveliness token, which calls nothing.
+    Token,
+    /// A liveliness subscriber's callback.
+    LivelinessSubscriber(F::LivelinessSubscriber),
+    /// A write filter, which calls nothing: only its refused declaration hands it back, a filter
+    /// standing being undeclared by [`SessionTables::unwatch`].
+    WriteFilter,
+}
+
+/// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): its kind the
+/// variant, and what its row keeps beside its key the variant's fields, so a declaration of any
+/// kind is one call.
+pub enum EntityAsk<'a, F: RowCallbacks> {
+    /// A subscriber taking what `origin` admits.
+    Subscriber {
+        /// The origin of the traffic it takes.
+        origin: Locality,
+        /// Its callback.
+        callback: F::Subscriber,
+    },
+    /// A queryable answering what `origin` admits, `complete` or not.
+    Queryable {
+        /// The origin of the queries it answers.
+        origin: Locality,
+        /// Whether it answers the whole of its key.
+        complete: bool,
+        /// Its callback.
+        callback: F::Queryable,
+    },
+    /// A liveliness token, which calls nothing.
+    Token,
+    /// A liveliness subscriber, asking for the tokens alive now with `history`.
+    LivelinessSubscriber {
+        /// Whether it is handed the tokens alive when it is declared.
+        history: bool,
+        /// Its callback.
+        callback: F::LivelinessSubscriber,
+    },
+    /// The write filter of a publisher or a querier, counting what `plane` does, the session's
+    /// own entities too with `count_local`, holding an Interest named as `ask` says, or none for
+    /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
+    /// the Interests' table and holds the declaration its key is named by, the form's `prefix`;
+    /// it is retracted as its Interest's end, so the form's `own` and `retraction` name nothing
+    /// of it. It calls nothing.
+    WriteFilter {
+        /// What it counts.
+        plane: Plane,
+        /// Whether the session's own entities count.
+        count_local: bool,
+        /// How its Interest is named, `None` for none.
+        ask: Option<InterestName<'a>>,
+    },
+}
+
+/// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
+/// its id, its key as the row keeps it, the origin of the traffic it takes, and what it is
+/// declared as. One value for every kind that is declared to a peer, so the one body that tells
+/// it reads the kind as data.
+pub struct EntityDeclaration<'a, Key> {
+    /// The entity's id.
+    pub id: EntityId,
+    /// Its key, as its row keeps it.
+    pub key: &'a EntityKey<Key>,
+    /// The origin of the traffic it takes: a token takes none of its own, so any.
+    pub origin: Locality,
+    /// What it is declared as.
+    pub what: crate::declare_form::GroupDeclaration,
+}
+
+/// The id and the declarations held ([`EntityKey::holds`]) of the entity row `row` names in
+/// `table`, where the tables keep the table and the row stands.
+fn entity_facts<K: DeclaredKind, R: Entity, P: Storage, const N: usize>(
+    table: Option<&SlotMap<K, R, N, P>>,
+    row: DeclaredRow,
+) -> Option<(EntityId, HeldKeyexprs)> {
+    let row = table?.get(row.handle::<K>()?)?;
+    Some((row.entity_id(), row.key_holds()))
+}
 
 /// What an entity's retraction names beside its id, read off its row as the row went: the
 /// declaration and the rest of the key past it ([`RetractionKey`]), with the key that rest is read
@@ -1925,6 +2077,16 @@ pub struct Unwatched<R> {
     pub held: Option<KeyexprHandle>,
 }
 
+/// A row whose going may end a write filter's Interest ([`SessionTables::unwatch`]): the filter
+/// itself, or a matching listener, which takes with it the filter it owns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchedRow {
+    /// A write filter, with the listeners declared on it.
+    Filter(WriteFilterHandle),
+    /// A matching listener.
+    Listener(MatchingListenerHandle),
+}
+
 /// What ending one leg of a get left of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegEnded {
@@ -1959,6 +2121,25 @@ pub fn request_of(handle: PendingGetHandle) -> RequestId {
 /// row's to say ([`SessionTables::admit_reply`], [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+}
+
+/// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
+/// begins, read off the get by its caller. The callback is handed apart, since a refused get hands
+/// it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingGetAsk<'k> {
+    /// What the get is, which bounds how many of it the table holds.
+    pub kind: GetKind,
+    /// The replies the get accepts.
+    pub accept: crate::reply_acceptance::ReplyAcceptance<'k>,
+    /// How its replies are consolidated over every leg.
+    pub mode: crate::query_mode::ConsolidationMode,
+    /// The legs that each owe it a Final.
+    pub legs: u16,
+    /// When it ends unanswered, `u64::MAX` for never.
+    pub deadline: u64,
+    /// How its caller is told of that end.
+    pub told: crate::reply_sink::DeadlineTold,
 }
 
 /// A get begun: its row and the request id its query carries.
@@ -2078,24 +2259,36 @@ fn unkept(why: KeyUnkept) -> RegisterError {
     }
 }
 
+/// What the row of a declaration says of its key: what the one insert of every kind reads off the
+/// row it wrote ([`EntityPlace::put`]), a write filter's as an entity's.
+trait KeyedRow {
+    /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
+    fn row_key(&self) -> RowKey;
+}
+
 /// What a declared entity's row says of its declaration.
-trait Entity {
+trait Entity: KeyedRow {
     fn entity_id(&self) -> EntityId;
     /// The declarations the row holds ([`EntityKey::holds`]).
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>);
+    fn key_holds(&self) -> HeldKeyexprs;
     /// Retire what the row calls ([`RowCallback::retire`]): `true` when no call of it runs.
     fn retire(&self) -> bool;
     /// Whether the row, retired, has no call left running ([`RowCallback::drained`]).
     fn drained(&self) -> bool;
-    /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
-    fn row_key(&self) -> RowKey;
+}
+
+/// A write filter's key is lent with the one declaration its row holds, the one it is named by.
+impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
+    fn row_key(&self) -> RowKey {
+        RowKey::of(self.key.as_str(), self.own)
+    }
 }
 
 impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2104,6 +2297,9 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     fn drained(&self) -> bool {
         self.callback.drained()
     }
+}
+
+impl<Key: KeyBacking, Cb: RowCallback> KeyedRow for SubscriberRow<Key, Cb> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
     }
@@ -2113,7 +2309,7 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for QueryableRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2122,6 +2318,9 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for QueryableRow<Key, Cb> {
     fn drained(&self) -> bool {
         self.callback.drained()
     }
+}
+
+impl<Key: KeyBacking, Cb: RowCallback> KeyedRow for QueryableRow<Key, Cb> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
     }
@@ -2131,7 +2330,7 @@ impl<Key: KeyBacking> Entity for TokenRow<Key> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2140,6 +2339,9 @@ impl<Key: KeyBacking> Entity for TokenRow<Key> {
     fn drained(&self) -> bool {
         true
     }
+}
+
+impl<Key: KeyBacking> KeyedRow for TokenRow<Key> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
     }
@@ -2193,11 +2395,22 @@ impl<Key: KeyBacking> RetractedEntity for TokenRow<Key> {
     }
 }
 
+impl<Key: KeyBacking, Cb: RowCallback> RetractedEntity for LivelinessSubscriberRow<Key, Cb> {
+    type Key = Key;
+    type Callback = Cb;
+    fn entity_key(&self) -> &EntityKey<Key> {
+        &self.key
+    }
+    fn into_parts(self) -> (Cb, Key) {
+        (self.callback, self.key.key)
+    }
+}
+
 impl<Key: KeyBacking, Cb: RowCallback> Entity for LivelinessSubscriberRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
     }
-    fn key_holds(&self) -> (Option<KeyexprHandle>, Option<KeyexprHandle>) {
+    fn key_holds(&self) -> HeldKeyexprs {
         self.key.holds()
     }
     fn retire(&self) -> bool {
@@ -2206,6 +2419,9 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for LivelinessSubscriberRow<Key, C
     fn drained(&self) -> bool {
         self.callback.drained()
     }
+}
+
+impl<Key: KeyBacking, Cb: RowCallback> KeyedRow for LivelinessSubscriberRow<Key, Cb> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
     }
@@ -2226,14 +2442,14 @@ fn hold_keyexpr<P: Storage>(keyexprs: &Keyexprs<P>, held: Option<KeyexprHandle>)
 /// its table after their counts were found to have room ([`Declaring::holdable`]).
 // Out of line: one body for the rows of every kind, where each kind's put held its two of its own.
 #[inline(never)]
-fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): KeyHolds) {
+fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): HeldKeyexprs) {
     hold_keyexpr(keyexprs, prefix);
     hold_keyexpr(keyexprs, named);
 }
 
 /// The declarations a row holds, each once: the one its key is named by, and the one of the
 /// entity's own key when that is another ([`EntityKey::holds`]).
-type KeyHolds = (Option<KeyexprHandle>, Option<KeyexprHandle>);
+pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
@@ -2264,48 +2480,79 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: &Keyexprs<P>, id: ExprId) -> FoundKey
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
-/// Remove the entity `handle` names from `table`, and its holds of the declarations it names.
-/// `read` reads off the row what its retraction names, told whether the row leaves its slot now
-/// (`false` while a call of it runs, which keeps it there, retired, until the call ends). `hand`
-/// is handed that reading and the row taken out, `None` for one a call keeps, and answers what
-/// the caller drops and what the retraction names.
-// Both parts of the answer are made here, of the reading and the row, once for every caller: the
-// answer is built once and the whole row moved no further than `hand`. The retraction is read
-// before the row's holds are let go of: a declaration the row held last still names the key then.
-fn undeclare_entity<K, R: Entity, T, V, W, P: Storage, const N: usize>(
-    table: &mut SlotMap<K, R, N, P>,
+/// What the undeclaration of an entity reads off its row before the row goes, apart from the
+/// row's type: its id, the declarations it holds, whether it leaves its slot now, and what its
+/// retraction names, with the row's key held once more for a row a call keeps in its slot.
+struct RowRead<Key> {
+    id: EntityId,
+    holds: HeldKeyexprs,
+    /// No call of the row runs, retired now: it leaves its slot at once.
+    idle: bool,
+    retraction: Option<(RetractionKey, Option<Key>)>,
+}
+
+/// Read off `row` what its undeclaration needs once the row went ([`RowRead`]), retiring what it
+/// calls ([`Entity::retire`]). The retraction is read here, before the row's holds are let go of:
+/// a declaration the row held last still names the key now.
+fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
+    keyexprs: &Keyexprs<P>,
+    row: &R,
+) -> RowRead<P::Key> {
+    let idle = row.retire();
+    let key = row.entity_key();
+    RowRead {
+        id: row.entity_id(),
+        holds: key.holds(),
+        idle,
+        retraction: retraction_names(keyexprs, key)
+            .map(|names| (names, (!idle).then(|| key.key.clone()))),
+    }
+}
+
+/// What [`undeclare_slot`] did to a row's slot and to the declarations the row held.
+struct SlotUndeclared {
+    /// The place of the row, whose slot is free again, for the caller to take the row out of
+    /// once; `None` while a call of the row runs, which keeps it in its slot, retired.
+    freed: Option<core::ptr::NonNull<u8>>,
+    /// The id of the declaration the key was named by, when the row held it last.
+    keyexpr: Option<ExprId>,
+    /// The id of the declaration of the entity's own key, when the row held it last.
+    named: Option<ExprId>,
+}
+
+/// Remove the entity row `handle` names from the table whose slots are `slots`, and its holds of
+/// the declarations `holds` names: `None`, nothing removed, when it names no live row or a call of
+/// it runs (`idle` false) and its pins are at their count's end.
+// Out of line and of no row type: the one body of every kind's undeclaration, which each kind
+// reaches by its row's read and its row's taking alone.
+#[inline(never)]
+fn undeclare_slot<P: Storage>(
+    mut slots: RawSlots<'_>,
     keyexprs: &mut Keyexprs<P>,
-    handle: Handle<K>,
-    read: impl FnOnce(&Keyexprs<P>, &R, bool) -> V,
-    hand: impl FnOnce(V, Option<R>) -> (Option<T>, W),
-) -> Option<Undeclared<T, W>> {
-    let mut entry = table.entry(handle)?;
-    let (id, (prefix, named), idle) = entry
-        .get()
-        .map(|row| (row.entity_id(), row.key_holds(), row.retire()))?;
+    handle: RawHandle,
+    idle: bool,
+    (prefix, named): HeldKeyexprs,
+) -> Option<SlotUndeclared> {
     // A row a call of which runs is kept, retired, for the call that ends last to let go of
     // (`release_*`).
-    if !(idle || entry.pin()) {
+    if !(idle || slots.pin(handle)) {
         return None;
     }
-    let reading = read(&*keyexprs, entry.get()?, idle);
-    let removal = entry.remove()?;
-    let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
-    let named = named.and_then(|named| release_keyexpr(keyexprs, named));
-    let (taken, retraction) = hand(reading, removal.taken());
-    Some(Undeclared {
-        id,
-        taken,
-        keyexpr,
-        named,
-        retraction,
+    let freed = match slots.remove(handle)? {
+        RawRemoval::Freed(place) => Some(place),
+        RawRemoval::AfterCalls => None,
+    };
+    Some(SlotUndeclared {
+        freed,
+        keyexpr: prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix)),
+        named: named.and_then(|named| release_keyexpr(keyexprs, named)),
     })
 }
 
-/// Remove the entity `handle` names from `table` as [`undeclare_entity`] does, with what its
-/// retraction names read off the row it removes ([`Retracting`]). The row's key goes to the
-/// retraction: moved out of a row that leaves its slot now, held once more for one a call of which
-/// runs, which keeps its key in its slot until that call ends.
+/// Remove the entity `handle` names from `table`, and its holds of the declarations it names
+/// ([`undeclare_slot`]), with what its retraction names read off the row ([`Retracting`]). The
+/// row's key goes to the retraction: moved out of a row that leaves its slot now, held once more
+/// for one a call of which runs, which keeps its key in its slot until that call ends.
 fn undeclare_retracted<K, R, P, const N: usize>(
     table: &mut SlotMap<K, R, N, P>,
     keyexprs: &mut Keyexprs<P>,
@@ -2315,26 +2562,27 @@ where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
 {
-    undeclare_entity(
-        table,
-        keyexprs,
-        handle,
-        |keyexprs, row, leaves| {
-            let key = row.entity_key();
-            let names = retraction_names(keyexprs, key)?;
-            Some((names, (!leaves).then(|| key.key.clone())))
-        },
-        |read: Option<(RetractionKey, Option<P::Key>)>, row: Option<R>| {
-            let (taken, key) = row.map(R::into_parts).unzip();
-            let retraction = read.and_then(|(names, kept)| {
-                Some(Retracting {
-                    names,
-                    key: kept.or(key)?,
-                })
-            });
-            (taken, retraction)
-        },
-    )
+    let read = read_row(&*keyexprs, table.get(handle)?);
+    let gone = undeclare_slot(table.raw(), keyexprs, handle.erase(), read.idle, read.holds)?;
+    let row = gone.freed.and_then(|place| {
+        // SAFETY: the place of the row whose slot was just freed, which no take reached since;
+        // the row is taken out once, leaving the `None` a free slot's row holds.
+        unsafe { place.cast::<Option<R>>().as_ptr().replace(None) }
+    });
+    let (taken, key) = row.map(R::into_parts).unzip();
+    let retraction = read.retraction.and_then(|(names, kept)| {
+        Some(Retracting {
+            names,
+            key: kept.or(key)?,
+        })
+    });
+    Some(Undeclared {
+        id: read.id,
+        taken,
+        keyexpr: gone.keyexpr,
+        named: gone.named,
+        retraction,
+    })
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -2411,7 +2659,9 @@ fn release_drained_by<K, R, P: Storage, const N: usize>(
 struct Declaring<'a, P: Storage> {
     keys: &'a P::Keys,
     keyexprs: &'a mut Keyexprs<P>,
-    next_entity: &'a mut EntityIds,
+    /// The ids the row is numbered from; none for a row nothing names on the wire, numbered `0`,
+    /// which no session hands out, so it spends none of the bounded ids.
+    next_entity: Option<&'a mut EntityIds>,
 }
 
 impl<'a, P: Storage> Declaring<'a, P> {
@@ -2487,9 +2737,12 @@ impl<'a, P: Storage> Declaring<'a, P> {
         Ok((self.mint()?, key))
     }
 
-    /// The next entity id.
+    /// The next entity id, or `0` for a row numbered by none.
     fn mint(&mut self) -> Result<EntityId, RegisterError> {
-        self.next_entity.take().ok_or(RegisterError::IdsExhausted)
+        match self.next_entity.as_deref_mut() {
+            Some(ids) => ids.take().ok_or(RegisterError::IdsExhausted),
+            None => Ok(0),
+        }
     }
 
     /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
@@ -2542,7 +2795,7 @@ struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
     key: EntityKey<P::Key>,
 }
 
-impl<K, R: Entity, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
+impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     /// Write the row `make` builds of the entity's id and key in the slot taken for it, and hold
     /// the declarations its key names: what the entity is declared as.
     fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
@@ -2982,7 +3235,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .admit(&mut self.subscribers, key, form)?;
         Ok(SubscriberPlace {
@@ -3004,6 +3257,63 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match self.admit_subscriber(key, origin, form) {
             Ok(place) => Ok(place.put(callback)),
             Err(why) => Err(Refused { why, callback }),
+        }
+    }
+
+    /// Declare the entity `ask` names on `key`, of whichever kind it is, as that kind's own
+    /// declaration does ([`Self::declare_subscriber`] and its kin): one answer for every kind, its
+    /// row named by its table. A refusal hands back what the caller drops ([`TakenRow`]). A write
+    /// filter is numbered by its Interest's id, or, when it asks nothing, by an id it spends all
+    /// the same, as zenoh-pico's `_z_add_interest` takes one before it decides whether to send.
+    pub fn declare_entity(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: EntityAsk<'_, F>,
+    ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
+        match ask {
+            EntityAsk::Subscriber { origin, callback } => self
+                .declare_subscriber(key, origin, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::Subscriber)),
+            EntityAsk::Queryable {
+                origin,
+                complete,
+                callback,
+            } => self
+                .declare_queryable(key, origin, complete, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::Queryable)),
+            EntityAsk::Token => {
+                self.declare_token(key, form)
+                    .map(Declared::entity)
+                    .map_err(|why| Refused {
+                        why,
+                        callback: TakenRow::Token,
+                    })
+            }
+            EntityAsk::LivelinessSubscriber { history, callback } => self
+                .declare_liveliness_subscriber(key, history, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::LivelinessSubscriber)),
+            EntityAsk::WriteFilter {
+                plane,
+                count_local,
+                ask,
+            } => self
+                .put_filter(
+                    plane,
+                    key,
+                    count_local,
+                    ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
+                    form.prefix,
+                    FilterOwner::Entity,
+                )
+                .map(Declared::entity)
+                .map_err(|why| Refused {
+                    why,
+                    callback: TakenRow::WriteFilter,
+                }),
         }
     }
 
@@ -3049,7 +3359,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(queryables, key, form, callback, |id, key, callback| {
             QueryableRow {
@@ -3087,7 +3397,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(tokens, key, form, (), |id, key, ()| TokenRow { id, key })
         .map_err(|refused| refused.why)
@@ -3125,7 +3435,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+            next_entity: Some(&mut self.next_entity),
         }
         .declare(subscribers, key, form, callback, |id, key, callback| {
             LivelinessSubscriberRow {
@@ -3147,38 +3457,124 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let subscribers = <F::LivelinessPresence as Presence>::get_mut::<
             LivelinessSubscribers<F, P>,
         >(&mut self.liveliness_subscribers)?;
-        undeclare_entity(
-            subscribers,
-            &mut self.keyexprs,
-            handle,
-            |_, _, _| (),
-            |(), row| (row.map(LivelinessSubscriberRow::into_callback), ()),
-        )
+        // Its retraction is its Interest's Final, which names no key: what its row's key would
+        // name is let go of here, with the key.
+        let undeclared = undeclare_retracted(subscribers, &mut self.keyexprs, handle)?;
+        Some(Undeclared {
+            id: undeclared.id,
+            taken: undeclared.taken,
+            keyexpr: undeclared.keyexpr,
+            named: undeclared.named,
+            retraction: (),
+        })
+    }
+
+    /// The id of the entity `row` names and the declarations its row holds, the one its key is
+    /// named by and the one of its own key ([`EntityKey::holds`]): read before it is undeclared,
+    /// for a caller that tells the peers of a row of any kind by one body. `None` for a row that
+    /// stands no more, a row of a table the tables do not keep, and a row of a table that holds
+    /// no entity (the key expressions, the write filters).
+    pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
+        match row.table {
+            DeclaredTable::Subscribers => entity_facts(Some(&self.subscribers), row),
+            DeclaredTable::Queryables => entity_facts(self.kept_queryables(), row),
+            DeclaredTable::Tokens => entity_facts(self.kept_tokens(), row),
+            DeclaredTable::LivelinessSubscribers => {
+                entity_facts(self.kept_liveliness_subscribers(), row)
+            }
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// Undeclare the entity `row` names, of whichever kind its table keeps, as that kind's own
+    /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
+    /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
+    /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
+    /// undeclaration answers none, and for a row of a table that holds no entity.
+    pub fn undeclare_row(
+        &mut self,
+        row: DeclaredRow,
+    ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
+        match row.table {
+            DeclaredTable::Subscribers => Some(
+                self.undeclare_subscriber(row.handle()?)?
+                    .taking(TakenRow::Subscriber),
+            ),
+            DeclaredTable::Queryables => Some(
+                self.undeclare_queryable(row.handle()?)?
+                    .taking(TakenRow::Queryable),
+            ),
+            DeclaredTable::Tokens => Some(
+                self.undeclare_token(row.handle()?)?
+                    .taking(|()| TakenRow::Token),
+            ),
+            DeclaredTable::LivelinessSubscribers => {
+                let undeclared = self
+                    .undeclare_liveliness_subscriber(row.handle()?)?
+                    .taking(TakenRow::LivelinessSubscriber);
+                Some(Undeclared {
+                    id: undeclared.id,
+                    taken: undeclared.taken,
+                    keyexpr: undeclared.keyexpr,
+                    named: undeclared.named,
+                    retraction: None,
+                })
+            }
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
+    /// queryable's (with its completeness) or a token's declaration. `None` for a row that stands
+    /// no more, a table the tables do not keep, and a row told otherwise or not at all (a
+    /// liveliness subscriber is told as its Interest; a key expression and a write filter are not
+    /// entities).
+    pub fn declaration_of(&self, row: DeclaredRow) -> Option<EntityDeclaration<'_, P::Key>> {
+        use crate::declare_form::GroupDeclaration;
+        match row.table {
+            DeclaredTable::Subscribers => {
+                let found = self.subscribers.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: found.origin,
+                    what: GroupDeclaration::Subscriber,
+                })
+            }
+            DeclaredTable::Queryables => {
+                let found = self.kept_queryables()?.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: found.origin,
+                    what: GroupDeclaration::Queryable {
+                        complete: found.complete,
+                    },
+                })
+            }
+            DeclaredTable::Tokens => {
+                let found = self.kept_tokens()?.get(row.handle()?)?;
+                Some(EntityDeclaration {
+                    id: found.id,
+                    key: &found.key,
+                    origin: Locality::Any,
+                    what: GroupDeclaration::Token,
+                })
+            }
+            DeclaredTable::Keyexprs
+            | DeclaredTable::Interests
+            | DeclaredTable::LivelinessSubscribers => None,
+        }
+    }
+
+    /// Whether the table of `row` still holds it in a slot, live or retired while a call of it
+    /// runs ([`SlotMap::holds_slot`]): the wait of an undeclaration of any kind, read through the
+    /// slots of its table alone.
+    pub fn holds_row(&self, row: DeclaredRow) -> bool {
+        self.slots_of(row.table).holds(row.row)
     }
 
     // ---- write filters, the Interests they hold, and matching listeners --------------------
-
-    /// The Interest a write filter on `key` holds, named as `name` says and numbered: one for each
-    /// filter, as zenoh-pico adds one for each write filter, whatever is open on the same key
-    /// already. The filter's row keeps it, with no key of its own.
-    fn ask_interest(
-        &mut self,
-        key: &str,
-        name: InterestName<'_>,
-    ) -> Result<HeldInterest, RegisterError> {
-        let KeptName {
-            mapping_id,
-            aggregate,
-            suffix,
-        } = kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?;
-        let id = self.next_entity.take().ok_or(RegisterError::IdsExhausted)?;
-        Ok(HeldInterest {
-            id,
-            mapping_id,
-            aggregate,
-            suffix,
-        })
-    }
 
     /// Declare the write filter of a publisher or a querier on `key`, its Interest naming `key`
     /// whole ([`InterestName::whole`]).
@@ -3239,28 +3635,75 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         own: Option<KeyexprHandle>,
         owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
+        let asks = ask.is_some();
+        let number = ask.map_or(FilterNumber::Quiet, FilterNumber::Asks);
+        self.put_filter(plane, key, count_local, number, own, owner)
+            .map(|declared| Watching {
+                handle: declared.handle,
+                interest: asks.then_some(OpenedInterest {
+                    handle: declared.handle,
+                    id: declared.id,
+                }),
+            })
+    }
+
+    /// Put the write filter of `plane` on `key` for `owner` as every entity is put: admitted by
+    /// the one admission ([`Declaring::admit`]), which keeps its key, finds room for a hold of
+    /// `own`, the declaration its key is named by, and takes its id, and written by the one insert
+    /// ([`EntityPlace::put`]). The id is its Interest's when it asks one (`number`), one Interest
+    /// for each filter, as zenoh-pico adds one for each write filter whatever is open on the same
+    /// key already; one that asks none takes an id only where it is numbered all the same
+    /// ([`FilterNumber`]). Refused, keeping nothing and spending no id, when the table or its
+    /// owner's bound has no room, or the name of its Interest, its key or its declaration cannot
+    /// be kept.
+    fn put_filter(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        number: FilterNumber<'_>,
+        own: Option<KeyexprHandle>,
+        owner: FilterOwner,
+    ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
         match self.kept_write_filters() {
             Some(filters) if !filters.is_full() && self.plane_has_room(filters, plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
-        // The declaration the key is named by is looked up once, and a count with no room for the
-        // row refuses the filter before anything is kept or asked. It is held once the row is in,
-        // as an entity's row holds its key's (`Declaring::hold`), so no refusal gives a hold back.
-        let own = Declaring::<P>::holdable(
-            own.and_then(|own| Some((own, self.keyexprs.get(own)?.holds()))),
-        )?;
-        let kept = KeyMaker::shared(&self.keys, key).map_err(unkept)?;
-        let interest = match ask {
-            Some(name) => Some(self.ask_interest(key, name)?),
-            None => None,
+        // The Interest's name is read off the key before the admission, which takes the id last.
+        let name = match number {
+            FilterNumber::Asks(name) => {
+                Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
+            }
+            FilterNumber::Spends | FilterNumber::Quiet => None,
         };
-        let row = WriteFilterRow {
+        let filters =
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
+                .ok_or(RegisterError::TableFull)?;
+        // A filter's retraction is its Interest's Final, which names no key, and its row holds
+        // the one declaration its key is named by.
+        let form = KeyForm {
+            prefix: own,
+            own: None,
+            retraction: Retraction::ById,
+        };
+        let place = Declaring {
+            keys: &self.keys,
+            keyexprs: &mut self.keyexprs,
+            next_entity: (!matches!(number, FilterNumber::Quiet)).then_some(&mut self.next_entity),
+        }
+        .admit(filters, key, form)?;
+        Ok(place.put(|id, key| WriteFilterRow {
             plane,
-            interest,
-            key: kept,
-            own,
+            interest: name.map(|name| HeldInterest {
+                id,
+                mapping_id: name.mapping_id,
+                aggregate: name.aggregate,
+                suffix: name.suffix,
+            }),
+            key: key.key,
+            own: key.prefix,
             count_local,
             owner,
             listeners: 0,
@@ -3270,19 +3713,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(None),
-        };
-        let inserted = self
-            .kept_write_filters_mut()
-            .and_then(|filters| filters.insert(row).ok());
-        let handle = inserted.ok_or(RegisterError::TableFull)?;
-        hold_keyexpr(&self.keyexprs, own);
-        Ok(Watching {
-            handle,
-            interest: interest.map(|held| OpenedInterest {
-                handle,
-                id: held.id,
-            }),
-        })
+        }))
     }
 
     /// Undeclare the write filter `handle` names, and every matching listener declared on it:
@@ -3439,6 +3870,37 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             why: RegisterError::TableFull,
             callback: row.callback,
         })
+    }
+
+    /// The write filter whose Interest ends when `what` goes, read while it stands: the filter
+    /// named, or the one a listener declared on a key owns. `None` for a listener on an entity's
+    /// filter, which ends none, and for a row that stands no more.
+    pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
+        match what {
+            WatchedRow::Filter(handle) => self.kept_write_filters()?.get(handle).map(|_| handle),
+            WatchedRow::Listener(handle) => {
+                let row = self.kept_matching()?.get(handle)?;
+                row.owns_filter().then_some(row.filter)
+            }
+        }
+    }
+
+    /// Undeclare the write filter or the matching listener `what` names, as its own undeclaration
+    /// does ([`Self::undeclare_write_filter_quietly`], [`Self::undeclare_matching_listener`]):
+    /// one answer for both, so one body ends either. A filter hands back no row of its own, its
+    /// row dropped where it lies; a listener's filter holds no declaration of its key.
+    pub fn unwatch(&mut self, what: WatchedRow) -> Option<Unwatched<Matching<F>>> {
+        match what {
+            WatchedRow::Filter(handle) => {
+                self.undeclare_write_filter_quietly(handle)
+                    .map(|gone| Unwatched {
+                        row: None,
+                        interest_final: gone.interest_final,
+                        held: gone.held,
+                    })
+            }
+            WatchedRow::Listener(handle) => self.undeclare_matching_listener(handle),
+        }
     }
 
     /// Undeclare the matching listener `handle` names: its row when no call of it runs, else none,
@@ -3685,10 +4147,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         kind == GetKind::Query
     }
 
-    /// Begin a get of `kind` whose replies pass `accept`, consolidated by `mode` over every
-    /// leg, owed a Final by each of its `legs`, ending unanswered at `deadline` (`u64::MAX` for
-    /// never): its row and the request id every leg's query carries. A caller that issues the legs
-    /// one at a time begins it with one, its own, which it ends once it has issued them
+    /// Begin the get `ask` names, holding `callback`: of its `kind`, its replies passing its
+    /// `accept`, consolidated by its `mode` over every leg, owed a Final by each of its `legs`,
+    /// ending unanswered at its `deadline`, which its caller is told of as its `told` says: its
+    /// row and the request id every leg's query carries. A caller that issues the legs one at a
+    /// time begins it with one, its own, which it ends once it has issued them
     /// ([`Self::add_legs`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
@@ -3697,13 +4160,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// and the callback is handed back.
     pub fn begin_get(
         &mut self,
-        kind: GetKind,
-        accept: crate::reply_acceptance::ReplyAcceptance<'_>,
-        mode: crate::query_mode::ConsolidationMode,
-        legs: u16,
-        deadline: u64,
+        ask: PendingGetAsk<'_>,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
+        let PendingGetAsk {
+            kind,
+            accept,
+            mode,
+            legs,
+            deadline,
+            told,
+        } = ask;
         if !self.has_room_for_get(kind) {
             return Err(Refused {
                 why: RegisterError::TableFull,
@@ -3730,6 +4197,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             legs,
             deadline,
             end: GetEnd::Standing,
+            told,
             #[cfg(feature = "liveliness-get")]
             kind,
             callback,
@@ -3942,6 +4410,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.ended_gets = self.ended_gets.saturating_add(1);
         self.raise_get_due(deadline);
         true
+    }
+
+    /// What the get `handle` names is handed for the deadline that ended it, after what it held and
+    /// before its end: zenoh's timeout reply for a get told by reply, none for one told silently
+    /// ([`crate::reply_sink::DeadlineTold`]), nor for a get its deadline did not end or a handle
+    /// that names no get.
+    pub fn timeout_reply_of(
+        &self,
+        handle: PendingGetHandle,
+    ) -> Option<crate::reply_sink::BorrowedReply<'static>> {
+        let row = self.kept_pending_gets()?.get(handle)?;
+        if row.end != GetEnd::TimedOut {
+            return None;
+        }
+        row.told.reply(request_of(handle))
     }
 
     /// Whether a get ended by its answer or its deadline is still to be handed out and retired:

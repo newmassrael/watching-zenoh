@@ -33,7 +33,7 @@ use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_session_core::frame_encode::BodyEncoder;
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
-use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
@@ -311,22 +311,27 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
 
 impl<R, T, P, N> GroupTxStage<R, CellRc<GroupDriver<T, P>, N>>
 where
-    R: SessionRuntime<LinkSink = CellRc<dyn BoxedLinkDriver, N>>,
+    R: SessionRuntime,
     T: GroupTransport + 'static,
     P: GroupTxPace + 'static,
     N: CountKind,
 {
     /// The group joined over `transport`: the link its session opens and its holder keeps, and the
     /// stage of the group `params` describes over a driver that reaches the link only weakly and
-    /// waits on the socket's room with what `pace` makes of that weak handle. A transport whose
-    /// datagram carries less than the group's batch (a raw Ethernet frame) has the group's frames
-    /// and the driver's slots cut to it, while the group's JOIN still states its batch. `None`, the
-    /// transport let go of, when the heap refused the driver.
+    /// waits on the socket's room with what `pace` makes of that weak handle. `hold` places the
+    /// driver as a link of the session's set, in a cell, and hands back the sink the stage's walk
+    /// sends through, of the type the runtime's links are sent through (`R::LinkSink`), and the
+    /// typed handle the stage reads the driver by (`wz_runtime_coop::session_drive::HoldsLink`):
+    /// where the set holds the driver as one of its own kinds, the stage's walk is the links' own.
+    /// A transport whose datagram carries less than the group's batch (a raw Ethernet frame) has
+    /// the group's frames and the driver's slots cut to it, while the group's JOIN still states
+    /// its batch. `None`, the transport let go of, when `hold` found no cell for the driver.
     pub fn joined(
         transport: T,
         params: &MulticastParams,
         limits: &SessionLimits,
         pace: impl FnOnce(GroupSender<T>) -> P,
+        hold: impl FnOnce(GroupDriver<T, P>) -> Option<(R::LinkSink, CellRc<GroupDriver<T, P>, N>)>,
     ) -> Option<(GroupLink<T>, Self)> {
         let framed = params.framed_to(transport.frame_budget());
         let framing = framed.as_ref().unwrap_or(params);
@@ -336,8 +341,8 @@ where
             pace(link.sender()),
             usize::from(framing.batch_size),
         );
-        let driver = CellRc::<_, N>::try_on_heap(driver)?;
-        let stage = Self::new(driver.clone().into_sink(), driver, params, framing, limits);
+        let (sink, driver) = hold(driver)?;
+        let stage = Self::new(sink, driver, params, framing, limits);
         Some((link, stage))
     }
 }
@@ -490,74 +495,11 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         multicast_tx_item_encoded(&item, |message| self.inner.admit_reply(message));
     }
 
-    // Written from where the reply lies into the frame: no copy of it is made on the heap.
-    #[cfg(any(feature = "codec-response", feature = "liveliness-token"))]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_tx::MulticastTxReply<'_>) {
-        let meta = reply.meta(&self.inner.params);
-        let tally = reply.tally();
-        reply.with_body(|body| {
-            self.inner
-                .admit_reply_body(meta, reply.bytes(), body, tally)
-        });
-    }
-
-    // Written from the reply's parts into the frame, as a link's writer writes one: no owned
-    // record of it is built. A reply the writer refuses is not sent.
-    #[cfg(feature = "codec-response")]
-    fn enqueue_reply_parts(&self, parts: wz_session_core::reply_stage::ReplyParts<'_>) {
-        let Ok(writer) = wz_session_core::lent_response::ResponseWriter::new(parts) else {
-            return;
-        };
-        let Ok(size) = writer.encoded_len() else {
-            return;
-        };
-        let meta = MulticastTxMeta::of_reply(parts.qos, &self.inner.params);
-        self.inner.admit_reply_body(
-            meta,
-            size,
-            &|sink: &mut wz_session_core::tx_buf::TxSink<'_>| writer.encode_tx(sink),
-            MulticastTxTally::of_reply_parts(&parts),
-        );
-    }
-
-    // Written from the borrowed reply into the frame, as the session with no allocator writes it
-    // to its link: no owned `Declare` of it is built.
-    #[cfg(feature = "liveliness-token")]
-    fn enqueue_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_token_reply(
-            token_id,
-            keyexpr,
-            interest_id,
-            |message| self.inner.admit_reply(message),
-        );
-    }
-
-    // Written from its parts by the writer of its kind, as a link's writer writes it. The core
-    // states this method wherever it declares subscribers too, which `client-subscriber` brings
-    // and every group build carries: without this body there the default would build the owned
-    // `Declare` and compile its encoder a second time.
-    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
-    fn enqueue_declaration_reply(
-        &self,
-        reply: wz_session_core::multicast_tx::DeclarationReply<'_>,
-    ) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_declaration_reply(reply, |message| {
-            self.inner.admit_reply(message)
-        });
-    }
-
-    // Written from its two numbers, as a link's writer writes it.
-    #[cfg(feature = "codec-response-final")]
-    fn enqueue_response_final(
-        &self,
-        request_id: wz_session_core::wire_id::RequestId,
-        qos: wz_session_core::sample::QosLevel,
-    ) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_response_final(
-            request_id,
-            qos,
-            |message| self.inner.admit_reply(message),
-        );
+    // Written from where the reply lies into the frame by the writer of its kind, as a link's
+    // writer writes it: no owned record of it is built, and no copy of it is made on the heap.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        let _ = reply.encoded(|message| self.inner.admit_reply(message));
     }
 }
 
@@ -705,10 +647,12 @@ mod tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+    use wz_runtime_coop::session_drive::HoldsLink;
     use wz_runtime_coop::{ClockSource, CoopRuntime};
     use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::limits::SessionLimits;
+    use wz_session_core::link::BoxedLinkDriver;
     use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
@@ -873,12 +817,17 @@ mod tests {
         GroupLink<Socket>,
     ) {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let (mut link, stage) =
-            GroupTxStage::<Rt, _>::joined(socket, &params(), limits, |link| Host {
+        let (mut link, stage) = GroupTxStage::<Rt, _>::joined(
+            socket,
+            &params(),
+            limits,
+            |link| Host {
                 wire: Rc::clone(wire),
                 link,
-            })
-            .expect("the heap takes the driver");
+            },
+            <dyn BoxedLinkDriver as HoldsLink<_, _>>::hold,
+        )
+        .expect("the heap takes the driver");
         assert!(link.open());
         (stage, link)
     }
@@ -973,7 +922,7 @@ mod tests {
         assert!(!shared.take_join_ask(), "no step owes another JOIN");
     }
 
-    /// A JOIN the socket has no room for now, or that a link the session no longer holds open
+    /// A JOIN the full socket has no room for, or that a link the session no longer holds open
     /// cannot carry, is asked of the session's next step instead, and nothing leaves. The CONTROL
     /// is the same stage once the socket has room, whose JOIN leaves at once. Turned red by a
     /// JOIN that is lost when it cannot leave now, or one asked of the step as well as sent.
@@ -1149,13 +1098,14 @@ mod tests {
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::multicast_reply_sink::MulticastReply;
         use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxReply};
 
         let reply = DeclarationReply::Final { interest_id: 3 };
         let owned = reply.owned().expect("a final has its owned Declare");
         let lent_wire = wire(8);
         let (lent, _lent_link) = joined(&lent_wire, &SessionLimits::defaults());
-        lent.enqueue_declaration_reply(reply);
+        lent.enqueue_reply(MulticastReply::Declaration(reply));
         let owned_wire = wire(8);
         let (by_owned, _owned_link) = joined(&owned_wire, &SessionLimits::defaults());
         by_owned.enqueue(MulticastTxReply::DeclareReply(&owned).to_item());

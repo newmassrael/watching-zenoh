@@ -271,3 +271,44 @@ as a move needs them private behind `LinkState` setters first, a change across
 `wz-session-core` and `wz-runtime-tokio`; `ReadUnder` then becomes the count and the handshake's
 standing, which shrinks every case (two loads and two compares fewer at each of its three
 inlined reads).
+
+## 9. Follow-up: what a `Latest` get held back, at its deadline
+
+Not code yet; recorded so the preset's contract is decided once, by the owner of the pico preset.
+
+**zenoh-pico.** A get its deadline ends is dropped with every other pending query whose time has
+passed (`vendor/zenoh-pico/src/session/query.c` @
+`zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`),
+and the drop clears it: its dropper is called, and then the replies it held back are freed
+(`_z_pending_query_clear` @ `_z_pending_reply_slist_free(&pen_qry->_pending_replies);`), never
+handed to its callback. A `Latest` get hands what it held only at the Final of its last leg
+(`_z_trigger_query_reply_final` @
+`if (pen_qry->_consolidation == Z_CONSOLIDATION_MODE_LATEST && do_finalize) {`). So at a deadline a
+pico program sees its dropper alone, whatever replies had come.
+
+**wz.** A get its deadline ended hands what it held first, on both engines: the cooperative
+engine's deliver pass takes each held reply into its room and hands it before the get's end is
+read (`CoopEngine::hand_out_ended_gets`, `SessionTables::take_held_into`), and the tokio sink
+flushes before it tells the deadline (`ConsolidatingSink::on_timeout` calls `flush_latest`).
+`DeadlineTold::Silent`, which the pico door asks (`z_get`, `z_querier_get`,
+`z_liveliness_get`), takes away the timeout reply and nothing else, so the pico preset still
+differs from pico here: a `Latest` get with replies held at its deadline hands them, then ends.
+`reply_sink::tests::a_boxed_sink_tells_its_deadline_as_its_get_said` asserts the wz behaviour
+(`["held", "end"]` for a silent get).
+
+**The item.** Decide whether the pico preset forgets held replies at a deadline, as pico does, or
+keeps wz's delivery as an extension of the preset. Before deciding, read what upstream zenoh's own
+timeout does with a `Latest` query's held replies in the pinned checkout. If the preset follows
+pico:
+
+- how a deadline ends a get grows one field of what the get is asked with (`PendingGetAsk` in
+  `session_tables.rs`, `QueryOptions` and `LivelinessGetOptions` for the tokio engine), so no
+  signature grows with it; `DeadlineTold` is not overloaded to carry it, since a silent get's
+  timeout reply and its held replies are two choices;
+- the coop deliver pass forgets the held replies of a get that `GetEnd::TimedOut` ended and is
+  asked to, with no call made, and the tokio `ConsolidatingSink` drops its `Latest` hold on
+  that timeout in place of flushing it;
+- tests: a `Latest` get with two held keys, ended by its deadline, hands both and then its end
+  when asked as zenoh, and hands nothing before its dropper when asked as pico, on each engine;
+  the pico C door's test reads a `z_get` with `Z_CONSOLIDATION_MODE_LATEST` whose deadline
+  passes, its closure's `call` never run and its `drop` run once.

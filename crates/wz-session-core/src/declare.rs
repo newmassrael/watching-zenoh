@@ -50,6 +50,10 @@ pub mod subscriber;
 
 pub mod queryable;
 
+// The one row, peer side, application side and body the subscriber and queryable tables share,
+// over a kind passed as a value.
+pub mod remote;
+
 // R311ek — the pure-data liveliness sample types (`LivelinessSample` /
 // `LivelinessSampleKind` / `LivelinessSampleSink`) are codec-agnostic.
 // R311gb (Track 2) — un-gated from `alloc`: the sample view + sink trait
@@ -110,33 +114,6 @@ pub mod liveliness_get;
     target_has_atomic = "64"
 ))]
 pub type DeclEpoch = alloc::sync::Arc<core::sync::atomic::AtomicU64>;
-
-/// R311kh — the shared membership consult behind the subscriber /
-/// queryable `has_matching` AND the matching-watch re-evaluation: does
-/// any currently-declared peer keyexpr intersect `keyexpr`? A free fn
-/// (not a registry method) so the watch-list sweep can consult the
-/// membership table while the watch list itself is mutably borrowed —
-/// disjoint-field borrows inside one registry. Tests each declared
-/// candidate against the published target via the shared keyexpr-scan
-/// SSOT [`crate::keyexpr_match::keyexpr_intersects`] — the same
-/// per-candidate membership test the routing layer's linkstate-peer
-/// `matching_peers` scan uses.
-///
-/// S9a — over a [`DeclaredKeys`](crate::id_map::DeclaredKeys), the table in the
-/// shape the build keeps it, read through the view its owner lends it
-/// ([`crate::id_map::PeerIds::lend_ref`]). On the fixed backing a keyexpr deeper than
-/// [`MAX_KEYEXPR_CHUNKS`](crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) matches
-/// nothing, the conservative answer every sibling scan gives an over-deep key;
-/// the matcher applies that bound itself.
-#[cfg(feature = "storage-profile")]
-pub(crate) fn declared_intersects<'a, M, K>(declared: &M, keyexpr: &str) -> bool
-where
-    M: crate::id_map::IdRead<'a, K>,
-    K: AsRef<str> + 'a,
-{
-    crate::id_map::IdRead::into_entries(*declared)
-        .any(|(_, candidate)| crate::keyexpr_match::keyexpr_intersects(candidate.as_ref(), keyexpr))
-}
 
 // R311kh — matching-listener watch machinery (pico Z_FEATURE_MATCHING
 // parity): the MatchingSink seam + the flip-fire MatchingWatchList the

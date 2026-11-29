@@ -253,17 +253,14 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                 &WireKey::literal(),
                 &QueryOptions::default(),
                 None,
-                &mut || {
-                    let replies = Arc::clone(&replies);
-                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                        if reply.kind() == ReplyKind::Put {
-                            replies
-                                .lock()
-                                .unwrap()
-                                .push((reply.keyexpr().to_owned(), reply.payload().to_vec()));
-                        }
-                    })
-                },
+                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                    if reply.kind() == ReplyKind::Put {
+                        replies
+                            .lock()
+                            .unwrap()
+                            .push((reply.keyexpr().to_owned(), reply.payload().to_vec()));
+                    }
+                }),
             )
             .expect("a node asks with one leg")
     };
@@ -511,31 +508,39 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
     let (router, peer) = pair();
     let (engine, other) = (router.as_engine(), peer.as_engine());
 
-    /// Counts the end of a leg: its callback is let go when the leg ends.
+    /// Counts the end of a get: its one callback is let go when its last leg ended.
     struct Ended(Arc<AtomicUsize>);
     impl Drop for Ended {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
-    // The keys a get through the port finds, in order, read once every leg it issued has ended,
-    // and whether they all ended within the wait.
+    // The keys a get through the port finds, in order, read once the get has ended, and whether it
+    // ended within the wait.
     let alive = |key: &str| -> (Vec<String>, bool) {
         let keys = Arc::new(Mutex::new(Vec::<String>::new()));
         let ended = Arc::new(AtomicUsize::new(0));
-        let issued = engine
-            .liveliness_get_on_wire(key, &WireKey::literal(), 0, None, &mut || {
-                let keys = Arc::clone(&keys);
-                let end = Ended(Arc::clone(&ended));
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    let _ = &end;
-                    if reply.kind() == ReplyKind::Put {
-                        keys.lock().unwrap().push(reply.keyexpr().to_owned());
-                    }
-                })
-            })
+        let into = Arc::clone(&keys);
+        let end = Ended(Arc::clone(&ended));
+        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+            let _ = &end;
+            if reply.kind() == ReplyKind::Put {
+                into.lock().unwrap().push(reply.keyexpr().to_owned());
+            }
+        });
+        engine
+            .liveliness_get_on_wire(
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    timeout_ms: 0,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
+                None,
+                callback,
+            )
             .expect("a node asks liveliness queries");
-        let all_ended = eventually(|| ended.load(Ordering::SeqCst) == issued);
+        let all_ended = eventually(|| ended.load(Ordering::SeqCst) == 1);
         let mut keys = keys.lock().unwrap().clone();
         keys.sort();
         (keys, all_ended)
@@ -829,7 +834,7 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         .publish_on_wire_all(key, &WireKey::literal(), b"v", &PublishOptions::put())
         .is_ok());
 
-    let mut legs = 0usize;
+    let called = Arc::new(AtomicUsize::new(0));
     for (stated, named) in [
         (
             QueryOptions::default().with_links(one),
@@ -841,22 +846,28 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         ),
     ] {
         assert_eq!(
-            engine.get_on_wire(key, &WireKey::literal(), &stated, None, &mut || {
-                legs += 1;
-                wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
+            engine.get_on_wire(key, &WireKey::literal(), &stated, None, {
+                let into = Arc::clone(&called);
+                wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                })
             }),
             Err(Refusal::NotHonoured(named)),
             "a get that states {named:?} is refused by that statement and asks no link"
         );
     }
-    assert_eq!(legs, 0, "no leg was minted for a get that states something");
+    assert_eq!(
+        called.load(Ordering::SeqCst),
+        0,
+        "no reply reached a get that states something"
+    );
     assert_eq!(
         engine.get_on_wire(
             key,
             &WireKey::literal(),
             &QueryOptions::default(),
             None,
-            &mut || wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
+            wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
         ),
         Ok(1),
         "a get that states no set is the node's one leg"
@@ -901,21 +912,18 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
     router.close();
 }
 
-/// One ask's legs: the Put replies they are handed, how many callbacks the ask minted, how many
-/// of those were let go of, and how many of the let-go ones had been handed a Put. The engine
-/// mints a callback before it issues the leg, and lets go at once of one it could not issue, so
-/// the count of ends is held to the count minted and not to the legs issued.
+/// One ask's legs: the Put replies they are handed, whether the ask's one callback was let go of,
+/// and whether it had been handed a Put when it was. The engine lets go of the callback once,
+/// when the ask's last leg ended, whatever number of legs it issued.
 #[derive(Default)]
 struct Legs {
     replies: Mutex<Vec<Vec<u8>>>,
-    minted: AtomicUsize,
     ended: AtomicUsize,
     answered_ended: AtomicUsize,
 }
 
-/// A leg's end, counted on its ask when the leg's callback is let go of. `answered` tells the leg
-/// a queryable answered from one that reached none (the asker's own plane, or a leg never issued),
-/// which ends at once and says nothing of the kept query.
+/// An ask's end, counted when its callback is let go of. `answered` tells an ask a queryable
+/// answered from one that reached none.
 struct LegEnd {
     legs: Arc<Legs>,
     answered: AtomicBool,
@@ -940,8 +948,7 @@ fn ask_counting_legs(
     let legs = Arc::new(Legs::default());
     let options = QueryOptions::default().with_consolidation(consolidation);
     let issued = asker
-        .get_on_wire(key, &WireKey::literal(), &options, None, &mut || {
-            legs.minted.fetch_add(1, Ordering::SeqCst);
+        .get_on_wire(key, &WireKey::literal(), &options, None, {
             let end = LegEnd {
                 legs: Arc::clone(&legs),
                 answered: AtomicBool::new(false),
@@ -964,7 +971,7 @@ fn ask_counting_legs(
 /// Declare on `keeper` a queryable under `key` whose handler keeps each query and answers none,
 /// and ask it through `asker` until a query is kept, its replies consolidated as `consolidation`
 /// says. The kept query is answered through the keeper's port (`reply_held`) and the leg it
-/// answers stays open; that leg and every other the ask minted end once the keep is released
+/// answers stays open; the ask's one callback is let go of once the keep is released
 /// (`release_held`), `holds` (what the keeper keeps) is none after, and a keep released answers
 /// nothing more. With no consolidation the reply is handed over while the query is kept; with
 /// `Latest` it is held until the query ends, as zenoh's session holds each key's newest reply
@@ -1028,9 +1035,11 @@ fn a_kept_query_answers_and_ends_through_the_port(
         );
     };
     assert!(holds() >= 1, "the keeper keeps the query");
-    assert!(
-        (1..=legs.minted.load(Ordering::SeqCst)).contains(&issued),
-        "the ask issued a leg, and only legs it minted a callback for"
+    assert!(issued >= 1, "the ask issued a leg");
+    assert_eq!(
+        legs.ended.load(Ordering::SeqCst),
+        0,
+        "the ask is open while its query is kept"
     );
 
     keeper.reply_held(held, &asked, &mut |out| {
@@ -1055,7 +1064,7 @@ fn a_kept_query_answers_and_ends_through_the_port(
     assert_eq!(
         legs.answered_ended.load(Ordering::SeqCst),
         0,
-        "the leg the kept query answered ended while its query was kept"
+        "the ask the kept query answered ended while its query was kept"
     );
 
     let all: Vec<HeldQueryId> = kept
@@ -1068,13 +1077,13 @@ fn a_kept_query_answers_and_ends_through_the_port(
         keeper.release_held(each);
     }
     assert!(
-        eventually(|| legs.ended.load(Ordering::SeqCst) == legs.minted.load(Ordering::SeqCst)),
-        "a leg the ask minted did not end once its keep was released"
+        eventually(|| legs.ended.load(Ordering::SeqCst) == 1),
+        "the ask's callback was not let go of once its keep was released"
     );
     assert_eq!(
         legs.answered_ended.load(Ordering::SeqCst),
         1,
-        "the leg the kept query answered ended with the release"
+        "the ask the kept query answered ended with the release"
     );
     if latest {
         assert_eq!(
@@ -1423,7 +1432,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    &mut || wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
                 ),
                 Ok(1),
                 "a node asks with a chunk on one leg"
@@ -1476,7 +1485,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    &mut || wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
                 )
                 .expect("a client asks with a chunk");
         });
@@ -1552,20 +1561,17 @@ mod shared_memory {
                     &WireKey::literal(),
                     &QueryOptions::default(),
                     None,
-                    &mut || {
-                        let sink = Arc::clone(&sink);
-                        wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                            if reply.kind() == ReplyKind::Put {
-                                let shared = reply
-                                    .payload_shared()
-                                    .and_then(|bytes| bytes.shm_chunk())
-                                    .is_some();
-                                sink.lock()
-                                    .unwrap()
-                                    .push((reply.payload().to_vec(), shared));
-                            }
-                        })
-                    },
+                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                        if reply.kind() == ReplyKind::Put {
+                            let shared = reply
+                                .payload_shared()
+                                .and_then(|bytes| bytes.shm_chunk())
+                                .is_some();
+                            sink.lock()
+                                .unwrap()
+                                .push((reply.payload().to_vec(), shared));
+                        }
+                    }),
                 )
                 .expect("a session asks queries");
         });
@@ -1589,20 +1595,17 @@ mod shared_memory {
                 &WireKey::literal(),
                 &QueryOptions::default(),
                 None,
-                &mut || {
-                    let sink = Arc::clone(&sink);
-                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                        if reply.kind() == ReplyKind::Put {
-                            let shared = reply
-                                .payload_shared()
-                                .and_then(|bytes| bytes.shm_chunk())
-                                .is_some();
-                            sink.lock()
-                                .unwrap()
-                                .push((reply.payload().to_vec(), shared));
-                        }
-                    })
-                },
+                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                    if reply.kind() == ReplyKind::Put {
+                        let shared = reply
+                            .payload_shared()
+                            .and_then(|bytes| bytes.shm_chunk())
+                            .is_some();
+                        sink.lock()
+                            .unwrap()
+                            .push((reply.payload().to_vec(), shared));
+                    }
+                }),
             )
             .expect("the engine asks queries");
     }

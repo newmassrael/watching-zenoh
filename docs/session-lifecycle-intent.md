@@ -1754,7 +1754,7 @@ in the words of D24, the subject `sealed:<zid>` for a sealed command.
 
 The Zephyr admin image (`deploy/zephyr-admin-node`, `fixed_admin.rs`) does not verify one yet:
 its in-band verbs are the admin node's `Verbs`, which take no verifier
-(`crates/wz-session-mcu/src/admin_fixed.rs` @ `impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for Verbs<N>`),
+(`crates/wz-session-mcu/src/admin_fixed.rs` @ `impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for InBandVerbs<N>`),
 so it needs `Verbs` to carry one as `VerbLegs` does, a change of `wz-session-mcu`. Its PSA
 configuration already states what `PsaEs256` needs (`overlays/qemu_admin_fixed_tls.conf` and
 `overlays/t2g_client_tls.conf`: `CONFIG_PSA_WANT_ALG_ECDSA`, `CONFIG_PSA_WANT_ECC_SECP_R1_256`,
@@ -1872,6 +1872,45 @@ cargo as `WZ_DECISION_ROWS`), and `session_slot_bytes.py` measures one ring as
 per process) both write `DecisionLine`, and a `Commander` displays as its subject word. The table
 has no `open_passive`: the monitor decides an open the same in either mode, so its record carries no
 mode, and the key and the value's digest of a write wait on D22.
+
+D21 is built on the heap profile (2026-11-28): `seal_reply` and `open_reply` of `wz-command-seal`
+seal a reply's document with the node's key over the request `[commander, counter]` and open it
+only under the key of the node the command was sealed for, a commander's `Sequence` moves past a
+`"last"` only with a reply it opened, `LifecycleQueries` answers every command whose signature
+verified with a sealed reply (`application/cbor`) and every one refused before it with the plain
+document, and the heap node's sealed commands are made only with the key of its zid (its TLS
+identity's), so one without it verifies none.
+
+D21 is built on the fixed profile too (2026-11-28): `wz_tls_mbedtls::es256::PsaSigner` signs with
+the key of the node's TLS identity through the PSA Crypto API's message signature
+(`wz_tls_identity_es256_sign`; a generated identity signs with its own PSA key, a parsed one with a
+volatile copy made for the call), `FixedSeal<E, K, N>` is a `SealHost` whose `start` takes the
+key and refuses one of another zid (`SealStartRefused::WrongNode`), and `InBandVerbs` reads every
+attachment with `claim_bound`: a command whose signature verified is answered with its document
+sealed in `SEALED_REPLY` (the longest verb document, 1024 bytes, and `REPLY_OVERHEAD`), encoded
+`application/cbor`, and one refused before it with the plain document. `claim` and `Claimed` are
+gone. The Zephyr admin image and the declared host node start their `FixedSeal` with a
+`PsaSigner` over the identity their secure channel proves, so a build that verifies sealed
+commands cannot be built without the key of its zid, and one whose key is not a P-256 key stops at
+start.
+
+D25 is built (2026-11-28): `InBandVerbs<N>` is the one in-band entry of the verbs on the fixed
+profile, holding the node, the name of its own queryable and the verifier that reads every
+attachment (none given, or a build without `sealed-commands`, refuses it by name), and the
+Zephyr admin image verifies with a window of `distinct_commanders` slots from its lists and an
+echo from the TLS library's generator; the sealed scenario joins D18's matrix.
+
+D22 is built in part (2026-11-28): `wz-command-seal` seals `configure` with the object `[key,
+digest]` (`Object::Write`, `digest_of`, a key of at most `MAX_KEY_LEN` 128 bytes, so
+`MAX_SEALED_LEN` is 375), `lifecycle_node::Command::Configure` carries the key and the value,
+`claim_bound` holds a sealed write to the key it names and to the SHA-256 of the value before the
+monitor (`SealRefused::NotTheValue`), `lifecycle_verdict` judges it with `Request::write` (the node
+and the key; the digest recorded, judged by no grant) and applies it through
+`LifecycleNode::configure`, a declaration grants `configure` to a zid, and a decision row keeps the
+first sixteen bytes of the digest (`Decided::digest`, written `digest=<hex>` before the key, which
+grows a ring row by the 17 bytes of an `Option<[u8; 16]>` before padding). Not built yet: the
+`configure` word in `VERBS` and the key of the query, the effect on each profile
+(`LifecycleQueries` and `InBandVerbs` bind `Verb::Configure` to no write path), and D23.
 
 Order of work: D19 and D20 (one change of `wz-command-seal` and its two hosts), D24 (independent of
 the others), D25, D21 (a signer on each profile: `ring` on the heap profile, the PSA Crypto API's

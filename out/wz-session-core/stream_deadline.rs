@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn stream_deadline(period: u32, factor: u16) -> Option<u32> {
     let wide_period: u64 = period as u64;
     let wide_factor: u64 = factor as u64;

@@ -16,7 +16,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_tokio::runtime_impl::TokioRuntime;
-use wz_session_core::deferred_fire::{DeferredFireQueue, DeferredListenerCell};
+use wz_session_core::deferred_fire::{DeferredFireQueue, DeferredListenerCell, Serializer};
 
 type Queue = DeferredFireQueue<TokioRuntime>;
 type Cell<F> = DeferredListenerCell<TokioRuntime, F>;
@@ -51,6 +51,67 @@ fn drain_runs_jobs_in_stage_order() {
     assert_eq!(*log.lock().unwrap(), vec![0, 1, 2]);
     assert!(queue.is_empty());
     assert_eq!(queue.drain(&serializer()), 0);
+}
+
+/// A serializer that records how many jobs the queue holds as each of its windows opens and as it
+/// closes.
+struct Recording<'a> {
+    queue: &'a Queue,
+    windows: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Serializer for Recording<'_> {
+    fn serialized<T>(&self, f: impl FnOnce() -> T) -> T {
+        let opened = self.queue.len();
+        let out = f();
+        let closed = self.queue.len();
+        self.windows.lock().unwrap().push((opened, closed));
+        out
+    }
+}
+
+/// A drain under a serializer that is not a mutex takes the staged jobs inside one window of it:
+/// the window opens on both jobs and closes on none. Red on a `run_batch` that takes the batch
+/// before or after `serializer.serialized`, where the window opens or closes on what it did not
+/// take.
+#[test]
+fn a_drain_under_a_serializer_takes_its_batch_inside_one_window() {
+    let queue = Queue::new();
+    let log: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+    for i in 0..2 {
+        let log = log.clone();
+        queue.stage(Box::new(move || log.lock().unwrap().push(i)));
+    }
+    let recording = Recording {
+        queue: &queue,
+        windows: Mutex::new(Vec::new()),
+    };
+    assert_eq!(queue.drain_under(&recording), 2);
+    assert_eq!(*recording.windows.lock().unwrap(), vec![(2, 0)]);
+    assert_eq!(*log.lock().unwrap(), vec![0, 1]);
+}
+
+/// A drain that finds nothing staged takes no lock: it returns while another thread holds the
+/// serializer, which a drain took before only to find the queue empty. Red on a drain that takes
+/// the serializer before it knows something is staged.
+#[test]
+fn a_drain_with_nothing_staged_takes_no_lock() {
+    let queue = Queue::new();
+    let serializer = Arc::new(serializer());
+    let (answer, answered) = std::sync::mpsc::channel();
+    let heard = <TokioRuntime as wz_runtime_core::Runtime>::with_mutex_mut(&*serializer, |_held| {
+        let queue = queue.clone();
+        let serializer = Arc::clone(&serializer);
+        std::thread::spawn(move || {
+            let _ = answer.send(queue.drain(&*serializer));
+        });
+        answered.recv_timeout(std::time::Duration::from_secs(5))
+    });
+    assert_eq!(
+        heard,
+        Ok(0),
+        "the drain returned, running nothing, with the serializer held by this thread"
+    );
 }
 
 /// R311li/R311lj/R311lm — the Reply-before-Final contiguity guarantee,

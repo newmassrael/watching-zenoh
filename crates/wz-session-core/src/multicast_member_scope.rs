@@ -128,6 +128,12 @@ impl MemberKeyexprs {
 
     /// Note that the member declared `id`: `false` for a new id with every row held, which is
     /// not noted. A redeclared id is held already.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn declare(&mut self, id: crate::wire_id::ExprId) -> bool {
         if self.held().contains(&id) {
             return true;
@@ -142,6 +148,12 @@ impl MemberKeyexprs {
     }
 
     /// Note that the member retracted `id`.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn undeclare(&mut self, id: crate::wire_id::ExprId) {
         let at = self.held().iter().position(|held| *held == id);
         // A held id was found, so at least one is held.
@@ -160,7 +172,11 @@ impl MemberKeyexprs {
     any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
+    not(feature = "multicast-ingress-gate"),
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
 ))]
 #[derive(Debug)]
 pub(crate) struct PastBound;
@@ -173,7 +189,11 @@ impl MemberDeclarations {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) const fn tag(&self) -> u64 {
         self.tag
@@ -270,7 +290,11 @@ impl MemberDeclarations {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn scope_lent<'f>(
         &mut self,
@@ -468,7 +492,11 @@ impl Retraction {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn lent(self) -> wz_codecs::lent::Declare<'static> {
         use wz_codecs::lent::DeclareVariant as V;
@@ -510,7 +538,11 @@ impl Retraction {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) const fn sender(self) -> u64 {
         self.sender
@@ -631,7 +663,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     fn lent_wire(declare: &crate::transport_profile::owned::DeclareOwned) -> Vec<u8> {
         declare
@@ -647,7 +683,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     fn keyexpr_scope(member: &mut MemberDeclarations, id: u16, declared: bool) -> &'static str {
         let owned = if declared {
@@ -677,7 +717,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     #[test]
     fn a_member_holds_its_keyexprs_to_its_rows() {
@@ -715,7 +759,11 @@ mod tests {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     #[test]
     fn a_departed_member_retracts_its_keyexprs_under_its_tag() {
@@ -748,5 +796,206 @@ mod tests {
             "the id it still holds, under its own tag"
         );
         assert_ne!(leaving.tag(), staying.tag());
+    }
+
+    /// A record walk handed a member's column hands each record under the member's tag, a
+    /// subscriber's Declare by its id scoped by the member; handed none, the same payload's record
+    /// comes as it lies, untagged. Turned red by a walk that hands a member's record past the
+    /// column (`scope_lent_record` not taken for `Some`), or one that scopes without a column.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
+        let payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
+                .expect("the subscriber builds"),
+        );
+        let mut member = MemberTags::new().admit();
+        let tag = member.tag();
+        let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
+        {
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::InPlace(record) = event {
+                    let id = record.declare().and_then(|declare| match &declare.body {
+                        wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(d) => Some(d.id),
+                        _ => None,
+                    });
+                    seen.push((record.sender(), id));
+                }
+            };
+            for column in [Some(&mut member), None] {
+                let mut record = crate::network_message::new_record_buf();
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+                let walk = LentWalk::new(
+                    &payload,
+                    &mut record,
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                    false,
+                    #[cfg(feature = "transport-stats")]
+                    &mut count,
+                )
+                .with_member(column);
+                sink.walk_lent(walk).expect("the payload walks");
+            }
+        }
+        assert_eq!(
+            seen,
+            [(tag, Some((tag << 32) | 2)), (0, Some(2))],
+            "the member's record scoped and tagged, the record with no column as it lies"
+        );
+    }
+    /// A read's sink walks a payload through the session's sink: each record reaches the session's
+    /// sink, and a walk that may stop ends before the next record once the session's sink takes no
+    /// other, answered as stopped; one that may not reads the payload to its end. CONTROL a session
+    /// that takes another is handed both. Turned red by a walk that hands a record past the read's
+    /// sink to another sink, or asks it other than the session's sink whether it takes another
+    /// (`ReadSink::takes_another`, `walk_lent_payload`'s `!may_stop || on_event.takes_another()`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "rx-in-place",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, LentWalk, ReadSink};
+        struct Session {
+            records: usize,
+            takes: bool,
+        }
+        impl EventSink for Session {
+            fn event(&mut self, _: IterationEvent<'_, '_>) {}
+            fn record(&mut self, _: InPlaceRecord<'_, '_>) {
+                self.records += 1;
+            }
+            fn takes_another(&mut self) -> bool {
+                self.takes
+            }
+        }
+        let mut payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+                .expect("the subscriber builds"),
+        );
+        payload.extend(lent_wire(
+            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
+                .expect("the subscriber builds"),
+        ));
+        let walked = |takes: bool, may_stop: bool| {
+            let mut session = Session { records: 0, takes };
+            let mut record = crate::network_message::new_record_buf();
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+            let walk = LentWalk::new(
+                &payload,
+                &mut record,
+                true,
+                1,
+                crate::qos::Priority::DEFAULT,
+                may_stop,
+                #[cfg(feature = "transport-stats")]
+                &mut count,
+            );
+            let (read, stopped) = ReadSink::new(may_stop, &mut session)
+                .walk_lent(walk)
+                .expect("the payload walks");
+            (session.records, read < payload.len(), stopped)
+        };
+        assert_eq!(
+            walked(false, true),
+            (1, true, true),
+            "a session that takes no other record ends the walk after the first"
+        );
+        assert_eq!(
+            walked(false, false),
+            (2, false, false),
+            "a walk that may not stop reads the payload to its end"
+        );
+        assert_eq!(
+            walked(true, true),
+            (2, false, false),
+            "CONTROL: a session that takes another"
+        );
+    }
+
+    /// The sink of a step that reads nothing passes a payload over: no record of it is lent, so the
+    /// walk's counter counts none, and the walk answers the payload read whole and not stopped.
+    /// CONTROL the same payload walked into a sink of the provided walk, which counts both records.
+    /// Turned red by an `Unread::walk_lent` that walks the payload as the provided walk does.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        feature = "transport-stats",
+        feature = "reassembly",
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk, Unread};
+        let mut payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+                .expect("the subscriber builds"),
+        );
+        payload.extend(lent_wire(
+            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
+                .expect("the subscriber builds"),
+        ));
+        let counted = |sink: &mut dyn EventSink| {
+            let mut records = 0_usize;
+            let walked = {
+                let mut record = crate::network_message::new_record_buf();
+                let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
+                let walk = LentWalk::new(
+                    &payload,
+                    &mut record,
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                    false,
+                    &mut count,
+                );
+                sink.walk_lent(walk).expect("the payload walks")
+            };
+            (records, walked)
+        };
+        assert_eq!(
+            counted(&mut Unread),
+            (0, (payload.len(), false)),
+            "a step that reads nothing lends no record and passes the payload over whole"
+        );
+        assert_eq!(
+            counted(&mut |_: IterationEvent<'_, '_>| {}),
+            (2, (payload.len(), false)),
+            "CONTROL: the provided walk lends and counts both records"
+        );
     }
 }

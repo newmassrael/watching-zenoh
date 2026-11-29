@@ -25,11 +25,34 @@ use wz_runtime_coop::sync::{LockKind, Shared};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 
+/// Whether a link's input reaches its session yet: a datum of the link's face, granted by the
+/// engine when it brings the face up, read by the gate before each datagram and by the face's sink
+/// before each further record of one (`FaceDispatch`), one cell for both. It lies in the link's
+/// cell of the session's table with the gate, so a link made after the open takes no memory of the
+/// heap for it, and the sink's handle on it counts nothing: the link drops when its handles go.
+pub(crate) struct Admission(Cell<bool>);
+
+impl Admission {
+    const fn new() -> Self {
+        Self(Cell::new(false))
+    }
+
+    /// The link is admitted: its input reaches the session from here on.
+    pub(crate) fn grant(&self) {
+        self.0.set(true);
+    }
+
+    /// Whether the link's input is held back: it is not admitted and its session is established,
+    /// which `established` answers, asked only of a link not admitted.
+    pub(crate) fn shuts(&self, established: impl FnOnce() -> bool) -> bool {
+        !self.0.get() && established()
+    }
+}
+
 /// `pump`, which gives the session nothing from the moment `actions` is established until the
-/// gate is granted ([`Self::grant`]). The gate keeps whether it was granted itself: it lies in the
+/// gate is granted ([`Self::grant`]). The gate holds the link's [`Admission`]: it lies in the
 /// link's cell of the session's table, and the engine's wire for the link holds a handle on that
-/// cell, so a link made after the open takes no memory of the heap for its admission. `K` is how
-/// the session's runtime holds what it lends the link's session.
+/// cell. `K` is how the session's runtime holds what it lends the link's session.
 pub(crate) struct AdmissionGate<
     P,
     C: ClockSource + 'static,
@@ -38,7 +61,7 @@ pub(crate) struct AdmissionGate<
 > {
     pump: P,
     actions: SessionHandle<C, D, K>,
-    admitted: Cell<bool>,
+    admitted: Admission,
 }
 
 impl<P, C: ClockSource + 'static, K: LockKind, D: ?Sized + BoxedLinkDriver + 'static>
@@ -48,19 +71,25 @@ impl<P, C: ClockSource + 'static, K: LockKind, D: ?Sized + BoxedLinkDriver + 'st
         Self {
             pump,
             actions,
-            admitted: Cell::new(false),
+            admitted: Admission::new(),
         }
     }
 
     /// The link is admitted: its input reaches the session from here on.
     pub(crate) fn grant(&self) {
-        self.admitted.set(true);
+        self.admitted.grant();
+    }
+
+    /// The link's admission, which the face's sink reads before each further record of a
+    /// datagram (`FaceDispatch`).
+    pub(crate) fn admission(&self) -> &Admission {
+        &self.admitted
     }
 
     /// Whether the link's input is held back: its handshake is complete and the engine has not
     /// admitted it.
     fn shut(&self) -> bool {
-        !self.admitted.get() && self.actions.is_established()
+        self.admitted.shuts(|| self.actions.is_established())
     }
 }
 
@@ -323,8 +352,43 @@ mod tests {
             "the gate and its admission allocate nothing"
         );
         assert!(
-            made.is_some_and(|gate| gate.admitted.get()),
+            made.is_some_and(|gate| !gate.admitted.shuts(|| true)),
             "CONTROL: the gate made is admitted"
+        );
+    }
+
+    /// A reader of a gate's admission, as the face's sink holds one, reads the one cell the gate
+    /// is granted through: a link whose handshake is under way is read, an established one not
+    /// admitted is held back, and the grant made through the gate is what the reader reads.
+    /// Turned red by an admission the reader reads apart from the gate's, or a grant that leaves
+    /// the cell unwritten.
+    #[test]
+    fn a_reader_of_a_gates_admission_reads_the_grant_made_through_the_gate() {
+        use core::ptr::NonNull;
+        use wz_session_core::placed::PlacedRef;
+
+        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
+        let OpenedLink { sink, pump } = MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
+            .open_acceptor(7447)
+            .expect("bind the acceptor's end");
+        let acceptor =
+            new_session_actions(sink, params(WhatAmI::Peer, 0xa1), CoopTime::new(&runtime))
+                .expect("the heap has room");
+        let gate = AdmissionGate::new(pump, acceptor);
+        // SAFETY: the gate outlives the handle, and no `&mut` of it is taken.
+        let read = unsafe { PlacedRef::of_place(NonNull::from(gate.admission())) };
+        assert!(
+            !read.shuts(|| false),
+            "a link whose handshake is under way is read"
+        );
+        assert!(
+            read.shuts(|| true),
+            "an established link not admitted is held back"
+        );
+        gate.grant();
+        assert!(
+            !read.shuts(|| true),
+            "the grant made through the gate is the one the reader reads"
         );
     }
 

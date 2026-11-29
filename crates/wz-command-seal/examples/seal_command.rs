@@ -6,11 +6,15 @@
 //! ```text
 //! cargo run -p wz-command-seal --example seal_command -- \
 //!     <key.pem> <verb> <node-zid> <peer-zid> <counter> [<generation>] [echo=<hex>]
+//! cargo run -p wz-command-seal --example seal_command -- \
+//!     <key.pem> configure <node-zid> <config-key> <counter> value=<text> [echo=<hex>]
 //! ```
 //!
 //! The key is the PKCS#8 PEM (`BEGIN PRIVATE KEY`) of a P-256 key, which
 //! `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256` writes. The verb is one of
-//! `open`, `open_passive`, `close`, `reset` (which takes the generation) and `status`. A zid
+//! `open`, `open_passive`, `close`, `reset` (which takes the generation), `status` and
+//! `configure`, whose object is the key written and the SHA-256 of `value=`, the value the
+//! query carries as its payload (decision D22). A zid
 //! is spelled as a lifecycle key spells it: the id in lowercase hex with no leading zero. The
 //! sealed command is printed in hex on stdout, and the commander's zid, spelled the same way, on
 //! stderr: the zid a node's grant names. `echo=` carries the 32 hex digits a node refused an
@@ -21,12 +25,13 @@ use std::process::ExitCode;
 
 use base64::Engine as _;
 use wz_command_seal::{
-    seal, zid_of_point, Command, Echo, Es256Signer, Object, RingSigner, Verb, Zid, ECHO_LEN,
-    MAX_SEALED_LEN,
+    digest_of, seal, zid_of_point, Command, Echo, Es256Signer, Object, RingSigner, Verb, Zid,
+    ECHO_LEN, MAX_SEALED_LEN,
 };
 
 const USAGE: &str = "usage: seal_command <key.pem> <verb> <node-zid> <peer-zid> <counter> \
-                     [<generation>] [echo=<hex>]";
+                     [<generation>] [echo=<hex>], or configure with <config-key> in place of \
+                     <peer-zid> and value=<text>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +50,14 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let mut generation = None;
     let mut echo = None;
+    let mut value = None;
     for arg in rest {
+        if let Some(text) = arg.strip_prefix("value=") {
+            if value.replace(text).is_some() {
+                return Err(USAGE.to_owned());
+            }
+            continue;
+        }
         match arg.strip_prefix("echo=") {
             Some(hex) if echo.is_none() => echo = Some(echo_of(hex)?),
             None if generation.is_none() => generation = Some(number(arg)?),
@@ -55,15 +67,24 @@ fn run(args: &[String]) -> Result<(), String> {
     let pem = std::fs::read_to_string(key).map_err(|error| format!("{key}: {error}"))?;
     let signer =
         RingSigner::from_pkcs8(&pkcs8_of_pem(&pem)?).map_err(|error| format!("{key}: {error}"))?;
-    let verb = Verb::of_word(verb.as_bytes())
-        .ok_or_else(|| format!("{verb}: not a verb (open, open_passive, close, reset, status)"))?;
-    let command = Command {
-        verb,
-        node: zid(node)?,
-        object: Object {
+    let verb = Verb::of_word(verb.as_bytes()).ok_or_else(|| {
+        format!("{verb}: not a verb (open, open_passive, close, reset, status, configure)")
+    })?;
+    let object = match (verb.writes(), value) {
+        (true, Some(value)) if generation.is_none() => Object::Write {
+            key: peer,
+            value: digest_of(value.as_bytes()),
+        },
+        (false, None) => Object::Peer {
             peer: zid(peer)?,
             generation,
         },
+        _ => return Err(USAGE.to_owned()),
+    };
+    let command = Command {
+        verb,
+        node: zid(node)?,
+        object,
         counter: number(counter)?,
         echo,
     };

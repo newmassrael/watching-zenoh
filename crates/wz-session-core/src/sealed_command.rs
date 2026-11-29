@@ -16,6 +16,12 @@
 //! and is never judged as the commander of the link it came over: a sealed command that fails is a
 //! claim that failed, not an absent one. A query with no attachment is judged as it always was.
 //!
+//! Every reply to a sealed command whose signature verified (a verdict, a refusal of the monitor,
+//! another request, a replay with its `"last"`, the echo) is sealed by the node's key and bound to
+//! the request (decision D21, [`claim_bound`], [`SealHost`]); a command refused before its
+//! signature verified is answered plain, and that answer carries no echo and no counter, as OSCORE
+//! answers its own errors unprotected (RFC 8613, section 8.2).
+//!
 //! A router forwards a query's attachment as it received it: upstream's router clones the request
 //! body, which holds the attachment (`zenoh/src/net/routing/dispatcher/queries.rs` @
 //! `payload: msg.payload.clone(),`; `commons/zenoh-protocol/src/zenoh/query.rs` @
@@ -25,7 +31,9 @@
 
 use crate::lifecycle_monitor::{Admission, Monitor};
 use crate::lifecycle_node::{Command, Generation, LifecycleNode, Verb, Zid};
-use crate::lifecycle_wire::{CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks};
+use crate::lifecycle_wire::{
+    CloseOrder, ConfigureOutcome, MachineReport, OpenMode, OpenOutcome, SessionLinks,
+};
 use crate::text_out::TextOut;
 
 #[cfg(feature = "sealed-commands")]
@@ -37,14 +45,35 @@ pub const ECHO_BYTES: usize = 16;
 #[cfg(feature = "sealed-commands")]
 const _: () = assert!(ECHO_BYTES == seal::ECHO_LEN);
 
+/// The most bytes sealing a reply adds to its body ([`SealHost::seal_reply`]): a buffer this much
+/// longer than the body always holds the sealed reply.
+pub const REPLY_OVERHEAD: usize = 163;
+
+#[cfg(feature = "sealed-commands")]
+const _: () = assert!(REPLY_OVERHEAD == seal::REPLY_OVERHEAD);
+
+/// The request a sealed reply answers: the zid of the commander's key and the counter of its
+/// command (decision D21). The node adds its own zid when it seals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyTo {
+    /// The zid of the key that signed the command.
+    pub commander: Zid,
+    /// The command's counter.
+    pub counter: u64,
+}
+
 /// Why a lifecycle query that carried a sealed command was refused before the monitor judged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealRefused {
     /// The node verifies no sealed command: built without `sealed-commands`, or its entry point
     /// was given no verifier.
     NotVerified,
-    /// The sealed command is not the request its key names: another verb, peer or generation.
+    /// The sealed command is not the request its key names: another verb, peer or generation, or
+    /// for a write another key.
     NotTheRequest,
+    /// The sealed write names another value: the SHA-256 of the value the request carries is not
+    /// the digest the command signed (decision D22).
+    NotTheValue,
     /// The attachment is not a sealed command.
     Malformed,
     /// The sealed command is not in its deterministic encoding.
@@ -80,6 +109,7 @@ impl SealRefused {
         match self {
             Self::NotVerified => "this node verifies no sealed command",
             Self::NotTheRequest => "the sealed command is not the request its key names",
+            Self::NotTheValue => "the sealed write names another value than the one it carries",
             Self::Malformed => "the attachment is not a sealed command",
             Self::NonCanonical => "the sealed command is not in its deterministic encoding",
             Self::Algorithm => "the sealed command is signed with an algorithm other than ES256",
@@ -147,50 +177,80 @@ impl From<seal::SealError> for SealRefused {
 pub trait SealVerifier {
     /// Verify `bytes` as a sealed command to this node, taking no counter.
     #[cfg(feature = "sealed-commands")]
-    fn verify(&self, bytes: &[u8]) -> Result<seal::Verified, SealRefused>;
+    fn verify<'b>(&self, bytes: &'b [u8]) -> Result<seal::Verified<'b>, SealRefused>;
 
     /// Whether the command would be taken ([`seal::Freshness::check`]), taking nothing.
     #[cfg(feature = "sealed-commands")]
-    fn check(&self, sealed: &seal::Sealed) -> Result<(), SealRefused>;
+    fn check(&self, sealed: &seal::Sealed<'_>) -> Result<(), SealRefused>;
 
     /// Take the command's counter ([`seal::Freshness::take`]).
     #[cfg(feature = "sealed-commands")]
-    fn take(&self, verified: seal::Verified) -> Result<seal::Sealed, SealRefused>;
+    fn take<'b>(&self, verified: seal::Verified<'b>) -> Result<seal::Sealed<'b>, SealRefused>;
 }
 
-/// The verifier of a node whose queries are answered one at a time on one thread (the heap
-/// profile's `LifecycleQueries`): its zid, its ES256 and its freshness, in a cell. `S` holds
-/// the slots of the commanders the node's policy grants (decision D19).
+/// A node that verifies sealed commands and seals its replies to them (decisions D17 and D21): its
+/// verifier and the key of its zid, which a node that verifies cannot lack. A port, as
+/// [`SealVerifier`] is, for each profile to hold where its state lives and sign with what it links.
+pub trait SealHost {
+    /// The verifier of the commands this node is sent.
+    fn verifier(&self) -> &dyn SealVerifier;
+
+    /// Seal `body`, the reply to the request `to`, with the key of this node's zid into `out`:
+    /// how many bytes the sealed reply took, or `None` when it could not be sealed (`out` shorter
+    /// than [`REPLY_OVERHEAD`] past the body, a signer that did not sign). A reply that could not
+    /// be sealed is not sent: its commander takes no other.
+    fn seal_reply(&self, to: &ReplyTo, body: &[u8], out: &mut [u8]) -> Option<usize>;
+}
+
+/// The sealed commands of a node whose queries are answered one at a time on one thread (the heap
+/// profile's `LifecycleQueries`): its zid, its ES256, the key of its zid and its freshness, in a
+/// cell. `S` holds the slots of the commanders the node's policy grants (decision D19); `K`
+/// signs its replies (decision D21).
 #[cfg(feature = "sealed-commands")]
-pub struct SealedCommands<E, S> {
+pub struct SealedCommands<E, S, K> {
     node: Zid,
     es256: E,
+    key: K,
     fresh: core::cell::RefCell<seal::Freshness<S>>,
 }
 
 #[cfg(feature = "sealed-commands")]
-impl<E, S> SealedCommands<E, S> {
-    /// The verifier of the node `node`, verifying with `es256`, fresh as `fresh` says: after a
-    /// start, [`seal::Freshness::started`] with a slot for each granted commander and an echo
-    /// drawn from the host's entropy.
-    pub const fn new(node: Zid, es256: E, fresh: seal::Freshness<S>) -> Self {
-        Self {
+impl<E, S, K: seal::Es256Signer> SealedCommands<E, S, K> {
+    /// The sealed commands of the node `node`, verified with `es256`, answered under `key`, fresh
+    /// as `fresh` says: after a start, [`seal::Freshness::started`] with a slot for each granted
+    /// commander and an echo drawn from the host's entropy.
+    ///
+    /// Refused as [`seal::SealError::WrongNode`] when `key` is not the key of `node`'s zid (the
+    /// first sixteen bytes of the SHA-256 of its SubjectPublicKeyInfo): a commander takes a reply
+    /// only under the key of the node it sealed for, so a node with another key could answer no
+    /// command it verified.
+    pub fn new(
+        node: Zid,
+        es256: E,
+        key: K,
+        fresh: seal::Freshness<S>,
+    ) -> Result<Self, seal::SealError> {
+        if seal::zid_of_point(&key.point()) != node {
+            return Err(seal::SealError::WrongNode);
+        }
+        Ok(Self {
             node,
             es256,
+            key,
             fresh: core::cell::RefCell::new(fresh),
-        }
+        })
     }
 }
 
 #[cfg(feature = "sealed-commands")]
-impl<E: seal::Es256, S: AsRef<[seal::Slot]> + AsMut<[seal::Slot]>> SealVerifier
-    for SealedCommands<E, S>
+impl<E: seal::Es256, S: AsRef<[seal::Slot]> + AsMut<[seal::Slot]>, K> SealVerifier
+    for SealedCommands<E, S, K>
 {
-    fn verify(&self, bytes: &[u8]) -> Result<seal::Verified, SealRefused> {
+    fn verify<'b>(&self, bytes: &'b [u8]) -> Result<seal::Verified<'b>, SealRefused> {
         seal::verify_sealed(bytes, &self.node, &self.es256).map_err(SealRefused::from)
     }
 
-    fn check(&self, sealed: &seal::Sealed) -> Result<(), SealRefused> {
+    fn check(&self, sealed: &seal::Sealed<'_>) -> Result<(), SealRefused> {
         self.fresh
             .try_borrow()
             .map_err(|_| SealRefused::NotVerified)?
@@ -198,7 +258,7 @@ impl<E: seal::Es256, S: AsRef<[seal::Slot]> + AsMut<[seal::Slot]>> SealVerifier
             .map_err(SealRefused::from)
     }
 
-    fn take(&self, verified: seal::Verified) -> Result<seal::Sealed, SealRefused> {
+    fn take<'b>(&self, verified: seal::Verified<'b>) -> Result<seal::Sealed<'b>, SealRefused> {
         self.fresh
             .try_borrow_mut()
             .map_err(|_| SealRefused::NotVerified)?
@@ -207,22 +267,53 @@ impl<E: seal::Es256, S: AsRef<[seal::Slot]> + AsMut<[seal::Slot]>> SealVerifier
     }
 }
 
-/// What the attachment of a lifecycle query makes of its commander.
-pub enum Claimed<'v> {
-    /// No attachment: the commander is whom the link proved, as it always was.
-    Channel,
-    /// A sealed command, verified, the request its key names and fresh: the commander is the zid
-    /// of its key, and the node is judged through [`SealedNode`] with [`SealedClaim::admission`].
-    Sealed(SealedClaim<'v>),
-    /// Refused before the monitor: the reply is this refusal's document.
-    Refused(SealRefused),
+#[cfg(feature = "sealed-commands")]
+impl<E, S, K> SealHost for SealedCommands<E, S, K>
+where
+    E: seal::Es256,
+    S: AsRef<[seal::Slot]> + AsMut<[seal::Slot]>,
+    K: seal::Es256Signer,
+{
+    fn verifier(&self) -> &dyn SealVerifier {
+        self
+    }
+
+    fn seal_reply(&self, to: &ReplyTo, body: &[u8], out: &mut [u8]) -> Option<usize> {
+        let request = seal::Request {
+            node: self.node,
+            commander: to.commander,
+            counter: to.counter,
+        };
+        seal::seal_reply(&self.key, &request, body, out).ok()
+    }
 }
 
-/// A sealed command an entry point verified: its commander and the admission that takes its
-/// counter once the monitor permits it. Without `sealed-commands` none is ever made.
+/// What the attachment of a lifecycle query makes of its commander, and how the reply is sent
+/// (decision D21): plain, or sealed by the node's key to the request it answers.
+pub enum BoundClaim<'v> {
+    /// No attachment: the commander is whom the link proved, and the reply is plain.
+    Channel,
+    /// A sealed command, verified, the request its key names and fresh: the commander is the zid
+    /// of its key, the node is judged through [`SealedNode`] with [`SealedClaim::admission`], and
+    /// its reply, whatever the verdict, is sealed to [`SealedClaim::reply_to`].
+    Sealed(SealedClaim<'v>),
+    /// Refused before its signature verified (no verifier, not the format, a key or an algorithm
+    /// the format does not take, another node, a bad signature): the reply is this refusal's
+    /// document, plain, and names no echo and no counter.
+    Unverified(SealRefused),
+    /// Refused after its signature verified (another request than its key names, a replay, the
+    /// echo, no counter kept): the reply is this refusal's document, sealed to the request.
+    Refused(SealRefused, ReplyTo),
+}
+
+/// A sealed command an entry point verified: its commander, the request its reply answers and the
+/// admission that takes its counter once the monitor permits it. Without `sealed-commands` none is
+/// ever made.
 pub struct SealedClaim<'v> {
     #[cfg(feature = "sealed-commands")]
     commander: Zid,
+    #[cfg(feature = "sealed-commands")]
+    reply_to: ReplyTo,
     #[cfg(feature = "sealed-commands")]
     admission: SealAdmission<'v>,
     #[cfg(not(feature = "sealed-commands"))]
@@ -245,6 +336,18 @@ impl SealedClaim<'_> {
         match self.never {}
     }
 
+    /// The request the reply to this command answers (decision D21).
+    #[cfg(feature = "sealed-commands")]
+    pub fn reply_to(&self) -> ReplyTo {
+        self.reply_to
+    }
+
+    /// The request the reply to this command answers (decision D21).
+    #[cfg(not(feature = "sealed-commands"))]
+    pub fn reply_to(&self) -> ReplyTo {
+        match self.never {}
+    }
+
     /// What takes the command's counter once the monitor permits it.
     #[cfg(feature = "sealed-commands")]
     pub fn admission(&self) -> &dyn Admission {
@@ -260,14 +363,15 @@ impl SealedClaim<'_> {
 
 /// Read the attachment of a lifecycle query that asks `command`: no attachment is the link's
 /// commander; an attachment is a sealed command, opened with `verifier`, and refused by name when
-/// the node has no verifier or the command is not verified, not the request or not fresh.
-pub fn claim<'v>(
-    attachment: Option<&[u8]>,
+/// the node has no verifier or the command is not verified, not the request or not fresh. Each
+/// outcome says whether its reply is sealed, and to which request (decision D21).
+pub fn claim_bound<'v>(
+    attachment: Option<&'v [u8]>,
     command: &Command<'_>,
     verifier: Option<&'v dyn SealVerifier>,
-) -> Claimed<'v> {
+) -> BoundClaim<'v> {
     let Some(bytes) = attachment else {
-        return Claimed::Channel;
+        return BoundClaim::Channel;
     };
     #[cfg(feature = "sealed-commands")]
     {
@@ -277,24 +381,33 @@ pub fn claim<'v>(
     }
     #[cfg(not(feature = "sealed-commands"))]
     let _ = (bytes, command, verifier);
-    Claimed::Refused(SealRefused::NotVerified)
+    BoundClaim::Unverified(SealRefused::NotVerified)
 }
 
 #[cfg(feature = "sealed-commands")]
-fn opened<'v>(bytes: &[u8], command: &Command<'_>, verifier: &'v dyn SealVerifier) -> Claimed<'v> {
+fn opened<'v>(
+    bytes: &'v [u8],
+    command: &Command<'_>,
+    verifier: &'v dyn SealVerifier,
+) -> BoundClaim<'v> {
     let verified = match verifier.verify(bytes) {
         Ok(verified) => verified,
-        Err(refused) => return Claimed::Refused(refused),
+        Err(refused) => return BoundClaim::Unverified(refused),
     };
     let sealed = *verified.sealed();
-    if !is_the_request(command, &sealed) {
-        return Claimed::Refused(SealRefused::NotTheRequest);
+    let reply_to = ReplyTo {
+        commander: sealed.commander,
+        counter: sealed.counter,
+    };
+    if let Err(refused) = held_to(command, &sealed) {
+        return BoundClaim::Refused(refused, reply_to);
     }
     if let Err(refused) = verifier.check(&sealed) {
-        return Claimed::Refused(refused);
+        return BoundClaim::Refused(refused, reply_to);
     }
-    Claimed::Sealed(SealedClaim {
+    BoundClaim::Sealed(SealedClaim {
         commander: sealed.commander,
+        reply_to,
         admission: SealAdmission {
             verifier,
             verified: core::cell::Cell::new(Some(verified)),
@@ -303,11 +416,29 @@ fn opened<'v>(bytes: &[u8], command: &Command<'_>, verifier: &'v dyn SealVerifie
 }
 
 /// Whether `sealed` is the request `command` asks: the verb with its open mode, the peer the key
-/// spells, and a reset's generation. A router must not carry a sealed command onto another key.
+/// spells, and a reset's generation; for a write, the key it names and the SHA-256 of the value the
+/// request carries (decision D22). A router must not carry a sealed command onto another key, nor
+/// a sealed write onto another value. Checked before the monitor judges the request.
 #[cfg(feature = "sealed-commands")]
-fn is_the_request(command: &Command<'_>, sealed: &seal::Sealed) -> bool {
+fn held_to(command: &Command<'_>, sealed: &seal::Sealed<'_>) -> Result<(), SealRefused> {
     use seal::Verb as Sealed;
     let (verb, peer, generation) = match *command {
+        Command::Configure { key, value } => {
+            let seal::Object::Write {
+                key: signed_key,
+                value: signed_value,
+            } = sealed.object
+            else {
+                return Err(SealRefused::NotTheRequest);
+            };
+            if sealed.verb != Sealed::Configure || signed_key != key {
+                return Err(SealRefused::NotTheRequest);
+            }
+            if seal::digest_of(value) != signed_value {
+                return Err(SealRefused::NotTheValue);
+            }
+            return Ok(());
+        }
         Command::Open {
             peer,
             mode: OpenMode::Dial,
@@ -323,20 +454,29 @@ fn is_the_request(command: &Command<'_>, sealed: &seal::Sealed) -> bool {
     let generation = match generation {
         Some(text) => match text.parse::<u64>() {
             Ok(number) => Some(number),
-            Err(_) => return false,
+            Err(_) => return Err(SealRefused::NotTheRequest),
         },
         None => None,
     };
-    verb == sealed.verb
-        && generation == sealed.object.generation
-        && crate::credential_identity::zid_from_key_text(peer) == Some(sealed.object.peer)
+    let same = verb == sealed.verb
+        && matches!(
+            sealed.object,
+            seal::Object::Peer { peer: signed, generation: signed_generation }
+                if signed_generation == generation
+                    && crate::credential_identity::zid_from_key_text(peer) == Some(signed)
+        );
+    if same {
+        Ok(())
+    } else {
+        Err(SealRefused::NotTheRequest)
+    }
 }
 
 /// Takes a verified command's counter when the monitor permits its commander, once.
 #[cfg(feature = "sealed-commands")]
 struct SealAdmission<'v> {
     verifier: &'v dyn SealVerifier,
-    verified: core::cell::Cell<Option<seal::Verified>>,
+    verified: core::cell::Cell<Option<seal::Verified<'v>>>,
 }
 
 #[cfg(feature = "sealed-commands")]
@@ -394,7 +534,7 @@ pub mod witness {
         /// `command` sealed by this commander, and its length.
         pub fn sealed(
             &self,
-            command: &Command,
+            command: &Command<'_>,
         ) -> Result<([u8; MAX_SEALED_LEN], usize), SealError> {
             let mut out = [0u8; MAX_SEALED_LEN];
             let len = seal(command, self, &mut out)?;
@@ -472,6 +612,10 @@ impl<N: LifecycleNode + ?Sized> LifecycleNode for SealedNode<'_, N> {
     fn read_machines(&self, peer: &Zid, read: &mut dyn FnMut(&[MachineReport<'_>])) {
         self.node.read_machines(peer, read);
     }
+
+    fn configure(&self, key: &str, value: &[u8]) -> ConfigureOutcome {
+        self.node.configure(key, value)
+    }
 }
 
 #[cfg(test)]
@@ -509,15 +653,91 @@ mod tests {
         );
     }
 
+    /// A sealed write is held to the key and the value its request carries before the monitor is
+    /// asked: another value is refused by name, sealed to the request, and takes no counter, and
+    /// the value it signed is its writer's. Red if `held_to` read the key and not the digest, or
+    /// read the digest after the monitor.
+    #[cfg(feature = "sealed-commands")]
+    #[test]
+    fn a_sealed_write_is_held_to_the_value_it_carries_before_the_monitor() {
+        use super::witness::{DigestEs256, DigestSigner};
+        const NODE_KEY: DigestSigner = DigestSigner(0x0b);
+        const WRITER: DigestSigner = DigestSigner(0x0c);
+        const ECHO: [u8; ECHO_BYTES] = [0x5e; ECHO_BYTES];
+        const KEY: &str = "@/a1b2/peer/config/connect/endpoints";
+        let value: &[u8] = b"[\"tls/192.168.100.1:7449\"]";
+        let node = NODE_KEY.commander();
+        let fresh = seal::Freshness::started(
+            seal::ReplayWindow::granting([seal::Slot::granted(WRITER.commander())]),
+            ECHO,
+        );
+        let host = SealedCommands::new(node, DigestEs256, NODE_KEY, fresh).expect("its own key");
+        let (bytes, len) = WRITER
+            .sealed(&seal::Command {
+                verb: seal::Verb::Configure,
+                node,
+                object: seal::Object::Write {
+                    key: KEY,
+                    value: seal::digest_of(value),
+                },
+                counter: 1,
+                echo: Some(ECHO),
+            })
+            .expect("seals");
+        let sealed = &bytes[..len];
+        let verifier: &dyn SealVerifier = &host;
+
+        let other_value = Command::Configure {
+            key: KEY,
+            value: b"[]",
+        };
+        match claim_bound(Some(sealed), &other_value, Some(verifier)) {
+            BoundClaim::Refused(SealRefused::NotTheValue, to) => assert_eq!(to.counter, 1),
+            _ => panic!("a sealed write carried onto another value is refused"),
+        }
+        let other_key = Command::Configure {
+            key: "@/a1b2/peer/config/adminspace/permissions/write",
+            value,
+        };
+        assert!(matches!(
+            claim_bound(Some(sealed), &other_key, Some(verifier)),
+            BoundClaim::Refused(SealRefused::NotTheRequest, _)
+        ));
+        assert!(matches!(
+            claim_bound(
+                Some(sealed),
+                &Command::Close { peer: "c3d4" },
+                Some(verifier)
+            ),
+            BoundClaim::Refused(SealRefused::NotTheRequest, _)
+        ));
+        assert_eq!(
+            host.fresh.borrow().window().last(&WRITER.commander()),
+            None,
+            "a refused write takes no counter"
+        );
+        match claim_bound(
+            Some(sealed),
+            &Command::Configure { key: KEY, value },
+            Some(verifier),
+        ) {
+            BoundClaim::Sealed(claim) => assert_eq!(*claim.commander(), WRITER.commander()),
+            _ => panic!("the sealed write of the value it carries is its writer's"),
+        }
+    }
+
     /// No attachment is the link's commander; an attachment with no verifier to open it is
-    /// refused, whichever build this is.
+    /// refused before any signature verified, so its reply is plain, whichever build this is.
     #[test]
     fn an_attachment_with_no_verifier_is_refused_and_none_is_the_channel() {
         let command = Command::Close { peer: "c3d4" };
-        assert!(matches!(claim(None, &command, None), Claimed::Channel));
         assert!(matches!(
-            claim(Some(&[0xd2, 0x84]), &command, None),
-            Claimed::Refused(SealRefused::NotVerified)
+            claim_bound(None, &command, None),
+            BoundClaim::Channel
+        ));
+        assert!(matches!(
+            claim_bound(Some(&[0xd2, 0x84]), &command, None),
+            BoundClaim::Unverified(SealRefused::NotVerified)
         ));
     }
 }

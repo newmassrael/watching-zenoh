@@ -113,8 +113,13 @@ use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 use crate::bounded::SeqBacking;
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, Storage, ARENA_ALIGN};
 
-/// No row: the end of a list and of the free list, and the first row of an empty shared table.
+/// No row: the end of a list and of the free list.
 const NIL: u16 = u16::MAX;
+
+/// The `first` of a table that takes rows of a shared pool and holds none. A pooled head names its
+/// first row by the row's index plus one, so such a table is all zero bytes, as an empty table of
+/// the region's form is, and the word wraps to [`NIL`] as a row's index (`RawRows::first_row`).
+const NO_ROW: u16 = 0;
 
 /// The next row of a row of a shared pool handed out by handle ([`RowPool::take`]): no table links
 /// it, and no index of a row is this.
@@ -124,7 +129,8 @@ const HANDED: u16 = u16::MAX - 1;
 /// whose rows lie in one is this alone.
 const DENSE: u16 = 0x8000;
 
-/// The `first` of a table handed no space: no row of a pool is this ([`MAX_POOL_ROWS`]).
+/// The `first` of a table handed no space: no pooled head names a row by this, a row's index plus
+/// one being at most [`MAX_POOL_ROWS`].
 const BARE: u16 = 0x7FFF;
 
 /// The most rows a pool, or a table's own span, holds: a row is named by a `u16` below
@@ -505,15 +511,18 @@ struct Place {
 /// (`space` below): a table cannot reach its rows without it, and two tables of one owner never
 /// carry a copy of where the owner's rows lie.
 ///
-/// Invariant: `first` is [`BARE`] and `len` zero for a table handed no space; [`DENSE`] for a
-/// table whose rows are an own span, the first `len` rows of that span holding items; otherwise the
-/// table takes rows of a shared pool, `first` the first of the `len` rows it holds, linked in push
-/// order, or [`NIL`]. Every row the table holds holds an item of the kind of the shape every
-/// caller passes it, in the space every caller passes it: the one the table was attached to
-/// ([`Self::attach`]). A space whose form disagrees with the head's (a pool for a dense head, an
-/// own span for a pooled one) is read as none: the table holds nothing in it and refuses.
+/// Invariant: `first` is [`BARE`] and `len` zero for a table made with no space ([`Self::new`]);
+/// [`DENSE`] for a table whose rows are an own span, the first `len` rows of that span holding
+/// items; otherwise the table takes rows of a shared pool, `first` the index plus one of the first
+/// of the `len` rows it holds, linked in push order, or [`NO_ROW`] while it holds none. A head of
+/// all zero bytes is the last: a table made over zeroed memory and handed no space reads a pool
+/// as its own and any other space as none. Every row the table holds holds
+/// an item of the kind of the shape every caller passes it, in the space every caller passes it: the
+/// one the table was attached to ([`Self::attach`]). A space whose form disagrees with the head's
+/// (a pool for a dense head, an own span for a pooled one) is read as none: the table holds nothing
+/// in it and refuses.
 struct RawRows {
-    /// [`BARE`], [`DENSE`], or in a shared pool the first row, or [`NIL`].
+    /// [`BARE`], [`DENSE`], or in a shared pool the first row's index plus one, or [`NO_ROW`].
     first: u16,
     len: u16,
 }
@@ -545,6 +554,16 @@ impl RawRows {
         usize::from(self.len)
     }
 
+    /// The first row of a table that takes rows of a shared pool, or [`NIL`] while it holds none.
+    fn first_row(&self) -> u16 {
+        self.first.wrapping_sub(1)
+    }
+
+    /// Name `at` the first row of a table that takes rows of a shared pool, none for [`NIL`].
+    fn set_first_row(&mut self, at: u16) {
+        self.first = at.wrapping_add(1);
+    }
+
     /// The rows the table holds, as a table of their own in the same pool, and this one left
     /// holding none in the pool: `None`, taking nothing, where its rows lie in a span of its own,
     /// which no second table may hold rows of. Needs no space: a pooled head is its first row and
@@ -558,7 +577,7 @@ impl RawRows {
                     first,
                     len: self.len,
                 };
-                self.first = NIL;
+                self.first = NO_ROW;
                 self.len = 0;
                 Some(held)
             }
@@ -574,11 +593,12 @@ impl RawRows {
             // No space: nothing to take rows of.
             return;
         }
-        let form = if space.form == NIL { NIL } else { DENSE };
+        // The head of a table that holds none in a space of this form.
+        let form = if space.form == NIL { NO_ROW } else { DENSE };
         let same = match self.first {
             BARE => false,
             DENSE => form == DENSE,
-            _ => form == NIL,
+            _ => form == NO_ROW,
         };
         if same {
             return;
@@ -629,13 +649,13 @@ impl RawRows {
 
     /// Link the row at `at`, just taken from `pool`, after the table's last.
     fn append(&mut self, pool: Pool, shape: &RowShape, at: u16) {
-        if self.first == NIL {
-            self.first = at;
+        let mut last = self.first_row();
+        if last == NIL {
+            self.set_first_row(at);
             return;
         }
         // No tail is kept: the walk to the last row is over the table's own rows, at most its
         // bound, as a lookup is.
-        let mut last = self.first;
         loop {
             let next = pool.next(shape, last);
             if next == NIL {
@@ -653,7 +673,7 @@ impl RawRows {
         }
         let at = match self.lay(space) {
             Lay::Own { .. } => 0,
-            Lay::Pool(_) => self.first,
+            Lay::Pool(_) => self.first_row(),
             Lay::Bare => return None,
         };
         Some(Place { at, prev: NIL })
@@ -739,7 +759,7 @@ impl RawRows {
                 holds(row).then_some((Place { at, prev }, row))
             }),
             Lay::Pool(pool) => {
-                let (mut at, mut prev) = (self.first, NIL);
+                let (mut at, mut prev) = (self.first_row(), NIL);
                 loop {
                     let row = pool.slot(shape, at);
                     if holds(row) {
@@ -797,7 +817,7 @@ impl RawRows {
             Lay::Pool(pool) => {
                 let next = pool.next(shape, place.at);
                 if place.prev == NIL {
-                    self.first = next;
+                    self.set_first_row(next);
                 } else {
                     pool.set_next(shape, place.prev, next);
                 }
@@ -1659,6 +1679,11 @@ impl<K: RowKind, const N: usize> Default for PooledRows<K, N> {
         Self::new()
     }
 }
+
+// SAFETY: two `u16`s and a marker: at all zero bytes the head is `NO_ROW` and a count of none, a
+// table of a shared pool holding no row, which `Self::attach` keeps for a pool and moves to an own
+// span, and which reads a space of another form as none. It holds nothing to drop.
+unsafe impl<K: RowKind, const N: usize> crate::bounded::ZeroEmpty for PooledRows<K, N> {}
 
 impl<K: RowKind, const N: usize> fmt::Debug for PooledRows<K, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2596,6 +2621,48 @@ mod tests {
         assert_eq!(
             size_of::<PooledRows<Keyed<crate::key_arena::KeyRef>, 64>>(),
             4
+        );
+    }
+
+    /// A table that takes rows of a shared pool and holds none is all zero bytes, once attached and
+    /// again once its last row goes back: its head names its first row by the row's index plus
+    /// one. A head of zero bytes is such a table: it takes rows of the pool it is lent as one
+    /// attached to it does, and none of a span of one table's own it was not attached to. Turned
+    /// red by a head that names an empty pooled table by another word, or its first row by the
+    /// row's index (the pool's first row is row 0).
+    #[test]
+    fn an_empty_pooled_head_is_zero_bytes() {
+        let shape = <Seq<u32> as RowKind>::SHAPE;
+        let pool = pool_of::<Seq<u32>>(4);
+        let space = pool.space().raw;
+        let mut raw = RawRows::new();
+        raw.attach(space);
+        assert_eq!((raw.first, raw.len), (0, 0), "attached, it holds none");
+        assert!(raw_push(&mut raw, space, 4, 7));
+        assert!(raw_push(&mut raw, space, 4, 8));
+        assert_eq!(
+            (raw.first, raw.len),
+            (1, 2),
+            "its first row, row 0, named by one"
+        );
+        // SAFETY: the space is the one the table was attached to.
+        unsafe { raw.clear(space, shape) };
+        assert_eq!((raw.first, raw.len), (0, 0), "its last row given back");
+        assert_eq!(pool.counts().used, 0);
+
+        let mut zero = RawRows { first: 0, len: 0 };
+        assert!(raw_push(&mut zero, space, 4, 9), "a zero head takes a row");
+        assert!(raw_push(&mut zero, space, 4, 10));
+        assert_eq!(raw_values(&zero, space), [9, 10]);
+        assert_eq!(pool.counts().used, 2, "of the pool");
+        // SAFETY: the zero head holds rows of `space` alone.
+        unsafe { zero.clear(space, shape) };
+        assert_eq!(pool.counts().used, 0);
+        let own = own_of::<Seq<u32>>(2).raw;
+        let mut zero = RawRows { first: 0, len: 0 };
+        assert!(
+            !raw_push(&mut zero, own, 4, 1),
+            "and none of an own span it was not attached to"
         );
     }
 

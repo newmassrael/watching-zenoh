@@ -701,32 +701,7 @@ impl<R: SessionRuntime, T: TimeSource> Queryable<R, T> {
         }
         #[cfg(feature = "query-queryable")]
         {
-            R::with_mutex_mut(&self.observer, |observer| {
-                let removed = observer.with_app(|app| app.queryables.unregister(self.id));
-                // R311y797 — the undeclare twin of the declare-side
-                // re-evaluation (pico `_z_write_filter_notify_queryable`
-                // with `add = false` ->
-                // `_z_write_filter_ctx_remove_local_match`,
-                // `vendor/zenoh-pico/src/net/filtering.c:94-101`): dropping
-                // the last local queryable must flip a querier's matching
-                // status back to false. Runs even when `removed` is false —
-                // an already absent id leaves the verdict unchanged, so the
-                // re-evaluation fires nothing, and branching on it would
-                // only add a way to skip it.
-                #[cfg(all(feature = "declare-queryable", feature = "session-matching"))]
-                {
-                    observer.with_parts(|app, face| {
-                        let queryables = &*app.queryables;
-                        app.remote_queryables
-                            .reevaluate_matching(&*face.remote_queryables, &|c| {
-                                c.locality.allows_local()
-                                    && queryables
-                                        .has_local_matching(&c.keyexpr, c.complete_required)
-                            });
-                    });
-                }
-                removed
-            })
+            retire_queryable::<R>(&self.observer, self.id)
         }
         #[cfg(not(feature = "query-queryable"))]
         {
@@ -741,6 +716,128 @@ impl<R: SessionRuntime, T: TimeSource> Drop for Queryable<R, T> {
         // `undeclare`, so this frees the owned fields without a second
         // unregister.
         let _ = self.teardown();
+    }
+}
+
+/// Take queryable `id` out of `observer`'s registry, and re-judge what its going changes for the
+/// matching listeners. Whether it was there.
+#[cfg(feature = "query-queryable")]
+pub(super) fn retire_queryable<R: SessionRuntime>(
+    observer: &<R as Runtime>::Mutex<ApplicationLayerObserver>,
+    id: QueryableId,
+) -> bool {
+    R::with_mutex_mut(observer, |observer| {
+        let removed = observer.with_app(|app| app.queryables.unregister(id));
+        // R311y797 — the undeclare twin of the declare-side
+        // re-evaluation (pico `_z_write_filter_notify_queryable`
+        // with `add = false` ->
+        // `_z_write_filter_ctx_remove_local_match`,
+        // `vendor/zenoh-pico/src/net/filtering.c:94-101`): dropping
+        // the last local queryable must flip a querier's matching
+        // status back to false. Runs even when `removed` is false —
+        // an already absent id leaves the verdict unchanged, so the
+        // re-evaluation fires nothing, and branching on it would
+        // only add a way to skip it.
+        #[cfg(all(feature = "declare-queryable", feature = "session-matching"))]
+        {
+            observer.with_parts(|app, face| {
+                let queryables = &*app.queryables;
+                app.remote_queryables
+                    .reevaluate_matching(&*face.remote_queryables, &|c| {
+                        c.locality.allows_local()
+                            && queryables.has_local_matching(&c.keyexpr, c.complete_required)
+                    });
+            });
+        }
+        removed
+    })
+}
+
+/// A queryable's row in the application half its session reaches, apart from what any link was
+/// told of it ([`QueryableAnnouncement`]), as [`SubscriberRow`] is a subscriber's. Made by
+/// [`Session::register_queryable_row`]; a build without `query-queryable` makes none.
+///
+/// Dropping the row stops its handler (a query staged and not run is not handed to it) and takes
+/// the queryable out of the table, re-judging the matching listeners its going changes; it sends
+/// nothing. A holder drops the row before the announcements made of it.
+#[non_exhaustive]
+pub struct QueryableRow<R: SessionRuntime = TokioRuntime> {
+    #[cfg(feature = "query-queryable")]
+    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+    #[cfg(feature = "query-queryable")]
+    cell: QueryHandlerCell<R>,
+    id: QueryableId,
+    keyexpr: String,
+    options: QueryableOptions,
+    _marker: core::marker::PhantomData<R>,
+}
+
+impl<R: SessionRuntime> QueryableRow<R> {
+    #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
+    pub(super) fn new(
+        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+        cell: QueryHandlerCell<R>,
+        id: QueryableId,
+        keyexpr: String,
+        options: QueryableOptions,
+    ) -> Self {
+        Self {
+            observer,
+            cell,
+            id,
+            keyexpr,
+            options,
+            _marker: core::marker::PhantomData,
+        }
+    }
+
+    /// The id the table gave the row, which every link is told the queryable under.
+    pub fn id(&self) -> QueryableId {
+        self.id
+    }
+
+    /// The literal key the row answers.
+    pub fn keyexpr(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// The options the row was registered with.
+    pub fn options(&self) -> &QueryableOptions {
+        &self.options
+    }
+}
+
+impl<R: SessionRuntime> Drop for QueryableRow<R> {
+    fn drop(&mut self) {
+        #[cfg(feature = "query-queryable")]
+        {
+            self.cell.kill();
+            let _ = retire_queryable::<R>(&self.observer, self.id);
+        }
+    }
+}
+
+/// What one link was told of a [`QueryableRow`]: dropping it sends the link the retraction and
+/// leaves the row registered. A queryable the link was not told of (one local to the session, or
+/// a build without the declaration codec) holds no retraction and sends nothing. Made by
+/// [`Session::announce_queryable_row`].
+#[non_exhaustive]
+pub struct QueryableAnnouncement {
+    retraction: Option<QueryableRetraction>,
+}
+
+impl QueryableAnnouncement {
+    #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
+    pub(super) fn new(retraction: Option<QueryableRetraction>) -> Self {
+        Self { retraction }
+    }
+}
+
+impl Drop for QueryableAnnouncement {
+    fn drop(&mut self) {
+        if let Some(mut retract) = self.retraction.take() {
+            retract();
+        }
     }
 }
 

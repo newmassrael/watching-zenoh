@@ -75,8 +75,15 @@ use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
-/// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. Only the one
-/// thread that drives the link touches it. How the stream came to be connected is a
+/// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. A
+/// link's read and a send on it may reach the stream from two threads at once (a session's read
+/// task beside a thread that publishes), and each half is serialized: [`Self::try_read`] is made
+/// by the link's receive, one at a time, and [`Self::write`] by the holder of the link's send half
+/// (`TxHalf`), one at a time, while the waits ([`Self::wait_readable`], [`Self::wait_writable`])
+/// may come beside either. So a stream takes a read beside a write, and what it keeps that both
+/// reach (a secure channel's session) it guards itself, never across a wait on the connection,
+/// which would keep the other half from the progress that wait is for. [`Self::connected`] has
+/// the stream to itself. How the stream came to be connected is a
 /// [`StreamDial`]'s to say, so a stream that needs more than an address to open (a secure channel
 /// needs its identity and its peer's) is a stream like any other here.
 pub trait StreamSocket: Sized {

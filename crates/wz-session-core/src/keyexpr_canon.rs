@@ -1464,6 +1464,21 @@ pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyex
     outbound_walked(input)
 }
 
+/// The outbound key gate as this build has it ([`OUTBOUND_KEY_GATE`]): what
+/// [`check_outbound_keyexpr_pico_safe`] answers where the build has the gate, and every key
+/// admitted where it has not, as zenoh-pico sends the key its program holds. A C ABI's doors judge
+/// a key by it before they declare anything, its extension doors among them, which name the
+/// stateless modules of this crate and no helper of the ABI's core: the doors' refusal and the
+/// session's per face read the one switch where it is decided.
+#[cfg(feature = "storage-profile")]
+#[inline]
+pub fn outbound_key_gate(input: &str) -> Result<(), OutboundKeyexprError> {
+    if !OUTBOUND_KEY_GATE {
+        return Ok(());
+    }
+    check_outbound_keyexpr_pico_safe(input)
+}
+
 /// [`check_outbound_keyexpr_pico_safe`] as the walk answers it, for any text.
 #[cfg(feature = "storage-profile")]
 fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
@@ -2557,6 +2572,27 @@ mod tests {
     }
 
     // ── R300 — check_outbound_keyexpr_pico_safe ────────────────
+
+    /// The outbound key gate answers as the pico-safe check where the build has the gate and
+    /// admits every key where it has not: a key a zenoh-pico peer's canonizer aborts on and a key
+    /// not in canon form are refused with it and sent without it, a key in canon form either way.
+    /// Turned red by a gate that judges a key the build's switch leaves unjudged, or one that
+    /// admits a key the check refuses.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn the_outbound_key_gate_judges_a_key_by_the_builds_switch() {
+        for key in ["home/temp", "**/a/*", "home//temp"] {
+            let expected = if OUTBOUND_KEY_GATE {
+                check_outbound_keyexpr_pico_safe(key)
+            } else {
+                Ok(())
+            };
+            assert_eq!(outbound_key_gate(key), expected, "{key}");
+        }
+        assert_eq!(outbound_key_gate("**/a/*").is_err(), OUTBOUND_KEY_GATE);
+        assert_eq!(outbound_key_gate("home//temp").is_err(), OUTBOUND_KEY_GATE);
+        assert_eq!(outbound_key_gate("home/temp"), Ok(()));
+    }
 
     #[cfg(feature = "alloc")]
     #[test]
