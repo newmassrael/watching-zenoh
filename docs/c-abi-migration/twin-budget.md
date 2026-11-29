@@ -174,6 +174,42 @@ and connectivity's sessions area; each is named with its lane in section 4.
 
 ## 3. The target architecture, read from the bodies
 
+## 3.0 The ruling: the ultimate structure (owner, 2026-11-29)
+
+The owner chose, cost aside, the structure that is longest right and textbook. Every row of section 3 is a
+consequence of it, and the order of section 4 follows it: structure before trims.
+
+| layer | the structure | what it replaces |
+|---|---|---|
+| L0 driver | one closed set of concrete link types; stream and datagram differ here alone | dyn link drivers, the group's own send path |
+| L1 codec | one codec generated from the schema (SCE forge), read and write; a feature adds its fields | hand-written lent writers, per-feature encoders |
+| L2 transport | one transport state per link (sequence numbers, batches, fragments); its machines compiled | the link and session table engines |
+| L3 session | one session, every face a row (client link, peer, group member); entities and gets are rows, the kind is data; one receive walk, one sink, one transmit walk | the group's second session, a session per face, per-kind declare bodies |
+| L3 extension | advanced as an extension on the session's rows: its cache and recovery are the session's get and subscriber rows | advanced's own host |
+| L4 doors | a thin boundary: validate, translate to a session command; one body per door family, the type as data | doors that do the session's work |
+
+Across the layers:
+- Concurrency: shared state holds data (tables and rows) only; what changes per call is passed down as the
+  call's context, so receive stays parallel across faces (the E6b ruling of section 5.2).
+- Memory: no_std and no heap in the shipped form; table sizes fixed at compile time by region.
+- Machines: every machine wz ships is compiled (one function per transition's exit chain and entry path,
+  a match on state and event, no tables); the table engine stays only where a machine is read at run time
+  (the simulator, the analyser, dynamic injection) and is not linked into a shipped image.
+
+Judgement:
+1. Acceptance criteria are fixed before the measure and never changed after it. ADR 0159 stays rejected;
+   its follow-up meets the criteria by structure (section 6, option (b), widened to every shipped machine).
+2. Per feature step and per area, wz's increment is held at or under zenoh-pico's by a ratchet that only
+   moves down.
+3. Structure first; trims only on bodies whose structure is final.
+4. What structure cannot meet is a behaviour zenoh-pico lacks (section 2.4); each is a separate row under
+   D-API-1 with its cost stated.
+
+The order this sets (section 4 keeps its rows; this is their precedence): B2 the group as face rows,
+B6 one table set, B7 advanced on the rows, the codec, compiled machines (the 0159 follow-up), the doors;
+then the client base and the trims.
+
+
 Each subsection names a duplicated engine, the bodies that show it (whole-body bytes summed over
 the areas the line tables split them into, from the twin's explain run unless the client is said),
 and the one structure that replaces it.
