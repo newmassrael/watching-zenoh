@@ -45,7 +45,7 @@ pub(crate) struct DeclareRow {
     /// Whether the door moves a closure in, which it refuses when null.
     pub(crate) takes_closure: bool,
     /// What a refusal before the kind's function consumes of what the door was handed: the moved
-    /// closure ([`drop_closure`]), the options' moved parts, or nothing ([`nothing_moved`]).
+    /// closure ([`drop_closure`]), the options' moved parts, or nothing (`nothing_moved`).
     pub(crate) refused: unsafe fn(*mut c_void, *const c_void),
     /// What the door does with a session that is closed.
     pub(crate) on_closed: OnClosed,
@@ -145,7 +145,11 @@ pub(crate) unsafe fn drop_closure(callback: *mut c_void, _options: *const c_void
     let _ = unsafe { crate::abi::closure_drop(callback.cast()) };
 }
 
-/// The refusal of a row that moves nothing in.
+/// The refusal of a row that moves nothing in: the token's, and the rows of the tests on a session.
+#[cfg(any(
+    feature = "liveliness",
+    all(test, not(feature = "engine-tokio"), feature = "peer")
+))]
 pub(crate) unsafe fn nothing_moved(_callback: *mut c_void, _options: *const c_void) {}
 
 /// The bytes of an owned block of type `T`, as a row states them.
