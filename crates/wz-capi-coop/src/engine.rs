@@ -8438,8 +8438,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             tx_pool_short: _,
                         links: _,
                         endpoints: _,
-                        #[cfg(feature = "group")]
-                            groups: _,
                         #[cfg(feature = "link-admission")]
                             admission: _,
                         wire_zid: _,
@@ -13545,23 +13543,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
         let (first_group, first_member) = member_places(from);
-        core.0
+        // A local of its own, dropped before the guard whose rows it walks.
+        let mut groups = core
+            .0
             .transport
             .groups()
             .enumerate()
-            .skip(usize::try_from(first_group).ok()?)
-            .find_map(|(at, group)| {
-                // A group, or a member, whose place does not fit its half of a key has no key,
-                // and so is not listed.
-                let place = u32::try_from(at).ok()?;
-                let from_member = if place == first_group {
-                    first_member
-                } else {
-                    0
-                };
-                let (member, zid) = group.member_zid_from(usize::try_from(from_member).ok()?)?;
-                Some((member_key(place, u32::try_from(member).ok()?), zid))
-            })
+            .skip(usize::try_from(first_group).ok()?);
+        groups.find_map(|(at, group)| {
+            // A group, or a member, whose place does not fit its half of a key has no key,
+            // and so is not listed.
+            let place = u32::try_from(at).ok()?;
+            let from_member = if place == first_group {
+                first_member
+            } else {
+                0
+            };
+            let (member, zid) = group.member_zid_from(usize::try_from(from_member).ok()?)?;
+            Some((member_key(place, u32::try_from(member).ok()?), zid))
+        })
     }
 
     /// Each group's session sends its JOIN at its next step, which this call takes, as the tokio

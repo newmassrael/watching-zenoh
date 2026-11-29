@@ -3461,13 +3461,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.step_groups(None);
         let held = self.live().ok_or(OpenError::NoEndpoint)?;
         // Each group names the config's row it was joined by.
-        match held
+        let ended = held
             .0
             .transport
             .groups()
             .find(|group| group.has_ended())
-            .map(GroupFace::row)
-        {
+            .map(GroupFace::row);
+        match ended {
             Some(row) => Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
                 Refusal::GroupLinkDidNotOpen,
