@@ -1676,8 +1676,12 @@ unsafe fn open_request(
         not(feature = "engine-tokio"),
         any(feature = "scout", feature = "scout-mcu")
     ))]
-    for endpoint in scouted_texts(&scouted) {
-        crate::endpoint::checked_endpoint(endpoint)?;
+    {
+        let mut views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
+        let written = scouted.as_ref().map_or(0, |node| node.views(&mut views));
+        for endpoint in views.get(..written).unwrap_or_default() {
+            crate::endpoint::checked_endpoint(endpoint)?;
+        }
     }
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
@@ -2102,21 +2106,6 @@ type ScoutedLocators = Vec<String>;
 type ScoutedLocators = Option<crate::scout::FirstHello>;
 #[cfg(not(any(feature = "scout", feature = "scout-mcu", feature = "engine-tokio")))]
 type ScoutedLocators = Option<core::convert::Infallible>;
-
-/// The locators of the node a cooperative open's scout found, where the window keeps them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "scout", feature = "scout-mcu")
-))]
-fn scouted_texts(scouted: &ScoutedLocators) -> impl Iterator<Item = &str> + '_ {
-    scouted.iter().flat_map(crate::scout::FirstHello::locators)
-}
-
-/// See the twin of a build with a scout: a build without one finds no node.
-#[cfg(not(any(feature = "scout", feature = "scout-mcu", feature = "engine-tokio")))]
-fn scouted_texts(scouted: &ScoutedLocators) -> impl Iterator<Item = &str> + '_ {
-    scouted.iter().map(|never| match *never {})
-}
 
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod scouted_locators_tests {
@@ -3255,6 +3244,20 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // not judged again.
     let config = request.config;
     let [stated, listen] = endpoint_keys(&config);
+    // The scouted node's locators, as views of the window's row, read once: a scout runs only for
+    // a config that states no endpoint, so they are the dial's whole list when there are any.
+    let scouted = request.scouted;
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    let mut found_views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    let found: &[&str] = {
+        let written = scouted
+            .as_ref()
+            .map_or(0, |node| node.views(&mut found_views));
+        found_views.get(..written).unwrap_or_default()
+    };
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+    let found: &[&str] = &[];
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
     #[cfg(not(feature = "peer"))]
@@ -3277,7 +3280,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
         group.or(listen),
-        stated.is_some() || scouted_texts(&request.scouted).next().is_some(),
+        stated.is_some() || !found.is_empty(),
         &tx_queue,
         &limits,
     );
@@ -3290,7 +3293,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(feature = "admin-space")]
     let transport_endpoint = listen
         .or(stated)
-        .or_else(|| scouted_texts(&request.scouted).next())
+        .or_else(|| found.first().copied())
         .map(String::from);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -3318,12 +3321,9 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let dial_list = if joins_a_group {
         wz_capi_coop::open_source::Counted::default()
     } else {
-        wz_capi_coop::open_source::Counted::of(
-            stated.into_iter().chain(scouted_texts(&request.scouted)),
-        )
+        wz_capi_coop::open_source::Counted::of(stated.into_iter().chain(found.iter().copied()))
     };
     let (unicast_listens, unicast_dials) = (listen_list.count, dial_list.count);
-    let scouted = request.scouted;
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
     // reads into one of its `BATCH_UNICAST_SIZE`: no peer's batch is larger once the two have
     // negotiated, and a node pays its batch for each link and not the largest datagram.
@@ -3447,23 +3447,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
     let stated_texts = [stated, listen].map(|text| text.filter(|_| !joins_a_group));
-    // The scouted node's locators, as views of the window's row: a scout runs only for a config
-    // that states no endpoint, so they are the dial's whole list when there are any.
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let mut found = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let found = {
-        let mut found_len = 0;
-        if !joins_a_group {
-            for (view, text) in found.iter_mut().zip(scouted_texts(&scouted)) {
-                *view = text;
-                found_len += 1;
-            }
-        }
-        found.get(..found_len).unwrap_or_default()
-    };
-    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let found: &[&str] = &[];
+    let found: &[&str] = if joins_a_group { &[] } else { found };
     let assembled = wz_capi_coop::CoopEngine::assemble(
         links,
         clock,
