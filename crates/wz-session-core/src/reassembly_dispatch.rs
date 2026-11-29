@@ -193,6 +193,9 @@ pub(crate) const PEER_KEY_MAX: usize = 16;
 /// by its channel alone, the quota counts every open chain, and neither the peer nor the order the
 /// chains began in is kept.
 ///
+/// [`FacePeers`] keys chains as [`ManyPeers`] does, for a Router one face holds, whose link's chains
+/// are its one peer's ([`ChainPeers::LINK_KEYED`]).
+///
 /// The two answer every fragment of one peer alike while the quota is no more than the slots, so
 /// that a full pool is the peer at its quota. Past that, [`OnePeer`] refuses a start a full pool
 /// has no slot for, under every policy, as [`PoolOverflow::Reject`] does.
@@ -200,6 +203,11 @@ pub trait ChainPeers {
     /// Whether a chain's key tells peers apart. A caller of a Router whose key does not need not
     /// read the peer key it hands in.
     const KEYED: bool;
+    /// Whether a link's receive keys its chains by the link's peer: hands the peer's zid in as
+    /// the peer key, and names the chains a lost link leaves by it. A Router that one link's
+    /// receive alone feeds keys that link's chains by no peer (the empty key), whatever its key
+    /// keeps of the other peers whose chains it holds.
+    const LINK_KEYED: bool = Self::KEYED;
     /// What a chain's key keeps of its peer.
     type Peer;
     /// What an open chain keeps of when it began: the order [`PoolOverflow::OldestWins`] picks the
@@ -260,6 +268,33 @@ impl ChainPeers for OnePeer {
     }
 
     fn after(_opened: ()) -> Self::Opened {}
+}
+
+/// A Router a face holds alone, where a face may be a group's ([`ChainPeers`]): a group's members
+/// are told apart by the keys its dispatcher gives them, as under [`ManyPeers`], while a link's
+/// face holds its one peer's chains, so a link's receive keys them by no peer and reads no zid
+/// for them ([`ChainPeers::LINK_KEYED`]), and a lost link's chains are named by the empty key.
+#[derive(Debug, Clone, Copy)]
+pub struct FacePeers;
+
+impl ChainPeers for FacePeers {
+    const KEYED: bool = true;
+    const LINK_KEYED: bool = false;
+    type Peer = PeerKey;
+    type Opened = u64;
+    const FIRST: u64 = <ManyPeers as ChainPeers>::FIRST;
+
+    fn peer(peer_key: &[u8]) -> PeerKey {
+        <ManyPeers as ChainPeers>::peer(peer_key)
+    }
+
+    fn is(peer: &PeerKey, peer_key: &[u8]) -> bool {
+        <ManyPeers as ChainPeers>::is(peer, peer_key)
+    }
+
+    fn after(opened: u64) -> u64 {
+        <ManyPeers as ChainPeers>::after(opened)
+    }
 }
 
 /// What a [`ManyPeers`] chain's key keeps of its peer: the first `PEER_KEY_MAX` bytes of the peer

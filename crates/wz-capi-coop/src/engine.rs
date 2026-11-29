@@ -103,10 +103,9 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::placed::{Placed, PlacedRef};
 #[cfg(not(wz_round))]
 use wz_session_core::reassembly_dispatch::ChainPeers;
-#[cfg(any(
-    all(wz_round, feature = "listen"),
-    all(not(wz_round), feature = "group")
-))]
+#[cfg(all(not(wz_round), feature = "group"))]
+use wz_session_core::reassembly_dispatch::FacePeers;
+#[cfg(all(wz_round, feature = "listen"))]
 use wz_session_core::reassembly_dispatch::ManyPeers;
 #[cfg(not(any(
     all(wz_round, feature = "listen"),
@@ -3534,16 +3533,16 @@ type RegistryLend = StepLend<Registry, PlacedRef<LendCell<Registry>>>;
 /// (`direct::RouterCell`): a link's face holds its one peer's chains, and a group's face its
 /// members', each a peer of the face keyed by its row in the group's dispatcher
 /// (`multicast_chain_key`), staged in the session's chain buffers under the session's one bound
-/// as a link's are. So a build that joins groups keys every face's chains by peer, and one that
-/// joins none keys a chain by its channel alone. Where the faces' links run as tasks of one set
-/// (`wz_round`), they share the session's one Router, which keys each chain by its peer once the
-/// session takes faces beside the dial role's (`listen`); a group's chains lie there in the
-/// group's own Router, never in these.
-#[cfg(any(
-    all(wz_round, feature = "listen"),
-    all(not(wz_round), feature = "group")
-))]
+/// as a link's are. So a build that joins groups keys every face's chains by peer, a link's face
+/// holding its one peer's chains under no key (`FacePeers`), and one that joins none keys a chain
+/// by its channel alone. Where the faces' links run as tasks of one set (`wz_round`), they share
+/// the session's one Router, which keys each chain by its peer once the session takes faces
+/// beside the dial role's (`listen`); a group's chains lie there in the group's own Router, never
+/// in these.
+#[cfg(all(wz_round, feature = "listen"))]
 type RouterPeers = ManyPeers;
+#[cfg(all(not(wz_round), feature = "group"))]
+type RouterPeers = FacePeers;
 #[cfg(not(any(
     all(wz_round, feature = "listen"),
     all(not(wz_round), feature = "group")
@@ -3556,6 +3555,10 @@ type RouterPeers = OnePeer;
 const _: () = assert!(<RouterPeers as ChainPeers>::KEYED);
 #[cfg(all(not(wz_round), not(feature = "group")))]
 const _: () = assert!(!<RouterPeers as ChainPeers>::KEYED);
+// And it is one link's alone wherever its face is a link's: the link's receive reads no zid for a
+// chain, and a lost link's chains are those of the empty key (`DirectLinkIo::lose`).
+#[cfg(not(wz_round))]
+const _: () = assert!(!<RouterPeers as ChainPeers>::LINK_KEYED);
 
 /// A reassembly Router of the session, holding the chains of the peers `RouterPeers` says, staged
 /// as the storage of the session's tables stages them (`ChainStore`).

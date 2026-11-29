@@ -2891,18 +2891,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
 
     fn lose(&mut self, ends_session: bool) {
         let at = self.slot.at();
-        // The lost peer's chains end with its link: the next link's fragments would be spliced
-        // onto them.
-        let peer = self
-            .core
-            .transport
-            .links
-            .face(at)
-            .and_then(|face| face.facts.as_ref())
-            .and_then(|facts| facts.peer);
-        if let Some(zid) = peer {
-            let _ended = self.slot.router.abort_peer(zid.as_slice());
-        }
+        // The lost link's chains end with it: the next link's fragments would be spliced onto
+        // them. The face's Router keys its link's chains by no peer (`ChainPeers::LINK_KEYED`),
+        // so the empty key names them all, and no zid is read for it.
+        let _ended = self.slot.router.abort_peer(&[]);
         if let Some(id) = self.slot.face_id(self.core) {
             self.core.lose_face_link(at, id);
             // A get whose last leg the face held ended with it: the delivery after the read hands
