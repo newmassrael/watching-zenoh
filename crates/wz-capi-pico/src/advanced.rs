@@ -3147,10 +3147,23 @@ mod tests {
     #[test]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
         use crate::session::{
-            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+            listening_on_loopback_with, z_session_drop, z_session_loan, z_session_move,
         };
 
-        let mut session = listening_on_loopback();
+        // The heartbeat's publisher is a second publisher of the session, past the one a session
+        // opens with unless its config states more, as zenoh-pico's heartbeat publisher is a
+        // second `z_declare_publisher`.
+        let mut session = listening_on_loopback_with(|config| {
+            // SAFETY: `config` is the live config the open is about to consume.
+            let stated = unsafe {
+                crate::config::zp_config_insert(
+                    config,
+                    crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                    c"MAX_PUBLISHERS=2".as_ptr(),
+                )
+            };
+            assert_eq!(stated, Z_OK);
+        });
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
         for (mode, sporadic) in [
