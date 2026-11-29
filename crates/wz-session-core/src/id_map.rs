@@ -650,6 +650,9 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         unsafe { PooledIdMap::lend_ref(self, &space) }
     }
 
+    // One body for each value type, out of line: every owner of a table releases it as it forgets
+    // its peer, and each would otherwise hold the lend and the clear of its own.
+    #[inline(never)]
     unsafe fn release(
         &mut self,
         keys: &crate::key_arena::LentKeys,

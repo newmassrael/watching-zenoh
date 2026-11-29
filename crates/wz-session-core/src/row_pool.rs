@@ -918,8 +918,9 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
     }
 
     /// Append `item`, or hand it back: the table holds `N` rows, it was lent no pool,
-    /// or its pool has no row left, which the pool counts.
-    #[inline]
+    /// or its pool has no row left, which the pool counts. One body for each kind of row, out of
+    /// line, so a caller holds a call and no move of the item into a row.
+    #[inline(never)]
     pub fn push(&mut self, item: K::Item) -> Result<(), CapacityFull<K::Item>> {
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract), and the row handed back
         // is written at once, before anything else reaches the table.
@@ -1043,8 +1044,9 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
 
     /// Bind `id` to `value`: the value it held handed back, replaced in its row, or a row taken for
     /// it when the table holds fewer than `bound` and its pool has one, or `value` back. One walk
-    /// of the table's rows (`RawRows::bind_place`).
-    #[inline]
+    /// of the table's rows (`RawRows::bind_place`). One body for each value type, out of line, so a
+    /// caller holds a call and no move of the value into or out of a row.
+    #[inline(never)]
     pub fn bind_within(
         &mut self,
         id: u64,
@@ -1071,8 +1073,9 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
         }
     }
 
-    /// Take the row of `id` out of the table, its row given back, and hand back its value.
-    #[inline]
+    /// Take the row of `id` out of the table, its row given back, and hand back its value. One body
+    /// for each value type, out of line, as [`Self::bind_within`] is.
+    #[inline(never)]
     pub fn remove_id(&mut self, id: u64) -> Option<V> {
         // SAFETY: the shape is a keyed kind's.
         let (place, row) = unsafe {
@@ -1466,6 +1469,9 @@ impl<T, const N: usize> PeerSeq<T, crate::key_arena::LentKeys> for PooledRows<Se
         unsafe { PooledRows::lend_ref(self, &space) }
     }
 
+    // One body for each value type, out of line: every owner of a sequence releases it as it
+    // forgets its peer, and each would otherwise hold the lend and the clear of its own.
+    #[inline(never)]
     unsafe fn release(
         &mut self,
         keys: &crate::key_arena::LentKeys,
