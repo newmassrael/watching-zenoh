@@ -179,8 +179,13 @@ pub struct ApplicationLayerObserver {
 /// observer is held and let go before it (`docs/c-abi-l3-tables.md`, section 7: the face's
 /// observer first, the shared half second, never the reverse). The runtime that opens the faces
 /// implements it on its own lock.
+///
+/// # Safety
+///
+/// [`Self::hold`] runs `f` exactly once before it returns: the observer takes the result that
+/// one run leaves as written, without a check a lock could fail.
 #[cfg(feature = "shared-application-half")]
-pub trait HalfLock: Send + Sync {
+pub unsafe trait HalfLock: Send + Sync {
     /// Run `f` once over the half, held for the call.
     fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver));
 }
@@ -223,13 +228,15 @@ impl AppHalf {
 #[cfg(feature = "shared-application-half")]
 fn hold_once<R>(lock: &dyn HalfLock, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
     let mut f = Some(f);
-    let mut out = None;
+    let mut out = core::mem::MaybeUninit::uninit();
     lock.hold(&mut |app| {
         if let Some(f) = f.take() {
-            out = Some(f(app));
+            out.write(f(app));
         }
     });
-    out.expect("a half lock runs its closure once")
+    // SAFETY: `HalfLock` is implemented only with the promise that `hold` runs the closure once
+    // before it returns, and that run took `f` and wrote `out`.
+    unsafe { out.assume_init() }
 }
 
 /// Where an observer keeps its application half: its own, in a build that shares none.
@@ -3450,7 +3457,8 @@ mod shared_half_tests {
     /// A half behind a lock of the test's own, as a runtime's lock holds one.
     struct TestHalf(Mutex<SlotObserver>);
 
-    impl HalfLock for TestHalf {
+    // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+    unsafe impl HalfLock for TestHalf {
         fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
             f(&mut self.0.lock().unwrap());
         }

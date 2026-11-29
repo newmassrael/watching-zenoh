@@ -26,7 +26,8 @@ use wz_session_core::slot_observer::SlotObserver;
 /// The lock the faces of one node share their application half behind
 /// ([`ApplicationLayerObserver::sharing`]): a [`crate::sync::PlainMutex`], whose debug build
 /// checks that every thread takes it after the face's observer it holds (`sync::lock_order`).
-impl HalfLock for crate::sync::PlainMutex<SlotObserver> {
+// SAFETY: `PlainMutex::with` runs its closure once, waiting for the lock, so `hold` runs `f` once.
+unsafe impl HalfLock for crate::sync::PlainMutex<SlotObserver> {
     fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
         self.with(|half| f(half));
     }
