@@ -119,8 +119,8 @@ It is priced by line only against B1's printed form, which is SCE's to produce.
 |---|---|---|---|---|
 | C1 | L4, memory | the open's snapshots as the build's data (`OpenSnapshots`): zero-sized where the build opens by region, read as `opening_policy()` and `opening_limits()`; the snapshots `resolve_open` composed elsewhere | client doors -150 to -400 (the two values' write in `open_request`, their read in `z_open`, the numbers folded to constants), sessions 0; open Ir -40 to -120 (one `SessionLimits` and one `SessionPolicy` written and read less); receive Ir 0 | none: built here |
 | C2 | L4 | the preset's choices (links, regions, memory, plan) one constant description the session's open reads | read after C1: about neutral unless it folds | C1's measure |
-| C3 | L4 | the entity doors' prologue (`base-doors.md` 7.1): one non-generic body that reads the session and the key in zenoh-pico's order | client -50 to -100, twin -150 to -300 | B6's declare body, the order of zenoh-pico's checks read door by door |
-| C4 | L2 | B16: the link's life as the compiled machine's actions | priced against B1's printed form | B1 (SCE) |
+| C3 | L4 | the entity doors' prologue (`base-doors.md` 7.1): one non-generic body that reads the session and the key in zenoh-pico's order | client -50 to -100, twin -150 to -300 | the order of zenoh-pico's checks read door by door (section 6); not B6, whose doors' diff touches no prologue |
+| C4 | L2 | B16: the link's life as the compiled machine's actions | priced against B1's printed form | S2 (`sce-seam.md` section 8, the decisions) and B1 (SCE, the bodies); section 7 |
 
 C1's test: `open_snapshot_tests` in `wz-capi-pico` `session.rs`:
 `a_region_build_opens_under_the_snapshots_its_config_resolves_to` (region builds: what
@@ -138,6 +138,8 @@ constants there).
 | `69fab84797` | the design | sections 1 to 4 | none |
 | `002b0bf59e` | C1 | `OpenSnapshots` in `wz-capi-pico` `session.rs`: `OpenRequest` carries the snapshots as one value, zero-sized in a build without `engine-tokio`, `config-policy` and `config-limits`, whose `policy()` and `limits()` are `opening_policy()` and `opening_limits()`; the pair `resolve_open` composed in every other build. `open_on_coop` and `open_on_tokio` read the two from it | `open_snapshot_tests::a_region_build_opens_under_the_snapshots_its_config_resolves_to` (red if `OpenSnapshots` is not zero-sized there, or reads other values than `resolve_open` composes for an empty config and one naming a mode and an endpoint); `a_build_that_states_snapshots_opens_under_what_it_stated` (red if the stating builds read the build's constants) |
 | `f8e22aa75d` | the client case's build | `LinkPhase` imported in `wz-capi-coop` `engine::direct` under `any(feature = "listen", feature = "group")`, the cfg of both its reads; every build without either (the client case, `wz-capi-coop` alone, `wz-capi-pico` with `os-host,link-udp`) failed on the unused import under `-D warnings` | none of its own: the builds that failed |
+| `9eec72646b` | C3, the prologue | `declaration_prologue` and `OnClosed` in `wz-capi-pico` `session.rs`: the publisher, the querier and the declared key (`OnClosed::Declare`), the subscriber, the liveliness token and subscriber and the advanced subscriber (`OnClosed::Refuse`) read the session and the key through it; no door's codes or order move | `session_place_tests::a_declaration_reads_the_session_then_the_key` (red if the key is judged before a refused close, or a close is refused under `Declare`); `open_session_handle_tests::a_declaration_on_no_session_is_refused_as_null_before_its_key` (red if the key is judged first) |
+| `e066a327f7` | C3, the queryable | the queryable's door reads through the prologue and then takes its place (`queryable_place`, `QueryableTaken`), the key before the place as in zenoh-pico's `_z_register_queryable`: a refused key on a session with no place left answers the key's code where it answered `Z_ERR_SYSTEM_OUT_OF_MEMORY` | `query.rs` `tests::a_queryable_judges_its_key_before_it_takes_a_place` (red if the place is taken before the key: no key then answers out of memory) |
 
 **C1, measured by main at `002b0bf59e`.** `pico-api-coop-nostd`: 651,212 B against main's
 658,075 (-6,863); the figure holds the two merged lanes' steps (client-transport, open-next) as well
@@ -146,9 +148,64 @@ as C1, so C1's share is not read apart from it. `pico-client-coop-nostd` did not
 main's measure of `f8e22aa75d` or later.
 
 **C1, expected for the client, not measured.** `pico-client-coop-nostd` and
-`pico-api-coop-nostd` (both region builds): doors -150 to -400 (`open_request` no longer writes a `SessionPolicy` and a `SessionLimits`
-into its result; `z_open` reads neither back and folds `pico_unicast_batch`, `pico_lease_ms`,
+`pico-api-coop-nostd` (both region builds): doors -150 to -400 (`open_request` no longer writes a
+`SessionPolicy` and a `SessionLimits` into its result; `z_open` reads neither back and folds `pico_unicast_batch`, `pico_lease_ms`,
 `pico_keep_alive`, `pico_link_rx`, `pico_link_policy`, `pico_session_timeouts` and the two
 timeouts to constants of the build); other areas 0. Open Ir -40 to -120 (one write and one read of
 the two values less); receive Ir 0 (no receive body is touched). The tokio engine's arm and the
 builds that state a policy or a limit: 0 (the same two values, carried in one field).
+
+**C3, expected, not measured.** Each door on the prologue holds one call and one refusal branch
+where it held two of each: client doors -50 to -100, twin -150 to -300 (the seven and the
+queryable), other areas 0; the prologue's body is one copy. Open and receive Ir 0 (no open or receive body is
+touched); a declaration's Ir about 0.
+
+## 6. C3, read: the order each declaration door checks in
+
+Read on this branch's tree at `91070bebff` against zenoh-pico `6a881c21dad1`. The columns are each
+door's steps in its order; "closed" is what a closed session answers at the door.
+
+| door | before the session | session | closed | key | place |
+|---|---|---|---|---|---|
+| `z_declare_publisher` | out null; the options' encoding spent | 1 | left to the declaration | 2 | 3 |
+| `z_declare_subscriber`, background | out null; callback null; the closure spent | 1 | `_Z_ERR_SESSION_CLOSED` | 2 | 3 |
+| `z_declare_queryable`, background | out null; callback null | 1 | `_Z_ERR_SESSION_CLOSED` | **3** | **2** |
+| `z_liveliness_declare_token` | out null | 1 | `_Z_ERR_SESSION_CLOSED` | 2 | 3 |
+| `z_liveliness_declare_subscriber`, background | out null and callback null; the closure spent | 1 | `_Z_ERR_SESSION_CLOSED` | 2 | 3 |
+| `ze_declare_advanced_subscriber`, background | the closure spent | 1 | `_Z_ERR_SESSION_CLOSED` | 2 | 3 |
+| `z_declare_querier` | out nulled; the options' encoding spent | 1 | left to the declaration | 2 | 3 |
+| `z_declare_keyexpr` | out null | 1 | left to the declaration | 2 | 3 (a process pool's) |
+
+zenoh-pico's doors check neither at the door: a loaned key was judged where it was made, and a
+closed session is met inside the declaration, where `_z_register_resource` takes the session's
+lock only if it is open (a key whose prefix is declared on the wire), and the token's declaration
+again after its message is sent. So zenoh-pico fixes no order between the session and the key, and
+the codes each wz door answers are the contract its tests hold (`closed_session_declarations`:
+the publisher on a declared key of a closed session answers its filter's `Z_ERR_GENERIC`). What
+zenoh-pico does fix is the key before the place: every `_z_register_*` declares the key before it
+registers the entity, whose allocation is the out-of-memory refusal. The queryable is the one wz
+door that took its place first.
+
+So the prologue is one body out of line, `declaration_prologue` in `session.rs`: the session as
+`session_handle` reads it, a closed one refused or left to the declaration as the door says
+(`OnClosed`), then the key by `outbound_keyexpr`. Seven doors whose order matched moved onto it
+with no code changed; the queryable moved in a commit of its own, its order made the key's before
+the place's. The gets (`z_get`, `z_liveliness_get`) are not on it: each counts its closure in the
+session between the two reads.
+
+## 7. C4, read: what of the link's life leaves, and with what
+
+`UnicastLink::input` (`link_life.rs`) is a match on the machine's state and the input that
+chooses the event, with the walk's numbers (the endpoint row, the dial's stage, the deadlines, the
+role) held and judged in Rust; `drive` raises the event, the binding's actions record a duty bit
+each (`LinkBinding`, `DutyOutbox`), and `carry` reads the bits back and calls the owner's
+`LinkIo`. Two moves take it apart, and neither is this lane's alone:
+
+- the decisions: S2 of `sce-seam.md` (section 8) moves the walk's numbers and the choice of the
+  event into `unicast_link.scxml`; it needs no SCE change, and the lane `sce-s2` holds it;
+- the bodies: with the machine compiled (B1, the follow-up to SCE ADR 0159), a transition's actions
+  are its own code, so an action can call the owner's `LinkIo` where it now records a bit.
+
+C4 is what is left once both stand: the duty bits, `Effects` and `carry`'s dispatch go, the action
+bodies call `LinkIo` directly, and `input` hands the machine the input. It is priced against B1's
+printed form of `unicast_link` after S2, which neither branch holds yet.
