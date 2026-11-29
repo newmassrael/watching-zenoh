@@ -48,7 +48,7 @@ use wz_capi_port::FilterPlane;
 
 use crate::abi::{handle_at, impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{issue_get, z_moved_closure_reply_t, GetMoved, GetShape};
+use crate::get::{z_moved_closure_reply_t, GetFrom, GetMoved, GetShape, GetSource};
 use crate::get::{
     z_query_consolidation_t, z_query_target_t, Z_CONSOLIDATION_MODE_AUTO,
     Z_QUERY_TARGET_BEST_MATCHING,
@@ -515,7 +515,8 @@ pub unsafe extern "C" fn z_undeclare_querier(querier: *mut z_moved_querier_t) ->
     })
 }
 
-/// Issue a get through a querier (pico `z_querier_get`).
+/// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
+/// ([`crate::get::get_door`]).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -524,11 +525,16 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    z_querier_get_with_parameters_substr(querier, parameters, len, callback, options)
+    crate::get::get_door(
+        GetFrom::Querier { querier, options },
+        parameters,
+        len,
+        callback,
+    )
 }
 
 /// Issue a get through a querier with explicitly-sized parameters (pico
-/// `z_querier_get_with_parameters_substr`).
+/// `z_querier_get_with_parameters_substr`): a row of the one get body.
 ///
 /// Consumes the moved closure and the moved `options->payload` /
 /// `options->attachment` on EVERY path, including the failure ones — pico's
@@ -543,69 +549,79 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // The moved parts of the options are taken first, as `z_get` takes its own (`GetMoved`).
-        let moved = if options.is_null() {
-            GetMoved::none()
-        } else {
-            GetMoved::take(
-                (*options).payload,
-                (*options).encoding,
-                (*options).attachment,
-                (*options).source_info(),
-                (*options).take_cancellation_token(),
-            )
-        };
-        let (mut held, mut closure) = match moved.adopt(callback) {
-            Ok(adopted) => adopted,
-            Err(code) => return code,
-        };
+    crate::get::get_door(
+        GetFrom::Querier { querier, options },
+        parameters,
+        parameters_len,
+        callback,
+    )
+}
 
-        let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
-            // `closure` drops here, running the caller's `drop(context)`.
-            return Z_ERR_NULL;
-        };
-        // Undeclaring the querier waits for this get's closure, and its place stands until then.
-        crate::object_slot::count_in_entity::<_, (), _>(at, &mut closure);
-        // A live loaned querier names a live state in its place, whose lender holds the engine.
-        let engine = entity_engine(at);
-        let state = &*at;
-        // R2962 — a write filter that says no queryable matches SENDS NOTHING and
-        // runs the closure's `drop`, which is how this get completes without a
-        // reply; the call still answers `Z_OK`
-        // (`vendor/zenoh-pico/src/api/api.c` @
-        // `} else if (closure.drop != NULL) {`).
-        // The bytes and the token were consumed above, as upstream's cleanup does.
-        // pico checks the session first, then the write filter, and on either refusal runs
-        // the closure's `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`); a
-        // session on a multicast transport proceeds whatever the filter says.
-        if engine.is_closed() {
-            drop(closure);
-            return Z_ERR_SESSION_CLOSED;
-        }
-        if state.entity.filter.holds_back(engine) {
-            drop(closure);
-            return Z_OK;
-        }
-        let params_in = crate::get::parameters_in(parameters, parameters_len);
-        let token = Some(match held.token.take() {
-            Some(token) => TokenRef::shared(token),
-            // SAFETY: the querier's token lies in its place, which is not given back before
-            // `free_querier` has cancelled the token, and that waits for every fan on it.
-            None => unsafe { TokenRef::placed(&state.cancel) },
-        });
-        // A get's own encoding wins; without one the value is sent with the
-        // encoding the querier was declared with.
-        let ask = held.ask(params_in, state.shape, state.encoding.as_ref());
-        issue_get(
-            engine,
-            state.entity.keyexpr(),
-            state.entity.wire_once(engine),
-            &ask,
-            closure,
-            token,
-            None,
-        )
+/// What the options of a get through a querier move in, as `z_get` takes its own: nothing for
+/// NULL options.
+///
+/// # Safety
+/// `options` is null or valid, its moved fields null or moved values this crate produced.
+pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved {
+    if options.is_null() {
+        return GetMoved::none();
+    }
+    GetMoved::take(
+        (*options).payload,
+        (*options).encoding,
+        (*options).attachment,
+        (*options).source_info(),
+        (*options).take_cancellation_token(),
+    )
+}
+
+/// What a get through the querier `querier` names asks under: the querier's key, shape and
+/// encoding, and the program's token or else the querier's own, its closure counted in the
+/// querier, whose undeclaration waits for it and whose place stands until then.
+///
+/// pico checks the session first, then the write filter, and on either refusal runs the closure's
+/// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
+/// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches SENDS
+/// NOTHING and the call still answers `Z_OK` (`vendor/zenoh-pico/src/api/api.c` @
+/// `} else if (closure.drop != NULL) {`), which this answers as the code of the refusal. A
+/// session on a multicast transport proceeds whatever the filter says.
+///
+/// # Safety
+/// `querier` is null or a live loaned querier.
+pub(crate) unsafe fn source_of<'a>(
+    querier: *const z_loaned_querier_t,
+    closure: &mut crate::get::CReplyClosure,
+    token: &mut Option<Strong<CancellationToken>>,
+) -> Result<GetSource<'a>, ZResult> {
+    let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
+        return Err(Z_ERR_NULL);
+    };
+    crate::object_slot::count_in_entity::<_, (), _>(at, closure);
+    // A live loaned querier names a live state in its place, whose lender holds the engine.
+    let engine = entity_engine(at);
+    let state = &*at;
+    if engine.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    if state.entity.filter.holds_back(engine) {
+        return Err(Z_OK);
+    }
+    let token = match token.take() {
+        Some(token) => TokenRef::shared(token),
+        // SAFETY: the querier's token lies in its place, which is not given back before
+        // `free_querier` has cancelled the token, and that waits for every fan on it.
+        None => unsafe { TokenRef::placed(&state.cancel) },
+    };
+    Ok(GetSource {
+        engine,
+        keyexpr: state.entity.keyexpr(),
+        wire: state.entity.wire_once(engine),
+        shape: state.shape,
+        // A get's own encoding wins; without one the value is sent with the encoding the
+        // querier was declared with.
+        fallback: state.encoding.as_ref(),
+        token: Some(token),
+        target_peer: None,
     })
 }
 

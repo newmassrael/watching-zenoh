@@ -26,7 +26,7 @@ use wz_session_core::policy::{SessionPolicy, TargetedQuery};
 use wz_session_core::policy_binding::PolicyValue;
 
 use crate::abi::z_loaned_keyexpr_t;
-use crate::get::{get_inner, z_get_options_t, z_moved_closure_reply_t};
+use crate::get::{get_door, z_get_options_t, z_moved_closure_reply_t, GetFrom};
 use crate::prelude::Vec;
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL};
 use crate::session::z_loaned_session_t;
@@ -93,7 +93,17 @@ pub unsafe extern "C" fn zext_get_to_peer(
             Some(handle) => addressed(peer.as_ref(), targeted_by(&handle.ext.policy)),
             None => Err(Z_ERR_NULL),
         };
-        get_inner(zs, keyexpr, parameters, len, callback, options, target)
+        get_door(
+            GetFrom::Session {
+                zs,
+                keyexpr,
+                options,
+                addressed: target,
+            },
+            parameters,
+            len,
+            callback,
+        )
     })
 }
 
