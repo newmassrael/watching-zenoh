@@ -548,6 +548,7 @@ pub mod event_log;
 pub mod ext_interface;
 // The node's supervisor, driven from C: wz doors (`zext.h`) of the unstable surface
 // (the supervision deadline of the observation plane).
+mod door;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;

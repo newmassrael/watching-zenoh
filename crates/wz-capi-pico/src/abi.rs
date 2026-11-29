@@ -543,6 +543,41 @@ pub(crate) unsafe fn take_block(dst: *mut u8, src: *mut u8, size: usize) {
     core::ptr::write_bytes(src, 0, size);
 }
 
+/// What keeps a copy of a loaned element in a place of its own: answers the copy's handle.
+pub(crate) type KeepCopy = unsafe fn(*const c_void) -> Result<*mut c_void, crate::result::ZResult>;
+
+/// The one body of every door that copies a loaned element into an owned block
+/// (`z_*_take_from_loaned` and `z_*_clone` of a sample, a reply, a reply error and a query): the
+/// block at `dst`, of the type `facts` describes, nulled, then holding the copy `keep` makes of
+/// `src`. `Z_ERR_NULL` for a null `dst`, or for a null `src` with `dst` left null; `keep`'s
+/// refusal with `dst` left null.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
+/// handle; `src` is null or a loaned element `keep` reads.
+#[inline(never)]
+pub(crate) unsafe fn element_copy_into(
+    dst: *mut u8,
+    src: *const c_void,
+    facts: &TypeFacts,
+    keep: KeepCopy,
+) -> crate::result::ZResult {
+    if dst.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    obj_null(dst, facts);
+    if src.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    match keep(src) {
+        Ok(handle) => {
+            dst.cast::<*mut c_void>().write(handle);
+            crate::result::Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The bodies every closure shares.
 //
@@ -620,6 +655,115 @@ macro_rules! closure_shares_the_block {
 }
 
 pub(crate) use closure_shares_the_block;
+
+/// Build the closure at `obj` from its parts (pico `z_closure_*`, which C11 writes as a macro
+/// into the same three words): `Z_ERR_NULL` for a null `obj`. One body for every closure, each
+/// constructor a call into it.
+///
+/// # Safety
+/// `obj` is null or a writable owned closure; `call` is null or the callback of the closure's
+/// kind.
+#[inline(never)]
+pub(crate) unsafe fn closure_make(
+    obj: *mut u8,
+    call: *const c_void,
+    drop: Option<unsafe extern "C" fn(*mut c_void)>,
+    context: *mut c_void,
+) -> crate::result::ZResult {
+    if obj.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    obj.cast::<ClosureBlock>().write(ClosureBlock {
+        context,
+        call,
+        drop,
+    });
+    crate::result::Z_OK
+}
+
+/// Call the closure at `obj` with `arg` (pico `z_closure_*_call`); a null closure or one with
+/// no callback calls nothing. Every closure's callback takes its argument by one pointer and the
+/// context by another, so one body calls each.
+///
+/// # Safety
+/// `obj` is null or a loaned closure; `arg` is what its callback takes.
+#[inline(never)]
+pub(crate) unsafe fn closure_call(obj: *const u8, arg: *const c_void) {
+    if obj.is_null() {
+        return;
+    }
+    let block = &*obj.cast::<ClosureBlock>();
+    if block.call.is_null() {
+        return;
+    }
+    // SAFETY: the caller's: a callback of the closure's kind, which differs from this one in the
+    // pointee of its first argument alone, and pointers are passed alike.
+    let call = core::mem::transmute::<
+        *const c_void,
+        unsafe extern "C" fn(*const c_void, *mut c_void),
+    >(block.call);
+    call(arg, block.context);
+}
+
+/// The doors of a closure kind but its take and drop, whose signatures pico's families state
+/// apart: the constructor, the call, null, check, loan and move, each a call into the body every
+/// closure shares, the closure held to [`ClosureBlock`]'s layout when it is compiled.
+macro_rules! impl_closure_doors {
+    ($Owned:ty, $Loaned:ty, $Moved:ty, $Callback:ty, $Arg:ty,
+     $ctor:ident, $call:ident, $null:ident, $check:ident, $loan:ident, $mv:ident) => {
+        $crate::abi::closure_shares_the_block!($Owned);
+
+        /// Build a closure from its callback, drop and context (pico `z_closure_*`).
+        #[no_mangle]
+        pub unsafe extern "C" fn $ctor(
+            closure: *mut $Owned,
+            call: $Callback,
+            drop: $crate::pubsub::z_closure_drop_callback_t,
+            context: *mut ::core::ffi::c_void,
+        ) -> $crate::result::ZResult {
+            $crate::abi::closure_make(
+                closure.cast(),
+                call.map_or(::core::ptr::null(), |call| {
+                    call as *const ::core::ffi::c_void
+                }),
+                drop,
+                context,
+            )
+        }
+
+        /// Call a closure with its argument (pico `z_closure_*_call`).
+        #[no_mangle]
+        pub unsafe extern "C" fn $call(closure: *const $Loaned, arg: $Arg) {
+            $crate::abi::closure_call(closure.cast(), arg as *const ::core::ffi::c_void);
+        }
+
+        /// Zero an owned closure (pico `z_internal_closure_*_null`).
+        #[no_mangle]
+        pub unsafe extern "C" fn $null(closure: *mut $Owned) {
+            $crate::abi::obj_null(closure.cast(), &$crate::abi::CLOSURE);
+        }
+
+        /// `true` iff the closure holds a callback (pico `z_internal_closure_*_check`).
+        #[no_mangle]
+        pub unsafe extern "C" fn $check(closure: *const $Owned) -> bool {
+            $crate::abi::closure_check(closure.cast())
+        }
+
+        /// Borrow an owned closure (pico `z_closure_*_loan`): the same three words.
+        #[no_mangle]
+        pub unsafe extern "C" fn $loan(closure: *const $Owned) -> *const $Loaned {
+            closure.cast()
+        }
+
+        /// Move-cast an owned closure (pico `z_closure_*_move`).
+        #[no_mangle]
+        pub unsafe extern "C" fn $mv(closure: *mut $Owned) -> *mut $Moved {
+            closure.cast()
+        }
+    };
+}
+
+pub(crate) use impl_closure_doors;
 
 /// `facts()` on an owned type: one static of its [`TypeFacts`], `$drop` its `drop`. Every family
 /// emits it, and a family written out by hand (a loan that is not a reinterpretation, a drop of its
@@ -858,13 +1002,15 @@ macro_rules! impl_boxed_element {
         }
 
         impl $Owned {
-            #[inline]
-            pub(crate) fn null_value() -> Self {
-                Self {
-                    handle: ::core::ptr::null_mut(),
-                    _pad: [0u8; $crate::abi::element_bytes($size)
-                        - ::core::mem::size_of::<*mut ::core::ffi::c_void>()],
-                }
+            /// The kept copy of the loaned element at `src`, as `crate::abi::element_copy_into`
+            /// reads its type's copy.
+            ///
+            /// # Safety
+            /// `src` is a loaned element of this type a callback was lent, not null.
+            pub(crate) unsafe fn keep_copy(
+                src: *const ::core::ffi::c_void,
+            ) -> ::core::result::Result<*mut ::core::ffi::c_void, $crate::result::ZResult> {
+                $deep_copy(src.cast::<$Loaned>())
             }
         }
 
@@ -932,22 +1078,12 @@ macro_rules! impl_boxed_element {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            $crate::ffi::guarded(|| {
-                if dst.is_null() {
-                    return $crate::result::Z_ERR_NULL;
-                }
-                *dst = <$Owned>::null_value();
-                if src.is_null() {
-                    return $crate::result::Z_ERR_NULL;
-                }
-                match $deep_copy(src as *const $Loaned) {
-                    Ok(handle) => {
-                        (*dst).handle = handle;
-                        $crate::result::Z_OK
-                    }
-                    Err(code) => code,
-                }
-            })
+            $crate::abi::element_copy_into(
+                dst.cast(),
+                src.cast_const().cast(),
+                <$Owned>::facts(),
+                <$Owned>::keep_copy,
+            )
         }
     };
 }
@@ -1101,6 +1237,110 @@ mod tests {
         );
         // SAFETY: a null pointer is no block.
         unsafe { obj_drop(core::ptr::null_mut(), &COUNTED) };
+    }
+
+    /// The copy a test's `keep` makes: the source's address plus one, or a refusal for a source
+    /// of 1.
+    unsafe fn keep_plus_one(src: *const c_void) -> Result<*mut c_void, crate::result::ZResult> {
+        if src as usize == 1 {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        } else {
+            Ok((src as usize + 1) as *mut c_void)
+        }
+    }
+
+    /// The one copy body nulls the block before it reads the source, so a null source and a
+    /// refused copy each leave it null, and a kept copy is written as the handle. Turned red by a
+    /// body that reads the source before it nulls the block (the stale words stay) or writes the
+    /// copy past the handle word.
+    #[test]
+    fn an_element_copy_nulls_its_block_then_holds_the_copy() {
+        static FACTS: TypeFacts = TypeFacts::of(SIZE, None);
+        let mut obj = block(0x60, [1, 2, 3]);
+        let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
+        // SAFETY: a block of `SIZE` bytes and sources `keep_plus_one` reads as numbers.
+        unsafe {
+            assert_eq!(
+                element_copy_into(at, core::ptr::null(), &FACTS, keep_plus_one),
+                crate::result::Z_ERR_NULL
+            );
+            assert_eq!(words(&obj), [0; 4], "a null source leaves the block null");
+            obj = block(0x61, [4, 5, 6]);
+            let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
+            assert_eq!(
+                element_copy_into(at, 1 as *const c_void, &FACTS, keep_plus_one),
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+            );
+            assert_eq!(words(&obj), [0; 4], "a refused copy leaves the block null");
+            assert_eq!(
+                element_copy_into(at, 0x70 as *const c_void, &FACTS, keep_plus_one),
+                crate::result::Z_OK
+            );
+            assert_eq!(words(&obj), [0x71, 0, 0, 0]);
+            assert_eq!(
+                element_copy_into(
+                    core::ptr::null_mut(),
+                    0x70 as *const c_void,
+                    &FACTS,
+                    keep_plus_one
+                ),
+                crate::result::Z_ERR_NULL
+            );
+        }
+    }
+
+    static CALLED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn note_call(arg: *const c_void, context: *mut c_void) {
+        CALLED.store(arg as usize + context as usize, Ordering::SeqCst);
+    }
+
+    /// One constructor body writes the three words every closure is, and one call body hands the
+    /// callback its argument and the context. Turned red by a constructor that leaves a word
+    /// unwritten or swaps two, or a call that passes the context first.
+    #[test]
+    fn one_body_makes_and_one_calls_every_closure() {
+        let mut block = ClosureBlock {
+            context: 0xAA as *mut c_void,
+            call: 0xAA as *const c_void,
+            drop: None,
+        };
+        let at = core::ptr::from_mut(&mut block).cast::<u8>();
+        // SAFETY: a live block, a callback of the argument the call below hands.
+        unsafe {
+            assert_eq!(
+                closure_make(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    None,
+                    core::ptr::null_mut()
+                ),
+                crate::result::Z_ERR_NULL
+            );
+            assert_eq!(
+                closure_make(at, note_call as *const c_void, None, 0x100 as *mut c_void),
+                crate::result::Z_OK
+            );
+        }
+        assert_eq!(block.context as usize, 0x100);
+        assert_eq!(block.call, note_call as *const c_void);
+        assert!(block.drop.is_none());
+        CALLED.store(0, Ordering::SeqCst);
+        // SAFETY: the block made above; a null one and one with no callback call nothing.
+        unsafe {
+            closure_call(at, 0x2 as *const c_void);
+            assert_eq!(
+                CALLED.load(Ordering::SeqCst),
+                0x102,
+                "argument, then context"
+            );
+            CALLED.store(0, Ordering::SeqCst);
+            closure_call(core::ptr::null(), 0x2 as *const c_void);
+            assert!(closure_check(at));
+            obj_null(at, &CLOSURE);
+            closure_call(at, 0x2 as *const c_void);
+        }
+        assert_eq!(CALLED.load(Ordering::SeqCst), 0, "nothing called");
     }
 
     /// A type whose drop is a door of its own has no `drop` in its facts: the shared drop still
