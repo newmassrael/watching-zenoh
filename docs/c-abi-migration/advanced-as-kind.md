@@ -289,3 +289,26 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 | `31516b8be5`, `834bad6897` | P1's compile reds: the retraction's atomic read, a tokio build without `connectivity` (the engine traits imported for the cooperative engine only, the anchor test on the test heap's counter) | `834bad6897` replaces `2eb7b120c4` as P1's point |
 | `60af584766` | the beacon test's session opened with two publishers: the heartbeat's publisher is the session's second, past the one a pico-preset session opens with (as before P1: the plane declared it the same way) | (test) |
 | `d2c8e163f2` | S2: the host declares the subscriber's four entities through a `Declarer` (`Literal` for the hosts with no plain doors); the pico door's `PlainEntities` declares each as its plain entry point does, so the session's record of each entity holds its keys and the subscriber keeps none. `PicoSubscriberForms`, `AnchorRooms` (`advanced_forms.rs`), the host's `wire_of`, `form_of`, `identity_of`, `Held` and the forms the subscriber kept for its background are deleted, with the four `DeclaredKeyexpr` constructors only they called. A key the session cannot declare now refuses the subscriber, as the plain doors and zenoh-pico refuse it, where the forms fell back to the literal | yes: expected `pico-api-coop-nostd` -2,000 to -3,500 B, `pico-client-coop-nostd` 0, receive Ir 0 (the sample's hand-off is unchanged) |
+| `da3786056a` | S3: the subscriber's entities and jobs are rows of the engine's tables held with one count of the engine (`Rows`), retracted in the tokio runtime's order by one drop; `Subscription`, `Token` and the subscriber's two `Ticker` handles (four engine counts and their drops) deleted; the pico state reads its subscriber's engine and keeps no count of its own | yes: expected `pico-api-coop-nostd` -400 to -900 B, client 0, receive Ir 0 |
+| `8e9b2c1000` | S4: every get of the subscriber takes one path, `ask`, its key as data (`GetOn`: the history's, a source's cache, a token's own key) beside its parameters; the four history and late-publisher issuers and `issue_get_on` deleted | yes: expected `pico-api-coop-nostd` -800 to -2,000 B, client 0, receive Ir 0 |
+| `42adf88e9a` | S1: a job's shared closure arm (`Tick::Shared`) only in builds with `shared-sinks` (the Rust API, the tokio engine); the cooperative C library's ticker table runs and drops plain jobs alone | yes: expected `pico-api-coop-nostd` -100 to -300 B, client 0 (the client build runs no jobs), receive Ir 0 |
+| `cf18c85600` | P1's reading (+291 B where -3,500 was expected) and its two clippy reds. Where the bytes went: the deleted plane held the publisher's put, its declare and its retraction each as one out-of-line body (the composite's `put_sample`, `PicoPlane::declare_publisher`, the composite's `Drop`); the block wrote them as plain methods, which the optimizer copied into each caller: `Block::publish` into the put and the delete, `PlainPublisher::declare` (the key's declaration and the filter's) into the publisher's and the heartbeat's, `Block::retract` into the undeclare and the refused declaration. Each is out of line again. The pending get's row is a union each kind writes and reads (`GetRecord`), so the recovery take reads no other kind's record and has no arm for one | yes: expected `pico-api-coop-nostd` -2,000 to -4,000 B against `834bad6897`, client 0 |
+
+### 9.1 What is left of the replacement
+
+- **S5, the per-source column under the session's lock.** The subscriber's machine (`State`: the
+  per-source sequence rows, the held-back samples, the miss handlers) still sits behind the host's
+  own lock in the shared part (`Shared::state`). Moving it under the session's lock needs the
+  engine to run the sample walk inside its own delivery (a kind of the subscriber row whose sink is
+  the walk), which is the L3 entity-table lane's row kind (section 4, the last paragraph): this lane
+  edits none of that lane's files. Until then the lock and its count stay; their cost is the
+  `Shared` lodging and the `CalledGuard` bodies (est. 800 to 1,500 B).
+- **P2, the zenoh-c ABI's and the Rust API's publisher on the block.** Does not move the pico twin
+  (the composite is not linked there since P1); it deletes `AdvancedPublisherOn` and its plane trait
+  from `wz-ext-pubsub`.
+- **The rows of section 5.2** (the get family `engine-host` turns on, the `_time` grammar, the
+  self-retracting miss listeners) stand as written there.
+
+Main is asked to read the twin at `cf18c85600`: if the `advanced` step is still over +33,748 B, the
+step-library explain before and after `advanced` (section 8, item 2) names the bodies over, and the
+next step is chosen from those bodies, not from this list.
