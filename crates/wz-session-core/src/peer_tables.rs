@@ -54,7 +54,7 @@ use crate::pubsub::{SubscriberPeer, SubscriberPeerRows};
 use crate::query::QueryPeer;
 use crate::reply_stage::{FinalStage, ReplyStage};
 #[cfg(feature = "peer-row-pools")]
-use crate::row_pool::{Keyed, RowPool, RowSpace};
+use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use core::mem::MaybeUninit;
 use core::ptr::{self, addr_of_mut};
 
@@ -490,7 +490,7 @@ impl PeerPoolRows {
             feature = "peer-row-pools"
         ))]
         {
-            crate::pubsub::InterestSpace::pool_bytes(self.interests)
+            crate::pubsub::interest_pool_bytes(self.interests)
         }
         #[cfg(not(all(
             feature = "declare-subscriber",
@@ -538,60 +538,33 @@ pub use crate::row_pool::PeerSlot;
 /// tables, a session of one face's among them, take rows of these pools: one form of the relation.
 #[cfg(feature = "peer-row-pools")]
 pub(crate) struct PeerSpaces {
-    aliases: RowSpace<KeyKind>,
-    subscribers: RowSpace<DeclarationKind>,
-    queryables: RowSpace<DeclarationKind>,
-    tokens: RowSpace<KeyKind>,
-    #[cfg(feature = "alloc")]
-    sub_repeats: RowSpace<RepeatKind>,
-    #[cfg(feature = "alloc")]
-    queryable_repeats: RowSpace<RepeatKind>,
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-    interests: crate::pubsub::InterestSpace,
+    /// Each slot's rows and the shape they were laid out for, at the slot's place
+    /// ([`PeerSlot::index`]); no rows for a slot the build keeps none of.
+    slots: [SlotSpace; PeerSlot::COUNT],
 }
 
 #[cfg(feature = "peer-row-pools")]
 impl PeerSpaces {
-    /// The space of `slot` as rows of kind `K`: none for a slot this build keeps no rows of, or
-    /// whose rows are not of `K`'s layout.
-    pub(crate) fn space<K: crate::row_pool::RowKind>(&self, slot: PeerSlot) -> RowSpace<K> {
-        match slot {
-            PeerSlot::Aliases => self.aliases.as_kind(),
-            PeerSlot::Subscribers => self.subscribers.as_kind(),
-            PeerSlot::Queryables => self.queryables.as_kind(),
-            PeerSlot::Tokens => self.tokens.as_kind(),
-            #[cfg(feature = "alloc")]
-            PeerSlot::SubRepeats => self.sub_repeats.as_kind(),
-            #[cfg(feature = "alloc")]
-            PeerSlot::QueryableRepeats => self.queryable_repeats.as_kind(),
-            #[cfg(not(feature = "alloc"))]
-            PeerSlot::SubRepeats | PeerSlot::QueryableRepeats => RowSpace::none(),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-            PeerSlot::Interests => self.interests.as_kind(),
-            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-            PeerSlot::Interests => RowSpace::none(),
-        }
+    /// The rows of `slot`.
+    pub(crate) fn slot(&self, slot: PeerSlot) -> Option<&SlotSpace> {
+        self.slots.get(slot.index())
+    }
+
+    /// What the pool of `slot` holds now; nothing for a slot the build keeps none of.
+    fn counts_of(&self, slot: PeerSlot) -> crate::slot_map::ChainCounts {
+        self.slot(slot).map(SlotSpace::counts).unwrap_or_default()
     }
 
     /// What each pool holds now.
     fn counts(&self) -> PeerPoolCounts {
         PeerPoolCounts {
-            aliases: self.aliases.counts(),
-            subscribers: self.subscribers.counts(),
-            queryables: self.queryables.counts(),
-            tokens: self.tokens.counts(),
-            #[cfg(feature = "alloc")]
-            sub_repeats: self.sub_repeats.counts(),
-            #[cfg(not(feature = "alloc"))]
-            sub_repeats: crate::slot_map::ChainCounts::default(),
-            #[cfg(feature = "alloc")]
-            queryable_repeats: self.queryable_repeats.counts(),
-            #[cfg(not(feature = "alloc"))]
-            queryable_repeats: crate::slot_map::ChainCounts::default(),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-            interests: self.interests.counts(),
-            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-            interests: crate::slot_map::ChainCounts::default(),
+            aliases: self.counts_of(PeerSlot::Aliases),
+            subscribers: self.counts_of(PeerSlot::Subscribers),
+            queryables: self.counts_of(PeerSlot::Queryables),
+            tokens: self.counts_of(PeerSlot::Tokens),
+            sub_repeats: self.counts_of(PeerSlot::SubRepeats),
+            queryable_repeats: self.counts_of(PeerSlot::QueryableRepeats),
+            interests: self.counts_of(PeerSlot::Interests),
         }
     }
 }
@@ -628,18 +601,26 @@ pub fn lend_peer_pools(
     rows: PeerPoolRows,
 ) -> Result<(), LendRefused> {
     let decls = rows.remote_decls;
-    let spaces = PeerSpaces {
-        aliases: RowPool::lent(arena, rows.aliases)?.space(),
-        subscribers: RowPool::lent(arena, decls)?.space(),
-        queryables: RowPool::lent(arena, decls)?.space(),
-        tokens: RowPool::lent(arena, decls)?.space(),
-        #[cfg(feature = "alloc")]
-        sub_repeats: RowPool::lent(arena, decls)?.space(),
-        #[cfg(feature = "alloc")]
-        queryable_repeats: RowPool::lent(arena, decls)?.space(),
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        interests: crate::pubsub::InterestSpace::lent(arena, rows.interests)?,
-    };
+    let mut slots = [SlotSpace::NONE; PeerSlot::COUNT];
+    slots[PeerSlot::Aliases.index()] =
+        SlotSpace::of(RowPool::<KeyKind>::lent(arena, rows.aliases)?);
+    slots[PeerSlot::Subscribers.index()] =
+        SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
+    slots[PeerSlot::Queryables.index()] =
+        SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
+    slots[PeerSlot::Tokens.index()] = SlotSpace::of(RowPool::<KeyKind>::lent(arena, decls)?);
+    #[cfg(feature = "alloc")]
+    {
+        slots[PeerSlot::SubRepeats.index()] =
+            SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?);
+        slots[PeerSlot::QueryableRepeats.index()] =
+            SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?);
+    }
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    {
+        slots[PeerSlot::Interests.index()] = crate::pubsub::lend_interests(arena, rows.interests)?;
+    }
+    let spaces = PeerSpaces { slots };
     let at = arena
         .lend_span(Some(core::mem::size_of::<PeerSpaces>()))?
         .cast::<PeerSpaces>();

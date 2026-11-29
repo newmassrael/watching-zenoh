@@ -106,7 +106,7 @@ pub struct RowShape {
     /// The bytes of a row: the item's fields, a multiple of the row's alignment, which is at most
     /// [`ARENA_ALIGN`]. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
-    /// The row's alignment, which a space read as another kind's must share (`RowSpace::as_kind`).
+    /// The row's alignment, which a space read as another kind's must share (`SlotSpace::read`).
     #[cfg(feature = "peer-row-pools")]
     align: usize,
     /// Whether a row starts with its id, a `u64` ([`Keyed`]).
@@ -705,23 +705,6 @@ pub struct RowSpace<K: RowKind> {
 }
 
 impl<K: RowKind> RowSpace<K> {
-    /// This space as one of kind `J`'s rows: the same rows where `J` lays its rows out as `K` does,
-    /// and no space otherwise, so a space is never read as rows of a kind it was not lent for.
-    /// Read by the peer tables' directory, the one place spaces are handed out by kind.
-    #[cfg(feature = "peer-row-pools")]
-    pub(crate) fn as_kind<J: RowKind>(&self) -> RowSpace<J> {
-        let (a, b) = (K::SHAPE, J::SHAPE);
-        let same = a.slot_bytes == b.slot_bytes
-            && a.align == b.align
-            && a.keyed == b.keyed
-            && a.drop.is_some() == b.drop.is_some();
-        if same {
-            RowSpace::of(self.raw)
-        } else {
-            RowSpace::none()
-        }
-    }
-
     /// No space: a table lent it holds nothing and refuses every item. What an owner that was lent
     /// no rows of a kind lends its tables of that kind.
     pub const fn none() -> Self {
@@ -1666,22 +1649,91 @@ pub enum PeerSlot {
     Interests,
 }
 
+impl PeerSlot {
+    /// How many slots there are: the length of a session's directory of its peers' rows.
+    pub(crate) const COUNT: usize = 7;
+
+    /// The slot's place in a session's directory.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// The space the session's directory names for `slot`, as rows of `K`, reached through `keys`, the
 /// handle of the table's owner: none where the owner was handed no key arena, the session lent no
-/// rows of the peers, or the build keeps them inline.
+/// rows of the peers, the build keeps them inline, or the slot's rows are not of `K`'s layout. The
+/// read is one body for every kind (`lent_raw_space`), handed the kind's shape as a value.
+#[inline]
 pub(crate) fn lent_space<K: RowKind>(
     keys: &crate::key_arena::LentKeys,
     slot: PeerSlot,
 ) -> RowSpace<K> {
+    RowSpace::of(lent_raw_space(keys, slot, K::SHAPE))
+}
+
+/// [`lent_space`] apart from the kind: the directory's space of `slot` where it was laid out for
+/// rows of `shape`'s layout, none otherwise.
+#[inline(never)]
+fn lent_raw_space(keys: &crate::key_arena::LentKeys, slot: PeerSlot, shape: &RowShape) -> RawSpace {
     #[cfg(feature = "peer-row-pools")]
-    if let Some(space) = keys
-        .space()
-        .and_then(|keys| keys.peer_rows(|spaces| spaces.space::<K>(slot)))
-    {
+    if let Some(space) = keys.space().and_then(|keys| {
+        keys.peer_rows(|spaces| {
+            spaces
+                .slot(slot)
+                .map_or(RawSpace::NONE, |at| at.read(shape))
+        })
+    }) {
         return space;
     }
-    let _ = (keys, slot);
-    RowSpace::none()
+    let _ = (keys, slot, shape);
+    RawSpace::NONE
+}
+
+/// Where the rows of one slot of a session's directory lie, with the shape they were laid out for:
+/// what the directory keeps for each slot, as data, so one body reads every slot for every kind
+/// (`lent_raw_space`) and a space is never read as rows of a kind it was not lent for.
+#[cfg(feature = "peer-row-pools")]
+#[derive(Clone, Copy)]
+pub(crate) struct SlotSpace {
+    raw: RawSpace,
+    shape: &'static RowShape,
+}
+
+#[cfg(feature = "peer-row-pools")]
+impl SlotSpace {
+    /// No rows: the slot of a kind the build keeps none of.
+    pub(crate) const NONE: Self = Self {
+        raw: RawSpace::NONE,
+        shape: <Seq<u8> as RowKind>::SHAPE,
+    };
+
+    /// The rows of `pool`, laid out for `K`.
+    pub(crate) fn of<K: RowKind>(pool: RowPool<K>) -> Self {
+        Self {
+            raw: RawSpace(Some(pool.pool)),
+            shape: K::SHAPE,
+        }
+    }
+
+    /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid
+    /// out for.
+    fn read(&self, shape: &RowShape) -> RawSpace {
+        let laid = self.shape;
+        let same = laid.slot_bytes == shape.slot_bytes
+            && laid.align == shape.align
+            && laid.keyed == shape.keyed
+            && laid.drop.is_some() == shape.drop.is_some();
+        if same {
+            self.raw
+        } else {
+            RawSpace::NONE
+        }
+    }
+
+    /// What the pool holds now; nothing for no rows.
+    pub(crate) fn counts(&self) -> ChainCounts {
+        self.raw.0.map(Pool::counts).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -2025,6 +2077,25 @@ mod tests {
         assert_eq!(table.push(3).err().map(|full| full.0), Some(3));
         let counts = pool.counts();
         assert_eq!((counts.used, counts.refused), (2, 0));
+    }
+
+    /// A slot of a session's directory is read as rows of a kind only where the kind's layout is the
+    /// one its rows were laid out for: the read of every slot for every kind is one body, handed
+    /// the kind's shape as a value. Turned red by a read that hands out a slot's rows to a kind of
+    /// another layout.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_slots_rows_are_read_only_as_the_layout_they_were_laid_out_for() {
+        let slot = SlotSpace::of(pool_of::<Keyed<u32>>(2));
+        assert!(slot.read(<Keyed<u32> as RowKind>::SHAPE).0.is_some());
+        assert!(
+            slot.read(<Seq<u64> as RowKind>::SHAPE).0.is_none(),
+            "another layout reads none"
+        );
+        assert!(SlotSpace::NONE
+            .read(<Seq<u8> as RowKind>::SHAPE)
+            .0
+            .is_none());
     }
 
     /// A table lent no space refuses every item, asking no pool; one lent a pool with no row left

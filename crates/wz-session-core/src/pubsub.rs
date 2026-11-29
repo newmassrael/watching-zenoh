@@ -588,7 +588,7 @@ struct InterestSide<P: Storage = Profile> {
     ///
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
-    /// shares (`InterestSpace`), so a face holds the interests its peer asked and not the most it
+    /// shares (`lend_interests`), so a face holds the interests its peer asked and not the most it
     /// could; on the on-use one the rows are taken at the first interest, each a row of the
     /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -4103,47 +4103,31 @@ impl<P: Storage> Default for InterestSide<P> {
 ))]
 type InterestKind = crate::row_pool::Seq<InboundSubInterest<Lent>>;
 
-/// Where every face of a session keeps the interests its peer asks: a pool every face of the
-/// session shares, lent from its arena once, so a face holds the interests its peer asked and the
-/// session holds what its faces together asked, up to the pool's rows. The session's directory of
-/// its peers' rows keeps it (`crate::peer_tables::PeerSpaces`).
+/// Lend the pool every face of a session keeps the interests its peer asks in, `rows` of them,
+/// from `arena`, as the session's directory of its peers' rows keeps it: a face holds the
+/// interests its peer asked and the session what its faces together asked, up to the pool's rows.
+/// Refused, taking nothing, past what is left or past the most rows a pool names.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-pub(crate) struct InterestSpace(crate::row_pool::RowSpace<InterestKind>);
+pub(crate) fn lend_interests(
+    arena: &mut crate::bounded::Arena,
+    rows: usize,
+) -> Result<crate::row_pool::SlotSpace, crate::bounded::LendRefused> {
+    crate::row_pool::RowPool::<InterestKind>::lent(arena, rows).map(crate::row_pool::SlotSpace::of)
+}
 
+/// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool names
+/// or the address space.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-impl InterestSpace {
-    /// A pool of `rows` interests lent from `arena`. Refused, taking nothing, past what is left
-    /// or past the most rows a pool names.
-    pub(crate) fn lent(
-        arena: &mut crate::bounded::Arena,
-        rows: usize,
-    ) -> Result<Self, crate::bounded::LendRefused> {
-        crate::row_pool::RowPool::<InterestKind>::lent(arena, rows).map(|pool| Self(pool.space()))
-    }
-
-    /// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool
-    /// names or the address space.
-    pub(crate) const fn pool_bytes(rows: usize) -> Option<usize> {
-        crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
-    }
-
-    /// What the pool holds now.
-    pub(crate) fn counts(&self) -> crate::slot_map::ChainCounts {
-        self.0.counts()
-    }
-
-    /// The space as one of kind `K`'s rows, none where `K` is not the interests' kind.
-    pub(crate) fn as_kind<K: crate::row_pool::RowKind>(&self) -> crate::row_pool::RowSpace<K> {
-        self.0.as_kind()
-    }
+pub(crate) const fn interest_pool_bytes(rows: usize) -> Option<usize> {
+    crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
 }
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
