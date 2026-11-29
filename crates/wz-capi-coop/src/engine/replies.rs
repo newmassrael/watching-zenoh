@@ -68,6 +68,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         reply: &dyn ReplyView,
     ) {
         let call = held.0.session.registry.admit_reply(face, reply);
+        self.hand_admitted(held, call, reply);
+    }
+
+    /// Let `held` go, then hand `reply` to the get its admission under `held` began `call` on:
+    /// the one hand-off of a peer's reply and of a token that answers a liveliness get, a reply
+    /// reaching one get's row at most. Nothing for a reply its get held back or dropped.
+    // Out of line: both kinds of reply a get is handed reach it through this one body.
+    #[inline(never)]
+    fn hand_admitted(
+        &self,
+        held: LiveCore<'_, L, C>,
+        call: Option<GetCall>,
+        reply: &dyn ReplyView,
+    ) {
         drop(held);
         if let Some(call) = call {
             // A read a callback makes reads nothing, so no record is handed out inside the call.
@@ -121,11 +135,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .session
             .registry
             .admit_token(face, interest_id, &reply);
-        drop(held);
-        if let Some(call) = call {
-            self.make_get_call(call, &reply);
-            #[cfg(test)]
-            self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
-        }
+        self.hand_admitted(held, call, &reply);
     }
 }
