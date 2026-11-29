@@ -2829,6 +2829,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         self
     }
 
+    /// Whether this session is one face of a node whose faces share an application half
+    /// ([`Self::over_shared_half`]).
+    pub fn shares_application_half(&self) -> bool {
+        self.shared_half.is_some()
+    }
+
     /// This session's [`LocalDeliveryDrain`] policy.
     pub fn local_delivery_drain(&self) -> LocalDeliveryDrain {
         self.local_delivery

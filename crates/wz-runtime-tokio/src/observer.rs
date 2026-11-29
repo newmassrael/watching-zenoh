@@ -23,6 +23,7 @@ pub use wz_session_core::observer::{ApplicationLayerObserver, HalfLock};
 use std::sync::Arc;
 use wz_runtime_core::Runtime;
 use wz_session_core::deferred_fire::DeferredFireQueue;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::slot_observer::SlotObserver;
 
 /// The lock the faces of one node share their application half behind
@@ -76,6 +77,17 @@ pub fn shared_half() -> SharedHalf {
     }
 }
 
+/// [`shared_half`], each of its tables held to `limits`: the half of a node whose creator resolved
+/// its limits, held to them once, where it is made, and not again by each face opened over it.
+pub fn shared_half_limited(limits: &SessionLimits) -> SharedHalf {
+    let mut half = SlotObserver::new();
+    half.limit_to(limits);
+    SharedHalf {
+        lock: Arc::new(crate::sync::PlainMutex::new(half)),
+        fires: DeferredFireQueue::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +106,32 @@ mod tests {
             .expect("a table of the build's bound has room");
         assert_eq!(second.read_app(|app| app.subscribers.len()), 1);
         assert_eq!(alone.read_app(|app| app.subscribers.len()), 0);
+    }
+
+    /// A half made to hold one subscription holds one, however a face opened over it is
+    /// limited. Red on a `sharing` that holds the half to the face's limits again, or on a
+    /// `shared_half_limited` that does not hold the half to its own.
+    #[test]
+    fn a_half_keeps_the_limits_it_was_made_with() {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::MaxSubscriptions;
+
+        // A build of one value has no bound to state apart from the face's.
+        if MaxSubscriptions::DOMAIN.is_singleton() {
+            return;
+        }
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_max_subscriptions(Quota::at_most(1))
+            .expect("one is inside the domain");
+        let half = shared_half_limited(&limits);
+        let mut face = ApplicationLayerObserver::sharing(half.lock(), &SessionLimits::defaults());
+        face.with_app(|app| app.subscribers.register("demo/first", |_| {}))
+            .expect("the half holds one subscription");
+        assert!(
+            face.with_app(|app| app.subscribers.register("demo/second", |_| {}))
+                .is_err(),
+            "the half refuses a second subscription"
+        );
     }
 }

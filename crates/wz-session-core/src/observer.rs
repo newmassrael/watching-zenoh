@@ -560,13 +560,14 @@ impl ApplicationLayerObserver {
     /// A face's observer over `half`, the application half the faces of one node share, its own
     /// tables held to `limits` as [`Self::with_limits`] holds them: what each face of the node is
     /// opened with, so a program's entity is registered once for all of them. The half is taken
-    /// after this observer whenever both are held.
+    /// after this observer whenever both are held. The half keeps the limits it was made with: a
+    /// face opened later does not hold what the node already registered to its own.
     #[cfg(feature = "shared-application-half")]
     pub fn sharing(
         half: alloc::sync::Arc<dyn HalfLock>,
         limits: &crate::limits::SessionLimits,
     ) -> Self {
-        Self::over(AppHalf::Shared(half)).limited(limits)
+        Self::over(AppHalf::Shared(half)).limited_own(limits)
     }
 
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are
@@ -580,6 +581,12 @@ impl ApplicationLayerObserver {
     fn limited(self, limits: &crate::limits::SessionLimits) -> Self {
         let mut observer = self;
         observer.app.with(|app| app.limit_to(limits));
+        observer.limited_own(limits)
+    }
+
+    /// This observer, the tables it holds apart from the application half held to `limits`.
+    fn limited_own(self, limits: &crate::limits::SessionLimits) -> Self {
+        let mut observer = self;
         observer.peers.limit_to(limits);
         observer.requesters.limit_to(limits);
         observer.querier_max_pending_queries = limits.querier_max_pending_queries_held();

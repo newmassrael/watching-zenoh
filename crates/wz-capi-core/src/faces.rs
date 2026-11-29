@@ -3406,7 +3406,11 @@ impl SharedSession {
         // The plane numbers what it declares and asks from the node's space, as every face does.
         let node_ids = Arc::new(NodeIds::new());
         actions.share_node_ids(node_ids.clone());
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::with_limits(
+        // The node's one application half, held to the node's limits where it is made; the plane
+        // registers what the program declares in it and drains its one queue.
+        let half = wz_runtime_tokio::observer::shared_half_limited(&session_limits);
+        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
+            half.lock(),
             &session_limits,
         )));
         // R2932 — the plane's wake is handed to the plane itself, so a loopback
@@ -3416,6 +3420,7 @@ impl SharedSession {
         // `notify_one` stores at most one.
         let local_wake = Arc::new(Notify::new());
         let local = TokioSession::new(actions, observer, Arc::new(clock))
+            .over_shared_half(&half)
             .with_node_clock(node_hlc.clone())
             .with_local_delivery_drain(local_delivery)
             .with_local_stage_wake(Arc::clone(&local_wake));
@@ -13142,6 +13147,26 @@ mod token_id_tests {
         };
         assert_eq!(pattern(replayed).as_deref(), Some("wz/live/replayed/**"));
         assert_eq!(pattern(walked).as_deref(), Some("wz/live/walked/**"));
+    }
+}
+
+/// The node's application half.
+#[cfg(test)]
+mod plane_half_tests {
+    use super::*;
+
+    /// The plane is opened over the node's one application half, so what the program declares is
+    /// registered there and the plane's fires are staged on the half's queue. Red when
+    /// `new_with_resources` makes the plane's session without `.over_shared_half(&half)`.
+    #[tokio::test]
+    async fn the_plane_is_opened_over_the_nodes_application_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.local_session().shares_application_half());
     }
 }
 
