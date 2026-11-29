@@ -12977,12 +12977,12 @@ mod dispatch_wake_tests {
 
     /// A pending get past its deadline is swept at the face's application wake, which a pumped
     /// face's step raises at its earliest get's deadline, and not by a frame that arrives before
-    /// it: a frame cannot have expired a get. The get's deadline is a millisecond away and the
-    /// test waits well past it before either event, so no clock reading decides what the
-    /// assertions read. The lease check's wake sweeps too, which the face handle's test holds.
-    /// Red on a dispatch that sweeps at the lease check alone (`deadline_wake` in
-    /// `SharedSession::dispatch_on`).
-    #[tokio::test]
+    /// it: a frame cannot have expired a get. On paused time: the get's deadline is a millisecond
+    /// away and the test moves the clock past it before either event, so the assertions read an
+    /// order of events and no measured time. The lease check's wake sweeps too, which the face
+    /// handle's test holds. Red on a dispatch that sweeps at the lease check alone
+    /// (`deadline_wake` in `SharedSession::dispatch_on`).
+    #[tokio::test(start_paused = true)]
     async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = SharedSession::new(
@@ -13011,7 +13011,7 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
 
         shared.dispatch(
             face,
@@ -13029,9 +13029,11 @@ mod dispatch_wake_tests {
 
     /// The face as its drive holds it reaches the face's own session with no lock of the
     /// registry: with the registry held by this thread, the handle reads the face's deadline and
-    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
-    /// up by the id, as `SharedSession::dispatch` does.
-    #[tokio::test]
+    /// sweeps the due get at the wake on a thread of its own. On paused time, which the drive's
+    /// thread reads through the test's runtime, so the get is past its deadline by the clock's
+    /// move and not by a wait. Red on a handle that looks its face up by the id, as
+    /// `SharedSession::dispatch` does.
+    #[tokio::test(start_paused = true)]
     async fn a_face_handle_reaches_its_session_with_the_registry_held() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = Arc::new(
@@ -13062,12 +13064,15 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
         let handle = shared.face_handle(face).expect("the face is registered");
 
         let (done_tx, done) = std::sync::mpsc::channel();
         let registry = shared.lock();
+        let runtime = tokio::runtime::Handle::current();
         let drive = std::thread::spawn(move || {
+            // The session's clock is the runtime's paused one only inside the runtime's context.
+            let _entered = runtime.enter();
             let deadline = handle.next_reply_deadline_ms();
             handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
             let _ = done_tx.send(deadline);
