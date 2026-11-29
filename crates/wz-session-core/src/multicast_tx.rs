@@ -518,167 +518,6 @@ impl MulticastTxMeta {
     }
 }
 
-/// A reply built as its owned record, lent for the call: a queryable's `Response` a handler built,
-/// or a `Declare` that answers a member's interest
-/// ([`MulticastReply::Response`](crate::multicast_reply_sink::MulticastReply::Response)). A
-/// backing that keeps its replies owned copies it ([`Self::to_item`]); one that keeps them encoded
-/// writes it from where it lies ([`Self::encoded`]).
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-#[derive(Clone, Copy)]
-pub enum MulticastTxReply<'a> {
-    /// A queryable's `Response` to a member's query.
-    #[cfg(feature = "codec-response")]
-    Response(&'a crate::wire::ResponseOwned),
-    /// A `Declare` that answers a member's interest.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    DeclareReply(&'a crate::transport_profile::owned::DeclareOwned),
-}
-
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-impl MulticastTxReply<'_> {
-    /// What the network counters take of the reply once it is pushed, as [`MulticastTxTally::of`]
-    /// reads its owned item: its own band and its class.
-    pub fn tally(self) -> MulticastTxTally {
-        #[cfg(feature = "transport-stats")]
-        {
-            match self {
-                #[cfg(feature = "codec-response")]
-                Self::Response(response) => MulticastTxTally::new(
-                    crate::declare_ext_qos::read_response_qos(response).priority(),
-                    crate::network_message::response_stats_class(response, |_| None),
-                ),
-                #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-                Self::DeclareReply(declare) => MulticastTxTally::new(
-                    crate::declare_ext_qos::read_declare_qos(declare).priority(),
-                    crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-                ),
-            }
-        }
-        #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = self;
-            MulticastTxTally::new(Priority::DEFAULT, crate::stats::NetworkStatsClass::unread())
-        }
-    }
-
-    /// The reply as the owned item a backing that keeps owned replies queues, copied.
-    pub fn to_item(self) -> MulticastTxItem {
-        match self {
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => MulticastTxItem::Response {
-                response: Box::new(response.clone()),
-            },
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::DeclareReply(declare) => MulticastTxItem::DeclareReply {
-                declare: Box::new(declare.clone()),
-            },
-        }
-    }
-
-    /// The most bytes the reply's network message encodes to, as [`multicast_tx_bytes`] counts
-    /// the owned item: in a lend-only build its one writer run into a count, as the item's is.
-    pub fn bytes(self) -> usize {
-        #[cfg(all(feature = "tx-lend-only", feature = "codec-push"))]
-        {
-            crate::tx_buf::encoded_len(&ReplyBody(self))
-        }
-        #[cfg(not(all(feature = "tx-lend-only", feature = "codec-push")))]
-        {
-            match self {
-                #[cfg(feature = "codec-response")]
-                Self::Response(response) => {
-                    wz_codecs::response::ResponseWire::measure(response).len()
-                }
-                #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-                Self::DeclareReply(declare) => {
-                    wz_codecs::declare::DeclareWire::measure(declare).len()
-                }
-            }
-        }
-    }
-
-    /// `f` handed the reply as a message lent for the call: framed as its owned item is
-    /// ([`multicast_tx_outbound`]), bounded by [`Self::bytes`], written by `ReplyBody`, this
-    /// crate's one writer of a reply, and tallied by [`Self::tally`].
-    #[cfg(feature = "codec-push")]
-    pub fn encoded<R>(self, f: impl FnOnce(&MulticastTxEncoded<'_>) -> R) -> R {
-        let size = self.bytes();
-        let bound = crate::transport_tx::size_hint(|| size);
-        let outbound = match self {
-            // A reply rides the reliable channel on the band its own `ext_qos` names, as its owned
-            // item does.
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => crate::transport_tx::Outbound::own_band(
-                crate::declare_ext_qos::read_response_qos(response),
-                true,
-                bound,
-            ),
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::DeclareReply(declare) => crate::transport_tx::Outbound::control(
-                crate::declare_ext_qos::read_declare_qos(declare),
-                true,
-                bound,
-            ),
-        };
-        f(&MulticastTxEncoded {
-            outbound,
-            size,
-            body: &ReplyBody(self),
-            tally: self.tally(),
-        })
-    }
-}
-
-/// The writer of a reply's network message, whatever its kind: one body, not generic, compiled
-/// here, for the reason [`ItemBody`] is.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-struct ReplyBody<'a>(MulticastTxReply<'a>);
-
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    any(
-        feature = "codec-response",
-        feature = "liveliness-token",
-        feature = "declare-subscriber"
-    )
-))]
-impl crate::tx_buf::WireWrite for ReplyBody<'_> {
-    fn write_wire(
-        &self,
-        sink: &mut crate::tx_buf::TxSink<'_>,
-    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        match self.0 {
-            #[cfg(feature = "codec-response")]
-            MulticastTxReply::Response(response) => response.encode(sink),
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            MulticastTxReply::DeclareReply(declare) => declare.encode(sink),
-        }
-    }
-}
-
 /// `f` handed the encoder of `item`'s network message: what a group that keeps the message's
 /// body until its sequence number can be minted encodes it with. The encoder is `ItemBody`, so a
 /// crate that instantiates this function for its own `f` hands on this crate's one writer and
@@ -2288,13 +2127,13 @@ mod push_tests {
         }
     }
 
-    /// A group's item and reply count for the bytes the codec measures their own message to: in a
-    /// lend-only build that count is the item's one writer run into a count, so a frame is
-    /// reserved by what it writes. Turned red by a count of another message than the item's (an
-    /// arm of `ItemBody` or `ReplyBody` that writes another kind), or by `multicast_tx_bytes`
-    /// counting a body its writer does not write.
+    /// A group's item counts for the bytes the codec measures its own message to: in a lend-only
+    /// build that count is the item's one writer run into a count, so a frame is reserved by what
+    /// it writes. Turned red by a count of another message than the item's (an arm of `ItemBody`
+    /// that writes another kind), or by `multicast_tx_bytes` counting a body its writer does not
+    /// write.
     #[test]
-    fn an_item_and_a_reply_count_for_what_the_codec_measures() {
+    fn an_item_counts_for_what_the_codec_measures() {
         #[cfg(feature = "codec-declare")]
         {
             let declare = crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap();
@@ -2317,12 +2156,6 @@ mod push_tests {
             .unwrap();
             let measured = wz_codecs::response::ResponseWire::measure(&response).len();
             assert!(measured > 0, "CONTROL: the Response has bytes");
-            assert_eq!(MulticastTxReply::Response(&response).bytes(), measured);
-            #[cfg(feature = "transport-tx-lend")]
-            assert_eq!(
-                crate::tx_buf::encoded_len(&ReplyBody(MulticastTxReply::Response(&response))),
-                measured
-            );
             let item = MulticastTxItem::Response {
                 response: Box::new(response),
             };
@@ -3658,9 +3491,8 @@ mod reply_tallies {
 
     /// A reply written from its parts is counted as the owned `Response` the same parts build: a
     /// Put by its payload and attachment, a Del by its attachment, each in its key's space and on
-    /// its own band; and a reply handed as its owned record is counted as the item it copies to.
-    /// Turned red by a lent reply counted by other bytes, in another space or on another band than
-    /// the owned one, or a lent record whose tally is not its item's.
+    /// its own band. Turned red by a lent reply counted by other bytes, in another space or on
+    /// another band than the owned one.
     #[test]
     fn a_reply_written_from_its_parts_is_counted_as_its_owned_response() {
         let mut compared = 0usize;
@@ -3673,14 +3505,6 @@ mod reply_tallies {
                         read(&MulticastTxTally::of_reply_parts(&parts)),
                         expected,
                         "{keyexpr}"
-                    );
-                    let response = crate::query::QueryReply::from_parts(&parts)
-                        .into_response()
-                        .expect("the owned reply");
-                    let lent = MulticastTxReply::Response(&response);
-                    assert_eq!(
-                        read(&lent.tally()),
-                        read(&MulticastTxTally::of(&lent.to_item()))
                     );
                     compared += 1;
                 }
@@ -3711,20 +3535,17 @@ mod reply_tallies {
         );
     }
 
-    /// The answer to a member's interest, handed as its owned record, is counted as the item it
-    /// copies to: a control message of the declare kind. Turned red by a lent record whose tally
-    /// is not its item's.
+    /// The answer to a member's interest, queued as its owned item (what an engine that keeps
+    /// owned replies takes from `GroupKeyexprAnswers::take_answers`), is counted as a control
+    /// message of the declare kind. Turned red by an item tallied as data.
     #[cfg(feature = "liveliness-token")]
     #[test]
-    fn a_declare_reply_handed_as_its_record_is_counted_as_its_item() {
-        let declare = crate::declare_build::build_declare_final_reply(7);
-        let lent = MulticastTxReply::DeclareReply(&declare);
+    fn a_declare_reply_item_is_counted_as_a_control_declaration() {
+        let item = MulticastTxItem::DeclareReply {
+            declare: Box::new(crate::declare_build::build_declare_final_reply(7)),
+        };
         assert_eq!(
-            read(&lent.tally()),
-            read(&MulticastTxTally::of(&lent.to_item()))
-        );
-        assert_eq!(
-            *lent.tally().class(),
+            read(&MulticastTxTally::of(&item)).1,
             NetworkStatsClass::control(MessageLabel::Declare)
         );
     }

@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
         use wz_session_core::multicast_reply_sink::MulticastReply;
-        use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxReply};
+        use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxItem};
 
         let reply = DeclarationReply::Final { interest_id: 3 };
         let owned = reply.owned().expect("a final has its owned Declare");
@@ -1102,7 +1102,9 @@ mod tests {
         lent.enqueue_reply(MulticastReply::Declaration(reply));
         let owned_wire = wire(8);
         let (by_owned, _owned_link) = joined(&owned_wire, &SessionLimits::defaults());
-        by_owned.enqueue(MulticastTxReply::DeclareReply(&owned).to_item());
+        by_owned.enqueue(MulticastTxItem::DeclareReply {
+            declare: alloc::boxed::Box::new(owned),
+        });
         assert_eq!(
             taken(&lent_wire),
             ["join", "other"],
