@@ -2957,6 +2957,128 @@ static PRESET_REGIONS: PresetRegions = PRESET;
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 
+/// Where every session of the build is opened from, which is the build's and no config's: the
+/// memory its arena is reserved of, and where its rows come from over each stack of links the
+/// build opens on. The open reads it and decides none of it.
+#[cfg(not(feature = "engine-tokio"))]
+struct PresetOpen {
+    memory: &'static dyn wz_capi_coop::arena::ArenaMemory,
+    /// Over the host's links.
+    host: wz_capi_coop::arena::PlanFrom<PresetRegions>,
+    /// Over the program's transport, whose links' cells are its own.
+    #[cfg(feature = "app-transport")]
+    app: wz_capi_coop::arena::PlanFrom<PresetRegions>,
+}
+
+#[cfg(not(feature = "engine-tokio"))]
+impl PresetOpen {
+    /// The storage of an open over the host's links.
+    fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<PresetRegions> {
+        wz_capi_coop::arena::OpenStorage {
+            memory: self.memory,
+            plan: self.host,
+        }
+    }
+
+    /// The storage of an open over the program's transport.
+    #[cfg(feature = "app-transport")]
+    fn over_app(&self) -> wz_capi_coop::arena::OpenStorage<PresetRegions> {
+        wz_capi_coop::arena::OpenStorage {
+            memory: self.memory,
+            plan: self.app,
+        }
+    }
+}
+
+/// The build's open, read by every session's (`open_on_coop`).
+#[cfg(not(feature = "engine-tokio"))]
+static PRESET_OPEN: PresetOpen = PresetOpen {
+    memory: PRESET_MEMORY,
+    host: preset_plan(&PRESET_REGIONS),
+    #[cfg(feature = "app-transport")]
+    app: preset_plan(&PRESET_APP_REGIONS),
+};
+
+/// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
+/// it does not use and a page no row uses is never resident.
+#[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
+
+/// An image's session arena is its heap's, written where a row must read empty.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
+const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+
+/// Where the rows of an open over `regions` come from. A build whose config states neither a
+/// policy nor a limit opens every session by the region of its shape, and its image carries no
+/// walk of the rows; one whose config may opens by a region each session one admits, and lays out
+/// any other from its config at the open.
+#[cfg(not(feature = "engine-tokio"))]
+const fn preset_plan(
+    regions: &'static PresetRegions,
+) -> wz_capi_coop::arena::PlanFrom<PresetRegions> {
+    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+    return wz_capi_coop::arena::PlanFrom::Regions(regions);
+    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+    return wz_capi_coop::arena::PlanFrom::RegionsElseConfig {
+        regions,
+        held: const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
+    };
+}
+
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod preset_open_tests {
+    use super::{PresetRegions, PRESET_OPEN, PRESET_REGIONS};
+    use wz_capi_coop::arena::PlanFrom;
+
+    /// Whether `plan` opens by `laid`, the build's regions, as the build's config admits: by them
+    /// alone where it states neither a policy nor a limit, before the config's own rows, after
+    /// which this ABI's places lie, where it may.
+    fn opens_by(plan: PlanFrom<PresetRegions>, laid: &PresetRegions) -> bool {
+        #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+        return matches!(plan, PlanFrom::Regions(regions) if core::ptr::eq(regions, laid));
+        #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+        return matches!(
+            plan,
+            PlanFrom::RegionsElseConfig { regions, held }
+                if core::ptr::eq(regions, laid)
+                    && *held == crate::object_slot::held_places(super::SessionPlace::LAYOUT)
+        );
+    }
+
+    /// An open over the host's links reads the build's memory and regions: the host's fresh pages
+    /// on a host, the allocator elsewhere, and the regions laid out over the host's links. Turned
+    /// red by `PRESET_MEMORY` naming the allocator on a host or the pages off one, by
+    /// `preset_plan` choosing another plan than the build's config admits, or by `PRESET_OPEN`
+    /// naming other regions for the host's links.
+    #[test]
+    fn an_open_over_the_hosts_links_reads_the_builds_memory_and_regions() {
+        let storage = PRESET_OPEN.over_host();
+        assert_eq!(
+            storage.memory.reserves_zeroed(),
+            cfg!(all(feature = "os-host", any(unix, windows)))
+        );
+        assert!(opens_by(storage.plan, &PRESET_REGIONS));
+    }
+
+    /// An open over the program's transport reads the regions laid out over its links, whose cells
+    /// are its own, and the same memory. Turned red by `PRESET_OPEN` naming the host's regions
+    /// for the program's transport.
+    #[cfg(feature = "app-transport")]
+    #[test]
+    fn an_open_over_the_programs_transport_reads_its_own_regions() {
+        let storage = PRESET_OPEN.over_app();
+        assert_eq!(
+            storage.memory.reserves_zeroed(),
+            PRESET_OPEN.over_host().memory.reserves_zeroed()
+        );
+        assert!(opens_by(storage.plan, &super::PRESET_APP_REGIONS));
+        assert!(!opens_by(storage.plan, &PRESET_REGIONS));
+    }
+}
+
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod preset_region_tests {
     use super::{opening_limits, opening_policy, preset_shapes, PRESET, PRESET_REGIONS};
@@ -3285,33 +3407,15 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         },
         None => PicoLinks::Left(links),
     };
-    // The regions whose links' cells are those of the stack the config chose.
+    // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
+    // links the config chose.
     #[cfg(feature = "app-transport")]
-    let regions: &'static PresetRegions = match &links {
-        PicoLinks::Left(_) => &PRESET_REGIONS,
-        PicoLinks::Right(_) => &PRESET_APP_REGIONS,
+    let storage = match &links {
+        PicoLinks::Left(_) => PRESET_OPEN.over_host(),
+        PicoLinks::Right(_) => PRESET_OPEN.over_app(),
     };
     #[cfg(not(feature = "app-transport"))]
-    let regions: &'static PresetRegions = &PRESET_REGIONS;
-    // A build whose config states neither a policy nor a limit opens every session by the region
-    // of its shape, and its image carries no walk of the rows.
-    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
-    let plan = wz_capi_coop::arena::PlanFrom::Regions(regions);
-    // One whose config may opens by a region each session one admits, and lays out any other from
-    // its config at the open.
-    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
-    let plan = wz_capi_coop::arena::PlanFrom::RegionsElseConfig {
-        regions,
-        held: const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    };
-    // A host's session arena is the system's fresh pages, zero as handed, so the open writes no
-    // row it does not use and a page no row uses is never resident; an image's is its heap's,
-    // written where a row must read empty.
-    #[cfg(all(feature = "os-host", any(unix, windows)))]
-    let arena_memory: &'static dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
-    #[cfg(not(all(feature = "os-host", any(unix, windows))))]
-    let arena_memory: &'static dyn wz_capi_coop::arena::ArenaMemory =
-        &wz_capi_coop::arena::AllocatorMemory;
+    let storage = PRESET_OPEN.over_host();
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
     let stated_texts = [stated, listen].map(|text| text.filter(|_| !joins_a_group));
@@ -3370,10 +3474,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         },
         policy,
         request.key_ids,
-        wz_capi_coop::arena::OpenStorage {
-            memory: arena_memory,
-            plan,
-        },
+        storage,
     );
     // The config's place and the scout's answers go back once the texts are in the session's
     // rows, before the first link is opened.
