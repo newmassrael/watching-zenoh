@@ -116,8 +116,11 @@ use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
     KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retraction, RowCallbacks,
-    RowKey, SessionTables, SubscriberHandle, WatchedRow, Watching, WriteFilterHandle,
+    RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
+// A subscriber's handle is named here only by the round's delivery of a sample.
+#[cfg(wz_round)]
+use wz_session_core::session_tables::SubscriberHandle;
 use wz_session_core::slot_map::Handle;
 
 // The operating system the engine runs on: its mutex, its threads and its sleep are `std`'s on a
