@@ -47,7 +47,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent, ReadWords};
+use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "alloc")]
@@ -234,15 +234,6 @@ pub trait SessionDatagramLink {
         true
     }
 
-    /// What a read of a datagram this link lends asks before each record after the first, whether
-    /// the session takes another ([`ReadWords`]): the words of the gates the link stands behind,
-    /// each written by its owner as records are taken and settled, which the walk reads as data.
-    /// [`Self::takes_input`] is the same answer asked between datagrams, and a link that holds its
-    /// input back answers both. The provided form holds nothing back.
-    fn read_words(&self) -> ReadWords<'_> {
-        ReadWords::default()
-    }
-
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
     /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
@@ -427,18 +418,15 @@ impl LinkWaits for NoWaits {
 
 /// The loop's sink as the dispatch of a datagram sees it: what is handed goes to `sink`, and
 /// whether the session takes another record, and whether the datagram stays where the link holds
-/// it when the dispatch stops, are the read's data, taken from the link once for the datagram.
+/// it when the dispatch stops, are the link's to say.
 #[cfg(feature = "rx-in-place")]
-struct LinkSink<'a, F: ?Sized> {
-    /// What the read asks before each record after the first, lent by the link's gates.
-    words: ReadWords<'a>,
-    /// Whether the link keeps the datagram it lends ([`SessionDatagramLink::keeps_input`]).
-    holds: bool,
+struct LinkSink<'a, L: ?Sized, F: ?Sized> {
+    link: &'a L,
     sink: &'a mut F,
 }
 
 #[cfg(feature = "rx-in-place")]
-impl<F: EventSink + ?Sized> EventSink for LinkSink<'_, F> {
+impl<L: SessionDatagramLink + ?Sized, F: EventSink + ?Sized> EventSink for LinkSink<'_, L, F> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.sink.event(event)
     }
@@ -448,7 +436,7 @@ impl<F: EventSink + ?Sized> EventSink for LinkSink<'_, F> {
     }
 
     fn takes_another(&mut self) -> bool {
-        self.words.takes()
+        self.link.takes_input()
     }
 
     fn end_records(&mut self) {
@@ -456,7 +444,7 @@ impl<F: EventSink + ?Sized> EventSink for LinkSink<'_, F> {
     }
 
     fn holds_datagram(&self) -> bool {
-        self.holds
+        self.link.keeps_input()
     }
 
     fn lend_rejoined(&mut self, message: &wz_session_core::byte_cells::KeptBytes) {
@@ -528,10 +516,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
 
     fn takes_input(&self) -> bool {
         (**self).takes_input()
-    }
-
-    fn read_words(&self) -> ReadWords<'_> {
-        (**self).read_words()
     }
 
     fn keeps_input(&self) -> bool {
@@ -615,10 +599,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn takes_input(&self) -> bool {
         (**self).takes_input()
-    }
-
-    fn read_words(&self) -> ReadWords<'_> {
-        (**self).read_words()
     }
 
     fn keeps_input(&self) -> bool {
@@ -2392,8 +2372,7 @@ impl<
             let engine = &mut self.engine;
             let received = link.recv_with(&mut |unit| {
                 let mut sink = LinkSink {
-                    words: link.read_words(),
-                    holds: link.keeps_input(),
+                    link,
                     sink: &mut *on_event,
                 };
                 turn.datagram(unit, engine, actions, &mut sink);
@@ -3021,10 +3000,6 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
 
     fn takes_input(&self) -> bool {
         self.0.takes_input()
-    }
-
-    fn read_words(&self) -> ReadWords<'_> {
-        self.0.read_words()
     }
 
     fn keeps_input(&self) -> bool {

@@ -10,8 +10,6 @@ use core::cell::Cell;
 
 // What a link is gated through: the round's gate.
 use wz_runtime_coop::session_drive::{SessionDatagramLink, WaitOn};
-#[cfg(any(test, wz_round))]
-use wz_session_core::driver_loop::ReadWords;
 #[cfg(wz_round)]
 use wz_session_core::limit_binding::Quota;
 #[cfg(wz_round)]
@@ -241,6 +239,7 @@ pub(crate) unsafe fn takes_a_group_read(
 pub(crate) struct RoundGate<P> {
     pump: P,
     round: PlacedRef<Round>,
+    room: ReadRoom,
     /// What the link's owner last learned of its stack: a session of several links reads only
     /// the stacks that may hold input, where one link alone has nothing to pass over.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -263,20 +262,16 @@ enum Stack {
 
 #[cfg(any(test, wz_round))]
 impl<P> RoundGate<P> {
-    /// `pump`, gated by `round` for the room `room` of one of its records, which the round judges
-    /// its table by as each record is written, for every gate of it ([`Round::gate_reads`]).
+    /// `pump`, gated by `round` for the room `room` of one of its records.
     ///
     /// # Safety
-    /// Made and asked by the session's step alone, which holds the session's lock and no borrow
-    /// of the round's table, and `round`'s owner outlives the gate (`Placed::share`).
-    ///
-    /// [`Round::gate_reads`]: wz_session_core::round::Round::gate_reads
+    /// Asked by the session's step alone, which holds the session's lock, and `round`'s owner
+    /// outlives the gate (`Placed::share`).
     pub(crate) unsafe fn new(pump: P, round: PlacedRef<Round>, room: ReadRoom) -> Self {
-        // SAFETY: the caller's contract.
-        unsafe { round.gate_reads(room) };
         Self {
             pump,
             round,
+            room,
             #[cfg(any(feature = "listen", feature = "group"))]
             stack: Cell::new(Stack::Unwaited),
         }
@@ -289,9 +284,10 @@ impl<P> RoundGate<P> {
     }
 
     /// Whether the round has the room of a record, and nothing a source outside the gate owes is
-    /// still to come before it: the words the round writes, which the read of a datagram is lent.
+    /// still to come before it.
     fn has_room(&self) -> bool {
-        self.round.room_words().takes()
+        // SAFETY: asked by the session's step alone, under the session's lock (`Self::new`).
+        !self.round.owes() && unsafe { self.round.has_room(self.room) }
     }
 
     /// Whether the link is held back from receiving: a record lies in the datagram it lent last
@@ -467,12 +463,6 @@ impl<P: SessionDatagramLink> SessionDatagramLink for RoundGate<P> {
     /// it lies where the rest does, and the records after it join it.
     fn takes_input(&self) -> bool {
         self.has_room() && self.pump.takes_input()
-    }
-
-    /// The read of a datagram reads the round's words before each record after the first, as
-    /// [`Self::takes_input`] asks them between datagrams.
-    fn read_words(&self) -> ReadWords<'_> {
-        self.pump.read_words().with_room(self.round.room_words())
     }
 
     fn keeps_input(&self) -> bool {

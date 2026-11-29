@@ -23,7 +23,6 @@ use wz_runtime_coop::session_drive::{SessionDatagramLink, WaitOn};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::{LockKind, Shared};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::driver_loop::{Established, ReadWords};
 use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 
 /// `pump`, which gives the session nothing from the moment `actions` is established until the
@@ -62,17 +61,6 @@ impl<P, C: ClockSource + 'static, K: LockKind, D: ?Sized + BoxedLinkDriver + 'st
     /// admitted it.
     fn shut(&self) -> bool {
         !self.admitted.get() && self.actions.is_established()
-    }
-}
-
-impl<P, C, K, D> Established for AdmissionGate<P, C, K, D>
-where
-    C: ClockSource + 'static,
-    K: LockKind,
-    D: ?Sized + BoxedLinkDriver + 'static,
-{
-    fn established(&self) -> bool {
-        self.actions.is_established()
     }
 }
 
@@ -150,13 +138,6 @@ where
         !self.shut() && self.pump.takes_input()
     }
 
-    /// The read of a datagram reads whether the link was admitted before each record after the
-    /// first, and asks whether its session is established only while it was not: the record that
-    /// completes the handshake is the last the read hands before the admission.
-    fn read_words(&self) -> ReadWords<'_> {
-        self.pump.read_words().with_admission(&self.admitted, self)
-    }
-
     fn keeps_input(&self) -> bool {
         self.pump.keeps_input()
     }
@@ -228,9 +209,6 @@ mod tests {
     /// The initiator puts the moment its handshake completes, and the acceptor's link is read
     /// through a gate: the handshake completes through it, the put waits in the link, and is
     /// delivered once the link is admitted. A link that is let go of unadmitted delivers nothing.
-    /// The words the gate lends a read say the same before each record: taken before the handshake
-    /// completes and after the admission, held between. Turned red by a gate whose words leave out
-    /// its admission (`AdmissionGate::read_words`).
     #[test]
     fn a_link_gives_the_session_nothing_between_its_handshake_and_its_admission() {
         let net = MemoryNetwork::new();
@@ -257,10 +235,6 @@ mod tests {
             )
             .expect("the acceptor's subscriber");
         let gate = Rc::new(AdmissionGate::new(pump, acceptor.clone()));
-        assert!(
-            gate.read_words().takes(),
-            "before its handshake completes, a read takes each record"
-        );
         let _acceptor_task = spawn_session(
             &local,
             gate.clone(),
@@ -313,16 +287,8 @@ mod tests {
             heard.lock().unwrap().is_empty(),
             "the acceptor's link gave the session a put before it was admitted"
         );
-        assert!(
-            !gate.read_words().takes(),
-            "established and not admitted, a read takes no further record"
-        );
 
         gate.grant();
-        assert!(
-            gate.read_words().takes(),
-            "admitted, a read takes each record"
-        );
         for _ in 0..16 {
             local.run_until_idle();
         }
