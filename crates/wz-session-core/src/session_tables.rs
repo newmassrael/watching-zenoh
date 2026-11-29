@@ -3614,8 +3614,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::declare_filter`], with the filter's key as its row keeps it, read where the row was
     /// put, as an entity's is ([`Declared::key`]).
-    // Out of line: an entity's filter and a key listener's are put by this one insert.
-    #[inline(never)]
     fn put_filter(
         &mut self,
         plane: Plane,
