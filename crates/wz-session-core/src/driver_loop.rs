@@ -1267,12 +1267,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// The record `record`, the view the walk read, of a frame at `sn` on the `reliable` channel
     /// and `priority` band: the one constructor, whatever the kind. Built by the unicast receive
     /// path (`lent_in_place`), the group's lent retractions, and the tests that stand in for them.
+    // The record's own condition, and then its callers', each written as the caller's own gate:
+    // the walk's `WalkedRecord::Lent` arm, the group's member scope and retractions, and the test
+    // modules (and tests) that make a record.
     #[cfg(all(
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
         any(
             feature = "codec-push",
             feature = "codec-request",
@@ -1285,17 +1283,137 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "codec-response-final", feature = "rx-response")
                 )
             )
+        ),
+        any(
+            // `lent_in_place`'s `WalkedRecord::Lent` arm.
+            all(
+                feature = "codec-frame",
+                any(
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                ),
+                any(
+                    feature = "codec-push",
+                    feature = "codec-request",
+                    feature = "codec-response",
+                    feature = "rx-lent-control"
+                ),
+                any(
+                    all(
+                        feature = "codec-push",
+                        any(
+                            all(
+                                feature = "alloc",
+                                any(
+                                    test,
+                                    not(feature = "rx-lent-control"),
+                                    feature = "routing-namespace"
+                                )
+                            ),
+                            feature = "rx-push"
+                        )
+                    ),
+                    feature = "codec-request",
+                    all(
+                        feature = "codec-response",
+                        any(
+                            all(
+                                feature = "alloc",
+                                any(
+                                    test,
+                                    not(feature = "rx-lent-control"),
+                                    feature = "routing-namespace"
+                                )
+                            ),
+                            feature = "rx-response"
+                        )
+                    ),
+                    all(feature = "rx-lent-control", feature = "rx-control"),
+                    all(
+                        feature = "rx-lent-control",
+                        feature = "codec-response-final",
+                        feature = "rx-response"
+                    )
+                )
+            ),
+            // `scope_lent_record`.
+            all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "session-unicast",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate"),
+                feature = "codec-join",
+                feature = "codec-close"
+            ),
+            // `MulticastDispatcher::hand_member_retractions`.
+            all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "session-unicast",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate"),
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close"
+            ),
+            // The tests that make a record of their own; the rest lie within the gates above.
+            all(
+                test,
+                any(
+                    // `observer`'s queryable interest replies.
+                    all(
+                        feature = "alloc",
+                        feature = "query-queryable",
+                        feature = "declare-queryable",
+                        any(feature = "liveliness-token", feature = "declare-subscriber"),
+                        feature = "interest-answer",
+                        feature = "rx-lent-control",
+                        feature = "rx-control"
+                    ),
+                    // `reply::in_place`.
+                    all(feature = "codec-response", feature = "query-reply"),
+                    // `pubsub::in_place`.
+                    all(feature = "alloc", feature = "pubsub-put"),
+                    // `query::in_place`.
+                    all(
+                        feature = "codec-request",
+                        feature = "alloc",
+                        feature = "query-queryable"
+                    ),
+                    // `slot_observer`'s record fan.
+                    all(
+                        feature = "codec-push",
+                        feature = "codec-declare",
+                        feature = "pubsub-put",
+                        feature = "declare-subscriber",
+                        feature = "rx-lent-control",
+                        feature = "rx-control"
+                    ),
+                    // `declare::lent_tests`.
+                    all(
+                        feature = "rx-lent-control",
+                        feature = "codec-declare",
+                        feature = "codec-response-final",
+                        feature = "declare-subscriber",
+                        feature = "declare-queryable",
+                        feature = "liveliness-token",
+                        feature = "liveliness-subscriber",
+                        feature = "liveliness-get",
+                        feature = "keyexpr-includes"
+                    )
+                )
+            )
         )
     ))]
-    #[cfg_attr(
-        not(any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )),
-        allow(dead_code)
-    )]
-    // Unused in a slot build that reads no kind of record (no `rx-*`, no request codec).
-    #[allow(dead_code)]
     pub(crate) fn of_frame(
         record: RecordView<'a, 'f>,
         reliable: bool,
