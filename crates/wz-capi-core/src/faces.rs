@@ -1190,7 +1190,9 @@ fn declare_subscriber_on(
     let row = session
         .register_subscriber_row_shared(keyexpr, options, callback)
         .ok()?;
-    let (mapping_id, suffix) = on_link(session, keyexpr, wire).names_in(keyexpr);
+    // The link's naming of the key outlives the announcement that borrows its suffix.
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
     // A link that refuses the declaration takes the row with it, as a refused declare did.
     let announced = session
         .announce_subscriber_row(&row, mapping_id, suffix)
@@ -1245,7 +1247,9 @@ fn declare_queryable_on(
     let row = session
         .register_queryable_row(keyexpr, options, callback)
         .ok()?;
-    let (mapping_id, suffix) = on_link(session, keyexpr, wire).names_in(keyexpr);
+    // The link's naming of the key outlives the announcement that borrows its suffix.
+    let on_wire = on_link(session, keyexpr, wire);
+    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
     // A link that refuses the declaration takes the row with it, as a refused declare did.
     let announced = session
         .announce_queryable_row(&row, mapping_id, suffix)
