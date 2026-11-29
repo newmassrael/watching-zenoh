@@ -406,7 +406,6 @@ use replay::{Replay, Retract, SendTo, TurnEnd};
 mod faces_added;
 
 mod transport;
-#[cfg(feature = "group")]
 use transport::TransportState;
 
 #[cfg(feature = "ticker")]
@@ -10560,7 +10559,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTx<'_, C, SinkOf<L>> = direct::FaceTx::deciding();
-        let core = match self.live_to_publish(droppable, deciding.leg_place()) {
+        // A put whose faces all rest goes to the groups alone, so its take is made at the place a
+        // send on a group is marked at: one behind such a send is dropped there and told, as a
+        // face's leg behind a send on its face is (`LinkRooms::for_held`).
+        #[cfg(feature = "group")]
+        let leg_place = if faces_awake {
+            deciding.leg_place()
+        } else {
+            Some(direct::GROUPS_LEG)
+        };
+        #[cfg(not(feature = "group"))]
+        let leg_place = deciding.leg_place();
+        let core = match self.live_to_publish(droppable, leg_place) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => return Ok(0),
             ToPublish::DroppedOn { told } => {
