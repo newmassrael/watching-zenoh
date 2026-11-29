@@ -135,4 +135,13 @@ constants there).
 
 | commit | step | what | tests |
 |---|---|---|---|
-| (this commit) | the design | sections 1 to 4 | none |
+| `69fab84797` | the design | sections 1 to 4 | none |
+| (next commit) | C1 | `OpenSnapshots` in `wz-capi-pico` `session.rs`: `OpenRequest` carries the snapshots as one value, zero-sized in a build without `engine-tokio`, `config-policy` and `config-limits`, whose `policy()` and `limits()` are `opening_policy()` and `opening_limits()`; the pair `resolve_open` composed in every other build. `open_on_coop` and `open_on_tokio` read the two from it | `open_snapshot_tests::a_region_build_opens_under_the_snapshots_its_config_resolves_to` (red if `OpenSnapshots` is not zero-sized there, or reads other values than `resolve_open` composes for an empty config and one naming a mode and an endpoint); `a_build_that_states_snapshots_opens_under_what_it_stated` (red if the stating builds read the build's constants) |
+
+**C1, expected, not measured.** `pico-client-coop-nostd` and `pico-api-coop-nostd` (both region
+builds): doors -150 to -400 (`open_request` no longer writes a `SessionPolicy` and a `SessionLimits`
+into its result; `z_open` reads neither back and folds `pico_unicast_batch`, `pico_lease_ms`,
+`pico_keep_alive`, `pico_link_rx`, `pico_link_policy`, `pico_session_timeouts` and the two
+timeouts to constants of the build); other areas 0. Open Ir -40 to -120 (one write and one read of
+the two values less); receive Ir 0 (no receive body is touched). The tokio engine's arm and the
+builds that state a policy or a limit: 0 (the same two values, carried in one field).

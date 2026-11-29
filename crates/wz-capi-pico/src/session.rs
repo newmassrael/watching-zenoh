@@ -1680,8 +1680,7 @@ unsafe fn open_request(
         start_admin_space,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
         tls,
-        policy,
-        limits: stated.limits,
+        snapshots: OpenSnapshots::resolved(policy, stated.limits),
         #[cfg(feature = "app-transport")]
         app_transport,
         #[cfg(any(not(feature = "engine-tokio"), feature = "shared-key-ids"))]
@@ -2067,6 +2066,126 @@ mod scouted_locators_tests {
     }
 }
 
+/// The policies and the session limits an open runs under, as [`OpenRequest`] carries them from
+/// the config's reading to the engine's open. A build whose every session opens by the region of its
+/// shape (`OPENS_BY_REGION`) has no config that states either, so both are the build's own
+/// ([`opening_policy`], [`opening_limits`]): carried as nothing, and read where the open hands the
+/// engine the numbers it takes from them, which are then constants of the build and not values
+/// written into the request and read back.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "config-policy", feature = "config-limits"))
+))]
+#[derive(Clone, Copy)]
+struct OpenSnapshots;
+
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(any(feature = "config-policy", feature = "config-limits"))
+))]
+impl OpenSnapshots {
+    /// The snapshots [`resolve_open`] composed, which no config of this build moves off the
+    /// build's own: what the open reads is those.
+    fn resolved(_policy: SessionPolicy, _limits: SessionLimits) -> Self {
+        Self
+    }
+
+    const fn policy(self) -> SessionPolicy {
+        opening_policy()
+    }
+
+    const fn limits(self) -> SessionLimits {
+        opening_limits()
+    }
+}
+
+/// See the region build's twin: a build whose config may state a policy or a limit carries what
+/// [`resolve_open`] composed.
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+#[derive(Clone, Copy)]
+struct OpenSnapshots {
+    policy: SessionPolicy,
+    limits: SessionLimits,
+}
+
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+impl OpenSnapshots {
+    fn resolved(policy: SessionPolicy, limits: SessionLimits) -> Self {
+        Self { policy, limits }
+    }
+
+    fn policy(self) -> SessionPolicy {
+        self.policy
+    }
+
+    fn limits(self) -> SessionLimits {
+        self.limits
+    }
+}
+
+#[cfg(test)]
+mod open_snapshot_tests {
+    use super::OpenSnapshots;
+
+    /// A region build's open carries no snapshot, and reads what `resolve_open` composes for any
+    /// config of the build: for one that states nothing and for one that names an endpoint and a
+    /// mode. Turned red by a source of a policy or a limit added to such a build's open without the
+    /// cfg of `OpenSnapshots` (the composed value then differs from the build's), or by
+    /// `OpenSnapshots::policy` or `limits` answering another value than the opening ones.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        not(any(feature = "config-policy", feature = "config-limits"))
+    ))]
+    #[test]
+    fn a_region_build_opens_under_the_snapshots_its_config_resolves_to() {
+        use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
+        use crate::result::Z_OK;
+        assert_eq!(core::mem::size_of::<OpenSnapshots>(), 0);
+        let mut named = ConfigState::default();
+        assert_eq!(named.insert(Z_CONFIG_MODE_KEY, "client"), Z_OK);
+        assert_eq!(
+            named.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            Z_OK
+        );
+        for cfg in [ConfigState::default(), named] {
+            let mut stated = crate::config_limits::Stated::OPENING;
+            let policy = super::resolve_open(&cfg, &mut stated).expect("a config of no statement");
+            let snapshots = OpenSnapshots::resolved(policy, stated.limits);
+            assert_eq!(snapshots.policy(), policy);
+            assert!(snapshots.limits() == stated.limits);
+            assert!(snapshots.limits() == super::opening_limits());
+        }
+    }
+
+    /// A build whose config may state its snapshots opens under what it was handed, not the
+    /// build's opening values. Turned red by `OpenSnapshots` reading the build's constants there.
+    #[cfg(any(
+        feature = "engine-tokio",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    #[test]
+    fn a_build_that_states_snapshots_opens_under_what_it_stated() {
+        use super::{SessionLimits, SessionPolicy};
+        let handed = if super::opening_limits() == SessionLimits::PICO_PRESET {
+            SessionLimits::PICO_PRESET_BOUND
+        } else {
+            SessionLimits::PICO_PRESET
+        };
+        let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), handed);
+        assert!(snapshots.limits() == handed);
+        assert_eq!(snapshots.policy(), SessionPolicy::defaults());
+    }
+}
+
 /// What `z_open` read off the C config and its options, for the engine that opens it.
 struct OpenRequest {
     /// The place the session's handle is installed in, taken before anything is opened.
@@ -2104,13 +2223,10 @@ struct OpenRequest {
     /// rustls configs from it, the cooperative engine the Mbed TLS channel's dial and listen.
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     tls: CapiTlsConfig,
-    /// The policies the session runs under ([`resolve_open`]), handed to the engine and kept
-    /// with the session's handle.
-    policy: SessionPolicy,
-    /// The session limits the session runs under, resolved with [`Self::policy`]: the engine's
-    /// tables are held to them, whichever engine the session opens on, and the session's handle
-    /// keeps them.
-    limits: wz_session_core::limits::SessionLimits,
+    /// The policies and the session limits the session runs under ([`resolve_open`]), handed to
+    /// the engine and kept with the session's handle: the engine's tables are held to the limits,
+    /// whichever engine the session opens on.
+    snapshots: OpenSnapshots,
     /// The transport the program supplies, when the config carries one: every link goes over it.
     #[cfg(feature = "app-transport")]
     app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
@@ -2153,8 +2269,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         #[cfg(feature = "admin-space")]
         start_admin_space,
         tls,
-        policy,
-        limits,
+        snapshots,
         #[cfg(feature = "app-transport")]
         app_transport,
         #[cfg(feature = "shared-key-ids")]
@@ -2162,6 +2277,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         #[cfg(feature = "time-base")]
         time_base,
     } = request;
+    let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(listen.as_deref(), !connect.is_empty(), &tx_queue, &limits);
@@ -2969,8 +3085,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
     let dial_whatami = request.dial_whatami;
-    let policy = request.policy;
-    let limits = request.limits;
+    let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
