@@ -5168,6 +5168,7 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
 
 /// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
 /// a link's dispatch hands it there and to no other plane (`Registry::dispatch_push`).
+#[cfg(any(wz_round, all(test, feature = "std")))]
 fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
