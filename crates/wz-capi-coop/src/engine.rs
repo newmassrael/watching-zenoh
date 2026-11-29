@@ -9824,11 +9824,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 continue;
             }
             // How the get's caller is told of its deadline is the get's own, kept in its row: a
-            // get told silently ends with the drop of its callback alone.
+            // get told silently ends with the drop of its callback alone. A call is begun only for
+            // a reply it will hand: a begun call holds the row until it is ended, so one begun and
+            // never made would keep the retired row, and with it the callback, for good.
             let timeout = match end {
-                GetEnd::TimedOut => tables
-                    .timeout_reply_of(handle)
-                    .zip(tables.begin_reply(handle).map(GetCall::new)),
+                GetEnd::TimedOut => tables.timeout_reply_of(handle).and_then(|reply| {
+                    tables
+                        .begin_reply(handle)
+                        .map(|call| (reply, GetCall::new(call)))
+                }),
                 GetEnd::Answered | GetEnd::Standing => None,
             };
             // The row's key is the key arena's, let go of under the session's lock: only its
