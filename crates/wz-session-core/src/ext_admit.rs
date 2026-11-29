@@ -1504,7 +1504,7 @@ impl<'a> ChainAdmission<'a> {
                 _ => {}
             }
         }
-        self.shown += 1;
+        self.shown = self.shown.saturating_add(1);
     }
 
     /// One entry of a Query's chain the read showed, decoded: judged and nothing kept. Out of line,
@@ -1526,7 +1526,7 @@ impl<'a> ChainAdmission<'a> {
     ) {
         self.enter(carrier);
         self.judge_shown(crate::ext_view::ExtEntryView::header(entry), None, entry);
-        self.shown += 1;
+        self.shown = self.shown.saturating_add(1);
     }
 
     /// The marker's own header when the entry `header` heads is the first shared-memory marker of

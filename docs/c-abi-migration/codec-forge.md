@@ -314,7 +314,8 @@ B2's owner, or after B2 has landed.
 
 - **W2: a declaration's envelope as its one entry.** `DeclarationOf`, the form every
   `LentDeclaration` arm composes and `DeclareWire::encode_source` writes, holds the envelope's
-  one `ext_qos` entry as `[ExtEntry; 1]`, walked by `BoundedIter::new` over that slice, where it
+  one `ext_qos` entry as `Option<ExtEntry>` (`None` for the token reply's envelope, which carries
+  none), walked by `BoundedIter::new` over that one entry, where it
   held a list of the codec's capacity (`Bounded<HeaplessVec<ExtEntry, 8>>`) that each of the
   thirteen arms built by `Bounded::one` and moved with the declaration. The walk yields the same
   item type (`&ExtEntryIn<Lent>`), so the one `write_envelope` instance is the same; the bytes are

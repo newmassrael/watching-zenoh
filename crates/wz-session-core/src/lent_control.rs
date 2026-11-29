@@ -326,9 +326,10 @@ impl<'a> DeclarationBody<'a> for UndeclToken<'a> {
 pub struct DeclarationOf<'a, B> {
     header: u8,
     interest_id: Option<u64>,
-    /// The envelope's one extension, the `ext_qos` of [`QOS_DECLARE`], held as that entry: a list
-    /// of the codec's capacity here was built, and moved with the declaration, in every composer.
-    qos: [ExtEntry<'a>; 1],
+    /// The envelope's one extension, the `ext_qos` of [`QOS_DECLARE`], held as that entry (a list
+    /// of the codec's capacity here was built, and moved with the declaration, in every composer);
+    /// `None` for an envelope that carries none, the token reply's.
+    qos: Option<ExtEntry<'a>>,
     body: B,
 }
 
@@ -339,7 +340,7 @@ impl<'a, B: DeclarationBody<'a>> DeclarationOf<'a, B> {
         Self {
             header: envelope_header(interest_id),
             interest_id,
-            qos: [qos_entry(QOS_DECLARE)],
+            qos: Some(qos_entry(QOS_DECLARE)),
             body,
         }
     }
@@ -364,7 +365,11 @@ impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
             1,
         >,
     > {
-        sce_forge_runtime::codec::BoundedIter::<_, { usize::MAX }, 1>::new(self.qos.iter())
+        self.qos.as_ref().and_then(|qos| {
+            sce_forge_runtime::codec::BoundedIter::<_, { usize::MAX }, 1>::new(
+                core::slice::from_ref(qos).iter(),
+            )
+        })
     }
     fn body(
         &self,
@@ -636,7 +641,7 @@ pub fn token_reply_declaration(
     Ok(DeclarationOf {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
         interest_id: Some(interest_id),
-        extensions: None,
+        qos: None,
         body: token_body(token_id, 0, Some(keyexpr))?,
     })
 }
@@ -1911,8 +1916,9 @@ mod tests {
 
     /// A declaration holds its envelope's one `ext_qos` entry and not a list of the codec's
     /// capacity, which every composer would build and move, and writes it as the lent `Declare`
-    /// writes its envelope, with and without the interest it answers. Turned red by an envelope
-    /// held as a list again, or by an entry other than the declare QoS.
+    /// writes its envelope, with and without the interest it answers, and an envelope that carries
+    /// none (the token reply's) as one with no chain. Turned red by an envelope held as a list
+    /// again, by an entry other than the declare QoS, or by `qos: None` writing a chain.
     #[test]
     fn a_declarations_envelope_is_its_one_qos_entry_and_not_a_list() {
         assert!(
@@ -1928,6 +1934,19 @@ mod tests {
             );
             assert_eq!(written, lent.encode_to_vec(), "{interest_id:?}");
         }
+        let bare = DeclarationOf {
+            header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
+            interest_id: Some(7),
+            qos: None,
+            body: final_body(),
+        };
+        let lent = Declare {
+            header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
+            interest_id: Some(7),
+            extensions: None,
+            body: DeclareVariant::CodecZenohDeclFinal(final_body()),
+        };
+        assert_eq!(one_kind(&bare).0, lent.encode_to_vec());
     }
 
     /// A declaration of one kind is the lent `Declare` of that kind, byte for byte, and
