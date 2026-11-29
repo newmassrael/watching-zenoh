@@ -3078,6 +3078,34 @@ pub struct OutboundMessage<'a> {
     pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
 }
 
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl<'a> OutboundMessage<'a> {
+    /// `outbound`, of `class`, written by `body`, counted on its conduit's band: the band a link
+    /// counts a message it sends on, before the link maps it to its conduits.
+    pub fn new(
+        outbound: Outbound,
+        class: crate::stats::NetworkStatsClass,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self {
+            outbound,
+            count: TxCount::new(outbound.conduit.priority, class),
+            body,
+        }
+    }
+}
+
 /// The transmit state of a multicast group: the conduits and frame numbers of a transport, over
 /// the transmit half of the one link it sends on, the group's send socket as a driver. A group
 /// writes its messages with the walk a unicast session writes with (`TxRoute::write`), compiled
@@ -5299,5 +5327,42 @@ mod group_conduit_tests {
         #[cfg(not(feature = "transport-qos"))]
         let expected = Priority::DEFAULT;
         assert_eq!(limits(true).conduit_of(Priority::DataHigh), expected);
+    }
+}
+
+#[cfg(all(test, feature = "transport-stats", feature = "codec-push"))]
+mod outbound_message_tests {
+    use super::{size_hint, Outbound, OutboundMessage, Priority};
+    use crate::sample::QosLevel;
+    use crate::stats::{MessageLabel, NetworkStatsClass};
+
+    /// A message a link sends is counted on its conduit's band with its class kept: a control
+    /// message of the default QoS on the Control band, a publication on its publisher's band.
+    /// Turned red by a count read off the message's own QoS (`OutboundMessage::new`), or one that
+    /// drops the class.
+    #[test]
+    fn a_links_message_is_counted_on_its_conduits_band() {
+        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            Ok(())
+        };
+        let class = NetworkStatsClass::control(MessageLabel::Interest);
+        let control = OutboundMessage::new(
+            Outbound::control(QosLevel::DEFAULT, true, size_hint(|| 0)),
+            class,
+            &body,
+        );
+        assert_eq!(control.count.priority(), Priority::Control);
+        assert_eq!(*control.count.class(), class);
+        let put = OutboundMessage::new(
+            Outbound::publication(
+                Priority::DataHigh,
+                false,
+                QosLevel::DEFAULT,
+                size_hint(|| 0),
+            ),
+            class,
+            &body,
+        );
+        assert_eq!(put.count.priority(), Priority::DataHigh);
     }
 }
