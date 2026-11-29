@@ -348,3 +348,10 @@ B12 with B6), `Connectivity::declare` and `link_of_row` (the face rows, B2 and B
 `queryable_sink_at::call` and `get_callback::call` (the receive's hand-off, the one-receive-walk
 lane), `z_liveliness_get` (its snapshot's own fan; one get body with the query's once B6 makes a get
 a row of the table set), the keyexpr bodies (client-l2, ledger attribution).
+
+| step | commit | what | tests |
+|---|---|---|---|
+| SC-1d | `acea086eea` | the scouted endpoints judged once, in the open, over its views (twin 611,285 measured) | as SC-1 |
+| SC-1e | `1168c627d2` | `HelloRow::locator_views`: one loop over the kept ends (the adapter chain of `FirstHello::views` read 1,656 B) | `scouting_host` tests read the views against the kept locators |
+| L4-10 | `486de92132` | `z_liveliness_get` a row of `get_door` (`GetFrom::Liveliness`); the snapshot's fan follows the shared adoption | `liveliness::tests::a_liveliness_get_on_no_session_drops_its_closure_once` |
+| L4-3 undone | `41cd57f18e` | L4-3's `TextSink` read 1,279 B in the twin against the 1,232 B of the three generic copies; undone, as a step that does not shrink | the existing `endpoint::tests` |
