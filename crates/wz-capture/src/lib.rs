@@ -5197,10 +5197,20 @@ fn message_in_unit<'a>(
 struct SerialEnvelope {
     interface: u32,
     header: u8,
-    /// [`serial::SerialFrame::first_packet_index`]: earlier than the anchor
-    /// when the frame spans packets, and what a release of containers lets the
-    /// message go by.
-    first_packet: usize,
+    /// How many packets before its anchor ([`serial::SerialFrame::packet_index`])
+    /// the frame began ([`serial::SerialFrame::first_packet_index`]): zero
+    /// unless the frame spans packets, and what a release of containers lets
+    /// the message go by.
+    ///
+    /// A distance and not the packet number, so the envelope stays the eight
+    /// bytes it was: a serial row's cost is held to a ceiling
+    /// (`memory_matrix`), and a packet number would have grown every row by
+    /// eight bytes for a figure that is zero on almost all of them. A frame
+    /// holds at most `wz_session_core::serial_link::SERIAL_MAX_COBS_BUF`
+    /// bytes and every packet carries at least one, so the distance fits; one
+    /// that did not would read `u16::MAX`, which names a LATER first packet
+    /// and keeps the message, whose bytes this dissection owns.
+    packets_back: u16,
 }
 
 /// How a flow keeps the messages it reads off its own reassembled stream or out
@@ -9605,7 +9615,10 @@ impl Dissection {
                 self.serial_origins.push_back(SerialEnvelope {
                     interface: frame.interface,
                     header: frame.header,
-                    first_packet: frame.first_packet_index,
+                    packets_back: u16::try_from(
+                        frame.packet_index.saturating_sub(frame.first_packet_index),
+                    )
+                    .unwrap_or(u16::MAX),
                 });
             }
             match self.keep {
@@ -11023,11 +11036,24 @@ impl Dissection {
         // A serial message is anchored where its frame ended and goes by where
         // the frame began: one that spans the cut began in a packet that is
         // gone. The two lists move together, as they are appended together.
-        while self
+        while let Some(back) = self
             .serial_origins
             .front()
-            .is_some_and(|origin| origin.first_packet < first_packet)
+            .map(|origin| usize::from(origin.packets_back))
         {
+            // A serial row is pushed as a datagram, so its offset is the
+            // number of the packet it was anchored at.
+            let Some(anchor) = self
+                .serial_frames
+                .read(&messages::NoBytes)
+                .head(0)
+                .map(|head| head.stream_offset)
+            else {
+                break;
+            };
+            if anchor.saturating_sub(back) >= first_packet {
+                break;
+            }
             let Some(receipt) = self.serial_frames.discard_oldest(&messages::NoBytes) else {
                 break;
             };
@@ -11046,7 +11072,7 @@ impl Dissection {
         let kept = self
             .lent
             .as_deref()
-            .map(|held| alloc::sync::Arc::new(held.from_ordinal(below)));
+            .map(|held| alloc::sync::Arc::new(held.released_below(below)));
         if let Some(lent) = kept {
             for flow in self.flows.iter_mut() {
                 flow.lent = Some(lent.clone());

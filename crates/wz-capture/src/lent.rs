@@ -74,7 +74,7 @@ impl LentContainers {
     /// These containers without the ones numbered below `ordinal`: a place
     /// kept in one of those reads as no bytes from then on, and the caller's
     /// buffer is held no longer.
-    pub(crate) fn from_ordinal(&self, ordinal: usize) -> Self {
+    pub(crate) fn released_below(&self, ordinal: usize) -> Self {
         Self {
             pieces: self
                 .pieces
@@ -148,7 +148,7 @@ mod tests {
             .with(lent(b"def"), 3, 1)
             .with(lent(b"ghi"), 6, 2);
         assert_eq!(three.first_byte(), Some(0));
-        let kept = three.from_ordinal(1);
+        let kept = three.released_below(1);
         assert_eq!(
             kept.lent(1, 2),
             None,
@@ -160,12 +160,12 @@ mod tests {
         assert_eq!(kept.ordinal_of(4), Some(1));
         assert_eq!(kept.first_byte(), Some(3));
         assert_eq!(
-            three.from_ordinal(0).first_byte(),
+            three.released_below(0).first_byte(),
             Some(0),
             "nothing below 0"
         );
         assert_eq!(
-            three.from_ordinal(3).first_byte(),
+            three.released_below(3).first_byte(),
             None,
             "every one let go of"
         );
