@@ -1108,8 +1108,10 @@ enum PumpTx<'a, C: ClockSource> {
     ))]
     Shared(&'a dyn GroupTxAnswers),
     /// None could be made: the heap refused the driver's buffers or its cell, or the place of
-    /// fixed size held another's. The session is lost at its open, before it sends anything.
-    Unmade,
+    /// fixed size held another's. The session is lost at its open, before it sends anything. It
+    /// names the borrow the shared form holds, which a build with no shared form has no other
+    /// variant to name.
+    Unmade(core::marker::PhantomData<&'a ()>),
 }
 
 impl<C: ClockSource> PumpTx<'_, C> {
@@ -1117,7 +1119,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
     #[cfg(not(feature = "session-slot"))]
     fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
         GroupTransmit::new(params, transport.frame_budget(), &params.limits)
-            .map_or(Self::Unmade, Self::Own)
+            .map_or(Self::Unmade(core::marker::PhantomData), Self::Own)
     }
 
     /// [`Self::own`] with its driver in `place`.
@@ -1128,12 +1130,12 @@ impl<C: ClockSource> PumpTx<'_, C> {
         transport: &T,
     ) -> Self {
         GroupTransmit::placed(place, params, transport.frame_budget(), &params.limits)
-            .map_or(Self::Unmade, Self::Own)
+            .map_or(Self::Unmade(core::marker::PhantomData), Self::Own)
     }
 
     /// Whether a transmit state was made.
     fn made(&self) -> bool {
-        !matches!(self, Self::Unmade)
+        !matches!(self, Self::Unmade(_))
     }
 
     /// Offer the frame the driver holds to the socket again: whether it is still refused.
@@ -1146,7 +1148,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.offer_held(),
-            Self::Unmade => false,
+            Self::Unmade(_) => false,
         }
     }
 
@@ -1160,7 +1162,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.holds(),
-            Self::Unmade => false,
+            Self::Unmade(_) => false,
         }
     }
 
@@ -1175,7 +1177,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.lost().saturating_add(stage.dropped()),
-            Self::Unmade => 0,
+            Self::Unmade(_) => 0,
         }
     }
 
@@ -1190,7 +1192,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => Some(stage.stats()),
-            Self::Unmade => None,
+            Self::Unmade(_) => None,
         }
     }
 
@@ -1215,7 +1217,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                     true
                 });
             }
-            Self::Unmade => {}
+            Self::Unmade(_) => {}
         }
     }
 
@@ -1230,7 +1232,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => stage.batch_flush(),
-            Self::Unmade => {}
+            Self::Unmade(_) => {}
         }
     }
 
@@ -1255,7 +1257,7 @@ impl<C: ClockSource> PumpTx<'_, C> {
                 feature = "codec-push"
             ))]
             Self::Shared(stage) => pull(&**stage, next_tx),
-            Self::Unmade => {}
+            Self::Unmade(_) => {}
         }
     }
 }
@@ -1340,6 +1342,8 @@ struct PumpHost<'h, 'a, 'g, C: ClockSource> {
     runtime: &'a CoopRuntime<C>,
     iter: &'h mut usize,
     max_iters: Option<usize>,
+    // The borrow an offer of a build with no allocator holds; an owned offer holds none.
+    offers: core::marker::PhantomData<&'g ()>,
 }
 
 impl<C: ClockSource, T: GroupTransport> GroupHost<PumpLink<'_, T>> for PumpHost<'_, '_, '_, C> {
@@ -1794,6 +1798,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             runtime: self.runtime,
             iter: &mut self.iter,
             max_iters: self.max_iters,
+            offers: core::marker::PhantomData,
         };
         #[cfg(feature = "reassembly")]
         let chains = &mut self.reasm;

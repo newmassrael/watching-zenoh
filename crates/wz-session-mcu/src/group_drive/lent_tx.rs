@@ -23,6 +23,8 @@ use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
+#[cfg(feature = "transport-stats")]
+use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",

@@ -1587,8 +1587,6 @@ mod group_declarations_written_from_parts {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let owned = crate::declare_build::build_group_announcement(what, 5, key)
-                    .expect("an owned announcement");
                 let tally = multicast_tx_group_announcement(what, 5, key, |m| m.count)
                     .expect("an announcement written from its parts");
                 assert_eq!(*tally.class(), declare, "{what:?} on {key:?}");
