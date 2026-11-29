@@ -1391,13 +1391,20 @@ impl ValueFacts {
     const fn of(size: usize, zid_at: usize, texts_at: Option<usize>) -> Self {
         assert!(size <= u16::MAX as usize, "a value's size fits its facts");
         assert!(
-            zid_at + core::mem::size_of::<z_id_t>() <= size,
+            matches!(
+                zid_at.checked_add(core::mem::size_of::<z_id_t>()),
+                Some(end) if end <= size
+            ),
             "the zid lies within the value"
         );
         let texts_at = match texts_at {
             Some(at) => {
+                let texts_end = match LINK_TEXTS.checked_mul(core::mem::size_of::<ConnText>()) {
+                    Some(len) => at.checked_add(len),
+                    None => None,
+                };
                 assert!(
-                    at + LINK_TEXTS * core::mem::size_of::<ConnText>() <= size,
+                    matches!(texts_end, Some(end) if end <= size),
                     "the texts lie within the value"
                 );
                 Some(at as u16)
@@ -1415,9 +1422,22 @@ impl ValueFacts {
 /// How many texts a link owns: its `src` and its `dst`, one right after the other.
 const LINK_TEXTS: usize = 2;
 
+/// Where a field `inner` bytes into a part that lies `outer` bytes into a value lies in the
+/// value. Its callers are statics' and consts' values, so an overflow is a build that does not
+/// compile, as the facts' own bounds are.
+const fn nested_at(outer: usize, inner: usize) -> usize {
+    match outer.checked_add(inner) {
+        Some(at) => at,
+        None => panic!("a nested field's offset fits a usize"),
+    }
+}
+
 const _: () = assert!(
     core::mem::offset_of!(z_loaned_link_t, dst)
-        == core::mem::offset_of!(z_loaned_link_t, src) + core::mem::size_of::<ConnText>(),
+        == nested_at(
+            core::mem::offset_of!(z_loaned_link_t, src),
+            core::mem::size_of::<ConnText>()
+        ),
     "a link's dst lies right after its src"
 );
 
@@ -1435,19 +1455,23 @@ static LINK: ValueFacts = ValueFacts::of(
 
 static TRANSPORT_EVENT: ValueFacts = ValueFacts::of(
     core::mem::size_of::<z_loaned_transport_event_t>(),
-    core::mem::offset_of!(z_loaned_transport_event_t, transport)
-        + core::mem::offset_of!(z_loaned_transport_t, zid),
+    nested_at(
+        core::mem::offset_of!(z_loaned_transport_event_t, transport),
+        core::mem::offset_of!(z_loaned_transport_t, zid),
+    ),
     None,
 );
 
 static LINK_EVENT: ValueFacts = ValueFacts::of(
     core::mem::size_of::<z_loaned_link_event_t>(),
-    core::mem::offset_of!(z_loaned_link_event_t, link)
-        + core::mem::offset_of!(z_loaned_link_t, zid),
-    Some(
-        core::mem::offset_of!(z_loaned_link_event_t, link)
-            + core::mem::offset_of!(z_loaned_link_t, src),
+    nested_at(
+        core::mem::offset_of!(z_loaned_link_event_t, link),
+        core::mem::offset_of!(z_loaned_link_t, zid),
     ),
+    Some(nested_at(
+        core::mem::offset_of!(z_loaned_link_event_t, link),
+        core::mem::offset_of!(z_loaned_link_t, src),
+    )),
 );
 
 // The bodies take the facts last: an export's own arguments then stay in the registers they
