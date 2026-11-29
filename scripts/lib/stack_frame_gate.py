@@ -716,7 +716,11 @@ IMAGES = (
         # no-heap integration tree: the dial's claim of a slot (`SessionSlots::claim_with`,
         # 1,648 bytes, the largest frame of the image) above the channel's handshake. Which
         # frames grew was not attributed.
-        peak=5040,
+        # 4,248 bytes over 25 frames on 2026-11-29, read by scripts/kit-lane.sh build at main
+        # 93f372edb with the sealed replies of D21: the dial's claim of a slot
+        # (`SessionSlots::claim_with`) is 784 bytes on the admin node's chain; which frames fell
+        # here was not attributed.
+        peak=4248,
     ),
     # The fixed-memory ADMIN node over Zephyr's sockets and the secure channel on the T2G kit
     # (`overlays/t2g_admin_fixed_tls.conf`, decision D14 of docs/session-lifecycle-intent.md): it listens,
@@ -754,7 +758,10 @@ IMAGES = (
         # handshake. The claim holds the stream driver it makes, which grew by the ring of frames
         # a stream link owes its stream (the fixed client over the channel's row); the rest of
         # the 592 was not attributed.
-        peak=11000,
+        # 10,368 bytes over 26 frames on 2026-11-29, read by scripts/kit-lane.sh build at main
+        # 93f372edb with D21 and D25: `wz_app_main` 2,016, `fixed_admin::start` 4,336, the dial's
+        # claim of a slot (`SessionSlots::claim_with`) 784 above the channel's handshake.
+        peak=10368,
     ),
     # The pico C ABI on the cooperative engine for Zephyr, arm W of the MCU speed matrix
     # (`deploy/zephyr-mcu-speed`, `scripts/mcu-speed.sh`, which runs this row on each image of the

@@ -1567,7 +1567,7 @@ unsafe fn declare_subscriber_state(
     };
     let subscriber = {
         let miss = miss.clone();
-        let mut inner = crate::sub::make_subscriber_callback(cclosure);
+        let inner = crate::sub::make_subscriber_callback(cclosure);
         EngineSubscriber::declare_with_miss_listener(
             &engine,
             ke.clone(),

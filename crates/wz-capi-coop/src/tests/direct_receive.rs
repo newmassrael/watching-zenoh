@@ -46,24 +46,20 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
         // Whether each reply's callback found the session free, and the reply's payload.
         type Seen = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
         let seen: Seen = Arc::default();
-        let mut session = Some(EngineHold::downgrade(&engine));
+        let session = EngineHold::downgrade(&engine);
+        let into = seen.clone();
         let issued = engine.get_on_wire(
             "demo/g/a",
             &WireKey::literal(),
             &super::get::remote_get()
                 .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
             None,
-            &mut || {
-                let seen = seen.clone();
-                let session = session.take();
-                ReplyCallback::shared(move |view: &dyn ReplyView| {
-                    let free = session
-                        .as_ref()
-                        .and_then(|session| session.upgrade())
-                        .is_some_and(|engine| engine.session_is_free());
-                    seen.lock().unwrap().push((free, view.payload().to_vec()));
-                })
-            },
+            ReplyCallback::shared(move |view: &dyn ReplyView| {
+                let free = session
+                    .upgrade()
+                    .is_some_and(|engine| engine.session_is_free());
+                into.lock().unwrap().push((free, view.payload().to_vec()));
+            }),
         );
         assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
         assert_eq!(
@@ -1165,7 +1161,8 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
-/// (`FaceTx::reaches`), or a groups' leg handed to a session that joined none
+/// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
+/// `CoopEngine::mark_faces_up`), or a groups' leg handed to a session that joined none
 /// (`CoopEngine::on_groups_leg`).
 #[cfg(not(wz_round))]
 #[test]

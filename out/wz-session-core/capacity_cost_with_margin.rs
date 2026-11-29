@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn capacity_cost_with_margin(cost_ns: u64, margin: u64) -> u64 {
     return u64::saturating_mul(cost_ns, margin);
 }

@@ -48,9 +48,9 @@ pub use plans::{
     parse_heartbeat_source, recovered_sample_from_reply, recovery_query_timeout_ms,
     AdvPublisherSource, PendingGets, RecoveredView,
 };
-#[cfg(feature = "advanced-recovery")]
-pub use state::RecoveryRequest;
 pub use state::{
     lock_state, owned_samples, Delivery, Miss, MissHandlers, OnSample, SampleMissListener, State,
     StateCell, StateLock,
 };
+#[cfg(feature = "advanced-recovery")]
+pub use state::{RecoveryRequest, SourceTag};

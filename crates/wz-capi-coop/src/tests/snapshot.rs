@@ -13,9 +13,13 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyView};
 
+use super::get::settle;
+use super::sim::{each_seed, Sim};
 use super::{open, until, CatchAll, Command, Engine, Router};
+use crate::{CoopEngine, CoopLinks};
+use wz_runtime_coop::ClockSource;
 
 /// What a leg's callback saw: each reply as its kind, key and payload, and whether the callback
 /// has been dropped.
@@ -25,7 +29,7 @@ struct Leg {
     ended: bool,
 }
 
-/// Owned by a leg's callback, so the leg is marked ended when the callback is dropped.
+/// Owned by the snapshot's callback, so it is marked ended when the callback is dropped.
 struct Ends(Arc<Mutex<Leg>>);
 
 impl Drop for Ends {
@@ -36,7 +40,7 @@ impl Drop for Ends {
 
 /// Ask which tokens are alive on `keyexpr`, its legs recorded in what is returned, each holding
 /// `registration` (the get's fan, which is its registration on its token) when there is one, as a
-/// C get's callbacks hold theirs.
+/// C get's callbacks hold theirs. Its deadline is told by reply.
 fn ask(
     engine: &Engine,
     keyexpr: &str,
@@ -44,21 +48,47 @@ fn ask(
     fan: Option<&CancellableFan>,
     registration: Option<Strong<CancellableFan>>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_told(
+        engine,
+        keyexpr,
+        timeout_ms,
+        DeadlineTold::Reply,
+        fan,
+        registration,
+    )
+}
+
+/// [`ask`], its deadline told as `told` says, of any engine: the simulated world's as well as one
+/// on the host's links.
+fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    timeout_ms: u32,
+    told: DeadlineTold,
+    fan: Option<&CancellableFan>,
+    registration: Option<Strong<CancellableFan>>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
-    let issued =
-        engine.liveliness_get_on_wire(keyexpr, &WireKey::literal(), timeout_ms, fan, &mut || {
-            let ends = Ends(seen.clone());
-            let registration = registration.clone();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let _held = &registration;
-                ends.0.lock().unwrap().replies.push((
-                    view.kind(),
-                    view.keyexpr().to_owned(),
-                    view.payload().to_vec(),
-                ));
-            })
-        });
+    let ends = Ends(seen);
+    let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+        let _held = &registration;
+        ends.0.lock().unwrap().replies.push((
+            view.kind(),
+            view.keyexpr().to_owned(),
+            view.payload().to_vec(),
+        ));
+    });
+    let issued = engine.liveliness_get_on_wire(
+        wz_capi_port::LivelinessGetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            timeout_ms,
+            told,
+        },
+        fan,
+        callback,
+    );
     (issued, leg)
 }
 
@@ -109,8 +139,8 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     );
 }
 
-/// A snapshot asked of a closed session is refused as closed and mints no leg: it is not answered
-/// as one that reached nobody.
+/// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with
+/// no reply: it is not answered as one that reached nobody.
 #[test]
 fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     let router = Router::start(CatchAll::None);
@@ -120,8 +150,8 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     assert_eq!(issued, Err(Refusal::Closed));
     let leg = leg.lock().unwrap();
     assert!(
-        leg.replies.is_empty() && !leg.ended,
-        "no leg was minted, so none ended"
+        leg.replies.is_empty() && leg.ended,
+        "its callback was dropped in the call, with no reply"
     );
 }
 
@@ -232,6 +262,51 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
         before + 1,
         "the Interest went out"
     );
+}
+
+/// A snapshot told of its deadline silently, as a zenoh-pico liveliness get is, ends at its
+/// deadline with the drop of its callback alone: no reply, the timeout's included. The CONTROL is
+/// the leg halfway, still open, and the Interest, which went out; the snapshot told by reply is
+/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Run in the simulated world, whose clock the
+/// test moves, so the verdict reads no wall clock. Turned red by the snapshot's row begun without
+/// the `told` it was asked with, or by the deliveries beginning a call for a timeout they do not
+/// hand, which holds the retired row and its callback for good.
+#[test]
+fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        settle(&sim, &router, &engine, Command::MuteInterests);
+        let before = router.seen(|s| s.interests);
+        let asked = sim.clock().now_us();
+        let (issued, leg) = ask_told(
+            &engine,
+            "demo/snap/a",
+            300,
+            DeadlineTold::Silent,
+            None,
+            None,
+        );
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "half the deadline", || {
+            sim.clock().now_us() - asked >= 150_000
+        });
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: open before its deadline"
+        );
+        sim.steps_with_time(&engine, 10, "the deadline", || leg.lock().unwrap().ended);
+        let took = sim.clock().now_us() - asked;
+        assert!(took >= 300_000, "ended early: {took} us");
+        let replies = leg.lock().unwrap().replies.clone();
+        assert!(replies.is_empty(), "{replies:?}");
+        assert_eq!(
+            router.seen(|s| s.interests),
+            before + 1,
+            "the Interest went out"
+        );
+    });
 }
 
 /// A session that has handed out every `u32` interest id asks no face: the snapshot is issued on

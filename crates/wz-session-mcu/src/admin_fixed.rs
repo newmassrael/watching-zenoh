@@ -1315,7 +1315,7 @@ impl<E, K: seal::Es256Signer, const N: usize> FixedSeal<E, K, N> {
 
 #[cfg(feature = "sealed-commands")]
 impl<E: seal::Es256, K, const N: usize> SealVerifier for FixedSeal<E, K, N> {
-    fn verify(&self, bytes: &[u8]) -> Result<seal::Verified, SealRefused> {
+    fn verify<'b>(&self, bytes: &'b [u8]) -> Result<seal::Verified<'b>, SealRefused> {
         let node = wz_runtime_coop::cs::with(|cs| {
             let state = self.state.borrow(cs).try_borrow().ok()?;
             state.as_ref().map(|state| state.node)
@@ -1324,7 +1324,7 @@ impl<E: seal::Es256, K, const N: usize> SealVerifier for FixedSeal<E, K, N> {
         seal::verify_sealed(bytes, &node, &self.es256).map_err(SealRefused::from)
     }
 
-    fn check(&self, sealed: &seal::Sealed) -> Result<(), SealRefused> {
+    fn check(&self, sealed: &seal::Sealed<'_>) -> Result<(), SealRefused> {
         wz_runtime_coop::cs::with(|cs| {
             let state = self
                 .state
@@ -1336,7 +1336,7 @@ impl<E: seal::Es256, K, const N: usize> SealVerifier for FixedSeal<E, K, N> {
         })
     }
 
-    fn take(&self, verified: seal::Verified) -> Result<seal::Sealed, SealRefused> {
+    fn take<'b>(&self, verified: seal::Verified<'b>) -> Result<seal::Sealed<'b>, SealRefused> {
         wz_runtime_coop::cs::with(|cs| {
             let mut state = self
                 .state
@@ -1626,7 +1626,7 @@ mod sealed_tests {
         let command = seal::Command {
             verb,
             node: NODE.commander(),
-            object: seal::Object {
+            object: seal::Object::Peer {
                 peer: zid(PEER),
                 generation: None,
             },

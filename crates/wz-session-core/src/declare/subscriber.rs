@@ -14,22 +14,9 @@
 //! directly — no extension-trait split (R311dn-pre lift made this
 //! possible).
 
-// R311gb (Track 2) — String / Vec back the `alloc` wire side
-// (the dispatch params); the peer `declared` membership table is a
-// `DeclaredKeys` (S9a): the map it always was on the growable backing and a
-// bounded table on the fixed one. The no-alloc control plane stores observers in a
-// `BoundedVec` and fires through the borrowed `DeclView` seam.
-#[cfg(feature = "storage-profile")]
-use crate::bounded::EpochCounter;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::bounded::KeyUnkept;
+// The peer's declarations, the observers and the matching watches are the one body of
+// `super::remote`, which every kind shares; this table and this peer pass the subscriber's kind.
 use crate::bounded::{Profile, Static, Storage};
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::id_map::key_text_within;
-#[cfg(feature = "storage-profile")]
-use crate::id_map::{DeclaredKeys, FixedIdMap, IdMap, IdRead, KeyText, PeerIds};
-#[cfg(feature = "storage-profile")]
-use crate::row_pool::PeerSlot;
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
@@ -40,38 +27,32 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
 ))]
 use wz_codecs::lent::DeclareVariant;
 
-// The shared [`DeclObserverPair`] holds the bounded observer lists +
-// install/fire SSOT; `DeclSink` / `UndeclSink` (bounds) + `DeclView`
-// (no-heap fire currency) are unconditional; the `BorrowedDecl` builder +
-// `Boxed*` adapters + the wire-codec / envelope imports carry the
-// narrower gates.
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::decl_sink::BorrowedDecl;
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
-use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
-#[cfg(feature = "storage-profile")]
-use crate::declare::declared_intersects;
+use crate::decl_sink::{DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
-use crate::declare::matching::{BoxedMatchingSink, MatchingWatchList};
+use crate::declare::matching::BoxedMatchingSink;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::driver_loop::DriverLoopOutcome;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::driver_loop::IterationEvent;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
+use crate::wireexpr_resolve::MappingSpaces;
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-declare", feature = "session-matching")
+))]
+use super::remote::Criterion;
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
+use super::remote::DeclKind;
+use super::remote::{RemoteDeclPeer, RemoteDeclTable};
+
+/// The kind every body of this table and this peer is passed.
+#[cfg(any(feature = "storage-profile", feature = "alloc"))]
+const KIND: DeclKind = DeclKind::Subscriber;
 
 /// R311y797 — everything a publisher's matching verdict depends on, as
 /// one value: the keyexpr it publishes on and the locality it is willing
@@ -133,19 +114,19 @@ impl PublisherCriterion {
     }
 }
 
-/// R311y797 — the REMOTE half of a publisher's verdict: does any
-/// currently-declared peer subscriber intersect `criterion.keyexpr`, AND
-/// does the publisher admit a remote destination at all? A free fn for
-/// the same reason [`declared_intersects`] is one — the watch-list sweep
-/// consults the membership table while the watch list itself is mutably
-/// borrowed.
-#[cfg(feature = "alloc")]
-fn declared_reaches<'a, M, K>(declared: &M, criterion: &PublisherCriterion) -> bool
-where
-    M: IdRead<'a, K>,
-    K: AsRef<str> + 'a,
-{
-    criterion.locality.allows_remote() && declared_intersects(declared, &criterion.keyexpr)
+/// The session's own half of a publisher's verdict, as the one table asks it of a criterion: a
+/// querier's criterion is not this table's.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-declare", feature = "session-matching")
+))]
+fn publisher_half<'l>(
+    local: &'l dyn Fn(&PublisherCriterion) -> bool,
+) -> impl Fn(&Criterion) -> bool + 'l {
+    move |criterion: &Criterion| match criterion {
+        Criterion::Publisher(publisher) => local(publisher),
+        Criterion::Querier(_) => false,
+    }
 }
 
 /// Application-layer registry tracking the peer's outbound
@@ -176,148 +157,28 @@ pub struct RemoteSubscriberTable<
     U: UndeclSink,
     P: Storage = Profile,
     M: MatchingReport = DefaultMatchingReport,
-> {
-    /// R311gb (Track 2) — the shared 2-list observer machinery
-    /// (`on_decl` + `on_undecl`, install + fire), composed from
-    /// [`crate::decl_sink::DeclObserverPair`] so the fan-out logic lives
-    /// once across the three `DeclSink` registries. `D = BoxedDeclSink` /
-    /// `U = BoxedUndeclSink` on AP (heap closures), consumer-supplied
-    /// closed `enum`s on MCU.
-    observers: DeclObserverPair<D, U, P>,
-    /// R311kh — matching-listener watches (pico `Z_FEATURE_MATCHING`):
-    /// re-evaluated against the peer's `declared` table on every membership
-    /// mutation, firing each watch's sink on a verdict flip. The
-    /// listener form of the polling `has_matching` consult.
-    ///
-    /// A watch has no session key, so a table that serves several peers
-    /// re-evaluates it against whichever peer's declaration just arrived: the
-    /// listener is a single-session facility, and no image that holds more than
-    /// one session selects `session-matching` (its sinks are heap closures).
-    #[cfg(all(feature = "session-matching", feature = "alloc"))]
-    matching_watches: MatchingWatchList<M, PublisherCriterion>,
-    /// The sink type of a build with no matching listener, which keeps none.
-    #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-    matching_watches: core::marker::PhantomData<M>,
-}
+>(RemoteDeclTable<D, U, P, M>);
 
 /// What ONE peer has declared as subscribers to this session: the table a peer
 /// writes. See [`RemoteSubscriberRegistry`].
-pub struct RemoteSubscriberPeer<P: Storage = Profile> {
-    /// R290 — peer-declared subscribers tracked by `{id -> resolved
-    /// keyexpr}`. Pub-side analogue of the `declared` map landed on
-    /// [`crate::declare::queryable::RemoteQueryableRegistry`] in R288.
-    /// Populated on every inbound `DeclSubscriber` whose keyexpr
-    /// resolves through the peer's alias table, and entries removed on
-    /// the matching `UndeclSubscriber`. Backbone for the publisher-
-    /// side `get_matching_status` consult which iterates this map at
-    /// query time to decide whether any currently-declared peer
-    /// subscriber's keyexpr intersects the publisher's keyexpr.
-    ///
-    /// Same by-id rationale as the Q-side: by-id membership
-    /// invariant, by-id Undecl removal, no ordering dependency on
-    /// the rare full-iteration consult path.
-    ///
-    /// R311gb (Track 2) — wire-side membership state (populated by
-    /// `dispatch_declare` consuming owned `Declare` records, read by
-    /// `has_matching`); `alloc`-gated per the borrow boundary. The
-    /// no-alloc control plane (observer lists + fan-out) does not depend
-    /// on it.
-    ///
-    /// S9a — a [`DeclaredKeys`]: a `HashMap` on the growable backing and, on the
-    /// fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`] rows whose full
-    /// state refuses a NEW id, counts it, and announces nothing for it.
-    #[cfg(feature = "storage-profile")]
-    declared: DeclaredKeys<P>,
-    /// The most declarations `declared` holds (`MAX_REMOTE_DECLS`): what the creator of the
-    /// session's tables resolved ([`Self::limit_to`]), the build's value until it does. A
-    /// growable table refuses nothing by its room, so this is what bounds it; where the build
-    /// fixes the bound to the table's capacity it is held in no byte and the table refuses
-    /// alone.
-    #[cfg(feature = "storage-profile")]
-    quota: crate::limits::MaxRemoteDeclsHeld,
-    /// The longest keyexpr a row holds (`MAX_KEYEXPR_BYTES`): what the creator of the session's
-    /// tables resolved ([`Self::limit_keys_to`]), the build's value until it does. A
-    /// `DeclSubscriber` whose keyexpr is longer is refused and counted in `oversize`, as one a
-    /// fixed row cannot hold is.
-    #[cfg(feature = "storage-profile")]
-    key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// `DeclSubscriber`s refused because their keyexpr is longer than the table's
-    /// text (a [`DeclaredKeys`] row holds [`crate::caps::MAX_KEYEXPR_BYTES`] bytes
-    /// on the fixed backing). Counted with the table's own refusals.
-    #[cfg(feature = "storage-profile")]
-    oversize: u32,
-    /// `UndeclSubscriber`s that named an id the table does not hold ([`Self::unknown_undeclares`]).
-    #[cfg(feature = "storage-profile")]
-    unknown_undeclares: u32,
-    /// Where the rows keep their keys ([`Storage::Keys`]): the session's key arena on the lent
-    /// policy, handed over with the session's other tables ([`Self::keep_keys_in`]). A
-    /// `DeclSubscriber` whose key finds no room there is dropped and counted with the table's
-    /// refusals, as one the table has no room for is.
-    #[cfg(feature = "storage-profile")]
-    keys: P::Keys,
-    /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of
-    /// the initial interest ([`crate::extbound::INITIAL_INTEREST_ID`]). Until then `declared`
-    /// is what has ARRIVED, not what the peer holds, and a sender must not read an absent
-    /// subscriber as no subscriber. Cleared with the table when the link is lost.
-    #[cfg(feature = "storage-profile")]
-    initial_final: bool,
-    /// Moves after every change to `declared`: a shared counter on a policy that can
-    /// share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
-    #[cfg(feature = "storage-profile")]
-    epoch: P::Epoch,
-    /// The declarations that name a keyexpr the peer had already declared under another id,
-    /// `{id -> the id the application was told the keyexpr under}`. A peer says one entity
-    /// twice when it announces a subscriber and then answers an interest for it (a member of a
-    /// multicast group does both), and the application is told the entity once: what a peer
-    /// has declared is a set of keyexprs, as upstream's hat holds one registration per face and
-    /// resource (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn register_subscriber`). The
-    /// rows stay in `declared`, so a withdrawal by either id and the matching watches read what
-    /// they always read; only the events the observers hear are one per entity.
-    #[cfg(feature = "alloc")]
-    aliases: crate::id_map::DeclaredAliases<P>,
-    /// Names the policy where no field above does (a build without the session
-    /// machinery). Zero-sized.
-    _policy: core::marker::PhantomData<P>,
-}
+pub struct RemoteSubscriberPeer<P: Storage = Profile>(RemoteDeclPeer<P>);
 
 impl<P: Storage> Default for RemoteSubscriberPeer<P> {
     fn default() -> Self {
-        Self {
-            #[cfg(feature = "storage-profile")]
-            declared: DeclaredKeys::<P>::default(),
-            #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            oversize: 0,
-            #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
-            #[cfg(feature = "storage-profile")]
-            keys: Default::default(),
-            #[cfg(feature = "storage-profile")]
-            initial_final: false,
-            #[cfg(feature = "storage-profile")]
-            epoch: <P::Epoch as Default>::default(),
-            #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::default(),
-            _policy: core::marker::PhantomData,
-        }
+        Self(RemoteDeclPeer::default())
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the declared keys are a `FixedIdMap` and the
-// repeated declarations a static sequence (both `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`),
-// bounds of nothing until the session states them; the key arena handle is a `LentKeys` of none;
-// every count is zero, the initial final not yet seen is `false` and the epoch is no bytes.
-unsafe impl crate::bounded::ZeroEmpty for RemoteSubscriberPeer<crate::bounded::Region> {}
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> RemoteSubscriberPeer<P> {
     /// Where a table at `at` keeps its handle to the key arena: the key line of a description
     /// ([`place_region`](crate::key_arena::place_region)) that hands it the arena.
     pub const fn key_line(at: usize) -> usize {
-        at.wrapping_add(core::mem::offset_of!(Self, keys))
+        RemoteDeclPeer::<P>::key_line(at.wrapping_add(core::mem::offset_of!(Self, 0)))
     }
 }
 
@@ -325,27 +186,7 @@ impl RemoteSubscriberPeer<Static> {
     /// A peer of the static policy that has declared nothing. `const`, so a session
     /// slot that holds one can be a `static`.
     pub const fn new_static() -> Self {
-        Self {
-            #[cfg(feature = "storage-profile")]
-            declared: FixedIdMap::new(),
-            #[cfg(feature = "storage-profile")]
-            quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-            #[cfg(feature = "storage-profile")]
-            oversize: 0,
-            #[cfg(feature = "storage-profile")]
-            unknown_undeclares: 0,
-            #[cfg(feature = "storage-profile")]
-            keys: crate::bounded::InlineKeys,
-            #[cfg(feature = "storage-profile")]
-            initial_final: false,
-            #[cfg(feature = "storage-profile")]
-            epoch: (),
-            #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::new_static(),
-            _policy: core::marker::PhantomData,
-        }
+        Self(RemoteDeclPeer::new_static())
     }
 }
 
@@ -372,9 +213,11 @@ impl RemoteSubscriberPeer<crate::bounded::Lent> {
     /// first.
     pub fn keep_rows_in(
         &mut self,
-        rows: crate::row_pool::RowSpace<crate::row_pool::Keyed<crate::key_arena::KeyRef>>,
+        rows: crate::row_pool::RowSpace<
+            crate::row_pool::Keyed<crate::id_map::PeerDeclaration<crate::bounded::Lent>>,
+        >,
     ) {
-        self.declared.attach(&rows);
+        self.0.keep_rows_in(rows);
     }
 
     /// Keep the repeats of the subscribers the peer declares from here on in rows of `repeats`, the
@@ -384,7 +227,7 @@ impl RemoteSubscriberPeer<crate::bounded::Lent> {
         &mut self,
         repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
     ) {
-        self.aliases.attach(&repeats);
+        self.0.keep_repeat_rows_in(repeats);
     }
 }
 
@@ -397,7 +240,7 @@ impl RemoteSubscriberPeer<crate::bounded::Heap> {
     /// The counter that moves after every change to what this peer has declared, to be
     /// read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        self.epoch.clone()
+        self.0.epoch()
     }
 }
 
@@ -406,51 +249,21 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// subscriber mean no subscriber: before it, a declaration may simply not have arrived.
     #[cfg(feature = "storage-profile")]
     pub fn initial_declarations_final(&self) -> bool {
-        self.initial_final
+        self.0.initial_declarations_final()
     }
 
-    /// A `DeclareFinal` of interest `interest_id` arrived, in either form a frame's records
-    /// take: only the initial interest's ends the peer's first burst of declarations, another
-    /// interest's final being some other plane's answer. The counter moves, because an answer
-    /// kept against it (a write filter's) changes with this.
-    #[cfg(all(
-        feature = "codec-declare",
-        any(
-            feature = "alloc",
-            all(feature = "storage-profile", feature = "rx-lent-control")
-        )
-    ))]
-    fn final_arrived(&mut self, interest_id: Option<u64>) {
-        if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.initial_final {
-            self.initial_final = true;
-            self.changed();
-        }
-    }
-
-    /// Move the counter: what a change to `declared` ends with.
-    #[cfg(feature = "storage-profile")]
-    #[inline]
-    fn changed(&self) {
-        self.epoch.moved();
-    }
-
-    /// R290 — count of currently-declared peer subscribers (those
-    /// whose inbound `DeclSubscriber` has been dispatched and whose
-    /// `UndeclSubscriber` has not). Pub-side mirror of the Q-side
-    /// `declared_count`.
+    /// Count of currently-declared peer subscribers (those whose inbound `DeclSubscriber` has
+    /// been dispatched and whose `UndeclSubscriber` has not).
     #[cfg(feature = "storage-profile")]
     pub fn declared_count(&self) -> usize {
-        Self::declared_ref(&self.declared, &self.keys).count()
+        self.0.declared_count(KIND)
     }
 
-    /// R290 — iterate over currently-declared peer subscribers as
-    /// `(id, resolved_keyexpr)` pairs. Pub-side mirror of the Q-side
-    /// `iter_declared`. Ordering is unspecified.
+    /// The currently-declared peer subscribers as `(id, resolved_keyexpr)` pairs, in no
+    /// stated order.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .map(|(id, ke)| (id, ke.as_ref()))
+        self.0.iter_declared(KIND)
     }
 
     /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
@@ -460,9 +273,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     pub fn iter_declared_held(
         &self,
     ) -> impl Iterator<Item = (u64, &str, Option<&crate::key_arena::KeyRef>)> + '_ {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .map(|(id, ke)| (id, ke.as_ref(), crate::bounded::KeyBacking::held(ke)))
+        self.0.iter_declared_held(KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -471,16 +282,15 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// and the declarations already held are kept, as a lowered soft limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
-        self.quota = quota;
+        self.0.limit_to(quota);
     }
 
     /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
     /// resolved: a `DeclSubscriber` whose keyexpr is longer than `quota` admits is refused and
-    /// counted ([`Self::refusals`]), as one longer than a fixed row holds is, and the
-    /// declarations already held are kept.
+    /// counted ([`Self::refusals`]), and the declarations already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
-        self.key_quota = quota;
+        self.0.limit_keys_to(quota);
     }
 
     /// The quota the peer's declared keyexprs are held to (`MAX_KEYEXPR_BYTES`): what the
@@ -488,7 +298,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// it did.
     #[cfg(feature = "storage-profile")]
     pub fn key_quota(&self) -> crate::limits::MaxKeyexprBytesHeld {
-        self.key_quota
+        self.0.key_quota()
     }
 
     /// Keep the keys of the rows the peer declares from here on in `keys`: the session's key
@@ -496,175 +306,69 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// first, through them, as no other keys reach them; rows a table keeps itself are kept.
     #[cfg(feature = "storage-profile")]
     pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.release();
-        self.keys = keys;
+        self.0.keep_keys_in(KIND, keys);
     }
 
     /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`): what the creator of the
     /// session's tables stated ([`Self::limit_to`]), the build's value until it did.
     #[cfg(feature = "storage-profile")]
     pub fn quota(&self) -> crate::limits::MaxRemoteDeclsHeld {
-        self.quota
+        self.0.quota()
     }
 
-    /// How many `DeclSubscriber` this peer's table refused: for a NEW id because
-    /// it was full ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator
-    /// stated ([`Self::limit_to`]), or for a keyexpr longer than a row's text. Zero on
-    /// the growable backing while no quota is stated, as its room refuses nothing.
+    /// How many `DeclSubscriber` this peer's table refused: for a NEW id because it was full
+    /// ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
+    /// ([`Self::limit_to`]), or for a keyexpr longer than a row's text. Zero on the growable
+    /// backing while no quota is stated, as its room refuses nothing.
     #[cfg(feature = "storage-profile")]
     pub fn refusals(&self) -> u32 {
-        Self::declared_ref(&self.declared, &self.keys)
-            .refusals()
-            .saturating_add(self.oversize)
+        self.0.refusals(KIND)
     }
 
     /// How many `UndeclSubscriber` named an id this peer's table does not hold: one the peer
     /// never declared, one it already withdrew, or one the table refused when it was declared.
-    /// Each changed nothing and was told to no observer, as upstream drops it
-    /// (`zenoh/src/api/session.rs` @ `Undeclare Subscriber for unknown id`; `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`). Kept when the table is forgotten.
+    /// Each changed nothing and was told to no observer. Kept when the table is forgotten.
     #[cfg(feature = "storage-profile")]
     pub fn unknown_undeclares(&self) -> u32 {
-        self.unknown_undeclares
+        self.0.unknown_undeclares()
     }
 
-    /// Backbone for `Publisher::get_matching_status` (R290 surfaced
-    /// the API; R293 lifted the underlying matcher to honest
-    /// wildcard-vs-wildcard intersection). Pub-side mirror of the
-    /// Q-side `has_matching`; returns `true` iff at least one
-    /// currently-declared peer subscriber's keyexpr intersects
-    /// `publish_keyexpr` under
-    /// [`crate::keyexpr_match::keyexpr_intersects`] — i.e.
-    /// there exists at least one literal `/`-separated keyexpr that
-    /// both sides match. The Q-side has_matching doc-comment carries
-    /// the per-case textbook expansion (literal-literal byte-equal,
-    /// one-side wildcard, two-side wildcard overlap); the semantic
-    /// is symmetric across Pub-side and Q-side because the matcher
-    /// itself is symmetric.
+    /// Backbone for `Publisher::get_matching_status`: whether at least one
+    /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
+    /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
+    /// match (literal against literal, one side's wildcard, or two patterns' overlap).
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, publish_keyexpr: &str) -> bool {
-        declared_intersects(
-            &Self::declared_ref(&self.declared, &self.keys),
+        self.0.reaches(
+            KIND,
             publish_keyexpr,
+            crate::locality::Locality::Any,
+            false,
+            false,
         )
     }
 
-    /// R311y797 — the criterion-aware consult: the REMOTE half of a
-    /// publisher's matching verdict, gated by that publisher's own
-    /// locality. [`Self::has_matching`] is the locality-blind membership
+    /// The criterion-aware consult: the REMOTE half of a publisher's matching verdict, gated by
+    /// that publisher's own locality. [`Self::has_matching`] is the locality-blind membership
     /// question and stays exactly that for its other callers.
     #[cfg(feature = "alloc")]
     pub fn has_matching_for(&self, criterion: &PublisherCriterion) -> bool {
-        declared_reaches(&Self::declared_ref(&self.declared, &self.keys), criterion)
+        self.0
+            .reaches(KIND, &criterion.keyexpr, criterion.locality, false, false)
     }
 
     /// [`Self::has_matching_for`] over the publisher's own two knobs, the keyexpr borrowed: a
     /// poll asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(&self, keyexpr: &str, locality: crate::locality::Locality) -> bool {
-        locality.allows_remote()
-            && declared_intersects(&Self::declared_ref(&self.declared, &self.keys), keyexpr)
+        self.0.reaches(KIND, keyexpr, locality, false, false)
     }
 
     /// Drop everything the peer declared, in place; the refusal count is kept.
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
     pub fn forget(&mut self) -> usize {
-        let dropped = {
-            let mut declared = Self::declared_mut(&mut self.declared, &self.keys);
-            let dropped = declared.count();
-            declared.reset();
-            dropped
-        };
-        #[cfg(feature = "alloc")]
-        Self::aliases_mut(&mut self.aliases, &self.keys).clear();
-        // A reconnected peer declares again from the start and ends it again.
-        self.initial_final = false;
-        self.changed();
-        dropped
-    }
-
-    /// The id the application was told `key` under, when the peer already holds `key`, under
-    /// `id` itself (a declaration repeated, as an answer repeats an announcement that used the
-    /// subscriber's own id) or under another id: a declaration of it adds nothing the
-    /// application has not heard.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "alloc",
-        feature = "codec-declare"
-    ))]
-    fn told_as(&self, key: &str) -> Option<u64> {
-        Self::declared_ref(&self.declared, &self.keys)
-            .into_entries()
-            .find(|(_, held)| held.as_ref() == key)
-            .map(|(other, _)| {
-                Self::aliases_ref(&self.aliases, &self.keys)
-                    .told_as(other)
-                    .unwrap_or(other)
-            })
-    }
-}
-
-/// The peer's tables lent the space its keys name for each: the one place a view of each is made.
-/// A table and the keys are borrowed apart, so the peer's other fields stay usable beside a view.
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> RemoteSubscriberPeer<P> {
-    /// The declarations lent their space, to bind and unbind.
-    fn declared_mut<'a>(
-        declared: &'a mut DeclaredKeys<P>,
-        keys: &'a P::Keys,
-    ) -> <DeclaredKeys<P> as PeerIds<KeyText<P>, P::Keys>>::Mut<'a> {
-        // SAFETY: the peer attaches each of its tables only to the space its keys name for that
-        // table's slot (`keep_rows_in`, `keep_repeat_rows_in`), and `keep_keys_in` gives every row
-        // back through the old keys before it changes them, so the keys lend each table the space
-        // it was attached to.
-        unsafe { PeerIds::lend(declared, keys, PeerSlot::Subscribers) }
-    }
-
-    /// The declarations lent their space, to read.
-    fn declared_ref<'a>(
-        declared: &'a DeclaredKeys<P>,
-        keys: &'a P::Keys,
-    ) -> <DeclaredKeys<P> as PeerIds<KeyText<P>, P::Keys>>::Ref<'a> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { PeerIds::lend_ref(declared, keys, PeerSlot::Subscribers) }
-    }
-
-    /// The repeats lent their space, to record and forget.
-    #[cfg(feature = "alloc")]
-    fn aliases_mut<'a>(
-        aliases: &'a mut crate::id_map::DeclaredAliases<P>,
-        keys: &'a P::Keys,
-    ) -> crate::id_map::LentAliases<'a, P> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend(keys, PeerSlot::SubRepeats) }
-    }
-
-    /// The repeats lent their space, to read.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "alloc",
-        feature = "codec-declare"
-    ))]
-    fn aliases_ref<'a>(
-        aliases: &'a crate::id_map::DeclaredAliases<P>,
-        keys: &'a P::Keys,
-    ) -> crate::id_map::LentAliasesRef<'a, P> {
-        // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend_ref(keys, PeerSlot::SubRepeats) }
-    }
-
-    /// Give every lent row back through the keys that name its space; rows a table keeps itself
-    /// are kept.
-    fn release(&mut self) {
-        // SAFETY: as `declared_mut`'s.
-        unsafe {
-            PeerIds::release(&mut self.declared, &self.keys, PeerSlot::Subscribers);
-        }
-        // SAFETY: as `declared_mut`'s.
-        #[cfg(feature = "alloc")]
-        unsafe {
-            self.aliases.release(&self.keys, PeerSlot::SubRepeats);
-        }
+        self.0.forget(KIND)
     }
 }
 
@@ -673,7 +377,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> Drop for RemoteSubscriberPeer<P> {
     fn drop(&mut self) {
-        self.release();
+        self.0.release(KIND);
     }
 }
 
@@ -690,13 +394,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
     for RemoteSubscriberTable<D, U, P, M>
 {
     fn default() -> Self {
-        Self {
-            observers: DeclObserverPair::default(),
-            #[cfg(all(feature = "session-matching", feature = "alloc"))]
-            matching_watches: MatchingWatchList::new(),
-            #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-            matching_watches: core::marker::PhantomData,
-        }
+        Self(RemoteDeclTable::default())
     }
 }
 
@@ -948,11 +646,10 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberTable<D, U, Profile> {
 
 /// The lines a region's description holds for one [`RemoteSubscriberTable`] of the region policy: its
 /// watchers'.
-pub const REMOTE_SUBSCRIBER_TABLE_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
+pub const REMOTE_SUBSCRIBER_TABLE_LINES: usize = super::remote::REMOTE_DECL_TABLE_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the watchers are a `DeclObserverPair` of the
-// region policy (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none (`ZeroEmpty`) or no
-// field at all. Nothing drops a value, every list holding none.
+// SAFETY: of the region policy, at all zero bytes: the one application side is
+// (`RemoteDeclTable`'s), and the kind is no byte of it.
 unsafe impl<D: DeclSink, U: UndeclSink, M: MatchingReport> crate::bounded::ZeroEmpty
     for RemoteSubscriberTable<D, U, crate::bounded::Region, M>
 {
@@ -967,13 +664,7 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
         at: usize,
         rows: usize,
     ) -> crate::bounded::RegionLines<REMOTE_SUBSCRIBER_TABLE_LINES> {
-        crate::bounded::RegionLines::EMPTY.with(
-            &DeclObserverPair::<D, U, P>::places(
-                at.wrapping_add(core::mem::offset_of!(Self, observers)),
-                rows,
-            ),
-            0,
-        )
+        RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)), rows)
     }
 }
 
@@ -982,15 +673,9 @@ impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
     RemoteSubscriberTable<D, U, crate::bounded::OnUse, M>
 {
     /// A table with no observer whose two observer lists hold at most `rows` rows each, taken at
-    /// each list's first observer ([`DeclObserverPair::counted`]).
+    /// each list's first observer ([`crate::decl_sink::DeclObserverPair::counted`]).
     pub fn counted(rows: usize) -> Self {
-        Self {
-            observers: DeclObserverPair::counted(rows),
-            #[cfg(all(feature = "session-matching", feature = "alloc"))]
-            matching_watches: MatchingWatchList::new(),
-            #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-            matching_watches: core::marker::PhantomData,
-        }
+        Self(RemoteDeclTable::counted(rows))
     }
 }
 
@@ -998,65 +683,51 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
     pub fn limit_observers_to(&mut self, quota: crate::limits::MaxDeclObserversHeld) {
-        self.observers.limit_to(quota);
+        self.0.limit_observers_to(quota);
     }
 
-    /// R311gb-3d — install an explicit [`DeclSink`] observer (the
-    /// seam-native entry point; works on every profile). The `alloc`-only
-    /// [`on_subscriber_declared`](RemoteSubscriberTable::on_subscriber_declared)
-    /// convenience wrapper funnels through here after wrapping a closure
-    /// in a [`BoxedDeclSink`]. Duplicate sinks are explicitly allowed;
-    /// dispatch fires them in registration order. R311lb — returns the
-    /// registry-local observer id for
+    /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
+    /// profile). The `alloc`-only
+    /// [`on_subscriber_declared`](RemoteSubscriberTable::on_subscriber_declared) wrapper funnels
+    /// through here. Duplicate sinks are allowed; dispatch fires them in registration order.
+    /// Returns the registry-local observer id for
     /// [`remove_subscriber_declared_sink`](Self::remove_subscriber_declared_sink).
     pub fn on_subscriber_declared_sink(&mut self, sink: D) -> Result<u64, RegisterError> {
-        self.observers.install_decl(sink)
+        self.0.on_declared_sink(sink)
     }
 
-    /// R311gb-3d — install an explicit [`UndeclSink`] observer. The
-    /// `alloc`-only
-    /// [`on_subscriber_undeclared`](RemoteSubscriberTable::on_subscriber_undeclared)
-    /// convenience wrapper funnels through here. R311lb — returns the
-    /// registry-local observer id for
+    /// Install an explicit [`UndeclSink`] observer. Returns the registry-local observer id for
     /// [`remove_subscriber_undeclared_sink`](Self::remove_subscriber_undeclared_sink).
     pub fn on_subscriber_undeclared_sink(&mut self, sink: U) -> Result<u64, RegisterError> {
-        self.observers.install_undecl(sink)
+        self.0.on_undeclared_sink(sink)
     }
 
-    /// R311lb — remove the declaration observer keyed by `id` (the
-    /// return of
-    /// [`on_subscriber_declared_sink`](Self::on_subscriber_declared_sink)).
-    /// Returns whether one was removed; double removal is a `false`
-    /// no-op. The removal half of the Session-tier decl-listener
-    /// surface (R311lc).
+    /// Remove the declaration observer keyed by `id` (the return of
+    /// [`on_subscriber_declared_sink`](Self::on_subscriber_declared_sink)). Returns whether one
+    /// was removed; double removal is a `false` no-op.
     pub fn remove_subscriber_declared_sink(&mut self, id: u64) -> bool {
-        self.observers.uninstall_decl(id)
+        self.0.remove_declared_sink(id)
     }
 
-    /// R311lb — remove the undeclaration observer keyed by `id`. Same
-    /// contract as
+    /// Remove the undeclaration observer keyed by `id`. Same contract as
     /// [`remove_subscriber_declared_sink`](Self::remove_subscriber_declared_sink).
     pub fn remove_subscriber_undeclared_sink(&mut self, id: u64) -> bool {
-        self.observers.uninstall_undecl(id)
+        self.0.remove_undeclared_sink(id)
     }
 
     /// Number of installed `on_subscriber_declared` callbacks.
     pub fn on_decl_len(&self) -> usize {
-        self.observers.decl_len()
+        self.0.on_decl_len()
     }
 
     /// Number of installed `on_subscriber_undeclared` callbacks.
     pub fn on_undecl_len(&self) -> usize {
-        self.observers.undecl_len()
+        self.0.on_undecl_len()
     }
 
-    /// R311kh — register a matching-listener watch over `keyexpr` (pico
-    /// `Z_FEATURE_MATCHING`): the sink fires on every VERDICT FLIP of
-    /// [`RemoteSubscriberPeer::has_matching`]`(keyexpr)` caused by an inbound
-    /// `DeclSubscriber` / `UndeclSubscriber`, seeded with the CURRENT
-    /// verdict so registration itself never fires (pico transition-only
-    /// semantics; `get_matching_status` remains the poll for the current
-    /// value). Returns the watch id for
+    /// Register a matching-listener watch over `keyexpr` (pico `Z_FEATURE_MATCHING`): fires on
+    /// every verdict flip of [`RemoteSubscriberPeer::has_matching`]`(keyexpr)` an inbound
+    /// `DeclSubscriber` / `UndeclSubscriber` causes. Returns the watch id for
     /// [`Self::undeclare_matching_listener`].
     ///
     /// # Errors
@@ -1078,21 +749,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         ))
     }
 
-    /// R311y788 — [`Self::declare_matching_listener`] with the
-    /// session-local half of the current verdict supplied by the caller.
-    ///
-    /// The seed decides whether registration fires (pico fires `true` at
-    /// registration when already matching,
-    /// `vendor/zenoh-pico/src/net/filtering.c:341-357`), so it has to be
-    /// the SAME verdict the poll reports or the two disagree about the
-    /// instant the listener was created — a publisher whose only match is
-    /// a subscriber on its own session would poll `true` and then be told
-    /// `true` again by a spurious registration fire.
-    ///
-    /// R311y797 — the seed takes the publisher's whole
-    /// [`PublisherCriterion`], not a bare keyexpr, because the LOCALITY is
-    /// part of the verdict too and the watch has to keep applying it. See
-    /// that type for the divergence this closed.
+    /// [`Self::declare_matching_listener`] with the publisher's whole criterion and the
+    /// session-local half of the current verdict supplied by the caller. The seed decides
+    /// whether registration fires (pico fires `true` at registration when already matching,
+    /// `vendor/zenoh-pico/src/net/filtering.c:341-357`), so it is the verdict the poll reports.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
@@ -1101,128 +761,72 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         local_matching: bool,
         sink: M,
     ) -> u64 {
-        let initial = peer.has_matching_for(&criterion) || local_matching;
-        self.matching_watches.register(criterion, initial, sink)
+        self.0.declare_matching_listener_seeded(
+            KIND,
+            &peer.0,
+            Criterion::Publisher(criterion),
+            local_matching,
+            sink,
+        )
     }
 
-    /// R311y788 — re-evaluate every matching watch after a change this
-    /// registry cannot see: a subscriber declared or undeclared on THIS
-    /// session. The remote half is read from this registry's own
-    /// membership; `local_matching` supplies the local half. Returns the
-    /// number of watches whose verdict flipped (and therefore fired).
-    ///
-    /// The remote counterpart needs no such entry point — an inbound
-    /// declaration already arrives through
-    /// [`Self::dispatch_declare_with_local`], which re-evaluates.
+    /// Re-evaluate every matching watch after a change this registry cannot see: a subscriber
+    /// declared or undeclared on THIS session. `local_matching` supplies the local half. Returns
+    /// the number of watches whose verdict flipped. An inbound declaration needs no such call:
+    /// [`Self::dispatch_declare_with_local`] re-evaluates.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
         peer: &RemoteSubscriberPeer<Q>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
-        let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-        self.matching_watches
-            .reevaluate(|c| declared_reaches(&held, c) || local_matching(c))
+        self.0
+            .reevaluate_matching(KIND, &peer.0, &publisher_half(local_matching))
     }
 
-    /// R311y799 — the peer's link died: drop every declaration it had made
-    /// and re-evaluate the matching watches. Returns the number of
-    /// declarations dropped.
-    ///
-    /// pico's own arm, and the reason this is a purge rather than a
-    /// per-declaration undeclare: `_Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED`
-    /// drops ALL of that peer's write-filter targets in one sweep and then
-    /// runs `_z_write_filter_ctx_update_state`
-    /// (`vendor/zenoh-pico/src/net/filtering.c:217-220`), which is what
-    /// flips a matching listener back to `false`.
-    ///
-    /// WHY "ALL" IS THE SAME AS "THIS PEER'S" HERE, and why wz needs no
-    /// `peer` key to do it: the `peer` side passed in is ONE session's, and what
-    /// it holds is `{declaration id -> keyexpr}` for the one peer on that link.
-    /// (Until S9a this registry sat on an
-    /// [`ApplicationLayerObserver`](crate::observer) whose single alias table
-    /// two peers' id spaces would have collided in, so the observer was
-    /// single-peer by construction; each session now has a side of its own, and
-    /// the flush is of the side whose link just died.) pico keys its targets by
-    /// peer because its write-filter ctx spans a session that really can hold
-    /// several transport peers.
-    ///
-    /// The decl-listener surface (`on_subscriber_undeclared`) is
-    /// deliberately NOT fired: pico's connection-dropped arm touches the
-    /// filter targets and nothing else, so firing it would be a wz
-    /// superset rather than parity. The liveliness plane's link-loss flush
-    /// (R311y521) DOES deliver to the application, and that asymmetry is
-    /// upstream's too — `_z_liveliness_subscription_undeclare_all` calls
-    /// the subscriber callbacks where the write filter does not.
+    /// The peer's link died: drop every declaration it had made and re-evaluate the matching
+    /// watches. Returns the number of declarations dropped. The decl-listener surface
+    /// (`on_subscriber_undeclared`) is not fired: pico's connection-dropped arm touches the
+    /// write-filter targets and nothing else (`vendor/zenoh-pico/src/net/filtering.c:217-220`).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
         peer: &mut RemoteSubscriberPeer<Q>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
-        let _ = &local_matching;
-        let dropped = peer.forget();
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
-        }
-        dropped
+        self.0
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, &publisher_half(local_matching))
     }
 
-    /// R311kh — remove a matching-listener watch. Returns whether one
-    /// was removed (pico `_z_matching_listener_undeclare`).
+    /// Remove a matching-listener watch. Returns whether one was removed (pico
+    /// `_z_matching_listener_undeclare`).
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn undeclare_matching_listener(&mut self, id: u64) -> bool {
-        self.matching_watches.unregister(id)
+        self.0.undeclare_matching_listener(id)
     }
 
-    /// Number of registered matching-listener watches (observability /
-    /// test helper).
+    /// Number of registered matching-listener watches.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn matching_listener_len(&self) -> usize {
-        self.matching_watches.len()
+        self.0.matching_listener_len()
     }
 
-    /// R311gb (Track 2) — no-heap declaration fire: hand each installed
-    /// `on_decl` observer the borrowed [`DeclView`]. Borrow-driven (the
-    /// caller owns the view), so it is the MCU no-heap fan-out; the wire
-    /// path ([`dispatch_declare`](Self::dispatch_declare)) builds a
-    /// [`BorrowedDecl`] from the resolved keyexpr and funnels through here
-    /// after updating the `declared` membership table. Returns the count
-    /// of observers fired.
+    /// No-heap declaration fire: hand each installed `on_decl` observer the borrowed
+    /// [`DeclView`]. Returns the count of observers fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
-        self.observers.fire_declared(view)
+        self.0.dispatch_declared_borrowed(view)
     }
 
-    /// R311gb (Track 2) — no-heap undeclaration fire: hand each installed
-    /// `on_undecl` observer the bare `id` (the undeclaration carries no
-    /// keyexpr). Returns the count of observers fired.
+    /// No-heap undeclaration fire: hand each installed `on_undecl` observer the bare `id`.
+    /// Returns the count of observers fired.
     pub fn dispatch_undeclared(&mut self, id: u64) -> usize {
-        self.observers.fire_undeclared(id)
+        self.0.dispatch_undeclared(id)
     }
 
-    /// Route an inbound `Declare` envelope's inner body through the
-    /// remote-subscriber callbacks. `DeclareOwnedVariant` arms other than
-    /// `DeclSubscriber` / `UndeclSubscriber` are no-ops here — the
-    /// queryable / token / kexpr / final arms route through their own
-    /// dedicated registries.
-    ///
-    /// `peer_keyexpr_table` is the same table maintained by the
-    /// session-level `SubscriberRegistry` from inbound
-    /// `Declare(DeclKexpr)` records. Unresolvable keyexprs (mapping
-    /// id not yet declared) drop the dispatch silently rather than
-    /// firing on a partial keyexpr.
-    ///
-    /// R311gb (Track 2) — `all(codec-declare, alloc)`-gated: it consumes
-    /// the owned `DeclareOwnedVariant` (codec) and updates the `alloc`
-    /// `declared` table, then funnels the fan-out through the no-heap
-    /// [`dispatch_declared_borrowed`](Self::dispatch_declared_borrowed) /
-    /// [`dispatch_undeclared`](Self::dispatch_undeclared) SSOT.
-    ///
-    /// S9a — `peer` is the declaring peer's side (its `declared` table), passed
-    /// in so one table serves many sessions.
+    /// Route an inbound `Declare` envelope's inner body through the remote-subscriber callbacks.
+    /// Arms other than `DeclSubscriber` / `UndeclSubscriber` are other tables'. A keyexpr whose
+    /// mapping id is not declared yet drops the dispatch rather than firing on a partial keyexpr.
+    /// `peer` is the declaring peer's side, passed in so one table serves many sessions.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1233,29 +837,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         self.dispatch_declare_with_local(peer, body, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y788 — [`Self::dispatch_declare`] with the SESSION-LOCAL half
-    /// of the matching verdict supplied by the caller.
-    ///
-    /// A matching watch is a predicate over "does anything match", and
-    /// this registry only knows the REMOTE half; the local subscriptions
-    /// live on the sibling
-    /// [`SubscriberRegistry`](crate::pubsub::SubscriberRegistry). Passing
-    /// the local half in rather than mirroring it here keeps one copy of
-    /// that fact — and it has to be passed on THIS path, not only at
-    /// registration, because a watch held `true` by a local subscriber
-    /// must not be flipped to `false` by an unrelated remote undeclare.
-    ///
-    /// [`Self::dispatch_declare`] delegates here with a `false` local
-    /// half, which is the honest answer for a caller that has no local
-    /// subscriber table in reach. The production fan
-    /// (`crate::observer::SessionObserver`) passes the real one.
-    ///
-    /// S9a — a `DeclSubscriber` whose id the peer's table has no room for, or whose
-    /// keyexpr is longer than the table's text, is REFUSED: counted
-    /// ([`RemoteSubscriberPeer::refusals`]), not recorded, and not announced to
-    /// the observers, so what the application is told is what the table holds.
-    /// The keyexpr is resolved into a bounded buffer, so on the fixed backing the
-    /// whole absorb allocates nothing.
+    /// [`Self::dispatch_declare`] with the SESSION-LOCAL half of the matching verdict supplied by
+    /// the caller: a watch held `true` by a local subscriber must not be flipped to `false` by an
+    /// unrelated remote undeclaration. A `DeclSubscriber` the peer's table has no room for, or
+    /// whose keyexpr is longer than a row's text, is refused: counted
+    /// ([`RemoteSubscriberPeer::refusals`]), not recorded and not announced.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1264,39 +850,18 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl) => {
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_into(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        peer.oversize = peer.oversize.saturating_add(1);
-                        return;
-                    }
-                };
-                self.apply_declared(peer, decl.id, resolved, local_matching);
-            }
-            DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl) => {
-                self.apply_undeclared(peer, undecl.id, local_matching);
-            }
-            // Other sub-variants do not reach this registry.
-            _ => {}
-        }
+        self.0.dispatch_declare_with_local(
+            KIND,
+            &mut peer.0,
+            body,
+            peer_keyexpr_table,
+            &publisher_half(local_matching),
+        );
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive
-    /// path lends ([`IterationEvent::InPlace`]): the same two arms, the same
-    /// refusals and the same fan-out, over the declaration as it is decoded where
-    /// its frame lies. Only the reading differs (the keyexpr is resolved by
-    /// [`resolve_wireexpr_view`], the rule the owned form's resolver shares); what is
-    /// done with the resolved keyexpr is `apply_declared` for both, so a
-    /// rule lives in one place.
+    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
+    /// as it is decoded where its frame lies.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -1309,193 +874,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareVariant::CodecZenohDeclSubscriber(decl) => {
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        peer.oversize = peer.oversize.saturating_add(1);
-                        return;
-                    }
-                };
-                self.apply_declared(peer, decl.id, resolved, local_matching);
-            }
-            DeclareVariant::CodecZenohUndeclSubscriber(undecl) => {
-                self.apply_undeclared(peer, undecl.id, local_matching);
-            }
-            // Other sub-variants do not reach this registry.
-            _ => {}
-        }
+        self.0.dispatch_declare_view_with_local(
+            KIND,
+            &mut peer.0,
+            body,
+            peer_keyexpr_table,
+            &publisher_half(local_matching),
+        );
     }
 
-    /// What a declared peer subscriber does once its keyexpr is resolved, whichever
-    /// form carried the declaration: bind it in the peer's table (refusing and
-    /// counting past the table's room or a row's text), fan it to the observers
-    /// through the no-heap SSOT, and re-evaluate the matching watches.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn apply_declared<Q: Storage>(
-        &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
-        id: u64,
-        resolved: &str,
-        local_matching: &dyn Fn(&PublisherCriterion) -> bool,
-    ) {
-        // Consumed only by the `session-matching` re-evaluation below.
-        let _ = &local_matching;
-        #[cfg(feature = "alloc")]
-        let told_as = peer.told_as(resolved);
-        // A repeat is kept as an alias, whose rows may be taken at their first alias: one they
-        // find no memory for is refused before anything of it is kept, as a declaration the
-        // table has no room for, so no id stands that the application was not told of.
-        #[cfg(feature = "alloc")]
-        if told_as.is_some_and(|told| told != id)
-            && !RemoteSubscriberPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).take_rows()
-        {
-            RemoteSubscriberPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys).count_refused();
-            return;
-        }
-        // R290 — same membership-tracking pattern as the
-        // Q-side registry: same-id-replaces semantic, no
-        // explicit conflict surfacing.
-        let text = match key_text_within::<Q>(&peer.keys, resolved, peer.key_quota) {
-            Ok(text) => text,
-            Err(KeyUnkept::TooLong) => {
-                peer.oversize = peer.oversize.saturating_add(1);
-                return;
-            }
-            // No room where the rows keep their keys: dropped and counted as a declaration the
-            // table has no room for, as zenoh-pico drops one its heap cannot hold.
-            Err(KeyUnkept::NoRoom) => {
-                RemoteSubscriberPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-                    .count_refused();
-                return;
-            }
-        };
-        // Past the room or the quota: refused and counted by the table, and announced to no
-        // observer, so what they are told is what the table holds.
-        let quota = peer.quota;
-        if RemoteSubscriberPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-            .bind_within(id, text, |count| quota.admits(count))
-            .is_err()
-        {
-            return;
-        }
-        peer.changed();
-        // The peer declares a keyexpr it already declared (an announcement, then the answer to
-        // an interest): the row is kept, so that either id withdraws it, and the application
-        // hears of the keyexpr once ([`RemoteSubscriberPeer::aliases`]).
-        #[cfg(feature = "alloc")]
-        match told_as {
-            Some(told) => {
-                if told != id {
-                    RemoteSubscriberPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys)
-                        .insert(id, told);
-                }
-                return;
-            }
-            None => {
-                RemoteSubscriberPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).remove(id);
-            }
-        }
-        // R311gb-3d / Track 2 — fan through the DeclSink seam via
-        // the no-heap SSOT: build the `(id, resolved-keyexpr)`
-        // view once and hand each observer `&dyn DeclView`.
-        // The key as the row just bound keeps it, so a holder that reads it past the call holds
-        // its block rather than copy it.
-        let view = BorrowedDecl {
-            id,
-            keyexpr: resolved,
-            held: RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys)
-                .find(id)
-                .and_then(crate::bounded::KeyBacking::held),
-        };
-        self.dispatch_declared_borrowed(&view);
-        // R311kh — membership changed: re-evaluate the matching
-        // watches (flip-fire only). Disjoint field borrows: the
-        // watch list is &mut, the membership table is read
-        // through the free-fn consult.
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
-        }
-    }
-
-    /// What an undeclared peer subscriber does, whichever form carried the
-    /// undeclaration: drop the membership entry first (so a `get_matching_status`
-    /// fired from inside the `on_undecl` chain observes the post-undeclare state),
-    /// fan it to the observers, and re-evaluate the matching watches.
-    // Out of line: the owned and the lent forms of an undeclaration both apply it.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[inline(never)]
-    fn apply_undeclared<Q: Storage>(
-        &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
-        id: u64,
-        local_matching: &dyn Fn(&PublisherCriterion) -> bool,
-    ) {
-        let _ = &local_matching;
-        // R290 — drop the membership entry first so a
-        // get_matching_status fired from inside the
-        // on_undecl callback chain observes the post-
-        // undeclare state.
-        // Whether another declaration still names the keyexpr `id` named, read before the row
-        // goes and by reference (the receive of a record costs the heap nothing).
-        #[cfg(feature = "alloc")]
-        let remains = {
-            let declared = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            declared.find(id).is_some_and(|key| {
-                declared
-                    .into_entries()
-                    .any(|(other, held)| other != id && held.as_ref() == key.as_ref())
-            })
-        };
-        // An id the table does not hold changes nothing, so neither the observers nor the
-        // matching watches hear of it and the counter stands.
-        if RemoteSubscriberPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys)
-            .unbind(id)
-            .is_none()
-        {
-            peer.unknown_undeclares = peer.unknown_undeclares.saturating_add(1);
-            return;
-        }
-        peer.changed();
-        // The application is told a keyexpr is gone when its last declaration goes, under the
-        // id it was told it by ([`RemoteSubscriberPeer::aliases`]).
-        #[cfg(feature = "alloc")]
-        let report = {
-            let told =
-                RemoteSubscriberPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys).remove(id);
-            if remains {
-                return;
-            }
-            told.unwrap_or(id)
-        };
-        #[cfg(not(feature = "alloc"))]
-        let report = id;
-        self.dispatch_undeclared(report);
-        // R311kh — see `apply_declared`.
-        #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteSubscriberPeer::<Q>::declared_ref(&peer.declared, &peer.keys);
-            self.matching_watches
-                .reevaluate(|c| declared_reaches(&held, c) || local_matching(c));
-        }
-    }
-
-    /// Drain a `Vec<NetworkMessage>` (typically the
-    /// `FramePayload.messages` field surfaced by the production
-    /// driver loop) through [`Self::dispatch_declare`]. Mirrors the
-    /// sibling registries so the observer in production code can fan
-    /// one event into every registry uniformly.
+    /// Drain a `Vec<NetworkMessage>` (typically the `FramePayload.messages` field the
+    /// production driver loop surfaces) through [`Self::dispatch_declare`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1506,8 +895,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         self.dispatch_messages_with_local(peer, messages, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y788 — [`Self::dispatch_messages`] carrying the session-local
-    /// half of the matching verdict; see
+    /// [`Self::dispatch_messages`] carrying the session-local half of the matching verdict; see
     /// [`Self::dispatch_declare_with_local`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
@@ -1517,27 +905,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        for message in messages {
-            if let NetworkMessage::Declare(decl) = message {
-                if matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
-                    peer.final_arrived(decl.interest_id);
-                }
-                self.dispatch_declare_with_local(
-                    peer,
-                    &decl.body,
-                    peer_keyexpr_table,
-                    local_matching,
-                );
-            }
-        }
+        self.0.dispatch_messages_with_local(
+            KIND,
+            &mut peer.0,
+            messages,
+            peer_keyexpr_table,
+            &publisher_half(local_matching),
+        );
     }
 
-    /// Convenience adapter that pulls the `FramePayload.messages` out
-    /// of an `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// and forwards to [`Self::dispatch_messages`]. Mirror of the
-    /// sibling registries. Other `IterationEvent` variants (`Lease`,
-    /// non-FramePayload `Poll` outcomes) are no-ops.
+    /// Pulls the records out of an iteration event and forwards them to
+    /// [`Self::dispatch_messages`]; other events are no-ops.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1548,14 +926,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         self.dispatch_iteration_event_with_local(peer, event, peer_keyexpr_table, &|_| false)
     }
 
-    /// R311y788 — [`Self::dispatch_iteration_event`] carrying the
-    /// session-local half of the matching verdict; see
-    /// [`Self::dispatch_declare_with_local`]. This is the entry point the
-    /// production observer fan uses, so both runtime profiles get the
-    /// local half without either of them mirroring the local table.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
+    /// [`Self::dispatch_iteration_event`] carrying the session-local half of the matching
+    /// verdict; see [`Self::dispatch_declare_with_local`]. The entry point the production
+    /// observer fan uses.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1564,36 +937,59 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with_local(
-                        peer,
-                        messages,
-                        peer_keyexpr_table,
-                        local_matching,
-                    );
-                }
-            }
-            // A Declare the in-place receive path lends where its frame lies.
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    if matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)) {
-                        peer.final_arrived(declare.interest_id);
-                    }
-                    self.dispatch_declare_view_with_local(
-                        peer,
-                        &declare.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        local_matching,
-                    );
-                }
-            }
-            _ => {}
-        }
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            &publisher_half(local_matching),
+        );
+    }
+
+    /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
+    /// as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        messages: &[NetworkMessage],
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
+    }
+
+    /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
+    /// verdict, as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) -> usize {
+        self.0
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
+    }
+
+    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
+    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
+    /// own kind's criteria alone, so the caller writes no half of this kind's.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        event: IterationEvent<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            local,
+        );
     }
 }
 
@@ -2001,6 +1397,45 @@ mod tests {
         assert_eq!(table.matching_listener_len(), 0);
     }
 
+    /// One table's watch over two peers matches while either declares a subscriber for it: the
+    /// first peer's withdrawal, while the second still declares one, tells the listener nothing,
+    /// and the second's tells it `false`. Red on a watch whose one verdict is re-judged against
+    /// whichever peer's declaration arrived last.
+    #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
+    #[test]
+    fn a_watch_over_two_peers_matches_while_either_declares() {
+        let mut table: RemoteSubscriberTable<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        > = RemoteSubscriberTable::default();
+        let mut first: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let mut second: RemoteSubscriberPeer = RemoteSubscriberPeer::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log_cb = log.clone();
+        table
+            .declare_matching_listener(
+                &first,
+                "home/temp",
+                crate::declare::matching::BoxedMatchingSink::new(move |matching| {
+                    log_cb.lock().unwrap().push(matching);
+                }),
+            )
+            .expect("a short key");
+        let declare =
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(1, 0, Some("home/temp")));
+        let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(1));
+        table.dispatch_declare(&mut first, &declare, &HashMap::new());
+        table.dispatch_declare(&mut second, &declare, &HashMap::new());
+        table.dispatch_declare(&mut first, &undeclare, &HashMap::new());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![true],
+            "the second peer still declares one"
+        );
+        table.dispatch_declare(&mut second, &undeclare, &HashMap::new());
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
+    }
+
     /// A criterion holds its keyexpr in place: a key of the bound is held, one byte more is
     /// refused, and the poll asked over a borrowed key answers as the criterion of the same knobs.
     #[test]
@@ -2188,6 +1623,70 @@ mod tests {
             *log.lock().unwrap(),
             vec![true],
             "the local subscriber still receives, so the link loss flips nothing"
+        );
+    }
+
+    /// The observer's one local half reaches the subscriber table by its kind: the table asks it
+    /// of its publishers' criteria alone, so a half that answers publishers holds a watch through
+    /// a peer's undeclaration, and one that answers only queriers lets the watch fall.
+    ///
+    /// # Control
+    ///
+    /// A `dispatch_iteration_event_of_kind` that handed the table the other kind reads no
+    /// subscriber's undeclaration and reds `falls`.
+    #[cfg(all(feature = "session-matching", feature = "storage-profile"))]
+    #[test]
+    fn the_one_local_half_is_asked_of_this_kinds_criteria() {
+        use crate::declare::matching::BoxedMatchingSink;
+        use crate::declare::remote::Criterion;
+        use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
+
+        let undeclared = DriverLoopOutcome::FramePayload {
+            reliable: true,
+            sn: 0,
+            messages: crate::driver_loop::frame_records(vec![NetworkMessage::Declare(Box::new(
+                declare_envelope_undecl_subscriber(undecl_subscriber(1)),
+            ))]),
+            has_ext: false,
+            extensions: Vec::new(),
+            priority: crate::qos::Priority::DEFAULT,
+        };
+        let watched = |local: &dyn Fn(&Criterion) -> bool| -> Arc<Mutex<Vec<bool>>> {
+            let log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+            let log_cb = log.clone();
+            let mut reg = RemoteSubscriberRegistry::new();
+            reg.declare_matching_listener_seeded(
+                PublisherCriterion::any_locality("home/temp").expect("a short key"),
+                /*local_matching=*/ true,
+                BoxedMatchingSink::new(move |m| log_cb.lock().unwrap().push(m)),
+            );
+            let body = DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                1,
+                0,
+                Some("home/temp"),
+            ));
+            reg.dispatch_declare(&body, &HashMap::new());
+            reg.table.dispatch_iteration_event_of_kind(
+                &mut reg.peer,
+                IterationEvent::Poll(&undeclared),
+                &HashMap::new(),
+                local,
+            );
+            log
+        };
+        assert_eq!(
+            *watched(&|c| matches!(c, Criterion::Publisher(_)))
+                .lock()
+                .unwrap(),
+            vec![true],
+            "holds"
+        );
+        assert_eq!(
+            *watched(&|c| matches!(c, Criterion::Querier(_)))
+                .lock()
+                .unwrap(),
+            vec![true, false],
+            "falls"
         );
     }
 

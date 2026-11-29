@@ -570,7 +570,7 @@ pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::ar
 
 /// An entity's object, the count of the program's closures it answers for (a querier's gets, a
 /// queryable's closure), and what those closures keep in the place past the object (`K`: the C
-/// closure a queryable's row calls), inline in the entity's
+/// closure a queryable's row calls, ended as [`KeptPast`] says), inline in the entity's
 /// place. The handle of the
 /// object is the place itself, the object first, so a handle read as a `T` reads the object. The
 /// owner's release lets go of the object and leaves the place, with the count and what is kept in
@@ -643,6 +643,19 @@ impl<T, K> Answering<T, K> {
     }
 }
 
+/// What an entity's place keeps past its object (an [`Answering`]'s `K`), and what of it the place
+/// ends as it goes back, after its owner and every hold and keep counted in it let go. A part that
+/// one holder takes out whole, or piece by piece, leaves the place nothing to end; a part several
+/// holders reach apart (an advanced subscriber's miss listeners, which its owner, its host and
+/// each listener's handle reach) is ended by the place, as none of them knows it goes last.
+pub(crate) trait KeptPast {
+    /// What ends what is left of the part where it lies, run once as its place goes back: none
+    /// for a part its holders take out.
+    const END: Option<unsafe fn(*mut Self)> = None;
+}
+
+impl KeptPast for () {}
+
 impl<T, K> Slot<Answering<T, K>> {
     /// The place filled with `value`, keeping `kept` for its closures, with none counted yet:
     /// each part written where it stays, the count's lock made there.
@@ -680,7 +693,7 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// whose owner has not let go of it.
-pub(crate) unsafe fn count_in_entity<T, K, C>(
+pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
     object: *const T,
     closure: &mut crate::ffi::CClosure<C>,
 ) {
@@ -695,7 +708,7 @@ pub(crate) unsafe fn count_in_entity<T, K, C>(
 ///
 /// # Safety
 /// As [`count_in_entity`].
-pub(crate) unsafe fn hold_entity<T, K>(object: *const T) -> crate::ffi::HeldIn {
+pub(crate) unsafe fn hold_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::HeldIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.hold()
 }
@@ -716,16 +729,42 @@ pub(crate) unsafe fn hold_entity<T, K>(object: *const T) -> crate::ffi::HeldIn {
         feature = "query"
     )
 ))]
-pub(crate) unsafe fn keep_entity<T, K>(object: *const T) -> crate::ffi::KeptIn {
+pub(crate) unsafe fn keep_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::KeptIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.keep()
+}
+
+/// The count of the entity whose object is at `object`, from which holds and keeps of its place are
+/// taken ([`crate::ffi::CountIn::keep`]) while its owner holds it: for what lies in the owner's
+/// object and keeps the place for what it hands out.
+///
+/// # Safety
+/// As [`count_in_entity`]; a hold or a keep is taken from the count only while the owner holds
+/// the place.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn entity_count<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
+    // SAFETY: the caller's.
+    unsafe { count_of::<T, K>(object) }
+}
+
+/// A keep [`keep_entity`] made of the place of the entity whose object is at `object`, parted from
+/// its value into the place's pointer ([`crate::ffi::KeptIn::into_place`]), taken back to be let
+/// go of.
+///
+/// # Safety
+/// `object` is where such a keep was parted, and that keep is taken back once, here.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn adopt_keep<T, K: KeptPast>(object: *const T) -> crate::ffi::KeptIn {
+    // SAFETY: the caller's: the keep holds the place, so its count stands, and it was counted
+    // there by `keep_entity`.
+    unsafe { crate::ffi::KeptIn::adopt(count_of::<T, K>(object)) }
 }
 
 /// The count of the entity whose object is at `object`, and how its place is given back.
 ///
 /// # Safety
 /// As [`count_in_entity`].
-unsafe fn count_of<T, K>(object: *const T) -> crate::ffi::CountIn {
+unsafe fn count_of<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
     let at = object.cast::<Answering<T, K>>();
     // SAFETY: the caller's: the place holds an `Answering<T, K>`, whose count stands until the
     // place goes back, which only `give_back_answering` does, called by whichever of the owner's
@@ -747,7 +786,7 @@ unsafe fn count_of<T, K>(object: *const T) -> crate::ffi::CountIn {
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// let go of once, here, and not used again.
-pub(crate) unsafe fn retire_entity<T, K>(object: *mut T) {
+pub(crate) unsafe fn retire_entity<T, K: KeptPast>(object: *mut T) {
     let at = object.cast::<Answering<T, K>>();
     // SAFETY: the caller's: the place holds an `Answering<T, K>` its owner lets go of once, here;
     // the object alone is dropped, as a closure may still read what is kept beside it.
@@ -758,16 +797,21 @@ pub(crate) unsafe fn retire_entity<T, K>(object: *mut T) {
 }
 
 /// The owner's letting go of an `Answering<T, K>` whose object is dropped: the place given back
-/// now when nothing counted in it is held, else left to the last hold.
+/// now when nothing counted in it is held, else left to the last hold. A place with nothing kept to
+/// end goes back through the one body every kind shares.
 ///
 /// # Safety
 /// As [`retire_entity`], its object dropped.
 #[cfg(not(feature = "engine-tokio"))]
-unsafe fn retire_answering<T, K>(at: *mut Answering<T, K>) {
+unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
-        let (open, lender) = lent_count(at);
-        retire_lent(open, lender);
+        if K::END.is_none() {
+            let (open, lender) = lent_count(at);
+            retire_lent(open, lender);
+        } else if (*at).open.retire() {
+            give_back_answering::<T, K>(NonNull::new_unchecked(at.cast()));
+        }
     }
 }
 
@@ -776,11 +820,11 @@ unsafe fn retire_answering<T, K>(at: *mut Answering<T, K>) {
 /// # Safety
 /// As [`retire_entity`], its object dropped.
 #[cfg(feature = "engine-tokio")]
-unsafe fn retire_answering<T, K>(at: *mut Answering<T, K>) {
+unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
         if (*at).open.retire() {
-            release_entity(at);
+            give_back_answering::<T, K>(NonNull::new_unchecked(at.cast()));
         }
     }
 }
@@ -845,14 +889,23 @@ unsafe fn give_back_lent(
     lender.give_back();
 }
 
-/// Give back the place of an entity whose owner and closures are all gone.
+/// Give back the place of an entity whose owner and closures are all gone, what it keeps ended
+/// first as `K` says ([`KeptPast::END`]).
 ///
 /// # Safety
 /// `place` is an [`Answering<T, K>`]'s place whose object was dropped by [`retire_entity`], what
-/// it kept taken out by its closures, and in which no closure is counted; called once.
-unsafe fn give_back_answering<T, K>(place: NonNull<core::ffi::c_void>) {
-    // SAFETY: the caller's: its count is all that is left to drop, and the place goes back once.
-    unsafe { give_back_place(place.cast::<Answering<T, K>>().as_ptr()) };
+/// it kept taken out by its closures but what `K` ends, and in which nothing is counted; called
+/// once.
+unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>) {
+    let at = place.cast::<Answering<T, K>>().as_ptr();
+    // SAFETY: the caller's: nothing reads what is kept any more, so what is left of it is ended
+    // once, here; then its count is all that is left to drop, and the place goes back once.
+    unsafe {
+        if let Some(end) = K::END {
+            end(core::ptr::addr_of_mut!((*at).kept).cast::<K>());
+        }
+        give_back_place(at);
+    }
 }
 
 /// Give back the place of an `Answering<T, K>` nothing holds any more, to the session that lent
@@ -1325,6 +1378,80 @@ mod tests {
         assert_eq!(free(&engine), places - 1, "the keep holds the place");
         drop(kept);
         assert_eq!(free(&engine), places, "the keep's drop gave it back");
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// What a place keeps is ended once, as the place goes back: by the last keep let go of after
+    /// the owner's release, or by the owner's release when nothing else holds the place, and never
+    /// while a keep stands. Turned red by a give-back that does not end what is kept (a
+    /// `give_back_answering` that reads no `KeptPast::END`, or a `retire_answering` that goes
+    /// through `retire_lent` for a part with an end), or one that ends it under a keep.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
+    #[test]
+    fn what_a_place_keeps_is_ended_once_as_the_place_goes_back() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        /// A kept part whose place ends it, counting each end in the cell it names.
+        struct Ended<'a>(&'a core::cell::Cell<usize>);
+
+        impl KeptPast for Ended<'_> {
+            const END: Option<unsafe fn(*mut Self)> = Some(count_end);
+        }
+
+        /// # Safety
+        /// `kept` is a live `Ended`.
+        unsafe fn count_end(kept: *mut Ended<'_>) {
+            // SAFETY: the caller's.
+            let ends = unsafe { (*kept).0 };
+            ends.set(ends.get() + 1);
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        // How many querier places `engine` has free: each claimed, then all given back.
+        let free = |engine: &crate::session::EngineHold| {
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Querier)).collect();
+            claimed.len()
+        };
+        let places = free(&engine);
+
+        let (drops, ends) = (core::cell::Cell::new(0), core::cell::Cell::new(0));
+        let object = Slot::take_entity(&engine, Kind::Querier)
+            .expect("a querier's place")
+            .fill(Answering::keeping(Counted(&drops), Ended(&ends)))
+            .cast::<Counted<'_>>();
+        // SAFETY: `object` was filled for an `Answering` just above, and its owner holds it.
+        let kept = unsafe { keep_entity::<_, Ended<'_>>(object) };
+        // SAFETY: as above; the owner lets go of `object` once, here.
+        unsafe { retire_entity::<_, Ended<'_>>(object) };
+        assert_eq!(drops.get(), 1, "the owner's release drops the object");
+        assert_eq!(ends.get(), 0, "a keep still holds what the place keeps");
+        assert_eq!(free(&engine), places - 1);
+        drop(kept);
+        assert_eq!(ends.get(), 1, "the last keep's drop ended it, once");
+        assert_eq!(free(&engine), places, "and gave the place back");
+
+        let object = Slot::take_entity(&engine, Kind::Querier)
+            .expect("a querier's place")
+            .fill(Answering::keeping(Counted(&drops), Ended(&ends)))
+            .cast::<Counted<'_>>();
+        // SAFETY: as above, with nothing counted.
+        unsafe { retire_entity::<_, Ended<'_>>(object) };
+        assert_eq!(ends.get(), 2, "the owner, last, ended it");
+        assert_eq!(
+            free(&engine),
+            places,
+            "the owner gave the place back itself"
+        );
 
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.

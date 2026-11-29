@@ -21,7 +21,7 @@ use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::locator_directory::LocatorText;
 
 use crate::arena::ArenaRefused;
-use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
+use crate::engine::{CoopConfig, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
@@ -148,8 +148,8 @@ impl OpenEndpoints<'static> {
 impl OpenEndpoints<'_> {
     /// Read each text and write it into `rows`, the rows the open lent, every one to dial and
     /// then every one to listen on, or answer the refusal of the first that has no row, by the
-    /// role it is written as. Out of line and generic over nothing: the one body of every ABI
-    /// and every engine the open is made over.
+    /// role it is written as and its row of the list. Out of line and generic over nothing: the
+    /// one body of every ABI and every engine the open is made over.
     #[inline(never)]
     pub(crate) fn write_into(
         &self,
@@ -160,41 +160,44 @@ impl OpenEndpoints<'_> {
             (EndpointRole::Listen, self.listen),
         ];
         for (role, list) in lists {
-            for endpoint in list.texts() {
-                write_text(rows, role, self.reading, endpoint)?;
+            for (row, endpoint) in list.texts().enumerate() {
+                write_text(rows, role, row, self.reading, endpoint)?;
             }
         }
         Ok(())
     }
 }
 
-/// Read `endpoint` as `reading` reads it and write it into the next row of `role` in `rows`, or
-/// answer why it has no row (`unwritten`). Out of line: the walks over the two roles' lists,
-/// each over the texts held as views and those held as strings, are each a call of this one body,
-/// and the reading's row lies in its frame alone.
+/// Read `endpoint`, the config's in row `row` of the list of `role`, as `reading` reads it and
+/// write it into the next row of `role` in `rows`, or answer why it has no row (`unwritten`).
+/// Out of line: the walks over the two roles' lists, each over the texts held as views and those
+/// held as strings, are each a call of this one body, and the reading's row lies in its frame
+/// alone.
 #[inline(never)]
 fn write_text(
     rows: &mut EndpointTexts<crate::StatePolicy>,
     role: EndpointRole,
+    row: usize,
     reading: EndpointReading,
     endpoint: &str,
 ) -> Result<(), OpenError> {
     let mut kept = LocatorText::new();
     let text = reading(endpoint, &mut kept);
     rows.write(role, text)
-        .map_err(|why| unwritten(text, why, role))?;
+        .map_err(|why| unwritten(why, role, row))?;
     Ok(())
 }
 
-/// The open's refusal of the endpoint `text` of `role` that has no row: one longer than a row is
-/// refused as an endpoint to listen on or to dial, as its role is; one past the rows the open
-/// lent, which its config counted, as an arena that does not hold what the input names; one whose
-/// rows the allocator had no room for, where they are taken at the first text, as the memory that
-/// had none to give.
-fn unwritten(text: &str, why: EndpointTextRefused, role: EndpointRole) -> OpenError {
+/// The open's refusal of the endpoint in row `row` of the list of `role` that has no row of the
+/// session's: one longer than a row is refused as an endpoint to listen on or to dial, as its role
+/// is, named by its row of the config; one past the rows the open lent, which its config counted,
+/// as an arena that does not hold what the input names; one whose rows the allocator had no room
+/// for, where they are taken at the first text, as the memory that had none to give.
+fn unwritten(why: EndpointTextRefused, role: EndpointRole, row: usize) -> OpenError {
     match why {
         EndpointTextRefused::TooLong { .. } => {
-            let refusal = EndpointRefusal::new(text, Refusal::TextTooLong);
+            let refusal =
+                EndpointRefusal::new(EndpointAt::of_role(role, row), Refusal::TextTooLong);
             match role {
                 EndpointRole::Listen => OpenError::Listen(refusal),
                 EndpointRole::Dial => OpenError::Unreachable(refusal),
@@ -251,7 +254,7 @@ impl<F: FnOnce() -> CoopConfig> OpenSource for F {
 mod tests {
     use super::{as_written, EndpointRole, EndpointTextList, OpenEndpoints};
     use crate::arena::ArenaRefused;
-    use crate::engine::{EndpointRefusal, OpenError, Refusal};
+    use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     #[cfg(not(wz_on_use))]
     use alloc::boxed::Box;
     use alloc::format;
@@ -365,9 +368,9 @@ mod tests {
         assert_eq!(rows.text(EndpointRole::Listen, 0), "");
     }
 
-    /// A text longer than a row is refused as the role it is written as: a dial's as an endpoint
-    /// the session cannot reach, a listen's as one it cannot listen on. Turned red by the roles
-    /// swapped in the refusal.
+    /// A text longer than a row is refused as the role it is written as, named by its row of its
+    /// list: a dial's as an endpoint the session cannot reach, a listen's as one it cannot listen
+    /// on. Turned red by the roles swapped in the refusal, or a row named in the other list.
     #[test]
     fn a_text_longer_than_a_row_is_refused_naming_its_role() {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
@@ -375,14 +378,48 @@ mod tests {
         assert_eq!(
             written(&dial, &[]).write_into(&mut session_rows(1, 1)),
             Err(OpenError::Unreachable(EndpointRefusal::new(
-                &long,
+                EndpointAt::Dial(0),
                 Refusal::TextTooLong
             )))
         );
         assert_eq!(
             written(&[], &dial).write_into(&mut session_rows(1, 1)),
             Err(OpenError::Listen(EndpointRefusal::new(
-                &long,
+                EndpointAt::Listen(0),
+                Refusal::TextTooLong
+            )))
+        );
+    }
+
+    /// A refused text is named by its row of its role's list as the config states it, the views
+    /// and then the strings counted as one list, and each role's rows counted from the first: a
+    /// listen past the dials is row 0 of the endpoints to listen on. Turned red by the rows
+    /// counted per part of a list, or across the two roles.
+    #[test]
+    fn a_refused_text_is_named_by_its_row_of_its_list() {
+        let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
+        let strings = [long.clone()];
+        let endpoints = OpenEndpoints {
+            dial: EndpointTextList {
+                views: &["tcp/10.0.0.1:7447"],
+                strings: &strings,
+            },
+            listen: EndpointTextList::NONE,
+            reading: as_written,
+        };
+        assert_eq!(
+            endpoints.write_into(&mut session_rows(2, 1)),
+            Err(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(1),
+                Refusal::TextTooLong
+            )))
+        );
+        let dial = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
+        let listen = ["tcp/0.0.0.0:7447", long.as_str()];
+        assert_eq!(
+            written(&dial, &listen).write_into(&mut session_rows(2, 2)),
+            Err(OpenError::Listen(EndpointRefusal::new(
+                EndpointAt::Listen(1),
                 Refusal::TextTooLong
             )))
         );
