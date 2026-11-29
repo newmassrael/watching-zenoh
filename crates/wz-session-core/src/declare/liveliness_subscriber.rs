@@ -85,6 +85,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
+#[cfg(feature = "storage-profile")]
 use super::remote::RemoteDeclPeer;
 use crate::bounded::{
     Arena, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Static, Storage,
@@ -565,11 +566,18 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 /// history replay is owed from the tokens THIS session's peer holds, so a replay run against
 /// another session's table would hand one peer's tokens to a subscriber of the other.
 pub struct PeerTokens<P: Storage = Profile> {
+    /// The peer's remote declarations, whose rows of the token kind are the tokens; a build
+    /// without the session machinery reads none of them, and keeps none.
+    #[cfg(feature = "storage-profile")]
     peer: RemoteDeclPeer<P>,
     /// The link of the face the peer's tokens come over, which a liveliness subscriber of a half
     /// several faces share is told them through ([`Self::set_face_link`]). Zero-sized without
     /// `shared-application-half`.
     face: FaceLink,
+    /// Names the policy where no field above does (a build without the session machinery).
+    /// Zero-sized.
+    #[cfg(not(feature = "storage-profile"))]
+    _policy: core::marker::PhantomData<P>,
 }
 
 /// The first id a token declared by its keyexpr is held under: above any id a peer numbers its
@@ -591,15 +599,18 @@ const SOURCED_ID_BASE: u64 = 1 << 62;
 impl<P: Storage> Default for PeerTokens<P> {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "storage-profile")]
             peer: RemoteDeclPeer::default(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "storage-profile"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// a peer's remote declarations (`ZeroEmpty`) and the face's link, unnamed (`FaceLink`'s zero
-// byte).
+// a peer's remote declarations (`ZeroEmpty`), where the build keeps them, and the face's link,
+// unnamed (`FaceLink`'s zero byte).
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for PeerTokens<P> {}
 
 #[cfg(feature = "storage-profile")]
@@ -616,37 +627,26 @@ impl PeerTokens<Static> {
     /// slot that holds one can be a `static`.
     pub const fn new_static() -> Self {
         Self {
+            #[cfg(feature = "storage-profile")]
             peer: RemoteDeclPeer::new_static(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "storage-profile"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
 
 #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
 impl PeerTokens<crate::bounded::Lent> {
-    /// Keep the tokens the peer declares from here on in rows of `rows`, the session's: a pool the
-    /// faces share, or a span of this table's own. A table already taking rows of a space of the
-    /// same form keeps them; its owner empties one that holds rows of another first
-    /// ([`Self::forget`]), as those rows go back only through the space they lie in.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<crate::id_map::PeerDeclaration<crate::bounded::Lent>>,
-        >,
-    ) {
-        self.peer.keep_rows_in(rows);
-    }
-
     /// The tokens the peer declared, as a table of their own that keeps their rows where they lie
     /// in the session's pool and their keys in its key arena, held to the same quotas; this table
     /// is left holding none and taking rows of the same pool, its refusals kept. What a face that
-    /// went still owes the liveliness subscribers, apart from the tables it held. `None`, taking
-    /// nothing, for a table whose rows lie in a span of its own, the one face of a session.
-    pub fn split_off(&mut self) -> Option<Self> {
-        Some(Self {
-            peer: self.peer.split_off()?,
+    /// went still owes the liveliness subscribers, apart from the tables it held.
+    pub fn split_off(&mut self) -> Self {
+        Self {
+            peer: self.peer.split_off(),
             face: self.face,
-        })
+        }
     }
 }
 
@@ -1930,7 +1930,9 @@ impl<P: Storage> PeerTokens<P> {
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
     /// declaration: the id the table holds it under, `None` for a repeat, which is silent, and for
     /// a token refused, which is counted.
+    // Out of line: the owned and the lent forms of a token's declaration both bind it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn bind_declared(&mut self, id: u64, resolved: &str) -> Option<u64> {
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in

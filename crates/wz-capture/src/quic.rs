@@ -511,6 +511,71 @@ pub struct QuicKeyFinding {
     pub pending: bool,
 }
 
+/// Which capture packet carried the bytes of one offer of a recovered QUIC
+/// stream from one place in it on
+/// ([`crate::Dissection::feed_quic_stream_with_sink`]).
+///
+/// The packet whose QUIC packet's STREAM frame carried the bytes, and not the
+/// one that made them contiguous: a piece held behind a hole is named by its
+/// own packet when a later packet fills the hole. It is what a release of
+/// containers lets a stream's message go by, as a TCP message goes by the
+/// segment its first byte came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicStreamCarrier {
+    /// Where in the offered bytes the stretch begins; it runs to the next
+    /// carrier's `at`, or to the end of the offer for the last.
+    pub at: usize,
+    /// The capture packet the stretch came in, numbered as the dissection
+    /// numbers the packets it reads.
+    pub packet_index: usize,
+}
+
+/// One offer of a recovered QUIC stream's bytes, with which capture packet
+/// carried each stretch of them: the two mean something only together, so they
+/// travel as one ([`crate::Dissection::feed_quic_stream_with_sink`]).
+///
+/// The carriers are in the order of the bytes: each `at` is past the one
+/// before it and inside the bytes. [`Self::carried`] checks that in a debug
+/// build; a release build that is handed a carrier out of order or past the
+/// end takes it as saying nothing, and the bytes it would have named stay
+/// with the carrier before it.
+#[derive(Debug, Clone, Copy)]
+pub struct QuicStreamPiece<'a> {
+    /// The bytes this offer adds to its direction of the stream.
+    pub(crate) bytes: &'a [u8],
+    /// Which capture packet carried each stretch of them, in their order.
+    pub(crate) carriers: &'a [QuicStreamCarrier],
+}
+
+impl<'a> QuicStreamPiece<'a> {
+    /// `bytes`, each stretch of them carried by the packet `carriers` names
+    /// for it. Bytes before the first carrier are taken as carried by the
+    /// last packet the dissection read, as [`Self::in_last_packet`] says.
+    pub fn carried(bytes: &'a [u8], carriers: &'a [QuicStreamCarrier]) -> Self {
+        debug_assert!(
+            carriers.iter().all(|carrier| carrier.at < bytes.len()),
+            "a carrier begins inside the bytes it names"
+        );
+        debug_assert!(
+            carriers.windows(2).all(|pair| pair[0].at < pair[1].at),
+            "the carriers are in the order of the bytes"
+        );
+        Self { bytes, carriers }
+    }
+
+    /// `bytes` with no carrier known: every byte is taken as carried by the
+    /// last packet the dissection read when they are fed, which is right for
+    /// a caller that hands each packet's bytes on as it reads that packet
+    /// ([`crate::Dissection::feed_quic_stream`]) and places a byte held
+    /// behind a hole with the packet that filled it.
+    pub fn in_last_packet(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            carriers: &[],
+        }
+    }
+}
+
 /// R311y718 (§1.2a) — what [`crate::Dissection::feed_quic_stream`] did with one
 /// offer of recovered stream bytes.
 ///
@@ -613,6 +678,38 @@ impl QuicStreamFeed {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    fn carrier(at: usize, packet_index: usize) -> QuicStreamCarrier {
+        QuicStreamCarrier { at, packet_index }
+    }
+
+    /// A piece keeps its bytes and its carriers together, and one with no
+    /// carrier known names none.
+    #[test]
+    fn a_piece_keeps_its_bytes_with_their_carriers() {
+        let carriers = [carrier(0, 4), carrier(3, 2)];
+        let piece = QuicStreamPiece::carried(b"hello", &carriers);
+        assert_eq!(piece.bytes, b"hello");
+        assert_eq!(piece.carriers, &carriers[..]);
+        let unknown = QuicStreamPiece::in_last_packet(b"hello");
+        assert!(unknown.carriers.is_empty());
+    }
+
+    /// A carrier that begins past the bytes is refused in a debug build.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a carrier begins inside the bytes it names")]
+    fn a_carrier_past_the_bytes_is_refused() {
+        let _ = QuicStreamPiece::carried(b"hello", &[carrier(0, 1), carrier(5, 2)]);
+    }
+
+    /// Carriers out of the order of the bytes are refused in a debug build.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "the carriers are in the order of the bytes")]
+    fn carriers_out_of_order_are_refused() {
+        let _ = QuicStreamPiece::carried(b"hello", &[carrier(3, 1), carrier(3, 2)]);
+    }
 
     /// A QUIC long header of the given type bits and version.
     fn long(type_bits: u8, version: u32, body: &[u8]) -> Vec<u8> {

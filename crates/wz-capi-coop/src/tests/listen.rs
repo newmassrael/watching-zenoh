@@ -949,6 +949,43 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
+/// A batch step of a listener with two clients takes the session once, to read which faces are
+/// up, and steps each face's window under a hold of that face's send place alone
+/// (`CoopEngine::on_face_legs`), so a step waits behind no send on another face; the dial role's
+/// row, which holds no link, is passed over with its place untried. Counted at the start and at
+/// the stop of a window: the takes of the session and the places tried. Turned red by a step that
+/// holds every face's place under the session's lock (`CoopEngine::live_on_link`), which tries no
+/// place alone, or one that takes the session for each face. Run under each seed of `SEEDS`,
+/// every session handed to the world.
+#[cfg(wz_face_places)]
+#[test]
+fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let _first = world_client(&sim, &endpoint, 3, 0xc1);
+        let _second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let counts = || {
+            (
+                listener.takes.core.load(Ordering::SeqCst),
+                listener.takes.place_tries.load(Ordering::SeqCst),
+            )
+        };
+        for (step, what) in [(BatchStep::Start, "opens"), (BatchStep::Stop, "closes")] {
+            let (takes, tries) = counts();
+            assert_eq!(listener.batch_all(step), 2, "each face's window {what}");
+            let (takes_after, tries_after) = counts();
+            assert_eq!(
+                (takes_after - takes, tries_after - tries),
+                (1, 2),
+                "one take of the session and each face's place alone as the window {what}"
+            );
+        }
+    });
+}
+
 /// An operation on a closed listener runs nothing, and leaves no face's place held: the places
 /// taken before the session was found closed are let go of with the hold. CONTROL: the open
 /// listener runs it. Turned red by a hold that runs the operation on a closed session

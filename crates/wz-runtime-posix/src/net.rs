@@ -119,7 +119,7 @@ pub struct PosixWaits;
 fn descriptor(on: WaitOn) -> Option<c_int> {
     match on {
         WaitOn::Socket(handle) | WaitOn::Wake(handle) => c_int::try_from(handle).ok(),
-        WaitOn::AppLink(_) => None,
+        WaitOn::AppLink(_) | WaitOn::Event(_) => None,
     }
 }
 
@@ -233,7 +233,7 @@ impl LinkWaits for PosixWaits {
                 c_int::try_from(handle).map_or(true, |fd| poll_writable(fd, timeout_us))
             }
             // Not a socket that takes bytes: the send that follows answers.
-            WaitOn::AppLink(_) | WaitOn::Wake(_) => true,
+            WaitOn::AppLink(_) | WaitOn::Wake(_) | WaitOn::Event(_) => true,
         }
     }
 
@@ -1947,6 +1947,32 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
+        /// An event object is no descriptor of the kernel's: a wait that names one beside a quiet
+        /// socket is the bounded look, as one that names a handle of another stack's is, and a
+        /// wait for room on one finds it. Turned red by a `descriptor` that reads an event's handle
+        /// as a descriptor, which would poll a number that names no socket of the wait.
+        #[test]
+        fn an_event_is_no_descriptor_and_bounds_a_wait_at_a_look() {
+            use std::time::{Duration, Instant};
+
+            assert_eq!(descriptor(WaitOn::Event(3)), None);
+            let (quiet, _sender) = pair();
+            let started = Instant::now();
+            PosixWaits.wait(
+                &[
+                    LinkWait::input(quiet.input_wait().expect("a socket names its descriptor")),
+                    LinkWait::input(WaitOn::Event(3)),
+                ],
+                5_000,
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(1_000),
+                "an event is the bounded look, took {:?}",
+                started.elapsed()
+            );
+            assert!(PosixWaits.wait_room(WaitOn::Event(3), 0));
+        }
+
         /// The stack's waits name each socket by its descriptor: a wait over a set whose last
         /// socket has a datagram ends at once, one over quiet sockets sleeps its time, and one
         /// that names a handle of another stack's, or more sockets than the set holds, is the

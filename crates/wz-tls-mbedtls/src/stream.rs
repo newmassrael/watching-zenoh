@@ -23,14 +23,14 @@
 //!   and the session takes the zid the peer states; the chain was the proof.
 //!
 //! The session never touches the stream below. Mbed TLS seals records into a ring of ciphertext
-//! the stream holds and opens them from another (`wire`), so a call into the library is a
-//! computation over memory that returns want-write on a full ring and want-read on an empty one
-//! and cannot wait. The stream's own calls (the write the link hands a frame to, the read its
-//! receive makes, the handshake's turns) move bytes between the rings and the stream below
-//! without waiting, outside every session call, and the waits between them are the stream
-//! below's. So the session's lock guards memory alone and is never held across a call on the
-//! stream below: two peers whose streams fill each other at once each go on reading what the
-//! other sent, and neither holds the session the other's progress needs.
+//! the stream holds and opens them from another (`wire`), both in memory its dial took for it,
+//! so a call into the library is a computation over memory that returns want-write on a full ring
+//! and want-read on an empty one and cannot wait. The stream's own calls (the write the link
+//! hands a frame to, the read its receive makes, the handshake's turns) move bytes between the
+//! rings and the stream below without waiting, outside every session call, and the waits between
+//! them are the stream below's. So the session's lock guards memory alone and is never held across
+//! a call on the stream below: two peers whose streams fill each other at once each go on reading
+//! what the other sent, and neither holds the session the other's progress needs.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_int, CStr};
@@ -41,9 +41,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::byte_cells::ByteSource;
 
 use crate::channel::{Identity, Role, Session, Step, TlsError, Trust, Want, Zid};
-use crate::wire::{Wire, RING_BYTES};
+use crate::wire::{RingBytes, Wire, RING_BYTES};
 
 /// Why a [`TlsStream`] call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,20 +63,12 @@ fn tls_error<E>(e: TlsStreamError<E>) -> TlsError {
     }
 }
 
-/// What the session's lock guards: the session, the rings it seals into and opens from, and where
-/// the stream's writer stands in a write the session has not finished. Memory only: no call made
-/// while it is held reaches the stream below.
+/// What the session's lock guards: the session, and the wire that holds the rings it seals into
+/// and opens from and where the stream's writer stands in a write the session has not finished.
+/// Memory only: no call made while it is held reaches the stream below.
 struct Sealing {
     session: Session<'static, Wire>,
     wire: Wire,
-    /// The plaintext bytes of the last write the session finished, whose record may still lie in
-    /// the out-ring: taken by the stream once the out-ring has drained onto the stream below.
-    sealed: usize,
-    /// The length of a write the session asked to be made again. Mbed TLS keeps the record it began
-    /// from those bytes and takes it up only from a call with the same bytes and length: a repeat
-    /// sends what is left of that record and counts the repeat's own length as written
-    /// (`vendor/mbedtls/library/ssl_msg.c` @ `we expect the high-level write function`).
-    again: Option<usize>,
 }
 
 impl Sealing {
@@ -84,21 +77,18 @@ impl Sealing {
     /// below then, and is taken. `false` once every byte of `bytes` is taken. A caller that hands
     /// over fewer bytes than a write it must finish is [`TlsError::State`].
     fn seal(&mut self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
-        *taken += core::mem::take(&mut self.sealed);
+        *taken += self.wire.take_sealed();
         let rest = bytes.get(*taken..).ok_or(TlsError::State)?;
         if rest.is_empty() {
             return Ok(false);
         }
-        let offer = match self.again {
+        let offer = match self.wire.again() {
             Some(len) => rest.get(..len).ok_or(TlsError::State)?,
             None => rest,
         };
         match self.session.write(&self.wire, offer)? {
-            Step::Done(n) => {
-                self.again = None;
-                self.sealed = n;
-            }
-            Step::Wait(_) => self.again = Some(offer.len()),
+            Step::Done(n) => self.wire.finished(n),
+            Step::Wait(_) => self.wire.make_again(offer.len()),
         }
         Ok(true)
     }
@@ -188,16 +178,18 @@ enum Opening {
 }
 
 impl<S: StreamSocket + 'static> TlsStream<S> {
-    /// The channel over `socket` whose session is `session`, made under `policy`, at `opening`.
-    fn over(socket: S, session: Session<'static, Wire>, policy: &Policy, opening: Opening) -> Self {
+    /// The channel over `socket` whose session is `session`, sealing into and opening from the
+    /// rings of `wire`, made under `policy`, at `opening`.
+    fn over(
+        socket: S,
+        session: Session<'static, Wire>,
+        wire: Wire,
+        policy: &Policy,
+        opening: Opening,
+    ) -> Self {
         Self {
             socket,
-            state: SessionCell::new(Sealing {
-                session,
-                wire: Wire::new(),
-                sealed: 0,
-                again: None,
-            }),
+            state: SessionCell::new(Sealing { session, wire }),
             flushing: AtomicBool::new(false),
             peer_zid: None,
             pinned: policy.pinned(),
@@ -232,6 +224,11 @@ impl<S: StreamSocket + 'static> TlsStream<S> {
     }
 
     /// [`Self::flush`], made by its one mover.
+    ///
+    /// Out of line, as [`Self::fill`] is: the chunk each moves through is then in a frame of its
+    /// own, beneath which only the stream below is called, and not in the frame of the dial or the
+    /// accept that turns the handshake, beneath which the session's deeper calls run.
+    #[inline(never)]
     fn drain(&self) -> Result<bool, TlsStreamError<S::Error>> {
         let mut chunk = [0u8; PUMP_BYTES];
         loop {
@@ -259,6 +256,7 @@ impl<S: StreamSocket + 'static> TlsStream<S> {
     /// without waiting: whether anything came (bytes, or the end of the stream, seen once). Reads
     /// are made one at a time (the link's receive is one), so the room found is still there when
     /// the bytes are put in it.
+    #[inline(never)]
     fn fill(&self) -> Result<bool, TlsStreamError<S::Error>> {
         let mut chunk = [0u8; PUMP_BYTES];
         let room = self
@@ -673,6 +671,59 @@ pub struct TlsDial<D, A = AcceptBudget> {
     policy: Policy,
     budget: HandshakeBudget,
     accept: Option<A>,
+    rings: Rings,
+}
+
+/// The bytes of one cell of a table a dial takes its streams' rings from ([`TlsDial::with_rings`]):
+/// the state a stream keeps with its rings, and two rings of the size the heap form gives it.
+pub const RING_CELL_BYTES: usize = crate::wire::CELL_BYTES;
+
+/// Where a dial, and the listener it makes, take the two rings of each stream from.
+#[derive(Clone, Copy)]
+enum Rings {
+    /// The program's heap, [`RING_CELL_BYTES`] for each stream.
+    #[cfg(feature = "alloc")]
+    Heap,
+    /// A cell of a table the image declares, for each stream.
+    Lent(&'static (dyn ByteSource + Sync)),
+    /// None was given, and the build has no heap to take them from.
+    #[cfg(not(feature = "alloc"))]
+    Unset,
+}
+
+/// Where a dial takes its rings from until it is given a table: the heap where the build has one.
+#[cfg(feature = "alloc")]
+const DEFAULT_RINGS: Rings = Rings::Heap;
+#[cfg(not(feature = "alloc"))]
+const DEFAULT_RINGS: Rings = Rings::Unset;
+
+impl Rings {
+    /// The rings of one stream. A dial with nowhere to take them from, or a table whose cells are
+    /// too small to hold two, is [`LinkOpenError::Unsupported`]: the image's to change. A table
+    /// with every cell lent is [`LinkOpenError::Exhausted`], worth a later try as a full table of
+    /// buffers is.
+    fn claim(self) -> Result<Wire, LinkOpenError> {
+        let bytes = match self {
+            #[cfg(feature = "alloc")]
+            Self::Heap => RingBytes::heap(),
+            Self::Lent(table) => RingBytes::Lent(table.claim().ok_or(LinkOpenError::Exhausted)?),
+            #[cfg(not(feature = "alloc"))]
+            Self::Unset => return Err(LinkOpenError::Unsupported),
+        };
+        Wire::over(bytes).ok_or(LinkOpenError::Unsupported)
+    }
+
+    /// Whether there is a place to take them from.
+    #[cfg(feature = "alloc")]
+    fn given(self) -> bool {
+        true
+    }
+
+    /// Whether there is a place to take them from.
+    #[cfg(not(feature = "alloc"))]
+    fn given(self) -> bool {
+        !matches!(self, Self::Unset)
+    }
 }
 
 impl<D> TlsDial<D> {
@@ -683,6 +734,7 @@ impl<D> TlsDial<D> {
             policy: Policy::Pinned(identity),
             budget: HandshakeBudget::DEFAULT,
             accept: None,
+            rings: DEFAULT_RINGS,
         }
     }
 
@@ -693,6 +745,7 @@ impl<D> TlsDial<D> {
             policy: Policy::Chain(trust),
             budget: HandshakeBudget::DEFAULT,
             accept: None,
+            rings: DEFAULT_RINGS,
         }
     }
 }
@@ -713,21 +766,43 @@ impl<D, A> TlsDial<D, A> {
             policy: self.policy,
             budget: self.budget,
             accept: Some(accept),
+            rings: self.rings,
         }
+    }
+
+    /// The dial whose streams, and those of the listener it makes, each take their two rings (the
+    /// ciphertext a session seals into and opens from) from a cell of `table`, half of it each,
+    /// and give the cell back when they end; the cell also keeps where the rings and the stream's
+    /// write stand. Held in the stream, all of it would be part of every move of a link on its way
+    /// into its session's slot, each move a copy on the stack. A build without a heap has no other
+    /// place for them, and refuses every stream until it is given a table; the heap form takes them
+    /// from the heap until then. A cell of [`RING_CELL_BYTES`] holds two rings of the heap form's
+    /// size; a smaller one makes smaller rings, and one with no room past the state for two rings
+    /// of a byte is [`LinkOpenError::Unsupported`]. The table needs a cell for each stream
+    /// at once: every session over the channel, and the one handshake a listener runs.
+    #[must_use]
+    pub fn with_rings(mut self, table: &'static (dyn ByteSource + Sync)) -> Self {
+        self.rings = Rings::Lent(table);
+        self
     }
 }
 
 impl<D, A: AcceptTimer> TlsDial<D, A> {
-    /// The listener over the one `inner` a platform opened, under this dial's policy. A dial
-    /// with no [`AcceptTimer`] does not listen: [`LinkOpenError::Unsupported`].
+    /// The listener over the one `inner` a platform opened, under this dial's policy, its
+    /// streams' rings taken where the dial's are. A dial with no [`AcceptTimer`] does not listen,
+    /// nor one with nowhere to take rings from: [`LinkOpenError::Unsupported`].
     pub fn listener<L: StreamListen>(&self, inner: L) -> Result<TlsListener<L, A>, LinkOpenError>
     where
         L::Stream: 'static,
     {
         let accept = self.accept.clone().ok_or(LinkOpenError::Unsupported)?;
+        if !self.rings.given() {
+            return Err(LinkOpenError::Unsupported);
+        }
         Ok(TlsListener {
             inner,
             policy: self.policy,
+            rings: self.rings,
             accept,
             pending: RefCell::new(None),
             dropped: Cell::new(0),
@@ -769,7 +844,9 @@ where
     const IPV6: bool = D::IPV6;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        // The policy first: one that cannot make a session never connects.
+        // The rings and the policy first: a dial with no room for a stream, or a policy that
+        // cannot make a session, never connects.
+        let wire = self.rings.claim()?;
         let session = self
             .policy
             .open(Role::Client, Some(to.ip()))
@@ -777,6 +854,7 @@ where
         let mut stream = TlsStream::over(
             self.inner.dial(to)?,
             session,
+            wire,
             &self.policy,
             Opening::Handshaking,
         );
@@ -816,6 +894,7 @@ where
     /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
     /// the waiting [`Self::dial`] only: a begun dial is given up by whoever asks it.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        let wire = self.rings.claim()?;
         let session = self
             .policy
             .open(Role::Client, Some(to.ip()))
@@ -823,6 +902,7 @@ where
         Ok(TlsStream::over(
             self.inner.dial_started(to)?,
             session,
+            wire,
             &self.policy,
             Opening::Connecting,
         ))
@@ -891,6 +971,7 @@ where
 {
     inner: L,
     policy: Policy,
+    rings: Rings,
     accept: A,
     pending: RefCell<Option<Pending<L::Stream>>>,
     dropped: Cell<u32>,
@@ -916,10 +997,11 @@ where
     }
 
     /// The channel's error for the latest drop, `None` when that drop had none (a stall past the
-    /// budget) or when there has been none. An arena or a key store with no room is
-    /// [`TlsError::OutOfMemory`] (measured, `tests/arena_exhaustion.rs` and
-    /// `tests/key_store_exhaustion.rs`). Mbed TLS itself reports a full key store as its generic
-    /// handshake failure, so the channel asks the store when a handshake fails that way.
+    /// budget) or when there has been none. An arena or a key store with no room, or a ring table
+    /// with no cell free ([`TlsDial::with_rings`]), is [`TlsError::OutOfMemory`] (the arena and
+    /// the store measured, `tests/arena_exhaustion.rs` and `tests/key_store_exhaustion.rs`). Mbed
+    /// TLS itself reports a full key store as its generic handshake failure, so the channel asks
+    /// the store when a handshake fails that way.
     pub fn last_drop(&self) -> Option<TlsError> {
         self.last_drop.get()
     }
@@ -944,12 +1026,26 @@ where
             let Some(socket) = self.inner.accept()? else {
                 return Ok(None);
             };
+            let wire = match self.rings.claim() {
+                Ok(wire) => wire,
+                Err(e) => {
+                    // No room for the stream: taken off the port and not served, as a node with
+                    // no buffer for a link closes it, and counted as a drop. A table with every
+                    // cell lent is the channel's memory running out, as a full arena is.
+                    socket.shutdown();
+                    self.dropped.set(self.dropped.get().saturating_add(1));
+                    self.last_drop
+                        .set((e == LinkOpenError::Exhausted).then_some(TlsError::OutOfMemory));
+                    return Err(e);
+                }
+            };
             match self.policy.open(Role::Server, None) {
                 Ok(session) => {
                     *slot = Some(Pending {
                         stream: TlsStream::over(
                             socket,
                             session,
+                            wire,
                             &self.policy,
                             Opening::Handshaking,
                         ),
@@ -1072,6 +1168,51 @@ mod tests {
             later.now_ms() - clocked.now_ms(),
             41,
             "the time waited is the session clock's"
+        );
+    }
+
+    /// A dial's streams take their rings from a cell each of the table it was given: a table with
+    /// every cell lent is a later try, a cell given back with a stream's rings is lent again, and
+    /// a cell too small for two rings is the image's to change. Turned red by a full table read as
+    /// permanent, by rings that keep their cell past the stream, or by a ring of no bytes.
+    #[test]
+    fn a_dial_takes_each_streams_rings_from_a_cell_of_its_table() {
+        use wz_session_core::byte_cells::ByteCells;
+        let table: &'static ByteCells<RING_CELL_BYTES, 1> =
+            std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
+        let rings = Rings::Lent(table);
+        assert!(rings.given(), "a table is a place to take rings from");
+        let first = rings.claim().expect("the cell is free");
+        assert_eq!(
+            rings.claim().err(),
+            Some(LinkOpenError::Exhausted),
+            "every cell is lent"
+        );
+        drop(first);
+        assert!(
+            rings.claim().is_ok(),
+            "the cell went back with the stream's rings"
+        );
+        let tiny: &'static ByteCells<1, 1> =
+            std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
+        assert_eq!(
+            Rings::Lent(tiny).claim().err(),
+            Some(LinkOpenError::Unsupported),
+            "a cell of one byte holds no two rings"
+        );
+        assert_eq!(tiny.in_use(), 0, "the refused cell went back");
+    }
+
+    /// The heap form's dial, given no table, gives each stream rings of its own from the heap.
+    /// Turned red by a default that refuses the heap form's streams.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_dial_given_no_table_takes_its_rings_from_the_heap() {
+        assert!(DEFAULT_RINGS.given());
+        let (first, second) = (DEFAULT_RINGS.claim(), DEFAULT_RINGS.claim());
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "the heap gives each stream its own"
         );
     }
 }
@@ -1275,7 +1416,13 @@ mod over_memory {
         let server_policy = Policy::Pinned(identity(c"CN=wz-server"));
         let open = |end: End, role: Role, policy: &Policy| {
             let session = policy.open(role, None).expect("a session");
-            TlsStream::over(end, session, policy, Opening::Handshaking)
+            TlsStream::over(
+                end,
+                session,
+                crate::wire::test_wire(),
+                policy,
+                Opening::Handshaking,
+            )
         };
         let mut client = open(client, Role::Client, &client_policy);
         let mut server = open(server, Role::Server, &server_policy);
@@ -1417,7 +1564,7 @@ mod over_memory {
     /// the record it began; a write handed fewer bytes than that record's is refused, and the next
     /// handed the same bytes and more finishes the record and goes on, so the peer reads each byte
     /// once. CONTROL: with room the stream takes a write whole. Turned red by a write made again
-    /// with the bytes it is handed rather than the length the session began (`Sealing::again`:
+    /// with the bytes it is handed rather than the length the session began (`Wire::again`:
     /// the repeat counted as written, the bytes behind the record lost), or by a write that counts
     /// a record before it reached the stream below.
     #[test]
@@ -1457,5 +1604,115 @@ mod over_memory {
         );
         let got = read_exactly(&server, longer.len()).expect("the peer reads");
         assert_eq!(got, longer, "the peer reads each byte once, in order");
+    }
+
+    /// A dial that counts each connection it is asked for, and makes none.
+    struct Counted(&'static AtomicUsize);
+
+    impl StreamDial for Counted {
+        type Stream = wz_runtime_coop::stream_link::NoStream;
+
+        fn dial(&self, _to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(LinkOpenError::Refused)
+        }
+    }
+
+    /// A listener that hands out the one end it holds, once.
+    struct Handing(RefCell<Option<End>>);
+
+    impl StreamListen for Handing {
+        type Stream = End;
+
+        fn local(&self) -> SocketAddr {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447)
+        }
+
+        fn accept(&self) -> Result<Option<End>, LinkOpenError> {
+            Ok(self.0.borrow_mut().take())
+        }
+    }
+
+    fn never() -> u64 {
+        0
+    }
+
+    /// A table of one cell of two rings, for the one stream of a test.
+    fn one_cell() -> &'static wz_session_core::byte_cells::ByteCells<RING_CELL_BYTES, 1> {
+        Box::leak(Box::new(wz_session_core::byte_cells::ByteCells::new()))
+    }
+
+    /// A dial whose table has no cell free is refused as a later try before it makes a session or
+    /// connects, waiting or begun; with the cell back the dial goes on to its policy, which here
+    /// makes no session (a client chain policy with no roots), and its rings go back with the
+    /// refusal. Turned red by a dial that connects before it has its rings, or that reads a full
+    /// table as permanent.
+    #[test]
+    fn a_dial_with_no_ring_free_never_connects() {
+        let _library = crate::tests::library();
+        static DIALLED: AtomicUsize = AtomicUsize::new(0);
+        let table = one_cell();
+        let held = table.claim().expect("the cell is free");
+        let dial = TlsDial::chain(
+            Counted(&DIALLED),
+            ChainTrust {
+                identity: None,
+                roots: None,
+                mutual: false,
+                verify_name: false,
+            },
+        )
+        .with_rings(table);
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(dial.dial_started(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(DIALLED.load(Ordering::SeqCst), 0, "nothing was connected");
+        drop(held);
+        assert_eq!(
+            dial.dial(to).err(),
+            Some(LinkOpenError::Unsupported),
+            "the dial reached its policy"
+        );
+        assert_eq!(
+            DIALLED.load(Ordering::SeqCst),
+            0,
+            "a policy that makes no session never connects"
+        );
+        assert_eq!(table.in_use(), 0, "the refused dial's rings went back");
+    }
+
+    /// A connection the listener has no ring for is taken off the port, not served, and counted
+    /// as the channel's memory running out, the refusal a later try; with the cell back the next
+    /// connection's handshake begins and holds it. Turned red by an accept that serves a
+    /// connection with no rings, or one that does not count the drop.
+    #[test]
+    fn a_connection_with_no_ring_free_is_dropped_as_memory_running_out() {
+        let _library = crate::tests::library();
+        let table = one_cell();
+        let held = table.claim().expect("the cell is free");
+        let (first, _, _, _) = End::pair(Duration::from_secs(30));
+        let listener = TlsDial::new(
+            wz_runtime_coop::stream_link::NoDial,
+            identity(c"CN=wz-server"),
+        )
+        .with_accept(AcceptBudget {
+            clock: never,
+            timeout_ms: 1_000,
+        })
+        .with_rings(table)
+        .listener(Handing(RefCell::new(Some(first))))
+        .expect("a listener");
+        assert_eq!(listener.accept().err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(listener.dropped(), 1, "the drop is counted");
+        assert_eq!(listener.last_drop(), Some(TlsError::OutOfMemory));
+        drop(held);
+        let (second, _, _, _) = End::pair(Duration::from_secs(30));
+        *listener.inner.0.borrow_mut() = Some(second);
+        assert!(
+            listener.accept().expect("the handshake begins").is_none(),
+            "the handshake waits for its peer"
+        );
+        assert_eq!(table.in_use(), 1, "the handshake holds the cell");
+        assert_eq!(listener.dropped(), 1, "and nothing more was dropped");
     }
 }

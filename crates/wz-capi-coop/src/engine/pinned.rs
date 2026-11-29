@@ -54,11 +54,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(test)]
         let lent = matches!(push, Ok(Some(_)));
         let sample = match push {
-            // SAFETY: what the sample borrows outlives the walk below, which holds it no longer
-            // than this call: the frame is lent by the pump the read holds through it, `room`
-            // stays in this frame, and the face's peer and its buffer are neither written nor let
-            // go of while it runs (see the module's docs).
-            Ok(Some(sample)) => Some(unsafe { past_the_lock(sample, record) }),
+            Ok(Some(sample)) => {
+                // SAFETY: what the sample borrows outlives the walk below, which holds it no
+                // longer than this call: the frame is lent by the pump the read holds through it,
+                // `room` stays in this frame, and the face's peer and its buffer are neither
+                // written nor let go of while it runs (see the module's docs).
+                let sample = unsafe { past_the_lock(sample, record) };
+                // The payload lies in the buffer the link lent it from: a subscriber that keeps it
+                // takes a share of that buffer.
+                #[cfg(not(wz_on_use))]
+                let sample = sample.with_payload_cell(held.0.payload_cell(sample.payload));
+                Some(sample)
+            }
             Ok(None) => None,
             Err(OwedToProjection) => {
                 let core = &mut held.0;

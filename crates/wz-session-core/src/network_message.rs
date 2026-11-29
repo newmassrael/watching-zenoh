@@ -1524,6 +1524,10 @@ pub(crate) struct PushRead<'f> {
     pub(crate) view: wz_codecs::push::PushView<'f>,
     /// What the delivery reads of its chains.
     pub(crate) exts: PushExts<'f>,
+    /// The bytes after the key expression as they arrived: the Push's extensions, then its body.
+    /// Read before any namespace is stripped off the view's key, so they are the sender's.
+    #[cfg(wz_relay_wire)]
+    pub(crate) tail: &'f [u8],
 }
 
 /// The extensions of a Push its delivery reads, each the LAST entry of its identity in its chain,
@@ -2022,10 +2026,25 @@ fn read_push<'f>(
     // chain inline at the node's capacity, so it was filled from a template of that size for every
     // record and refused a chain past it, which the protocol bounds by nothing. The reader judges
     // the chains as it reads them, and keeps the entries the delivery reads as it decodes them.
-    let PushRead { view, exts } = push;
+    #[cfg(wz_relay_wire)]
+    let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
+    let PushRead {
+        view,
+        exts,
+        #[cfg(wz_relay_wire)]
+        tail,
+    } = push;
     *exts = PushExts::default();
     let admission = push_read::read_push_view(cursor, view, exts)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
+    #[cfg(wz_relay_wire)]
+    {
+        let read = record.len().saturating_sub(cursor.remaining());
+        *tail = record
+            .get(..read)
+            .and_then(|record| crate::routed_push::tail_of(record, view))
+            .unwrap_or_default();
+    }
     admit_lent(admission)
 }
 
@@ -3965,6 +3984,24 @@ fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> 
         ))
         .priority(),
         key: Some((id, suffix)),
+    }
+}
+
+/// [`push_stats_class_under`] of a Push read as its view: the class of the Put a router sends a leaf
+/// under `keyexpr`, the key it resolved, read off the Push where its frame lies.
+#[cfg(all(wz_relay_wire, feature = "transport-stats"))]
+pub fn push_view_stats_class_under(
+    push: &wz_codecs::push::PushView<'_>,
+    keyexpr: &str,
+) -> crate::stats::NetworkStatsClass {
+    use crate::stats::{MessageLabel, StatMessage};
+    use wz_codecs::push::PushViewVariant as V;
+    let space = crate::stats::StatSpace::of_keyexpr(keyexpr);
+    match &push.body {
+        V::CodecZenohMsgPut(put) | V::Default { body: put, .. } => {
+            put_view_class(MessageLabel::Put, StatMessage::Put, space, put)
+        }
+        V::CodecZenohMsgDel(del) => del_view_class(MessageLabel::Del, StatMessage::Del, space, del),
     }
 }
 

@@ -72,7 +72,7 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::byte_cells::{CellFlag, LentByteCells};
+use crate::byte_cells::{CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
 
 #[cfg(feature = "alloc")]
 use alloc::string::String;
@@ -227,13 +227,22 @@ pub trait Storage: 'static {
 
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
-    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), handed to the
-    /// table with the session's other pools.
+    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
+    /// session's directory of its pools.
     ///
     /// A table is lent the owner's handle to where its rows lie ([`Self::Keys`]) for each operation
     /// ([`PeerSeq::lend`](crate::row_pool::PeerSeq::lend)): the lent table is what answers
     /// [`RowList`](crate::row_pool::RowList).
     type Pooled<T, const N: usize>: crate::row_pool::PeerSeq<T, Self::Keys>;
+
+    /// The aliases among a peer's declarations ([`DeclaredAliases`](crate::id_map::DeclaredAliases)),
+    /// at most [`MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS): the policy's sequence of a
+    /// peer's rows (`Self::Pooled`), read in order, where the table keeps its rows itself; and on the
+    /// lent policy whose peers' rows lie in pools the session's faces share, a table of a peer's ids
+    /// in such a pool (`Self::Ids`), which finds and rebinds an alias by the walk the peer's
+    /// declarations take, so the build carries no searches of the sequence's own for it.
+    #[cfg(feature = "alloc")]
+    type Aliases: crate::id_map::AliasTable<Self::Keys>;
 
     /// What a table of this policy moves after every change to it, for a reader that
     /// must not take the table's lock to ask "has anything changed since I looked": a
@@ -740,6 +749,8 @@ impl Storage for Heap {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     #[cfg(target_has_atomic = "64")]
     type Epoch = alloc::sync::Arc<core::sync::atomic::AtomicU64>;
     #[cfg(not(target_has_atomic = "64"))]
@@ -752,6 +763,17 @@ impl Storage for Heap {
 /// The static policy: a capacity fixed in the type and no allocator. A push past
 /// `N` is refused and hands the value back.
 pub struct Static;
+
+impl Static {
+    /// An empty table of a peer's ids of this policy (`Storage::Ids`), `const` so a session slot
+    /// that holds one can be a `static`: the one place outside the policy's type selection that
+    /// makes one, so every holder reaches the table through the policy and [`IdMap`] alone.
+    ///
+    /// [`IdMap`]: crate::id_map::IdMap
+    pub const fn ids<V, const N: usize>() -> <Self as Storage>::Ids<V, N> {
+        crate::id_map::FixedIdMap::new()
+    }
+}
 
 impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
@@ -768,6 +790,9 @@ impl Storage for Static {
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -785,9 +810,9 @@ impl Storage for Static {
 /// the bytes it has, and gives them back when its row goes (`docs/c-abi-no-heap-pools.md`,
 /// section 9.4). With `peer-row-pools`, a table a peer writes, keyed by the peer's ids or not, keeps
 /// its rows where the session's open put them ([`RowSpace`](crate::row_pool::RowSpace)): in a pool
-/// every face of a session of many shares, the table a list of the rows it holds, at most its build
-/// capacity, so a face holds the rows its peer declared and not the most it could; or, for a session
-/// of one face, in a span of the table's own laid out as an inline table is (section 4.5). Without
+/// every face of the session shares, a session of one face among them, the table a list of the rows
+/// it holds, at most its build capacity, so a face holds the rows its peer declared and not the most
+/// it could (section 4.5). Without
 /// it, a build of one face, those tables are inline at their build capacity, as the static
 /// policy's are. A sequence a row holds of its own is lent from the arena by the row's maker: one
 /// made by `Default` under this policy has no rows, no pool and no key arena, as a table the arena
@@ -817,6 +842,11 @@ impl Storage for Lent {
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
+    type Aliases = crate::id_map::IdAliases;
+    #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -852,6 +882,9 @@ impl Storage for Region {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
+    #[cfg(feature = "alloc")]
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -894,6 +927,8 @@ impl Storage for OnUse {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
+    type Aliases =
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -910,9 +945,9 @@ unsafe impl ZeroSeqs for Region {}
 // both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
 // to compose in a `ComposeInline` (`ZeroEmpty`).
 unsafe impl ZeroTables for Region {}
-// SAFETY: with `peer-row-pools` its ids are a `PooledIdMap` and its pooled sequences
-// `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`); without
-// it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
+// SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
+// sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
+// without it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
 // `ComposeRow` lent no row (`ZeroEmpty`).
 unsafe impl ZeroTables for Lent {}
 
@@ -1671,28 +1706,25 @@ impl<T> LentSeq<T> {
     }
 
     /// Drop the values from `len` on. The length is shortened first, so a value whose drop
-    /// panics leaks the ones after it rather than letting them be dropped twice.
+    /// panics leaks the ones after it rather than letting them be dropped twice. A row type that
+    /// needs a drop is cut by the one body of every such type (`drop_tail_erased`).
     fn drop_from(&mut self, len: usize) {
-        if len >= self.len() {
-            return;
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+            // reached by this borrow alone, and `drop_row::<T>` drops a `T`.
+            unsafe {
+                drop_tail_erased(self.erased(), len, core::mem::size_of::<T>(), drop_row::<T>);
+            }
+        } else if len < self.len() {
+            // Below the length, which is a `u32`.
+            self.len = len as u32;
         }
-        // `len < self.len`, checked above.
-        let tail = self.len().wrapping_sub(len);
-        // Below the length, which is a `u32`.
-        self.len = len as u32;
-        if !core::mem::needs_drop::<T>() {
-            return;
-        }
-        // SAFETY: the `tail` rows from `len` held values of `T`, `size_of::<T>()` bytes apart,
-        // which the length no longer covers, so each is dropped here once, by `drop_row::<T>`.
-        unsafe {
-            drop_rows(
-                self.rows().as_ptr().add(len).cast::<u8>(),
-                tail,
-                core::mem::size_of::<T>(),
-                drop_row::<T>,
-            );
-        }
+    }
+
+    /// The table apart from its rows' type, for the bodies every row type shares, which find a
+    /// row by its stride.
+    fn erased(&mut self) -> NonNull<LentSeq<u8>> {
+        NonNull::from(self).cast::<LentSeq<u8>>()
     }
 }
 
@@ -2103,6 +2135,147 @@ pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
     }
 }
 
+/// The place of the row after the last of the lent table at `seq`, whose rows lie `stride` bytes
+/// apart, counted as holding a value: the caller writes one there at once. `None`, nothing counted,
+/// when the table holds every row it was lent. One body for every row type (`LentSeq::push`).
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
+/// nothing else during the call, and the caller writes a whole `T` at the place handed back before
+/// anything reads the table.
+#[inline(never)]
+unsafe fn take_row_erased(seq: NonNull<LentSeq<u8>>, stride: usize) -> Option<NonNull<u8>> {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract; the fields are read and written through the raw pointer, as in
+    // `push_erased`. `len < room`, so the row at `len` is one the table was lent, holding no value.
+    unsafe {
+        let len = (*seq).len;
+        if len == (*seq).room {
+            return None;
+        }
+        let base = (*seq).base?;
+        let at = base.as_ptr().add((len as usize).wrapping_mul(stride));
+        (*seq).len = len.wrapping_add(1);
+        Some(NonNull::new_unchecked(at))
+    }
+}
+
+/// Move the value at `index` of the lent table at `seq`, whose rows lie `stride` bytes apart, out
+/// to `out`, the rows after it moving down over it and the length one less. Panics when `index`
+/// is past the table's values, as `Vec::remove` does. One body for every row type
+/// (`LentSeq::remove`).
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
+/// nothing else during the call, and `out` is valid for a write of `stride` bytes apart from the
+/// table's rows.
+#[inline(never)]
+unsafe fn remove_erased(seq: NonNull<LentSeq<u8>>, index: usize, stride: usize, out: NonNull<u8>) {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract, the fields read and written through the raw pointer. `index`
+    // is below the length, so the table was lent rows, the value at `index` is copied out once, and
+    // the rows after it, which hold values, move down over it before the length drops by one.
+    unsafe {
+        let len = (*seq).len as usize;
+        assert!(
+            index < len,
+            "removal index {index} is past a lent table of {len} values"
+        );
+        let Some(base) = (*seq).base else {
+            return;
+        };
+        let at = base.as_ptr().add(index.wrapping_mul(stride));
+        core::ptr::copy_nonoverlapping(at, out.as_ptr(), stride);
+        let after = len.wrapping_sub(index).wrapping_sub(1);
+        core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
+        (*seq).len = (*seq).len.wrapping_sub(1);
+    }
+}
+
+/// Keep the values of the lent table at `seq`, whose rows lie `stride` bytes apart, that `keep`
+/// answers `true` for, each asked once and in order, and drop each other one where it lies by
+/// `drop_one`, the rows after it moving down over it. The length is cut to the row before its value
+/// is dropped, so a drop that panics leaks the rows after it rather than letting them be dropped
+/// twice. One body for every row type (`LentSeq::retain`).
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
+/// nothing else during the call but `keep`, which reads the row it is handed as a `T` and nothing
+/// else of the table; `drop_one` drops a `T`.
+#[inline(never)]
+unsafe fn retain_erased(
+    seq: NonNull<LentSeq<u8>>,
+    stride: usize,
+    keep: &mut dyn FnMut(NonNull<u8>) -> bool,
+    drop_one: unsafe fn(*mut u8),
+) {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract, the fields read and written through the raw pointer. Each row
+    // below the length holds a value; one refused is dropped once, with the length cut before it,
+    // and the rows after it, which hold values, move down over it before the length counts them.
+    unsafe {
+        let Some(base) = (*seq).base else {
+            return;
+        };
+        let mut index = 0usize;
+        loop {
+            let len = (*seq).len as usize;
+            if index >= len {
+                return;
+            }
+            let at = base.as_ptr().add(index.wrapping_mul(stride));
+            if keep(NonNull::new_unchecked(at)) {
+                index = index.wrapping_add(1);
+                continue;
+            }
+            // Below the length, which is a `u32`.
+            (*seq).len = index as u32;
+            drop_one(at);
+            let after = len.wrapping_sub(index).wrapping_sub(1);
+            core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
+            (*seq).len = len.wrapping_sub(1) as u32;
+        }
+    }
+}
+
+/// Drop the values of the lent table at `seq`, whose rows lie `stride` bytes apart, from `len` on,
+/// each by `drop_one`. The length is cut first, so a drop that panics leaks the rows after it rather
+/// than letting them be dropped twice. Nothing when the table holds no more than `len` values. One
+/// body for every row type that needs a drop (`LentSeq::drop_from`).
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
+/// nothing else during the call, and `drop_one` drops a `T`.
+#[inline(never)]
+unsafe fn drop_tail_erased(
+    seq: NonNull<LentSeq<u8>>,
+    len: usize,
+    stride: usize,
+    drop_one: unsafe fn(*mut u8),
+) {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract, the fields read and written through the raw pointer. The rows
+    // from `len` to the old length held values, which the length no longer covers, so each is
+    // dropped once, by `drop_one`.
+    unsafe {
+        let held = (*seq).len as usize;
+        if len >= held {
+            return;
+        }
+        // Below the length, which is a `u32`.
+        (*seq).len = len as u32;
+        let Some(base) = (*seq).base else {
+            return;
+        };
+        drop_rows(
+            base.as_ptr().add(len.wrapping_mul(stride)),
+            held.wrapping_sub(len),
+            stride,
+            drop_one,
+        );
+    }
+}
+
 /// Whether the lent table at `seq`, whatever its row type, has a row it was lent and holds no
 /// value in: what [`push_erased`] would put the next row in.
 ///
@@ -2262,13 +2435,17 @@ impl<T> SeqBacking<T> for LentSeq<T> {
 
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         self.refuse_unlent();
-        if self.len == self.room {
-            return Err(CapacityFull(value));
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow alone, and the row handed back is written at once, below.
+        match unsafe { take_row_erased(self.erased(), core::mem::size_of::<T>()) } {
+            Some(at) => {
+                // SAFETY: a row this table was lent, holding no value, aligned for `T`, which the
+                // length counts already and nothing reads before this write.
+                unsafe { at.cast::<T>().as_ptr().write(value) };
+                Ok(())
+            }
+            None => Err(CapacityFull(value)),
         }
-        // SAFETY: `len < room`, so the row at `len` is one this table was lent and holds no value.
-        unsafe { self.rows().as_ptr().add(self.len()).write(value) };
-        self.len = self.len.wrapping_add(1);
-        Ok(())
     }
 
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
@@ -2301,35 +2478,38 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     }
 
     fn remove(&mut self, index: usize) -> T {
-        assert!(
-            index < self.len(),
-            "removal index {index} is past a lent table of {} values",
-            self.len
-        );
-        // SAFETY: `index < len`: the value at `index` is read out once, and the rows after it, which
-        // hold values, move down over it before the length drops by one.
+        let mut out = core::mem::MaybeUninit::<T>::uninit();
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow alone, and `out` is a place for one `T` apart from its rows;
+        // `remove_erased` moves a whole value there or panics, so `out` holds one after it.
         unsafe {
-            let at = self.rows().as_ptr().add(index);
-            let value = at.read();
-            core::ptr::copy(
-                at.add(1),
-                at,
-                self.len().wrapping_sub(index).wrapping_sub(1),
+            remove_erased(
+                self.erased(),
+                index,
+                core::mem::size_of::<T>(),
+                NonNull::from(&mut out).cast::<u8>(),
             );
-            self.len = self.len.wrapping_sub(1);
-            value
+            out.assume_init()
         }
     }
 
     fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
         // Each value is asked once, in order: one taken out moves the next to where it stood.
-        let mut index = 0usize;
-        while let Some(value) = self.as_slice().get(index) {
-            if keep(value) {
-                index = index.wrapping_add(1);
-            } else {
-                self.remove(index);
-            }
+        let mut keep_row = |row: NonNull<u8>| {
+            // SAFETY: `retain_erased` hands each row holding a value of `T` once, while this call
+            // borrows the table, and nothing changes the row during the read.
+            keep(unsafe { row.cast::<T>().as_ref() })
+        };
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow and the closure's read of the row it is handed alone, and
+        // `drop_row::<T>` drops a `T`.
+        unsafe {
+            retain_erased(
+                self.erased(),
+                core::mem::size_of::<T>(),
+                &mut keep_row,
+                drop_row::<T>,
+            );
         }
     }
 
@@ -2452,6 +2632,9 @@ impl<T> Drop for LentIntoIter<T> {
 /// row type when the build is compiled. One alignment for every span makes an arena the sum of its
 /// spans, in whatever order they are lent.
 pub const ARENA_ALIGN: usize = 16;
+
+// A counted table's heads lie at the start of its cells, which start on an arena's alignment.
+const _: () = assert!(ARENA_ALIGN >= CELL_HEAD && ARENA_ALIGN & (CELL_HEAD - 1) == 0);
 
 /// What a length is rounded up by before [`ARENA_ALIGN`]'s multiple is cut from it.
 const ARENA_ROUND_UP: usize = ARENA_ALIGN - 1;
@@ -2617,6 +2800,24 @@ impl<'a> TableLender<'a> {
         // SAFETY: `cell_spans` answered the spans `Arena::cell_spans` lent, or none of no cell,
         // whose dangling places a table of no cell never reads.
         unsafe { cells.table() }
+    }
+
+    /// A counted table of `count` buffers of `size` bytes, each behind the head that counts its
+    /// holders ([`CountedByteCells`]), as [`Arena::lend_counted_cells_of`] lends one; a table of no
+    /// buffer once a table is refused, this one among them.
+    pub fn counted_cells_of<F: CellFlag>(
+        &mut self,
+        size: usize,
+        count: usize,
+    ) -> CountedByteCells<F> {
+        // A length past the address space is refused by the lend below, as any table too large.
+        let stride = CountedByteCells::<F>::stride_for(size).unwrap_or(usize::MAX);
+        let table = self.byte_cells_of::<F>(stride, count);
+        // SAFETY: the table was lent here for the counted table alone, and nothing else claims from
+        // it; its cells start on `ARENA_ALIGN`, a whole number of heads (asserted beside it), and
+        // are `stride` long, a whole number of heads; its memory is the arena's, held as long as
+        // any copy of a lent table and any buffer of it, which is what the counted table asks.
+        unsafe { CountedByteCells::within(table, size) }.unwrap_or(CountedByteCells::none())
     }
 
     /// The spans of a table of `count` buffers of `size` bytes, as [`Arena::cell_spans`] lends
@@ -2871,17 +3072,6 @@ impl Arena {
         crate::row_pool::RowPool::lent(self, rows)
     }
 
-    /// Lend a span of one table's own of `rows` rows of the kind `K`
-    /// ([`RowSpace`](crate::row_pool::RowSpace)): the next span of the arena, the rows from its
-    /// start and no state, for the one table it is moved into. Refused, taking nothing, past what
-    /// is left or past the most rows a span names.
-    pub fn lend_own<K: crate::row_pool::RowKind>(
-        &mut self,
-        rows: usize,
-    ) -> Result<crate::row_pool::RowSpace<K>, LendRefused> {
-        crate::row_pool::RowSpace::lent_own(self, rows)
-    }
-
     /// The next span of the arena, of `bytes` bytes rounded up to [`ARENA_ALIGN`], for the caller
     /// to lay rows out in. Refused, taking nothing, past what is left or when `bytes` is `None`
     /// (past the address space).
@@ -2958,6 +3148,29 @@ impl Arena {
         count: usize,
     ) -> Result<LentByteCells, LendRefused> {
         self.lend_byte_cells_of::<Cell<bool>>(size, count)
+    }
+
+    /// The bytes a counted table of `count` buffers of `size` bytes takes of an arena
+    /// ([`Self::lend_counted_cells_of`]): a table of cells each a head and a buffer; `None` past the
+    /// address space.
+    pub const fn counted_cells_bytes(size: usize, count: usize) -> Option<usize> {
+        match CountedByteCells::<Cell<bool>>::stride_for(size) {
+            Some(stride) => Self::byte_cells_bytes(stride, count),
+            None => None,
+        }
+    }
+
+    /// Lend a counted table of `count` buffers of `size` bytes, each behind the head that counts
+    /// its holders and every one free ([`CountedByteCells`]): the receive pool, whose buffers a
+    /// payload may keep a share of. Refused, taking nothing, past what is left.
+    pub fn lend_counted_cells_of<F: CellFlag>(
+        &mut self,
+        size: usize,
+        count: usize,
+    ) -> Result<CountedByteCells<F>, LendRefused> {
+        let mut lend = TableLender::new(self);
+        let cells = lend.counted_cells_of::<F>(size, count);
+        lend.finish().map(|()| cells)
     }
 
     /// [`Self::lend_byte_cells`] with flags of the form `F` ([`CellFlag`]): atomic ones for a
@@ -4398,6 +4611,127 @@ mod tests {
         held.push(Counted(7, &drops)).expect("within the rows");
         drop(held);
         assert_eq!(drops.get(), 7, "a dropped table drops what it held");
+    }
+
+    /// A lent table's retain asks each value once, in order, drops each refused value once where it
+    /// lies, keeps the rest in their order, and the rows it freed are pushed into again. Turned red
+    /// by a retain that drops a kept value, drops a refused one twice or never, or leaves a gap.
+    #[test]
+    fn a_lent_tables_retain_drops_each_refused_value_once_and_keeps_the_order() {
+        let drops = core::cell::Cell::new(0);
+        let mut arena = arena_of(Arena::table_bytes::<Counted<'_>>(6).expect("fits"));
+        let mut v: BoundedVec<Counted<'_>, 6, Lent> = arena.lend(6).expect("six rows fit");
+        for i in 0..6 {
+            v.push(Counted(i, &drops)).expect("within the rows");
+        }
+        let mut asked = std::vec::Vec::new();
+        v.retain(|c| {
+            asked.push(c.0);
+            c.0 % 2 == 0
+        });
+        assert_eq!(
+            asked,
+            [0, 1, 2, 3, 4, 5],
+            "each value is asked once, in order"
+        );
+        assert_eq!(drops.get(), 3);
+        assert_eq!(
+            v.iter().map(|c| c.0).collect::<std::vec::Vec<_>>(),
+            [0, 2, 4]
+        );
+        v.retain(|_| false);
+        assert_eq!(drops.get(), 6);
+        assert!(v.is_empty());
+        for i in 10..16 {
+            v.push(Counted(i, &drops))
+                .expect("the freed rows are pushed into again");
+        }
+        assert_eq!(v.len(), 6);
+    }
+
+    /// A lent table's removal moves the value at its index out whole, drops nothing, and moves the
+    /// rows after it down in order, for rows wider than a byte. Turned red by a removal that copies
+    /// a part of the row, drops it in the table, or moves the rest by a byte rather than a row.
+    #[test]
+    fn a_lent_tables_removal_moves_the_value_out_and_the_rest_down() {
+        fn wide(bit: u32, seen: &core::cell::Cell<u32>) -> Wide<'_> {
+            Wide {
+                _pad: [u64::from(bit); 3],
+                bit,
+                seen,
+            }
+        }
+        let seen = core::cell::Cell::new(0u32);
+        let mut arena = arena_of(Arena::table_bytes::<Wide<'_>>(4).expect("fits"));
+        let mut v: BoundedVec<Wide<'_>, 4, Lent> = arena.lend(4).expect("four rows fit");
+        for bit in 0..4 {
+            v.push(wide(bit, &seen)).expect("within the rows");
+        }
+        let taken = v.remove(1);
+        assert_eq!(seen.get(), 0, "a removal drops nothing");
+        assert_eq!(taken.bit, 1);
+        assert_eq!(taken._pad, [1; 3]);
+        assert_eq!(
+            v.iter().map(|w| w.bit).collect::<std::vec::Vec<_>>(),
+            [0, 2, 3]
+        );
+        assert!(v.iter().all(|w| w._pad == [u64::from(w.bit); 3]));
+        drop(taken);
+        assert_eq!(seen.get(), 1 << 1);
+        drop(v);
+        assert_eq!(seen.get(), 0b1111);
+    }
+
+    /// A removal past a lent table's values is refused as `Vec::remove` refuses it, naming the
+    /// index and the length. Turned red by a removal that reads past the values.
+    #[test]
+    #[should_panic(expected = "removal index 2 is past a lent table of 2 values")]
+    fn a_removal_past_a_lent_tables_values_panics() {
+        let mut arena = arena_of(Arena::table_bytes::<u32>(4).expect("fits"));
+        let mut v: BoundedVec<u32, 4, Lent> = arena.lend(4).expect("four rows fit");
+        v.push(0).expect("within the rows");
+        v.push(1).expect("within the rows");
+        let _ = v.remove(2);
+    }
+
+    /// A full lent table hands a value back whole and drops nothing, and counts no row for it.
+    /// Turned red by a push past the rows that writes, counts or drops the value.
+    #[test]
+    fn a_full_lent_table_hands_the_value_back_and_drops_nothing() {
+        let drops = core::cell::Cell::new(0);
+        let mut arena = arena_of(Arena::table_bytes::<Counted<'_>>(1).expect("fits"));
+        let mut v: BoundedVec<Counted<'_>, 1, Lent> = arena.lend(1).expect("one row fits");
+        v.push(Counted(1, &drops)).expect("within the rows");
+        let Err(CapacityFull(back)) = v.push(Counted(2, &drops)) else {
+            panic!("the table holds its one row");
+        };
+        assert_eq!(back.0, 2);
+        assert_eq!(drops.get(), 0);
+        assert_eq!(v.len(), 1);
+        drop(back);
+        assert_eq!(drops.get(), 1);
+    }
+
+    /// Clearing a lent table drops each value once and leaves its rows to be pushed into again, and
+    /// the table dropped after drops only what it holds then. Turned red by a cut that drops a value
+    /// twice or keeps counting one it dropped.
+    #[test]
+    fn a_cleared_lent_table_drops_each_value_once_and_is_pushed_into_again() {
+        let drops = core::cell::Cell::new(0);
+        let mut arena = arena_of(Arena::table_bytes::<Counted<'_>>(3).expect("fits"));
+        let mut v: BoundedVec<Counted<'_>, 3, Lent> = arena.lend(3).expect("three rows fit");
+        for i in 0..3 {
+            v.push(Counted(i, &drops)).expect("within the rows");
+        }
+        v.clear();
+        assert_eq!(drops.get(), 3);
+        assert!(v.is_empty());
+        v.clear();
+        assert_eq!(drops.get(), 3, "a clear of no value drops nothing");
+        v.push(Counted(7, &drops))
+            .expect("a cleared table is pushed into again");
+        drop(v);
+        assert_eq!(drops.get(), 4);
     }
 
     /// A row at least a word wide, whose drop marks its own bit: dropped at the wrong place, it

@@ -35,6 +35,14 @@ pub(super) struct Tickers {
     entries: BoundedVec<Entry, MAX_TICKERS, Static>,
     /// The jobs the table holds at once, at most the build's.
     rows: usize,
+    /// The changes of the jobs' dues since the table was made, a count that moves at every change
+    /// and only then reads equal: what the session's due is read off (`Core::due_inputs`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    moves: u32,
 }
 
 impl Tickers {
@@ -43,6 +51,35 @@ impl Tickers {
         Self {
             entries: BoundedVec::new_static(),
             rows: rows.min(MAX_TICKERS),
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            moves: 0,
+        }
+    }
+
+    /// The count of the changes of the jobs' dues (`Self::moves`'s field).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(super) fn moves(&self) -> u32 {
+        self.moves
+    }
+
+    /// The jobs' dues may change now: counted where the session's due is read off the count.
+    #[inline]
+    fn moved(&mut self) {
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        {
+            self.moves = self.moves.wrapping_add(1);
         }
     }
 
@@ -54,6 +91,7 @@ impl Tickers {
         if self.entries.len() >= self.rows {
             return false;
         }
+        self.moved();
         let period_ms = period_ms.max(1);
         self.entries
             .push(Entry {
@@ -71,6 +109,7 @@ impl Tickers {
     /// once the run is over ([`Self::rearm`]).
     #[must_use]
     pub(super) fn stop(&mut self, id: TickerId) -> Option<Tick> {
+        self.moved();
         self.entries
             .take_next_where(&mut 0, |entry| entry.id == id)?
             .tick
@@ -80,9 +119,16 @@ impl Tickers {
     /// take the session's lock as it goes, so a close lets go of them after letting go of the
     /// lock. The table holds none after.
     pub(super) fn take_all(&mut self) -> Self {
+        self.moved();
         Self {
             entries: core::mem::take(&mut self.entries),
             rows: 0,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            moves: 0,
         }
     }
 
@@ -106,7 +152,9 @@ impl Tickers {
             .min_by_key(|entry| entry.due_ms)?;
         let tick = entry.tick.take()?;
         entry.due_ms = u64::MAX;
-        Some((entry.id, tick))
+        let id = entry.id;
+        self.moved();
+        Some((id, tick))
     }
 
     /// Job `id`'s run ended at `now_ms`, its runner handing `tick` back: it is put back, due one
@@ -121,6 +169,7 @@ impl Tickers {
         goes_on: bool,
         now_ms: u64,
     ) -> Option<Tick> {
+        self.moved();
         if !goes_on {
             // The row's job is the one handed back: the row holds none while it runs.
             drop(self.entries.take_next_where(&mut 0, |entry| entry.id == id));
@@ -289,5 +338,38 @@ mod tests {
         assert!(tickers.rearm(id, tick, false, 11).is_some());
         assert_eq!(tickers.next_due_ms(), None);
         assert!(tickers.start(2, 10, job(), 11), "the row is free");
+    }
+
+    /// Every change of the jobs' dues moves the table's count, and a reading moves it not, so the
+    /// session's due read off the count is read anew after each change and only then: a start, a
+    /// job taken for its run, its rearm, a stop and the close's taking of every job each move it.
+    /// Turned red by a change that leaves the count as it stood (`Tickers::moved` left out of it),
+    /// whose next due a hold would leave unread in the session's word.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn every_change_of_the_jobs_dues_moves_the_count() {
+        /// That `tickers`' count moved past `seen`, which it is then.
+        fn moved(tickers: &Tickers, seen: &mut u32, what: &str) {
+            assert_ne!(tickers.moves(), *seen, "{what} left the count");
+            *seen = tickers.moves();
+        }
+        let mut tickers = Tickers::reserved(2);
+        let mut seen = tickers.moves();
+        assert!(tickers.start(1, 10, job(), 0));
+        moved(&tickers, &mut seen, "a start");
+        assert_eq!(tickers.next_due_ms(), Some(10));
+        assert_eq!(tickers.moves(), seen, "a reading moved the count");
+        let (id, tick) = tickers.take_next_due(10).expect("due at its period");
+        moved(&tickers, &mut seen, "a job taken for its run");
+        assert!(tickers.rearm(id, tick, true, 10).is_none());
+        moved(&tickers, &mut seen, "a rearm");
+        assert!(tickers.stop(1).is_some());
+        moved(&tickers, &mut seen, "a stop");
+        drop(tickers.take_all());
+        moved(&tickers, &mut seen, "the taking of every job");
     }
 }

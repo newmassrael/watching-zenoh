@@ -385,7 +385,6 @@ use wz_session_core::linkstate_oam::{
 use wz_session_core::multicast_tx::MulticastTxItem;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::push_build::reliteralize_push;
 #[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
@@ -433,6 +432,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use wz_session_core::encoded_push::{RelayPush, Rewrite};
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
@@ -1228,6 +1228,12 @@ trait PushTime {
 impl PushTime for PushOwned {
     fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
         wz_session_core::push_build::read_push_timestamp(self)
+    }
+}
+
+impl PushTime for SharedCarrier<'_> {
+    fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.relay().timestamp().cloned()
     }
 }
 
@@ -6018,9 +6024,9 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             RoutedPush::Held(push) => {
                 self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
             }
-            RoutedPush::Lent(_) if !push.is_sliced() => Some(self.shm_relay.unheld()),
-            RoutedPush::Lent(_) => {
-                let held = push.held().ok()?;
+            RoutedPush::Lent(..) if !push.is_sliced() => Some(self.shm_relay.unheld()),
+            RoutedPush::Lent(view, _) => {
+                let held = wz_session_core::wire::push_of_view(view).ok()?;
                 self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(&held))
             }
         }
@@ -6977,6 +6983,31 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         Ok(sent)
     }
 
+    /// Send `carrier`, a relayed Push, to each face of `tier` that `admits` takes, returning the
+    /// count of faces that accepted it: the twin of [`fan_out_tier_qos`](Self::fan_out_tier_qos)
+    /// for a carrier encoded once for every face that can be sent its bytes
+    /// ([`egress_shared`](Self::egress_shared)), where each face was handed a copy of the message.
+    fn fan_out_tier_shared(
+        &self,
+        tier: Region,
+        reliable: bool,
+        priority: Priority,
+        express: bool,
+        carrier: &SharedCarrier<'_>,
+        mut admits: impl FnMut(FaceId, Option<Zid>) -> bool,
+    ) -> usize {
+        let mut sent = 0;
+        for (id, state) in self.tables.faces.of_tier(tier) {
+            self.fan_out_face_visits.bump();
+            if admits(id, state.peer_zid)
+                && self.egress_shared(id, state, carrier, reliable, express, priority)
+            {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     /// Send to each of `targets` that is a face of `tier` the carrier `build` names for it,
     /// returning the count of faces that accepted one — the TARGETED twin of
     /// [`fan_out_tier_qos`](Self::fan_out_tier_qos), for a caller that already knows which faces
@@ -7119,7 +7150,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         express: bool,
         priority: Priority,
     ) -> bool {
-        if !self.sends_shared(carrier.received(), reliable) {
+        if !self.sends_shared(carrier.relay(), reliable) {
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
@@ -7135,7 +7166,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             self.own_zid,
             face.id,
             send.peer_zid,
-            Crossing::Push(carrier.received())
+            Crossing::Push(carrier)
         );
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
         match self
@@ -7150,21 +7181,65 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         }
     }
 
+    /// [`egress_held_shared`](Self::egress_held_shared) for a face of the tables, through
+    /// [`egress_to_face`](Self::egress_to_face) where the face is sent a message of its own.
+    fn egress_shared(
+        &self,
+        id: FaceId,
+        state: &RouterFaceState,
+        carrier: &SharedCarrier<'_>,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> bool {
+        if !self.sends_shared(carrier.relay(), reliable) {
+            let Some(message) = carrier.message(|| {}) else {
+                return false;
+            };
+            return self.egress_to_face(
+                id,
+                state,
+                message.into_message(),
+                reliable,
+                express,
+                priority,
+                None,
+            );
+        }
+        let send = state.send_face();
+        route_event!(
+            "node {} sends to face {:?} (remote {:?}): {}",
+            self.own_zid,
+            id,
+            send.peer_zid,
+            Crossing::Push(carrier)
+        );
+        let encoded = carrier.encoded(|| {});
+        match self.credited_send_shared(id, send, carrier, encoded, reliable, express, priority) {
+            egress::Credited::Sent => {
+                self.note_sent(true);
+                true
+            }
+            egress::Credited::Held => true,
+            egress::Credited::Refused => false,
+        }
+    }
+
     /// Whether a face of a fan-out is sent the carrier's shared bytes rather than a message of its
     /// own: the Put goes through the credit stage (reliable, not droppable, sent on behalf of a face
     /// that can be gated, no shared memory), and no egress interceptor is installed to read it or
     /// rewrite its QoS for one destination.
     #[cfg(not(feature = "pubsub-ts-stack"))]
-    fn sends_shared(&self, push: &PushOwned, reliable: bool) -> bool {
+    fn sends_shared(&self, relay: &RelayPush<'_>, reliable: bool) -> bool {
         reliable
-            && self.held_push_lane(push).is_some()
+            && self.held_relay_lane(relay).is_some()
             && self.egress_interceptors.read().is_empty()
     }
 
     /// With `pubsub-ts-stack` a router records its routing on the message once for each destination
     /// it is sent to, so no two faces are sent the same bytes.
     #[cfg(feature = "pubsub-ts-stack")]
-    fn sends_shared(&self, _push: &PushOwned, _reliable: bool) -> bool {
+    fn sends_shared(&self, _relay: &RelayPush<'_>, _reliable: bool) -> bool {
         false
     }
 
@@ -9253,7 +9328,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // and a Put routed nowhere is neither minted for nor absorbed: an absorb
         // moves this node's clock, and the next stamp it gives shows it. Here the
         // route is computed block by block, so each block asks
-        // [`ForwardStamp::for_egress`] once its own route has a destination,
+        // [`ForwardStamp::for_relay`] once its own route has a destination,
         // before its filters judge the faces, as upstream's filters come after
         // the stamp. The first to ask takes the stamp and every later block is
         // given the same Push.
@@ -9422,10 +9497,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if self.mcast_groups.read().is_empty() {
             return;
         }
-        let Some(push) = stamp.for_egress() else {
+        let Some(relay) = stamp.for_relay(keyexpr, Rewrite::LITERAL) else {
             return;
         };
-        self.broadcast_to_mcast_groups(reliable, priority, push, keyexpr, source);
+        if self.admits_group_egress(source) {
+            self.send_to_mcast_groups(reliable, priority, &relay);
+        }
     }
 
     /// Attach a multicast drive loop's producer as an EGRESS group face (the wz
@@ -9464,13 +9541,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// @ `fn egress_filter`; 1.10.0 moved it out of the router hat): a
     /// Push whose source is itself a multicast face is NOT re-broadcast to a group
     /// (`from_group` ⇒ return; mcast→mcast is the both-multicast deny). The
-    /// group sink PUSHES a [`MulticastTxItem::Push`] through the group's producer,
+    /// group sink PUSHES a [`MulticastTxItem::Relayed`] (or, for a group that is handed a message
+    /// of its own, a [`MulticastTxItem::Push`]) through the group's producer,
     /// which mints the group channel SN on the conduit it holds and frames it (the
     /// `multicast_tx` SSOT, R2937); this forwarder mints nothing itself (a second
-    /// minter would desync the group ring). The routed push
-    /// is RE-LITERALIZED against the resolved `keyexpr` first (a group leaf shares
-    /// no expr-id alias table — an aliased id-only push would be a group blackhole),
-    /// mirroring the client-leaf / mesh egress legs.
+    /// minter would desync the group ring). The push goes under a literal key
+    /// ([`send_to_mcast_groups`](Self::send_to_mcast_groups)), mirroring the client-leaf
+    /// and mesh egress legs.
     #[cfg(feature = "router-multicast-faces")]
     fn broadcast_to_mcast_groups(
         &self,
@@ -9480,8 +9557,23 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         keyexpr: &str,
         source: GroupEgressSource<'_>,
     ) {
-        if source.from_group {
+        if !self.admits_group_egress(source) {
             return;
+        }
+        let Ok(relay) = RelayPush::of(RoutedPush::Held(push), keyexpr, None, Rewrite::LITERAL)
+        else {
+            return;
+        };
+        self.send_to_mcast_groups(reliable, priority, &relay);
+    }
+
+    /// Whether a Push from `source` goes to the attached groups at all: none when it came from a
+    /// group, a mesh Put only from the group's primary gateway, and nothing to a router with no
+    /// group attached.
+    #[cfg(feature = "router-multicast-faces")]
+    fn admits_group_egress(&self, source: GroupEgressSource<'_>) -> bool {
+        if source.from_group {
+            return false;
         }
         // Primary-gateway gate — applied ONLY to MESH-sourced Puts
         // (`source.from_mesh`), NEVER to a local unicast client's produce. A mcast
@@ -9519,35 +9611,46 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // LAN-trust boundary the rest of the unauthenticated multicast plane
         // already assumes.
         if source.from_mesh && !self.is_primary_group_gateway(source.origin) {
-            return;
+            return false;
         }
+        !self.mcast_groups.read().is_empty()
+    }
+
+    /// Hand `relay` to every attached group. A group is a downstream link with NO shared expr-id
+    /// alias table (a group leaf never saw the inbound face's `DeclKexpr`), so the Push goes under
+    /// a literal key (`Rewrite::LITERAL`): an ALIASED (id-only) inbound push would egress an
+    /// unresolvable wireexpr, a group blackhole. It is encoded once for every group that takes its
+    /// bytes; a group that maps shared memory, or a routing recorded on the message, is handed the
+    /// message read back from them.
+    #[cfg(feature = "router-multicast-faces")]
+    fn send_to_mcast_groups(&self, reliable: bool, priority: Priority, relay: &RelayPush<'_>) {
         let groups = self.mcast_groups.read();
         if groups.is_empty() {
             return;
         }
-        // Re-literalize ONCE against the `route_push`-resolved `keyexpr`: a
-        // multicast group is a downstream link with NO shared expr-id alias table
-        // (a group leaf never saw the inbound face's `DeclKexpr`), so an ALIASED
-        // (id-only) inbound push would egress an unresolvable wireexpr — a group
-        // blackhole. Every sibling egress leg to a no-shared-table downstream
-        // reliteralizes for the same reason (`deliver_to_client_subscribers`,
-        // `compute_self_publish_forward`); a literal push is forwarded verbatim.
-        let Ok(carrier) = reliteralize_push(push, keyexpr) else {
-            return;
-        };
         // The §5.16 egress chain, when the host chose to govern the group: judged on the
         // literal the group would receive, by the group's link, not by any peer.
         #[cfg(feature = "access-acl-multicast")]
-        if self.mcast_governed.get()
-            && !self.mcast_admits(
+        if self.mcast_governed.get() {
+            let Ok(message) = relay.to_push() else {
+                return;
+            };
+            if !self.mcast_admits(
                 InterceptorFlow::Egress,
-                &NetworkMessage::Push(Box::new(carrier.clone())),
+                &NetworkMessage::Push(Box::new(message)),
                 reliable,
-                Some(keyexpr),
-            )
-        {
-            return;
+                Some(relay.keyexpr()),
+            ) {
+                return;
+            }
         }
+        #[cfg(feature = "pubsub-ts-stack")]
+        let message_per_group = true;
+        #[cfg(all(not(feature = "pubsub-ts-stack"), feature = "transport-shm"))]
+        let message_per_group = relay.carries_shared_memory();
+        #[cfg(not(any(feature = "pubsub-ts-stack", feature = "transport-shm")))]
+        let message_per_group = false;
+        let encoded = (!message_per_group).then(|| relay.encode());
         for group in groups.iter() {
             // Fire-and-forget: a group with no room or no link drops it, the
             // same contract the drive loop's own reply backing carries.
@@ -9559,39 +9662,45 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // upstream's do, and to any other group as the chunk's bytes. The descriptor the Push
             // arrived with is never sent on as it came.
             #[cfg(feature = "transport-shm")]
-            let (push, reservations) = {
-                let mut push = carrier.clone();
-                match self.shm_relay.for_group(&mut push, group.reads_shm) {
-                    Ok(reservations) => (Box::new(push), reservations),
-                    Err(_) => {
-                        self.shm_relay_dropped.bump();
+            let mut reservations = None;
+            // R311y227 — the received routing band (the inbound frame's decoded priority)
+            // egresses to the group on its own conduit when the group negotiated is_qos;
+            // `multicast_tx_emit` clamps it back to DEFAULT on a non-qos group (byte-identical).
+            let item = match &encoded {
+                Some(encoded) => MulticastTxItem::Relayed {
+                    push: Box::new(encoded.clone()),
+                    reliable,
+                    priority,
+                },
+                #[cfg(any(feature = "transport-shm", feature = "pubsub-ts-stack"))]
+                None => {
+                    let Ok(mut push) = relay.to_push() else {
                         continue;
+                    };
+                    #[cfg(feature = "transport-shm")]
+                    match self.shm_relay.for_group(&mut push, group.reads_shm) {
+                        Ok(held) => reservations = Some(held),
+                        Err(_) => {
+                            self.shm_relay_dropped.bump();
+                            continue;
+                        }
+                    }
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    wz_session_core::ts_stack::record_on_chain_stamped(
+                        &mut push.extensions,
+                        wz_session_core::ts_stack::point::ROUTE,
+                        || self.route_stamp(),
+                    );
+                    MulticastTxItem::Push {
+                        push: Box::new(push),
+                        reliable,
+                        priority,
                     }
                 }
+                #[cfg(not(any(feature = "transport-shm", feature = "pubsub-ts-stack")))]
+                None => continue,
             };
-            #[cfg(not(feature = "transport-shm"))]
-            let push = Box::new(carrier.clone());
-            #[cfg(feature = "pubsub-ts-stack")]
-            let push = {
-                let mut push = push;
-                wz_session_core::ts_stack::record_on_chain_stamped(
-                    &mut push.extensions,
-                    wz_session_core::ts_stack::point::ROUTE,
-                    || self.route_stamp(),
-                );
-                push
-            };
-            let pushed = group.tx.push(MulticastTxItem::Push {
-                push,
-                reliable,
-                // R311y227 — the received routing band (the inbound frame's decoded
-                // priority) egresses to the group on its own conduit when the group
-                // negotiated is_qos; `multicast_tx_emit` clamps it back to DEFAULT
-                // on a non-qos group (byte-identical). This closes the "mcast-egress
-                // band" residual: a QoS client's prioritized Put reaches the group
-                // at its band, not DEFAULT.
-                priority,
-            });
+            let pushed = group.tx.push(item);
             // The group's reference is kept once the frame is handed to the group; a push that
             // was refused gives it back with `reservations`.
             #[cfg(feature = "transport-shm")]
@@ -9599,7 +9708,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 pushed,
                 Ok(wz_session_core::tx_deadline::PushOutcome::Pushed)
             ) {
-                for reservation in reservations {
+                for reservation in reservations.into_iter().flatten() {
                     reservation.commit();
                 }
             }
@@ -9921,7 +10030,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             inbound_link,
             push,
             keyexpr,
-            || stamp.for_egress(),
+            |rewrite| stamp.for_relay(keyexpr, rewrite).map(SharedCarrier::new),
         ) else {
             return;
         };
@@ -9931,11 +10040,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // aggregated QoS multilink mesh peer pins the relay onto the band link. The
         // router twin of the peer plane's `forward_push` (R311y221). DEFAULT under a
         // non-QoS session (the `dispatch_push` clamp).
-        let _ = self.fan_out_tier_qos(tier, reliable, priority, false, |id, zid| {
-            Ok(
-                is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
-                    .then(|| NetworkMessage::Push(Box::new(carrier.clone()))),
-            )
+        self.fan_out_tier_shared(tier, reliable, priority, false, &carrier, |id, zid| {
+            is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
         });
     }
 
@@ -10007,7 +10113,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                     .client_regions()
                     .any(|(region, hat)| !self.client_leg_for(region, hat, key, wire).is_empty());
                 if routed {
-                    let _ = stamp.for_egress();
+                    stamp.take();
                 }
             }
             return;
@@ -10029,7 +10135,11 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // Faithful to zenoh pubsub.rs (a client-sub data-route direction node-id is
         // NodeId::default()=0). The DATA-plane twin of the R311y179
         // forward_request_to_client_queryables source-reset fix.
-        let carry = || SharedCarrier::new(stamp.for_egress()?, keyexpr);
+        let carry = || {
+            stamp
+                .for_relay(keyexpr, Rewrite::LEAF)
+                .map(SharedCarrier::new)
+        };
         let mut carrier: Option<SharedCarrier<'_>> = None;
         // R311y225 — preserve the received band on the CLIENT-face egress (the y224
         // residual): route through `fan_out_tier_qos` on the frame's `priority`, so a
@@ -10167,12 +10277,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             keyexpr,
             stamp.received().names_a_declaration(),
             !gateways.is_empty(),
-            || {
-                stamp
-                    .for_egress()
-                    .map(|push| reliteralize_push(push, keyexpr))
-                    .transpose()
-            },
+            |rewrite| Ok(stamp.for_relay(keyexpr, rewrite).map(SharedCarrier::new)),
         );
         let Ok(Some((carrier, children))) = carrier_children else {
             return; // no interested mesh sub / no tree direction / dropped / build err
@@ -10191,10 +10296,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         //
         // One send per FACE: a gateway that also declared a matching subscriber is a child too,
         // and is reached once.
-        let _ = self.fan_out_tier_qos(tier, reliable, priority, express, |id, zid| {
-            let reached =
-                gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z));
-            Ok(reached.then(|| NetworkMessage::Push(Box::new(carrier.clone()))))
+        self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, zid| {
+            gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z))
         });
     }
 
@@ -12110,10 +12213,15 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if !self.hosts_a_subscriber_of(keyexpr) {
             return;
         }
-        let Some(push) = stamp.for_egress() else {
+        // A host subscriber is handed a sample, which holds what it reads of the Push: the Push
+        // relayed as it came but the stamp, read back from its bytes.
+        let Some(push) = stamp
+            .for_relay(keyexpr, Rewrite::LITERAL)
+            .and_then(|relay| relay.to_push().ok())
+        else {
             return;
         };
-        self.deliver_push_to_hosted(reliable, push, keyexpr);
+        self.deliver_push_to_hosted(reliable, &push, keyexpr);
     }
 
     /// Whether a subscriber this router hosts is handed a publication of `keyexpr` that a face
@@ -15623,13 +15731,13 @@ impl<'a> FrameRun<'a> {
     /// needs its owned form: its chains carry nothing a router drops, and no ingress rule rewrites
     /// a QoS. Any other record is made whole and routed as that message.
     fn route_record(&mut self, record: &InPlaceRecord<'_, '_>) {
-        if let Some(push) = record.push() {
+        if let (Some(push), Some(tail)) = (record.push(), record.push_tail()) {
             #[cfg(feature = "access-qos-overwrite")]
             let rewrites = self.fwd.ingress_interceptors.read().overwrites_qos();
             #[cfg(not(feature = "access-qos-overwrite"))]
             let rewrites = false;
             if !rewrites && wz_session_core::network_message::push_view_is_as_routed(push) {
-                self.route_lent_push(record, push);
+                self.route_lent_push(record, RoutedPush::Lent(push, tail));
                 return;
             }
         }
@@ -15645,11 +15753,7 @@ impl<'a> FrameRun<'a> {
     /// A lent Push of the frame ([`Self::route_record`]), routed under the run's read of the
     /// tables as [`Self::route`] routes one handed whole: its ingress judged by the facts read
     /// where it lies, and its route computed on its view.
-    fn route_lent_push(
-        &mut self,
-        record: &InPlaceRecord<'_, '_>,
-        push: &wz_codecs::push::PushView<'_>,
-    ) {
+    fn route_lent_push(&mut self, record: &InPlaceRecord<'_, '_>, push: RoutedPush<'_, '_>) {
         let fwd = self.fwd;
         let Some((id, tier, _)) = self.face else {
             return;
@@ -15674,7 +15778,7 @@ impl<'a> FrameRun<'a> {
             return;
         }
         fwd.data_seen.bump();
-        on.route_push(id, tier, reliable, priority, RoutedPush::Lent(push), None);
+        on.route_push(id, tier, reliable, priority, push, None);
         if deliveries.owes() {
             self.reading = None;
         }
@@ -21599,7 +21703,9 @@ mod tests {
         }
         let asked = RefCell::new(Vec::new());
         let put = literal_put("demo/c1");
-        let carrier = SharedCarrier::new(&put, "demo/c1").expect("a literal key");
+        let carrier = SharedCarrier::new(
+            wz_session_core::encoded_push::RelayPush::leaf(&put, "demo/c1").expect("a literal key"),
+        );
         let (visits, skips) = (fwd.fan_out_face_visits(), fwd.held_route_closed_skips());
         let sent = fwd.on_tables().fan_out_to_held_faces(
             client_tier,
@@ -21661,7 +21767,10 @@ mod tests {
             sink.reset();
             let skips = fwd.held_route_closed_skips();
             let put = literal_put("demo/held");
-            let carrier = SharedCarrier::new(&put, "demo/held").expect("a literal key");
+            let carrier = SharedCarrier::new(
+                wz_session_core::encoded_push::RelayPush::leaf(&put, "demo/held")
+                    .expect("a literal key"),
+            );
             let sent = fwd.on_tables().fan_out_to_held_faces(
                 route[0].tier,
                 &route,
@@ -21743,7 +21852,9 @@ mod tests {
         /// The message the carrier of `push` hands a face, whether it is `push` itself, and the
         /// copies made for it; the carrier's bytes are checked to be the message's.
         fn copied(push: &PushOwned, keyexpr: &str) -> (PushOwned, bool, usize) {
-            let carrier = SharedCarrier::new(push, keyexpr).expect("a carrier");
+            let carrier = SharedCarrier::new(
+                wz_session_core::encoded_push::RelayPush::leaf(push, keyexpr).expect("a carrier"),
+            );
             let copies = Cell::new(0usize);
             let message = carrier
                 .message(|| copies.set(copies.get() + 1))
@@ -21936,6 +22047,50 @@ mod tests {
         );
     }
 
+    /// A Put relayed within the router mesh reaches every child as the same message, re-keyed as a
+    /// literal and carrying the hop budget the transit gives it, made of the bytes the Put came as.
+    /// Turned red by a transit carrier that keeps the received hop entry beside the new one, drops
+    /// the hop budget, or sends one child other bytes than another.
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    #[test]
+    fn a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER);
+        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER);
+        let (d, sink_d) = face(zid(0xDD), WIRE_ROUTER);
+        fwd.register(FaceId(0), &a);
+        fwd.register(FaceId(1), &c);
+        fwd.register(FaceId(2), &d);
+        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xCC, 5);
+        advertise_link_back(&fwd, FaceId(2), 0x01, 0xDD, 5);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub("demo/mesh"));
+        forward_one(&fwd, FaceId(2), declare_sub("demo/mesh"));
+        sink_c.reset();
+        sink_d.reset();
+        forward_one(&fwd, FaceId(0), blocking_put_of("demo/mesh"));
+        assert_eq!(sink_c.frame_count(), 1, "relayed to the child C");
+        assert_eq!(sink_d.frame_count(), 1, "relayed to the child D");
+        let (to_c, to_d) = (
+            frame_messages(&sink_c.frame_bytes(0)),
+            frame_messages(&sink_d.frame_bytes(0)),
+        );
+        assert_eq!(to_c, to_d, "every child is sent the same message");
+        let view = wz_codecs::push::PushView::decode(&mut wz_codecs::SceCursor::new(&to_c))
+            .expect("the relayed message is a Push");
+        let push = wz_session_core::wire::push_of_view(&view).expect("its owned form");
+        assert_eq!(
+            id_and_suffix(&push.keyexpr.body),
+            (0, Some("demo/mesh")),
+            "re-keyed as a literal"
+        );
+        assert!(
+            wz_session_core::push_routing_context::read_push_hoplimit(&push).is_some(),
+            "carrying the hop budget the transit gives it"
+        );
+    }
+
     /// With `pubsub-ts-stack` a fan-out is not shared: the router records its routing on the message
     /// for each destination, so it encodes no shared carrier, and every subscriber is still sent the
     /// Put once with its payload. Turned red by a timestamp-stack build that shares one encoding
@@ -21972,7 +22127,6 @@ mod tests {
     /// frames. Turned red by a shared send that frames anything but the encoding it is handed.
     #[test]
     fn a_push_sent_as_its_encoding_is_framed_as_the_push_itself() {
-        use wz_session_core::encoded_push::LeafPush;
         let push = match blocking_put_of("demo/framed") {
             NetworkMessage::Push(push) => *push,
             _ => unreachable!("blocking_put_of builds a Push"),
@@ -21987,7 +22141,7 @@ mod tests {
                 Priority::DEFAULT,
             )
             .expect("the message is sent");
-        let encoded = LeafPush::new(&push, "demo/framed")
+        let encoded = RelayPush::leaf(&push, "demo/framed")
             .expect("a literal key")
             .encode();
         as_bytes

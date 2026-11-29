@@ -33,8 +33,8 @@
 //!
 //! Neither end is the registry's any more. The subscriber is the neutral
 //! `wz-ext-pubsub`'s `EngineSubscriber`, hosted over the engine's port exactly as the pico
-//! ABI's is (`docs/advanced-pubsub-on-a-neutral-core.md`), and the publisher is that crate's
-//! composite on `advanced_plane::CPlane`. The engine does the per-face fan-out of the
+//! ABI's is (`docs/advanced-pubsub-on-a-neutral-core.md`), and the publisher is the session's
+//! plain declarations and that crate's block (`advanced_plane`). The engine does the per-face fan-out of the
 //! entities of both, so nothing here declares per face, and one publisher has one cache and
 //! one token however many peers the session has.
 //!
@@ -92,7 +92,6 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 
 use wz_capi_core::faces::SharedSession;
 use wz_capi_core::listeners::ListenerSet;
-use wz_ext_pubsub::advanced_publisher::AdvancedPublisherOn;
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 
 /// `true` when this build targets a zenoh-c compiled WITH
@@ -523,8 +522,8 @@ impl ze_owned_advanced_publisher_t {
     }
 }
 
-/// Behind a `ze_owned_advanced_publisher_t` handle: the composite, on this
-/// session's plane. Dropping it retracts its entities in the order the reference
+/// Behind a `ze_owned_advanced_publisher_t` handle: the publisher, on this
+/// session or node. Dropping it retracts its entities in the order the reference
 /// library does, so an implicit `z_drop` and an explicit
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
@@ -534,12 +533,12 @@ struct AdvPubState {
     keyexpr: crate::keyexpr::DeclaredKeyexpr,
 }
 
-/// The session an advanced publisher is declared on, with the composite hosted on it: the
-/// registry's plane, or, in a build with `router-node`, the plane of a node.
+/// The session an advanced publisher is declared on, with the publisher declared on it: the
+/// registry's session, or, in a build with `router-node`, a node.
 enum AdvPubHost {
     Registry {
         shared: Arc<SharedSession>,
-        publisher: AdvancedPublisherOn<crate::advanced_plane::CPlane>,
+        publisher: crate::advanced_plane::RegistryPublisher,
     },
     #[cfg(feature = "router-node")]
     Node(NodeAdvanced),
@@ -549,7 +548,7 @@ enum AdvPubHost {
 #[cfg(feature = "router-node")]
 struct NodeAdvanced {
     node: Arc<wz_capi_core::drive::RouterState>,
-    publisher: AdvancedPublisherOn<crate::advanced_plane::NodePlane>,
+    publisher: crate::advanced_plane::NodePublisher,
     /// The interest the publisher declared on the node's data plane, which tells a node below a
     /// router the subscribers beyond it: what its matching reads.
     interest: u64,
@@ -819,31 +818,25 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
                 // `Z_EGENERIC` (MEASURED: `-128` for a cache with no miss detection on a node
                 // that holds no clock, on the real library). The gravestone written above is
                 // what the caller is left holding.
-                let Ok(composite) = AdvancedPublisherOn::declare_on(
-                    crate::advanced_plane::CPlane::new(&state.shared),
-                    ke,
-                    opts,
-                    zid,
-                ) else {
+                let Ok(declared) =
+                    crate::advanced_plane::RegistryPublisher::declare(&state.shared, ke, opts, zid)
+                else {
                     return Z_EGENERIC;
                 };
                 AdvPubHost::Registry {
                     shared: state.shared.clone(),
-                    publisher: composite,
+                    publisher: declared,
                 }
             }
-            // A node hosts the composite on its data plane, with its own clock: where its role
+            // A node hosts the publisher on its data plane, with its own clock: where its role
             // does not stamp, a cache with no miss detection is refused, as upstream's node
             // that holds no clock refuses it.
             #[cfg(feature = "router-node")]
             SessionHandle::Node(node) => {
                 let key = ke.clone();
-                let Ok(composite) = AdvancedPublisherOn::declare_on(
-                    crate::advanced_plane::NodePlane::new(node),
-                    ke,
-                    opts,
-                    *node.zid(),
-                ) else {
+                let Ok(declared) =
+                    crate::advanced_plane::NodePublisher::declare(node, ke, opts, *node.zid())
+                else {
                     return Z_EGENERIC;
                 };
                 // The interest a publisher of upstream sends, so that a node below a router
@@ -853,7 +846,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
                     .declare_local_interest(interest, &key, false);
                 AdvPubHost::Node(NodeAdvanced {
                     node: Arc::clone(node),
-                    publisher: composite,
+                    publisher: declared,
                     interest,
                 })
             }

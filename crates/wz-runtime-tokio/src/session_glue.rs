@@ -5168,6 +5168,81 @@ mod rx_sn_gate_tests {
         assert_eq!(rejected, 1, "the fragment's SN moved the reliable gate");
     }
 
+    /// A link's receive keys its chains by no peer in a Router whose links' chains are each one
+    /// link's (`FacePeers`, a face's own Router where a face may be a group's): it reads no zid for
+    /// the chain, so the empty key names the chain and the session's zid does not. CONTROL: the
+    /// same receive into a Router the links of several peers share (`ManyPeers`) keys its chain by
+    /// the zid. Turned red by `drive::fragment_in_place` keying a chain by the zid where the
+    /// Router's `ChainPeers::LINK_KEYED` is false.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_face_routers_link_chain_is_keyed_by_no_peer() {
+        use wz_session_core::chain_staging::HeapStaging;
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::reassembly_dispatch::{
+            FacePeers, ManyPeers, ReassemblyConfig, ReassemblyDispatcher,
+        };
+
+        let (actions, _driver) =
+            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
+        let zid = [0x0A; 4];
+        actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut face: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, FacePeers> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut shared: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, ManyPeers> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut reader = DatagramReader::new();
+        let mut sink = |_e: IterationEvent<'_, '_>| {};
+        // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte at a one-byte
+        // SN; the two SNs follow each other, so the channel's gate admits both.
+        dispatch_datagram_reassembling(
+            &[0x66, 10, 0x01],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut face,
+            0,
+            &mut sink,
+        );
+        dispatch_datagram_reassembling(
+            &[0x66, 11, 0x01],
+            &actions,
+            &mut engine,
+            &mut reader,
+            &mut shared,
+            0,
+            &mut sink,
+        );
+        assert_eq!(
+            (face.active_chains(), shared.active_chains()),
+            (1, 1),
+            "CONTROL: each Router staged its chain"
+        );
+        assert_eq!(
+            face.abort_peer(&zid),
+            0,
+            "the zid names no chain of the face"
+        );
+        assert_eq!(
+            shared.abort_peer(&[]),
+            0,
+            "CONTROL: the empty key names no chain of the shared Router"
+        );
+        assert_eq!(
+            face.abort_peer(&[]),
+            1,
+            "the empty key names the link's chain"
+        );
+        assert_eq!(
+            shared.abort_peer(&zid),
+            1,
+            "CONTROL: the zid names the shared Router's chain"
+        );
+    }
+
     /// A Fragment the reassembling receive in place stages is told to its sink once, through the
     /// sink's fragment door and not as an event: a sink that answers the door itself is handed no
     /// `InPlaceFragment` event, and a sink that keeps the door's default is handed exactly one.
@@ -8448,15 +8523,9 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         TokioRuntime::with_mutex_mut(&actions.link.close_reason, |reason| {
             *reason = Some(wz_session_core::close_reason::CloseReason::Generic)
         });
@@ -8469,18 +8538,12 @@ mod reconnect_tx_tests {
             "reset must drop Established so declare gates hold until re-handshake"
         );
         assert!(
-            !actions
-                .link
-                .lease_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.lease_armed(),
             "no lease monitor runs over the re-dial window"
         );
         #[cfg(feature = "transport-keepalive")]
         assert!(
-            !actions
-                .link
-                .keepalive_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.keepalive_armed(),
             "no keepalive worker runs over the re-dial window"
         );
         assert_eq!(

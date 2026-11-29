@@ -451,6 +451,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
             keyexpr,
             held,
             payload: body.payload,
+            // The session's engine names the receive buffer the payload lies in, which the
+            // session's tables do not know.
+            payload_cell: None,
             kind: body.kind,
             reliability,
             qos,
@@ -595,7 +598,7 @@ mod tests {
     /// memory).
     fn view_of(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
-        let PushRead { view, exts } = &mut read;
+        let PushRead { view, exts, .. } = &mut read;
         let _verdict = crate::network_message::push_read::read_push_view(
             &mut SceCursor::new(wire),
             view,

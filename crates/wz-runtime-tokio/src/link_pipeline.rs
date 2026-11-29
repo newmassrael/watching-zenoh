@@ -259,7 +259,12 @@ impl WritableSocket {
         use std::os::fd::AsFd;
         let duplicate = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
         let interest = tokio::io::Interest::WRITABLE;
-        let registered = tokio::io::unix::AsyncFd::with_interest(duplicate, interest)?;
+        // SAFETY: `duplicate` owns the descriptor `try_clone_to_owned` made, so it stays open and
+        // names the same socket until the `AsyncFd` drops it, and `TcpStream::as_raw_fd` returns
+        // that one descriptor on every call.
+        let registered =
+            unsafe { tokio::io::unix::AsyncFd::register_with_interest(duplicate, interest) }
+                .map_err(|refused| refused.into_parts().1)?;
         Ok(Self(
             registered,
             #[cfg(test)]

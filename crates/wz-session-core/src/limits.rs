@@ -2749,16 +2749,18 @@ mod tests {
     }
 
     /// The build defaults are what the build runs with today: a table the heap grows is
-    /// unbounded there and its capacity on the fixed profile; a limit the code refuses past is
+    /// unbounded there and its capacity on the fixed profile and where its engine lends it from an
+    /// arena at the open; a limit the code refuses past is
     /// its build value, `0` read as no bound where the limit says so; a parameter is its value.
     #[test]
     fn the_build_defaults_are_what_the_build_runs_with_today() {
         let limits = SessionLimits::defaults();
-        let subscriptions = if crate::bounded::ENFORCES_CAPACITY {
-            Quota::at_most(caps::MAX_SUBSCRIPTIONS)
-        } else {
-            Quota::UNBOUNDED
-        };
+        let subscriptions =
+            if crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN {
+                Quota::at_most(caps::MAX_SUBSCRIPTIONS)
+            } else {
+                Quota::UNBOUNDED
+            };
         assert_eq!(limits.max_subscriptions(), subscriptions);
         // Sized on every profile, so its capacity in both.
         assert_eq!(
@@ -2803,7 +2805,10 @@ mod tests {
                 .expect("inside the domain");
             assert_eq!(limits.max_subscriptions(), Quota::at_most(1));
             let unbounded = limits.select_max_subscriptions(Quota::UNBOUNDED);
-            assert_eq!(unbounded.is_ok(), !crate::bounded::ENFORCES_CAPACITY);
+            assert_eq!(
+                unbounded.is_ok(),
+                !(crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN)
+            );
         }
         // A bound sized on every profile is never unbounded.
         let entry = SESSION_LIMITS
@@ -2932,6 +2937,48 @@ mod tests {
                 .select_pico_unicast_batch_bytes(batch + 1)
                 .unwrap_err();
             assert_eq!(refused.why, Outside::OverCapacity { capacity: batch });
+        }
+    }
+
+    /// A bound that counts what a session's open reserves (`open_count`: an entity table, the
+    /// faces, the pending gets) has the build's value as its capacity where the build's tables are
+    /// fixed or its engine lends from an arena, as a parameter lent at the open has: the domain
+    /// stops there, a value past it is refused by the capacity's name, and the pico presets, laid
+    /// out when the build is compiled, hold no value past any capacity. Turned red by such a bound
+    /// sized only where the tables are fixed (`limit_capacity_rust` in `scripts/lib/wz_config.py`),
+    /// which leaves an arena engine's preset past the rows its arena lends.
+    #[test]
+    fn a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent() {
+        let lent = crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN;
+        let tokens = caps::MAX_LOCAL_TOKENS;
+        assert_eq!(MaxLocalTokens::CAPACITY, lent.then_some(tokens));
+        assert_eq!(MaxQueriers::CAPACITY, lent.then_some(caps::MAX_QUERIERS));
+        assert_eq!(MaxFaces::CAPACITY, lent.then_some(caps::MAX_FACES));
+        if lent {
+            let refused = SessionLimits::defaults()
+                .select_max_local_tokens(Quota::at_most(tokens + 1))
+                .unwrap_err();
+            assert_eq!(refused.why, Outside::OverCapacity { capacity: tokens });
+        }
+        for (preset, limits) in [
+            ("PICO_PRESET", SessionLimits::PICO_PRESET),
+            ("PICO_PRESET_BOUND", SessionLimits::PICO_PRESET_BOUND),
+        ] {
+            for entry in SESSION_LIMITS.iter() {
+                let Some(capacity) = entry.capacity() else {
+                    continue;
+                };
+                match entry.value_in(&limits) {
+                    LimitValue::Integer(value) => assert!(
+                        value <= capacity,
+                        "{preset} {}: {value} past the build's {capacity}",
+                        entry.id()
+                    ),
+                    LimitValue::Unbounded => {
+                        panic!("{preset} {}: unbounded past {capacity}", entry.id())
+                    }
+                }
+            }
         }
     }
 

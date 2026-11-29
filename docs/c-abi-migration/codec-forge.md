@@ -291,6 +291,61 @@ B2's owner, or after B2 has landed.
   (red if `admit_lent(hook.verdict())` in `read_interest` stops refusing), and
   `declare::lent_tests` (the lent Interest answered as the owned one, now from the view).
 
+- **RD6: a group's step past a control message by the link's one control read.** In a build with
+  the session's reader of a control message (`inbound::read_control`: `alloc` with
+  `session-unicast`), the walk of a group datagram (`multicast_rx::multicast_message_len`)
+  steps past a Close, a KeepAlive, a transport OAM, an Init and an Open by that reader
+  (`multicast_rx::control_message_len`), which it already took for an Init and an Open; the
+  second read of the first three (`inbound::control_extent`: each message's view read with no
+  hook, its chain walked again by `judge_stepped_chain` or `check_ext_chain`) is compiled only
+  in a build without that reader. The two readers answered the same extents and refusals, both
+  being the owned decode's (`parse_inbound_consuming`), which the module's tests hold. Expected:
+  twin -400 to -900 (the twin's `TransportCloseView::decode` 281 and
+  `TransportKeepAliveView::decode` 252, unhooked copies beside `read_control`'s hooked reads,
+  and the chain re-walk of each, inlined in the walk); client 0 (no group). Receive Ir: a group's
+  Close, KeepAlive and OAM read once, by the hooked view; data path 0. Tests
+  (`multicast_rx::control_extent_tests`): every case now runs through `control_message_len` in a
+  build with the reader, and `control_extent`'s own asserts only in one without;
+  `a_keep_alive_and_an_oam_whose_chain_is_cut_end_the_walk_as_their_decode_refuses_them` (new;
+  red if `control_message_len` reports an extent for a read `read_control` refused), and
+  `a_close_and_a_keep_alive_are_stepped_over_as_far_as_their_decode_reads` with
+  `a_close_with_a_byte_string_extension_is_stepped_over_as_its_decode_reads_it` (red if
+  `.map(|(_, used)| used)` gives another extent than the owned decode's).
+
+- **W2: a declaration's envelope as its one entry.** `DeclarationOf`, the form every
+  `LentDeclaration` arm composes and `DeclareWire::encode_source` writes, holds the envelope's
+  one `ext_qos` entry as `Option<ExtEntry>` (`None` for the token reply's envelope, which carries
+  none), walked by `BoundedIter::new` over that one entry, where it
+  held a list of the codec's capacity (`Bounded<HeaplessVec<ExtEntry, 8>>`) that each of the
+  thirteen arms built by `Bounded::one` and moved with the declaration. The walk yields the same
+  item type (`&ExtEntryIn<Lent>`), so the one `write_envelope` instance is the same; the bytes are
+  the same. Expected: twin -300 to -800 (`LentDeclaration::write_wire`: 2,772 B of composer lines
+  and 418 B of `sce_forge_runtime::bounded` lines, the list's building inlined in each arm), client
+  -200 to -600 (its `write_wire` 2,294 B); each declaration's frame smaller by seven entries.
+  Receive Ir 0; a declaration's send a little lower. Test:
+  `lent_control::tests::a_declarations_envelope_is_its_one_qos_entry_and_not_a_list` (new; red if
+  the envelope is held as a list again, by its size against a body and the list, or if the entry
+  written is not the lent `Declare`'s envelope, with and without an interest id); the module's
+  writer-against-builder tests hold every kind's bytes as before.
+
+- **RD7: a refused JOIN or OAM read once.** `inbound::refuse_join` and `refuse_oam` (the
+  participant's in-place read and its read into the receive's slot), the OAM arm of
+  `control_extent` (now `refuse_oam` itself, of which it was a copy) and the heap arm of
+  `judge_stepped_chain` walked the chain a second time after the view's read, lending each entry
+  (`ext_chain::check_ext_chain`). That walk refuses nothing: an entry the view read is lent whole
+  (`an_entry_the_view_reads_is_lent_whole`) and the owned decode stores it on the heap, which
+  refuses no body. The walk and `check_ext_chain`, `check_walk` and `lend_entry` are gone; no
+  hook replaces them, since a message refused whatever it says has no verdict to read and no
+  entry to keep, and a hook would add a call per entry for neither. Expected: client -100 to -250
+  (`check_walk` 88 and the entries' second read through `ExtEntryView::read_with::<()>` in
+  `refuse_oam`), twin -100 to -300 (`check_walk` 70, the Join's and the OAM's second walks).
+  Receive Ir: a refused JOIN or OAM lower (one read of its chain); data path 0. Test:
+  `inbound::control_read_tests::the_in_place_reader_agrees_with_the_decoder_on_every_wire_and_prefix`
+  over two new wires, an OAM and a JOIN whose chain holds every entry shape (`every_entry_shape`:
+  a unit, a z64, ZBufs of 0 and 300 bytes, an encoding no extension names), held on every prefix
+  to the owned decode, which keeps every entry (red if the slot or in-place read refuses, or
+  reaches, other than that decode).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -316,3 +371,100 @@ Listed per step with the commit, in section 5.
   already needs, and `... observer::`; clippy of `wz-session-core` with those features
   `--all-targets`, `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`,
   and the pico client and API twin images (`wz-capi-coop`), which read Interests lent.
+- RD6: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast,session-unicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile,codec-init-body,codec-open-body control_extent_tests::`
+  (8 tests: the reader's family), and `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`
+  (6 tests: the view's family, no `session-unicast`); clippy of `wz-session-core` with each of
+  those feature sets `--all-targets`, and the API twin image (`wz-capi-coop`, its group).
+- W2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final lent_control::tests::`
+  (the module's tests, one more than before), and the same with `declare-subscriber,declare-queryable,liveliness-token,tx-lend-only`
+  added; clippy of `wz-session-core` with each `--all-targets`, and the pico client and API twin
+  images (`wz-capi-coop`), whose declarations are all written by `LentDeclaration`.
+- RD7: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-join control_read_tests::`
+  (the module's tests, as many as before, over two more wires), the same with `session-slot` added,
+  and `... --features session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`;
+  clippy of `wz-session-core` with each `--all-targets`, and `--no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,storage-profile --all-targets`
+  (`judge_stepped_chain`'s heap arm); both images.
+
+## 7. The codec area re-priced by body (twin, main's bodies file of 2026-11-29)
+
+Read from main's per-body file of `pico-api-coop-nostd` (tab-separated bytes, area, owner, body;
+the rows of area `codec`): 68,484 B in 555 rows over 185 bodies, against zenoh-pico's 36,707
+(section 1); the client's file reads 30,109. The image is main's, so it holds none of H1, RD1,
+RD2 or RD6 (this branch) nor the receive-walk lane's RD3 (`capi-c-engine-1128`, `8ba8c91b1c`).
+A row's owner is the module its lines come from; a body is summed over its owners.
+
+| kind | twin B | bodies (B) | a second statement of | step, owner, waits on |
+|---|---:|---|---|---|
+| hand data readers | 12,222 | `read_push` 3,001, `read_chain::<PushExts>` 1,522, `read_response` 1,809, `read_request` 1,221, `read_put::<InPlace>` 1,153, `read_chain::<InPlace>` 658, `pull::lend_body` (seven) 1,219, `walk_records` 363, the query's in-place reads 743 | the generated `PushView`, `ResponseView`, `RequestView` reads | RD4, this lane; SCE R4, R5 |
+| generated body views read with no hook | 2,464 | `QueryExtEntryView::read_with::<()>` 855, `QueryView::read_with::<()>` 675, `ErrView::decode_into` 555, `MsgDelView` 266, `walk_chain::<Query..>` 113 | the same bodies read through the one hook once RD4 reads the envelope so | leave with RD4 |
+| lent control readers | 9,090 | `read_declare` 2,856, `walk_lent_payload::<DirectSink>` 1,934 (the lent Declare's receivers), `read_interest` 874, `read_oam` 765, `read_response_final` 599, `resolve_ext_keyexpr_in` 342, `read_chain_into` 265, the lent bodies' `read_into` | the generated views with the one hook | RD1, RD2 (this branch), RD3 (receive-walk lane) |
+| transport control reads | 10,798 | `inbound::read_control` 2,803, `ext_chain::read_walk` 371, `TransportOamView::decode` 459, `TransportCloseView::decode` 281, `TransportKeepAliveView::decode` 252, `check_walk` 70, the engine's control drive | Close and KeepAlive: `read_control`'s hooked reads; `read_walk`: the hook | H1 (`read_walk`), RD6 (the group's unhooked Close and KeepAlive reads and their chain walks); the OAM's read is `refuse_oam`'s alone and stays |
+| owned group reply writers | 5,415 | `multicast_tx::ReplyBody::write_wire` 3,013, `MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` 1,182, `ReplyWire` over `Heap` 744, `ResponseWire::write_envelope` over `Heap` 204, `ExtEntryWire` over `Heap` 165, `WireexprWire` over `Heap` 107 | the unicast writers of the same messages, `ResponseWriter` and `LentDeclaration` | below; B2 and TR2's files; no SCE wait |
+| declaration writer | 4,697 | `LentDeclaration::write_wire` 3,939, its lent bodies out of line (`DeclTokenWire` 260, `DeclKexprWire` 252, `DeclareWire::write_envelope` 246) | none | one writer; smaller only with per-arm writers (R6) |
+| reply writer | 4,341 | `ResponseWriter::write_layout` 2,483, `::new` 683, `BodyExtras::write_chain` 421, `direct_bounds` 418, `multicast_tx_reply_parts` 336 | the generated `ResponseWire` | F2; SCE R1, R6 |
+| get writer | 3,594 | `RequestWriter::write_layout` 1,850, `checked_body` 648, `encode_tx` 480, `measured` 448, `encoded_len` 168 | the generated `RequestWire` | F6; SCE R1, R2, R6 |
+| push writer | 2,024 | `write_push::<TxSink>` 1,156, the group's and the link's publish 586, `write_publication` 232 | the generated `PushWire` | F5; SCE R1, R6 |
+| handshake and fragment writers | 2,206 | `encode_init_into` 651, `project_parts` 262, `encode_open_head_into` 213, the fragment header and window 797 | none | L2's |
+| Interest, final, retraction | 1,733 | `InterestWire::write_source::<InterestIn<Lent>, TxSink>` 731, `Retract::tell` 684 and `told` 167 (the retraction senders inlined), `ResponseFinalOf` 151 | none | none |
+| extension entry writers | 952 | `write_parts_in::<SliceSink>` 484, `write_parts_in::<TxSink>` 182, `write_source_in::<&ExtEntryParts, TxSink>` 146, `write_source_in::<&ExtEntryIn<Lent>, TxSink>` 140 | one entry writer per sink and per source form (the last two also in the client, 149 and 141) | the slice sink is the named key's ZBuf body made apart (R1); the two sources become one when the envelope and the Interest are written from parts (R6) |
+| group reads | 2,394 | `GroupRun::step` 1,494, `JoinIn<Lent>::read_into` 531, `TransportJoinView::decode` 369 | the Join read lent and as its view | B2 |
+| rule, runtime, keyexpr matching, other | 6,554 | `judge_entry` 953, SCE primitives 953, the generated keyexpr matchers 941, scouting's `HelloTable::stage` 709, `InitBodyIn<Lent>::read_into` 770 and `OpenBodyIn` 172 (the transport views' own body reads, not a second read) | none | none |
+
+**Corrected: F4 has no target in the twin.** The lent `DeclKexprWire`, `DeclTokenWire` and
+envelope writers are `LentDeclaration`'s own bodies (its `DeclarationOf<'a, DeclKexpr<'a>>`
+composes the lent kinds), not a second form of a declaration: no sender in the twin writes a
+lent `Declare` value.
+
+**The owned group reply writers, the largest wz-side duplicate.** The group's stage writes every
+reply through `MulticastReply::encoded` (`crates/wz-session-mcu/src/group_drive/stage.rs` @
+`reply.encoded(`), whose `Response` arm (a reply a handler built owned,
+`crates/wz-session-core/src/multicast_reply_sink.rs` @ `fn send_response(&self, response:`)
+goes to `MulticastTxReply::encoded` and `ReplyBody`
+(`crates/wz-session-core/src/multicast_tx.rs` @ `struct ReplyBody<'a>(MulticastTxReply<'a>);`),
+which matches the owned `Response` and the owned `Declare` in one body: so every generated
+writer over `Heap` is linked in a lend-only image, beside `ResponseWriter` and
+`LentDeclaration`, which write the same messages for a link and, through
+`MulticastReply::Parts` and `DeclarationReply`, for the group. The structure: the group's sink
+takes a reply as its parts and a declaration as its writer's arguments only, an owned reply is
+handed as parts where a heap handler built it (or its arm gated to builds whose handlers build
+owned replies), and `ReplyBody` leaves the lend path, the owned item (`to_item`) staying for a
+backing that queues owned items. Expected: twin -3,000 to -5,400; client 0. The files are B2's
+(`multicast_reply_sink`) and TR2's (`multicast_tx`, its owned emit TR2c): main to assign.
+
+**What the wz-side steps reach.** From 68,484: the owned group writers (-3,000 to -5,400), RD1 to
+RD3 (-1,000 to -2,500), RD6 (-400 to -900) leave about 60 to 64 KB with no SCE answer; RD4 with
+R4 and R5 (-2,000 to -4,200) and the writer steps on R1, R2 and R6 (-2,750 to -6,900) about
+49 to 59 KB. What stays above zenoh-pico's 36,707 after those is the generated views' own reads
+and the hand dispatch over them, which this table does not yet split.
+
+### 7.1 Generated reads and writes against the hand code above them
+
+Each row of the per-body file names the module its lines come from, so a body splits into
+lines of the generated codec and the SCE runtime (`wz_codecs::*`, `sce_forge_runtime::*`) and
+lines written by hand (`wz_session_core::*` and the crates above it). The twin's codec area is
+35,127 B generated or runtime and 33,357 B by hand.
+
+| kind | twin B | generated or runtime | hand | the hand part is |
+|---|---:|---:|---:|---|
+| hand data readers | 12,222 | 3,458 | 8,764 | the dispatch over each Push, Response and Request read by hand (`body_read`, `push_read`, `response_read`, `request_read`, `pull`, the rule's walks): RD4 |
+| transport control reads | 10,798 | 4,404 | 6,394 | `read_control`'s dispatch and the engine's control drive; H1 and RD6 take the second walks |
+| lent control readers | 9,090 | 6,841 | 2,249 | mostly generated: the lent decodes into node lists that RD1 to RD3 replace by the views' reads |
+| rule, runtime, matching, other | 6,554 | 5,496 | 1,058 | `judge_entry`'s rule |
+| owned group reply writers | 5,415 | 5,415 | 0 | none: a whole second generated writer per message; the transport lane's TR2c |
+| declaration writer | 4,697 | 1,925 | 2,772 | the composers of `LentDeclaration`, one per arm, each building the envelope again: W2 |
+| reply writer | 4,341 | 0 | 4,341 | the hand layout: F2 on R1 and R6 |
+| get writer | 3,594 | 138 | 3,456 | the hand layout: F6 on R1, R2, R6 |
+| body views read with no hook | 2,464 | 2,464 | 0 | none: leave with RD4 |
+| group reads | 2,394 | 1,677 | 717 | B2's |
+| handshake and fragment writers | 2,206 | 650 | 1,556 | L2's |
+| push writer | 2,024 | 426 | 1,598 | `write_push`: F5 on R1 and R6 |
+| Interest, final, retraction | 1,733 | 1,281 | 452 | the senders inlined in `Retract::tell` |
+| extension entry writers | 952 | 952 | 0 | none |
+
+The readers' hand dispatch is 8,764 + 6,394 + 2,249 + 717 = 18,124 B above 16,380 B of generated
+reads; the writers' hand code is 14,175 B beside 10,787 B of generated writers, 5,415 of them the
+owned group copy. The generated part alone (35,127) is about zenoh-pico's whole codec area
+(36,707): the excess is the hand code, so the lane's steps are the hand dispatch and layouts. The only hand
+duplicate of hand code that waits on no SCE answer is the declaration writer's envelope (W2,
+below). The largest are RD4's readers (R4 and R5) and the layouts (R1, R2, R6), now accepted
+into one SCE codec ADR after 0168 stage 1.

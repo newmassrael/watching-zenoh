@@ -1168,49 +1168,6 @@ pub(crate) fn collect_ext_chain<'a>(
     walked.map(|entry| received_entry(&entry)).collect()
 }
 
-/// The verdict [`collect_ext_chain`] gives the chain `walked` yields, entry by entry, with
-/// nothing kept and nothing copied: for a reader that refuses the message whatever its chain
-/// says and needs only the refusals the decoder would have answered with (a participant's reads
-/// of a JOIN and of a transport OAM, in place and into the receive's slot).
-///
-/// Each entry is lent where it lies, which is the step of `received_entry` that can refuse:
-/// its second step stores the lent entry at the transport profile, which is the heap in every
-/// build this is compiled in, and the heap refuses no body. So a ZBuf extension's body is judged
-/// without the copy of it the stored entry would make. The walk of a group datagram reads a
-/// transport OAM's chain through it too, to step past the OAM (`inbound::control_extent`).
-#[cfg(feature = "alloc")]
-pub(crate) fn check_ext_chain<'a>(
-    mut walked: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    check_walk(&mut walked)
-}
-
-/// [`check_ext_chain`] over the walk as a trait object: each message's document has a walk type
-/// of its own, and the check is compiled once for all of them. A chain is a few entries at most,
-/// so a call through the table per entry costs nothing a receive can see.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-fn check_walk<'a>(
-    walked: &mut dyn crate::ext_view::EntryWalk<'a>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    while let Some(entry) = walked.next_entry() {
-        lend_entry(&entry)?;
-    }
-    Ok(())
-}
-
-/// The step of keeping a received entry that can refuse it, lending it where it lies, with nothing
-/// kept ([`check_ext_chain`]).
-#[cfg(feature = "alloc")]
-fn lend_entry(
-    entry: &wz_codecs::ext_entry::ExtEntryView<'_>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    let mut lent = wz_codecs::lent::ExtEntry::default();
-    entry
-        .into_builder(&mut lent)
-        .map_err(crate::parse_error::InboundParseError::Codec)
-}
-
 /// One entry of a received transport chain, from the view the document read it as to the
 /// lifetime-free owned form the message keeps.
 #[cfg(any(

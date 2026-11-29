@@ -69,9 +69,11 @@ impl AfPacketCarrier {
     pub fn open(interface: &str) -> io::Result<Self> {
         let socket = AfPacketSocket::open(interface)?;
         socket.set_nonblocking()?;
-        Ok(Self {
-            socket: AsyncFd::new(socket)?,
-        })
+        // SAFETY: `AfPacketSocket` owns its descriptor and closes it only when dropped, which the
+        // `AsyncFd` does last, and its `as_raw_fd` returns that one descriptor on every call.
+        let socket =
+            unsafe { AsyncFd::register(socket) }.map_err(|refused| refused.into_parts().1)?;
+        Ok(Self { socket })
     }
 }
 

@@ -75,8 +75,8 @@ pub mod conformance;
 // no upstream size to compare against.
 #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
 pub mod advanced;
-// The plane an advanced publisher is hosted on for a C session: private, because what it serves
-// is `advanced`'s one entry point.
+// The hosts of an advanced publisher on a C session and on a node: private, because what they
+// serve is `advanced`'s one entry point.
 #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
 mod advanced_plane;
 pub mod bytes;

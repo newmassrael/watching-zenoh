@@ -62,7 +62,8 @@ fn descriptor(on: wz_runtime_coop::session_drive::WaitOn) -> Option<c_int> {
     match on {
         wz_runtime_coop::session_drive::WaitOn::Socket(handle) => c_int::try_from(handle).ok(),
         wz_runtime_coop::session_drive::WaitOn::AppLink(_)
-        | wz_runtime_coop::session_drive::WaitOn::Wake(_) => None,
+        | wz_runtime_coop::session_drive::WaitOn::Wake(_)
+        | wz_runtime_coop::session_drive::WaitOn::Event(_) => None,
     }
 }
 

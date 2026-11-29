@@ -73,7 +73,7 @@ use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 
 use crate::group_transport::{
-    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
+    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
 use crate::ip_stack::{heap_link, HeapLink};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
@@ -655,8 +655,9 @@ impl AppWaits {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
             WaitOn::Wake(_) => return self.wake.take_woken(),
-            // A socket is not this transport's: [`LinkWaits::wait`] bounds the wait at a look.
-            WaitOn::Socket(_) => return false,
+            // A socket or an event is not this transport's: [`LinkWaits::wait`] bounds the wait at
+            // a look.
+            WaitOn::Socket(_) | WaitOn::Event(_) => return false,
         };
         let interest = LinkInterest {
             input: true,
@@ -682,7 +683,9 @@ impl LinkWaits for AppWaits {
         if on.is_empty() {
             return;
         }
-        let foreign = on.iter().any(|wait| matches!(wait.on, WaitOn::Socket(_)));
+        let foreign = on
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
         let timeout_ms = if foreign {
             timeout_ms.min(1)
         } else {
@@ -1079,12 +1082,12 @@ impl DatagramSocket for AppDatagramSocket {
 /// reply its reader answers) reaches the program.
 pub struct AppGroupTransport {
     held: Option<Rc<Held>>,
-    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
     receive: Option<AppGroupReceive>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
-struct AppGroupReceive {
+pub struct AppGroupReceive {
     held: Option<Rc<Held>>,
     /// What each datagram the program hands in is copied into, and kept until the next receive so
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
@@ -1318,10 +1321,13 @@ impl GroupTransport for AppGroupTransport {
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         GroupReceive::give_back_rx(self.receive.as_mut()?)
     }
+}
 
-    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
-        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
-        Some(receive)
+impl SplitGroup for AppGroupTransport {
+    type Receive = AppGroupReceive;
+
+    fn split_receive(&mut self) -> Option<AppGroupReceive> {
+        self.receive.take()
     }
 }
 
@@ -1533,6 +1539,13 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
 
     type Dial = AppDial<N>;
 
+    // A group the program joins over its transport, held as this engine's own type.
+    type Group = AppGroupTransport;
+
+    // A port the program listens on, behind the listener's table: the program's transport is an
+    // edge it supplies at run time.
+    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+
     type Waits = AppWaits;
 
     fn waits(&self) -> AppWaits {
@@ -1677,7 +1690,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
         &self,
         endpoint: &str,
         group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    ) -> Result<AppGroupTransport, LinkOpenError> {
         if group.udp().and_then(UdpGroup::iface).is_none() {
             return Err(LinkOpenError::Unsupported);
         }
@@ -1685,13 +1698,13 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
         let rx = self.group_rx.buffer()?;
-        Ok(Box::new(AppGroupTransport::join_bounded(
+        AppGroupTransport::join_bounded(
             &self.transport,
             &self.waits,
             endpoint,
             self.open_bound.as_ref(),
             rx,
-        )?))
+        )
     }
 }
 
@@ -2703,7 +2716,7 @@ mod tests {
             (AppLinkKind::Group, "udp/239.7.7.7:7447#iface=lan7"),
             "the program is asked to join the group the endpoint names"
         );
-        // The boxed transport is the group's: taken as the session's link, sent to, read by
+        // The transport is the group's: taken as the session's link, sent to, read by
         // member, left.
         assert!(group.open());
         assert!(group.carrier_up());
@@ -3263,6 +3276,20 @@ mod tests {
         let waits = AppWaits::new(Arc::clone(&transport));
         let started = Instant::now();
         waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// An event object a socket of another stack sets is not this transport's either: the wait
+    /// ends within a look. Turned red by a `foreign` that names sockets alone, which would sleep
+    /// the whole timeout on an event.
+    #[cfg(feature = "host-lock")]
+    #[test]
+    fn a_wait_on_an_event_of_another_stack_is_a_look() {
+        use std::time::{Duration, Instant};
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let started = Instant::now();
+        waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

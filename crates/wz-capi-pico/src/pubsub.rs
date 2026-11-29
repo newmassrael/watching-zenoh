@@ -265,7 +265,10 @@ impl SampleMarshal {
         let parts = &*sample;
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent(parts.payload)),
+            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_in(
+                parts.payload,
+                parts.payload_cell,
+            )),
             sample,
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
                 parts.keyexpr.as_ptr(),
@@ -681,8 +684,6 @@ pub struct z_owned_closure_sample_t {
     pub(crate) call: z_closure_sample_callback_t,
     pub(crate) drop: z_closure_drop_callback_t,
 }
-
-crate::abi::closure_shares_the_block!(z_owned_closure_sample_t);
 
 /// Loaned sample closure (pico `z_loaned_closure_sample_t`), same layout.
 #[repr(C)]
@@ -1605,7 +1606,10 @@ impl PublisherQos {
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
     /// itself: `declare_entity_at` with a key of its own.
+    // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
+    // this one body, and each copy inlined carried the key's declaration and the filter's.
     #[cfg(feature = "advanced")]
+    #[inline(never)]
     pub(crate) fn declare(
         session: PicoSession<'_>,
         keyexpr: &str,
@@ -1713,6 +1717,12 @@ impl PlainPublisher {
     #[cfg(feature = "advanced")]
     pub(crate) fn entity_id(&self) -> wz_session_core::wire_id::EntityId {
         self.entity.eid
+    }
+
+    /// The publisher's key, where the session's record of it keeps it.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.entity.keyexpr()
     }
 
     /// A key of its own made of the publisher's, holding the declaration the session's record of
@@ -1869,7 +1879,8 @@ impl z_owned_publisher_t {
 
 // --- subscriber ------------------------------------------------------------
 
-/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's: the C
+/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's, and behind a
+/// `z_owned_queryable_t` a queryable's: the C
 /// subscription's id in the session's SSOT. Letting go of it retracts the subscription — removing
 /// it from the SSOT (so no future face replays it) and dropping every live face's wz subscriber,
 /// which emits each wire undeclare and lets the row's callback go (→ the C `drop(context)`). The
@@ -1961,6 +1972,18 @@ impl SubscriberState {
     /// The subscription's row, once declared.
     pub(crate) fn row(&self) -> Option<EntityRow> {
         self.declared.as_ref().map(|declared| declared.row)
+    }
+
+    /// The declaration the key was lent with ([`crate::keyexpr::RecordKey::own`]), once declared:
+    /// what a queryable's test reads where its state keeps it.
+    #[cfg(all(
+        test,
+        feature = "queryable",
+        feature = "peer",
+        not(feature = "engine-tokio")
+    ))]
+    pub(crate) fn lent_own(&self) -> Option<Option<wz_capi_port::OwnKey>> {
+        self.declared.as_ref().map(|declared| declared.record.own())
     }
 }
 
@@ -2064,7 +2087,7 @@ unsafe fn free_publisher(h: *mut c_void) {
 ///
 /// # Safety
 /// `h` must be a live `SubscriberState` handle, let go of once.
-unsafe fn free_subscriber(h: *mut c_void) {
+pub(crate) unsafe fn free_subscriber(h: *mut c_void) {
     let state = h as *mut SubscriberState;
     if let Some(row) = (*state).row() {
         crate::object_slot::entity_engine(state).undeclare_entity(row);
@@ -3642,9 +3665,10 @@ pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_o
     };
 }
 
-/// Declare a publisher (pico `z_declare_publisher`). Consumes the options'
-/// moved encoding on every path once `publisher` is a valid out-parameter, as
-/// pico's declare steals it before anything can fail.
+/// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body
+/// ([`crate::door::declare`]). Consumes the options' moved encoding on every path once
+/// `publisher` is a valid out-parameter, as pico's declare steals it before anything can fail; a
+/// closed session is met by the declaration.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_publisher(
     zs: *const z_loaned_session_t,
@@ -3652,62 +3676,72 @@ pub unsafe extern "C" fn z_declare_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_publisher_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if publisher.is_null() {
-            return Z_ERR_NULL;
-        }
-        // FIRST, before any early return could skip it: the moved encoding.
-        let declared = PublisherQos::declared_by(options);
-        // The session and the gate every declaration takes, before the publisher's place is
-        // taken; a closed session is met by the declaration.
-        let (state, ke) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Declare,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        let session = PicoSession::of(state);
-        // The publisher's place is taken from its session before it is declared, so a session
-        // with no place left refuses the declaration and nothing is declared.
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            session.engine,
-            crate::object_slot::Kind::Publisher,
-        ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // The publisher is declared where it lies, so its key and filter are not moved through
-        // the stack on their way; a refusal gives the place back with nothing in it.
-        let declare = |at: *mut PublisherState| -> Result<(), ZResult> {
-            let plain = core::ptr::addr_of_mut!((*at).core);
-            PlainPublisher::declare_entity_at(
-                core::ptr::addr_of_mut!((*plain).entity),
-                session,
-                ke,
-                declared_of(keyexpr),
-                &declared,
-            )?;
-            core::ptr::addr_of_mut!((*plain).declared).write(declared);
-            #[cfg(feature = "engine-tokio")]
-            core::ptr::addr_of_mut!((*at).shared)
-                .write(crate::session::EngineHold::clone(session.engine));
-            core::ptr::addr_of_mut!((*at).loaned_keyexpr)
-                .write(z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0));
-            core::ptr::addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
-            Ok(())
-        };
-        let state = match slot.try_fill_in_place(declare) {
-            Ok(state) => state,
-            Err(rc) => return rc,
-        };
-        bind_publisher(state);
-        *publisher = z_owned_publisher_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        };
-        Z_OK
-    })
+    crate::door::declare(
+        &PUBLISHER,
+        zs,
+        publisher.cast(),
+        keyexpr,
+        core::ptr::null_mut(),
+        options.cast(),
+    )
+}
+
+/// The publisher door's row.
+static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: false,
+    out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
+    declare: declare_publisher_row,
+    background: None,
+};
+
+/// The publisher's kind of the declaration body: the options' moved encoding taken, the
+/// publisher's place taken from its session before it is declared, so a session with no place
+/// left refuses the declaration and nothing is declared, and the publisher declared where it lies,
+/// so its key and filter are not moved through the stack on their way; a refusal gives the place
+/// back with nothing in it.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for publisher options.
+unsafe fn declare_publisher_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    // First, before any refusal: the moved encoding, which a refusal then lets go of.
+    let declared = PublisherQos::declared_by(options.cast());
+    let _ = (callback, background);
+    // A closed session is met by the declaration.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)?;
+    let session = PicoSession::of(handle);
+    let Some(slot) =
+        crate::object_slot::Slot::take_entity(session.engine, crate::object_slot::Kind::Publisher)
+    else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    let declare = |at: *mut PublisherState| -> Result<(), ZResult> {
+        let plain = core::ptr::addr_of_mut!((*at).core);
+        PlainPublisher::declare_entity_at(
+            core::ptr::addr_of_mut!((*plain).entity),
+            session,
+            ke,
+            declared_of(keyexpr),
+            &declared,
+        )?;
+        core::ptr::addr_of_mut!((*plain).declared).write(declared);
+        #[cfg(feature = "engine-tokio")]
+        core::ptr::addr_of_mut!((*at).shared)
+            .write(crate::session::EngineHold::clone(session.engine));
+        core::ptr::addr_of_mut!((*at).loaned_keyexpr)
+            .write(z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0));
+        core::ptr::addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
+        Ok(())
+    };
+    let state = slot.try_fill_in_place(declare)?;
+    bind_publisher(state);
+    Ok(state.cast::<c_void>())
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
@@ -3740,58 +3774,19 @@ pub unsafe extern "C" fn z_undeclare_publisher(publisher: *mut z_moved_publisher
 
 // --- closure ---------------------------------------------------------------
 
-/// Build an owned sample closure from a callback + drop + context (pico
-/// `z_closure_sample`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample(
-    closure: *mut z_owned_closure_sample_t,
-    call: z_closure_sample_callback_t,
-    drop: z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_sample_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Zero an owned closure (pico `z_internal_closure_sample_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_sample_null(closure: *mut z_owned_closure_sample_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// `true` iff the closure holds a callback (pico
-/// `z_internal_closure_sample_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_sample_check(
-    closure: *const z_owned_closure_sample_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned closure (pico `z_closure_sample_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_loan(
-    closure: *const z_owned_closure_sample_t,
-) -> *const z_loaned_closure_sample_t {
-    closure as *const z_loaned_closure_sample_t
-}
-
-/// Move-cast an owned closure (pico `z_closure_sample_move`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_move(
-    closure: *mut z_owned_closure_sample_t,
-) -> *mut z_moved_closure_sample_t {
-    closure as *mut z_moved_closure_sample_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_sample_t,
+    z_loaned_closure_sample_t,
+    z_moved_closure_sample_t,
+    z_closure_sample_callback_t,
+    *mut z_loaned_sample_t,
+    z_closure_sample,
+    z_closure_sample_call,
+    z_internal_closure_sample_null,
+    z_internal_closure_sample_check,
+    z_closure_sample_loan,
+    z_closure_sample_move
+);
 
 /// Take an owned closure out of `src` into `dst` (pico
 /// `z_closure_sample_take`).
@@ -3827,7 +3822,7 @@ unsafe fn subscriber_origin(options: *const crate::session::z_subscriber_options
 }
 
 /// Declare a subscriber (pico `z_declare_subscriber`). Consumes the moved
-/// closure.
+/// closure. A row of the one declaration body ([`crate::door::declare`]).
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -3836,22 +3831,13 @@ pub unsafe extern "C" fn z_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    // A null out-parameter refuses the call before the closure is taken: it is still the
-    // caller's.
-    if subscriber.is_null() {
-        return Z_ERR_NULL;
-    }
-    guarded(
-        || match declare_subscriber_with(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                *subscriber = z_owned_subscriber_t {
-                    handle: state as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
-                Z_OK
-            }
-            Err(rc) => rc,
-        },
+    crate::door::declare(
+        &SUBSCRIBER,
+        zs,
+        subscriber.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
     )
 }
 
@@ -3864,12 +3850,11 @@ pub unsafe extern "C" fn z_declare_subscriber(
 /// `z_pong.c` and `z_sub_thr.c` all take this form, which is why one export
 /// unlocks three examples.
 ///
-/// Everything except the handle is [`z_declare_subscriber`]'s, one body for both
-/// (`declare_subscriber_with`). The registry entry is never removed, and
-/// `z_close` clears it with the rest of the session — which is also where the C
-/// `drop(context)` finally runs. Its closure lies in a place of the session's, as
-/// a subscriber's with a handle does, given back once the row lets go of it, and
-/// holds the session's count open meanwhile, so the close waits for it.
+/// Everything except the handle is [`z_declare_subscriber`]'s, one row of the one body for both.
+/// The registry entry is never removed, and `z_close` clears it with the rest of the session —
+/// which is also where the C `drop(context)` finally runs. Its closure lies in the row, as a
+/// subscriber's with a handle does, and holds the session's count open meanwhile, so the close
+/// waits for it.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_background_subscriber(
     zs: *const z_loaned_session_t,
@@ -3877,54 +3862,79 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    guarded(
-        || match declare_subscriber_with(zs, keyexpr, callback, options, true) {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of the place at once, with no
-                // wait, and the row keeps the closure until the session's close lets it go.
-                crate::object_slot::release_entity(state);
-                Z_OK
-            }
-            Err(rc) => rc,
-        },
+    crate::door::declare(
+        &BACKGROUND_SUBSCRIBER,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
     )
 }
 
-/// The body both subscriber doors share, out of line so neither export holds a copy of it: the
-/// moved closure taken, the session and the key read and checked, the subscriber's place taken
-/// and the closure handed to its row, the subscription's own key declared and the subscription
-/// recorded and announced with its row holding the closure. The place is taken
-/// after the key's checks and before anything is declared, so a session with no place left
-/// declares nothing; a `background` subscriber takes one as an owned one does, and its row
-/// holds its session's count open until it lets the closure go, which the session's close waits
-/// on.
-///
-/// The closure is consumed on every path (pico's consume-on-all-paths contract): from the first
-/// line it is owned here, so any refusal below drops it and runs the C `drop(context)`, and a
-/// refused declaration lets go of the row's callback, which drops it, and of the place.
+/// The subscriber door's row.
+static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_subscriber_row,
+    background: None,
+};
+
+/// The background subscriber door's row.
+static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_subscriber_row,
+    background: Some(let_go_subscriber),
+};
+
+/// Adopt a moved sample closure and null its block, as pico does (`_z_closure_sample_t closure =
+/// callback->_this._val;` then `z_internal_closure_sample_null`): from here the value owns the
+/// C `drop(context)`, counted in no owner.
 ///
 /// # Safety
-/// As the doors': `zs` and `keyexpr` null or live loans, `callback` null or a valid moved
-/// closure, `options` null or valid.
-#[inline(never)]
-unsafe fn declare_subscriber_with(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
-    options: *const crate::session::z_subscriber_options_t,
-    background: bool,
-) -> Result<*mut SubscriberState, ZResult> {
-    if callback.is_null() {
-        return Err(Z_ERR_NULL);
-    }
+/// `callback` is a non-null valid moved sample closure.
+pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
     let moved = &mut (*callback)._this;
     let closure = CClosure::uncounted(moved.context, moved.call, moved.drop);
     *moved = z_owned_closure_sample_t::null_value();
+    closure
+}
 
+/// Let go of the place of a subscriber of either kind that keeps no handle: the row keeps the
+/// closure until the session's close lets it go, so the place goes back at once, with no wait.
+///
+/// # Safety
+/// `state` is a declared subscriber a subscriber row's kind answered, let go of once.
+pub(crate) unsafe fn let_go_subscriber(state: *mut c_void) {
+    crate::object_slot::release_entity(state.cast::<SubscriberState>());
+}
+
+/// The subscriber's kind of the declaration body: the moved closure adopted, the subscriber's
+/// place taken from its session before anything is declared, so a session with no place left
+/// declares nothing, the closure handed to its row, the subscription's own key declared and the
+/// subscription recorded and announced. A background subscriber's row holds its session's count
+/// open until it lets the closure go, which the session's close waits on.
+///
+/// The closure is consumed on every path: any refusal below drops it and runs the C
+/// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it, and
+/// of the place.
+///
+/// Out of line: two rows name it, and a build that inlines the door body at each door keeps one
+/// copy of it.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for a subscriber's closure and options.
+#[inline(never)]
+unsafe fn declare_subscriber_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let closure = adopt_sample_closure(callback.cast());
     // A closed session takes no declaration, and the closure this call consumed runs its drop.
-    // The caller's key is read where it lies: the session copies it into its own key arena, so
-    // no copy is made for the call. One the outbound gate refuses is refused before anything is
-    // declared.
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
@@ -3939,8 +3949,8 @@ unsafe fn declare_subscriber_with(
     // session's hold after it.
     let sink = subscriber_sink(closure, session);
     let state = fill_subscriber_place(slot, engine);
-    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options, sink);
-    settle_subscriber(state, declared)
+    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options.cast(), sink);
+    settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
 }
 
 /// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: one request to
@@ -4324,47 +4334,12 @@ pub unsafe extern "C" fn z_sample_clone(
     dst: *mut z_owned_sample_t,
     this_: *const z_loaned_sample_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        *dst = z_owned_sample_t::null_value();
-        if this_.is_null() {
-            return crate::result::Z_ERR_NULL;
-        }
-        match clone_sample_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                crate::result::Z_OK
-            }
-            Err(code) => code,
-        }
-    })
-}
-
-/// Invoke a sample closure (pico `z_closure_sample_call`).
-///
-/// R311y559 — the `_call` half of the sample-closure family, which the zid and
-/// hello families already had. A program that forwards samples between closures
-/// — upstream's channel handlers do exactly this — could not link without it.
-///
-/// # Safety
-/// `closure` must be null or a live loaned sample closure; `sample` must be
-/// null or a live loaned sample.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_sample_call(
-    closure: *const z_loaned_closure_sample_t,
-    sample: *mut z_loaned_sample_t,
-) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        if let Some(call) = (*closure).call {
-            call(sample, (*closure).context);
-        }
-        Z_OK
-    });
+    crate::abi::element_copy_into(
+        dst.cast(),
+        this_.cast(),
+        <z_owned_sample_t>::facts(),
+        <z_owned_sample_t>::keep_copy,
+    )
 }
 
 #[cfg(test)]
@@ -4614,7 +4589,7 @@ mod tests {
     /// their own: each declaration adds its place's one count, and each undeclaration gives it
     /// back. Turned red by a state or a write filter that holds the engine again
     /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`,
-    /// `QueryableState`), or an undeclaration that leaves its place standing.
+    /// `SubscriberState`), or an undeclaration that leaves its place standing.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",

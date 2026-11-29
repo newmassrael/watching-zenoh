@@ -50,7 +50,7 @@ use crate::keyexpr::{declared_of, DeclaredKeyexpr};
 use crate::prelude::*;
 use crate::pubsub::{
     fill_subscriber_place, liveliness_sink, settle_subscriber, z_moved_closure_sample_t,
-    z_owned_closure_sample_t, z_owned_subscriber_t, CClosure, SubscriberState,
+    z_owned_subscriber_t, CClosure, SubscriberState,
 };
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -201,7 +201,8 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
     })
 }
 
-/// Declare a liveliness token (pico `z_liveliness_declare_token`).
+/// Declare a liveliness token (pico `z_liveliness_declare_token`). A row of the one declaration
+/// body ([`crate::door::declare`]); the options carry nothing.
 ///
 /// Subscribers on an intersecting keyexpr see a PUT when the token appears and
 /// a DELETE when it goes away; the DELETE half is [`z_liveliness_token_drop`].
@@ -212,43 +213,55 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     keyexpr: *const z_loaned_keyexpr_t,
     _options: *const z_liveliness_token_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if token.is_null() {
-            return Z_ERR_NULL;
-        }
-        // A closed session takes no declaration, and the gate every declaration takes refuses a
-        // key not in canon form with `Z_EINVAL`.
-        let (handle, ke) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Refuse,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        // The token's place is taken from its session before it is declared, so a session with
-        // no place left refuses the declaration and declares nothing.
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            engine_held(handle),
-            crate::object_slot::Kind::LivelinessToken,
-        ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let session = PicoSession::of(handle);
-        let state = match declare_token(session, ke, declared_of(keyexpr)) {
-            Ok(row) => slot.fill(TokenState {
-                #[cfg(feature = "engine-tokio")]
-                shared: EngineHold::clone(session.engine),
-                row,
-            }),
-            Err(rc) => return rc,
-        };
-        *token = z_owned_liveliness_token_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 2],
-        };
-        Z_OK
-    })
+    crate::door::declare(
+        &TOKEN,
+        zs,
+        token.cast(),
+        keyexpr,
+        core::ptr::null_mut(),
+        core::ptr::null(),
+    )
+}
+
+/// The token door's row: a closed session takes no declaration, and the gate every declaration
+/// takes refuses a key not in canon form with `Z_EINVAL`.
+static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: false,
+    out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
+    declare: declare_token_row,
+    background: None,
+};
+
+/// The token's kind of the declaration body: its place taken from its session before it is
+/// declared, so a session with no place left refuses the declaration and declares nothing, then
+/// the token declared and its state written in the place.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s.
+unsafe fn declare_token_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let _ = (callback, options, background);
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    let Some(slot) = crate::object_slot::Slot::take_entity(
+        engine_held(handle),
+        crate::object_slot::Kind::LivelinessToken,
+    ) else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    let session = PicoSession::of(handle);
+    let row = declare_token(session, ke, declared_of(keyexpr))?;
+    let state = slot.fill(TokenState {
+        #[cfg(feature = "engine-tokio")]
+        shared: EngineHold::clone(session.engine),
+        row,
+    });
+    Ok(state.cast::<c_void>())
 }
 
 /// Retract a liveliness token, notifying subscribers (pico
@@ -340,7 +353,8 @@ pub unsafe extern "C" fn z_liveliness_token_drop(obj: *mut z_moved_liveliness_to
 }
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
-/// `z_liveliness_declare_subscriber`). Consumes the moved closure.
+/// `z_liveliness_declare_subscriber`). Consumes the moved closure. A row of the one declaration
+/// body ([`crate::door::declare`]).
 ///
 /// The callback receives an ordinary `z_loaned_sample_t`, as pico's does: a
 /// token appearing is a PUT and one going away is a DELETE, both with an EMPTY
@@ -356,49 +370,54 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if sub.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match declare_liveliness_subscriber_with(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                *sub = z_owned_subscriber_t {
-                    handle: state as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &LIVELINESS_SUBSCRIBER,
+        zs,
+        sub.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast_const().cast(),
+    )
 }
 
-/// The body both liveliness subscriber doors of a session share: the moved closure taken (pico's
-/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), the session
-/// and the key read, the subscriber's place taken from its session before anything is declared,
-/// so a session with no place left declares nothing, and the subscriber declared there
-/// ([`declare_liveliness_subscriber_in`]). A `background` subscriber takes its place as an owned
-/// one does, and its closure holds its session's count open until it is let go of, which the
-/// session's close waits on.
+/// The liveliness subscriber door's row.
+static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_liveliness_subscriber_row,
+    background: None,
+};
+
+/// The background liveliness subscriber door's row.
+static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_liveliness_subscriber_row,
+    background: Some(crate::pubsub::let_go_subscriber),
+};
+
+/// The liveliness subscriber's kind of the declaration body: the moved closure adopted (pico's
+/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), the
+/// subscriber's place taken from its session before anything is declared, so a session with no
+/// place left declares nothing, and the subscriber declared there
+/// ([`declare_liveliness_subscriber_in`]). A background subscriber's closure holds its session's
+/// count open until it is let go of, which the session's close waits on.
 ///
 /// # Safety
-/// `zs` and `keyexpr` null or live loans; `callback` a non-null valid moved closure; `options`
-/// null or valid.
-unsafe fn declare_liveliness_subscriber_with(
+/// As [`crate::door::declare`]'s, for a sample closure and liveliness subscriber options.
+unsafe fn declare_liveliness_subscriber_row(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
-    options: *const z_liveliness_subscriber_options_t,
+    callback: *mut c_void,
+    options: *const c_void,
     background: bool,
-) -> Result<*mut SubscriberState, ZResult> {
-    let owned = &mut (*callback)._this;
-    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_sample_t::null_value();
-
+) -> Result<*mut c_void, ZResult> {
+    let closure = crate::pubsub::adopt_sample_closure(callback.cast());
     // A closed session takes no declaration; the closure consumed above runs its drop.
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     // A NULL options pointer is pico's "defaults", not an error.
+    let options = options.cast::<z_liveliness_subscriber_options_t>();
     let history = !options.is_null() && (*options).history;
     let engine = engine_held(handle);
     let slot = crate::object_slot::Slot::<SubscriberState>::take_entity(
@@ -416,6 +435,7 @@ unsafe fn declare_liveliness_subscriber_with(
         history,
         session,
     )
+    .map(|state| state.cast::<c_void>())
 }
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` in its place, `slot`, its row
@@ -604,85 +624,105 @@ pub unsafe extern "C" fn z_liveliness_get(
     options: *mut z_liveliness_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        // R311y575 — the moved cancellation token is consumed BEFORE the
-        // null-callback return, which is a path it must also be freed on:
-        // upstream drops it unconditionally once the call is made
-        // (`src/api/liveliness.c:146`), so taking it later would leak one token
-        // per `z_liveliness_get(zs, ke, NULL, &opts)`.
-        let token = if options.is_null() {
-            None
-        } else {
-            (*options).take_cancellation_token()
-        };
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        // Adopt the closure FIRST and null the source (consume-on-all-paths).
-        let mut closure = crate::get::adopt_reply_closure(callback);
-
-        // A closed session issues no get; the closure adopted above runs its drop.
-        let handle = match crate::session::open_session_handle(zs) {
-            Ok(handle) => handle,
-            Err(code) => return code,
-        };
-        // The session's close waits for this get's closure to finish and be dropped, and the place
-        // of its handle stands until then.
-        crate::session::count_in_session(zs, &mut closure);
-        let ke = match crate::keyexpr::outbound_keyexpr(keyexpr) {
-            Ok(k) => k,
-            Err(code) => return code,
-        };
-        // A NULL options pointer is pico's "defaults", not an error.
-        let timeout_ms = if options.is_null() {
-            0
-        } else {
-            (*options).timeout_ms
-        };
-        // wz's field is a `u32`; saturate rather than wrap, for the reason
-        // `crate::get::get_timeout_ms` records — a wrapped huge timeout becomes
-        // a tiny one and expires the snapshot immediately.
-        let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
-
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
-        // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
-        // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
-        // the session keeps its keys, and judges by the rule a query's door gate judges by.
-        let engine = engine_held(handle);
-        let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
-            Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
-            Err(code) => return code,
-        };
-
-        // The place, the cancellation, the callback's ownership and the order they drop in are the
-        // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
-        // issued, as upstream does (`src/net/liveliness.c:341` registers it before
-        // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
-        // Interest sent.
-        crate::get::fan_get(
-            engine,
-            crate::object_slot::Kind::LivelinessGet,
-            closure,
-            ke,
-            Some(gate),
-            token.map(wz_capi_port::cancellation::TokenRef::shared),
-            &mut |asked, fan, callback| {
-                engine.liveliness_get_on_wire(
-                    wz_capi_port::LivelinessGetAsk {
-                        keyexpr: asked,
-                        wire: &WireKey::literal(),
-                        timeout_ms,
-                        // zenoh-pico's liveliness get keeps no deadline at all
-                        // (`vendor/zenoh-pico/src/net/liveliness.c` @
-                        // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
-                        // deadline wz keeps ends it with the drop alone.
-                        told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                    },
-                    fan,
-                    callback,
-                )
+        crate::get::get_door(
+            crate::get::GetFrom::Liveliness {
+                zs,
+                keyexpr,
+                options,
             },
+            core::ptr::null(),
+            0,
+            callback,
         )
     })
+}
+
+/// The cancellation token a liveliness get's options move in, taken off them: none for NULL
+/// options. R311y575 — taken before the null-callback refusal, which is a path it must also be
+/// freed on: upstream drops it unconditionally once the call is made (`src/api/liveliness.c:146`),
+/// so taking it later would leak one token per `z_liveliness_get(zs, ke, NULL, &opts)`.
+///
+/// # Safety
+/// `options` is null or valid, its token null or a moved token this crate produced.
+#[cfg(feature = "liveliness-get")]
+pub(crate) unsafe fn snapshot_token(
+    options: *mut z_liveliness_get_options_t,
+) -> Option<Strong<CancellationToken>> {
+    if options.is_null() {
+        None
+    } else {
+        (*options).take_cancellation_token()
+    }
+}
+
+/// The rest of a liveliness get once [`crate::get::get_door`] has adopted its closure: the session
+/// and the key read, the snapshot's deadline, its reply gate, and its fan.
+///
+/// # Safety
+/// `zs` and `keyexpr` are null or live loans; `options` is null or valid.
+#[cfg(feature = "liveliness-get")]
+pub(crate) unsafe fn ask_snapshot(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *mut z_liveliness_get_options_t,
+    mut closure: crate::get::CReplyClosure,
+    token: Option<Strong<CancellationToken>>,
+) -> ZResult {
+    // A closed session issues no get and a key the gate refuses is refused; the closure
+    // adopted runs its drop.
+    let (engine, ke) = match crate::get::asked_on_session(zs, keyexpr, &mut closure) {
+        Ok(asked) => asked,
+        Err(code) => return code,
+    };
+    // A NULL options pointer is pico's "defaults", not an error.
+    let timeout_ms = if options.is_null() {
+        0
+    } else {
+        (*options).timeout_ms
+    };
+    // wz's field is a `u32`; saturate rather than wrap, for the reason
+    // `crate::get::get_timeout_ms` records — a wrapped huge timeout becomes
+    // a tiny one and expires the snapshot immediately.
+    let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
+
+    // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
+    // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
+    // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
+    // the session keeps its keys, and judges by the rule a query's door gate judges by.
+    let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
+        Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
+        Err(code) => return code,
+    };
+
+    // The place, the cancellation, the callback's ownership and the order they drop in are the
+    // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
+    // issued, as upstream does (`src/net/liveliness.c:341` registers it before
+    // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
+    // Interest sent.
+    crate::get::fan_get(
+        engine,
+        crate::object_slot::Kind::LivelinessGet,
+        closure,
+        ke,
+        Some(gate),
+        token.map(wz_capi_port::cancellation::TokenRef::shared),
+        &mut |asked, fan, callback| {
+            engine.liveliness_get_on_wire(
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: asked,
+                    wire: &WireKey::literal(),
+                    timeout_ms,
+                    // zenoh-pico's liveliness get keeps no deadline at all
+                    // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                    // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
+                    // deadline wz keeps ends it with the drop alone.
+                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                },
+                fan,
+                callback,
+            )
+        },
+    )
 }
 
 /// The kind of the sample a wz liveliness event is handed as: a token appearing is a Put, one going
@@ -717,20 +757,14 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match declare_liveliness_subscriber_with(zs, keyexpr, callback, options, true) {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of the place at once, with no
-                // wait, and the row keeps the closure until the session's close lets it go.
-                crate::object_slot::release_entity(state);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &BACKGROUND_LIVELINESS_SUBSCRIBER,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast_const().cast(),
+    )
 }
 
 #[cfg(test)]
@@ -784,6 +818,42 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// A liveliness get reads its session through the one body every get on a session does: on no
+    /// session it answers `Z_ERR_NULL` after its closure is adopted, so the closure's drop runs
+    /// once and the caller's closure is left null. Turned red by a door that reads the session
+    /// before it adopts the closure (the drop count stays 0).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_liveliness_get_on_no_session_drops_its_closure_once() {
+        static GET_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted(_context: *mut c_void) {
+            GET_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut owned: crate::get::z_owned_closure_reply_t =
+            // SAFETY: a closure's null value is all zero bits.
+            unsafe { core::mem::zeroed() };
+        // SAFETY: a live closure block, then a null session and key with that closure moved in.
+        let rc = unsafe {
+            assert_eq!(
+                crate::get::z_closure_reply(&mut owned, None, Some(counted), core::ptr::null_mut()),
+                Z_OK
+            );
+            z_liveliness_get(
+                core::ptr::null(),
+                core::ptr::null(),
+                crate::get::z_closure_reply_move(&mut owned),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no session");
+        assert_eq!(
+            GET_DROPS.load(Ordering::SeqCst),
+            1,
+            "the closure dropped once"
+        );
+        assert!(owned.drop.is_none(), "the caller's closure was taken");
     }
 
     /// A token's door declares its whole key by one request: the token's record holds the

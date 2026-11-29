@@ -137,20 +137,21 @@ pub fn run_scout<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 's
     deliver_rows_in_upstream_order(table, on_hello)
 }
 
-/// Scout for `budget_ms` and answer the FIRST node that replies, or `None` when none does in the
-/// window: zenoh-pico's open-time lookup, which `_z_open` runs when its config names no locator
-/// (`vendor/zenoh-pico/src/net/session.c` @
+/// Scout for `budget_ms` and answer the FIRST node that replies, as `table` keeps its row, or
+/// `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when
+/// its config names no locator (`vendor/zenoh-pico/src/net/session.c` @
 /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`). The
 /// `true` is `exit_on_first`: the window ends at the first Hello. `table` is where the window
-/// records it and `buffer` what it reads into, as [`run_scout`]'s.
-pub fn scout_first<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'static>(
+/// records it and `buffer` what it reads into, as [`run_scout`]'s. The row is read where the
+/// table keeps it, so its locators are copied once, by whoever writes them where they go.
+pub fn scout_first<'t, S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'static>(
     clock: &C,
     ask: ScoutAsk,
-    table: &mut HelloTable,
+    table: &'t mut HelloTable,
     buffer: &mut [u8],
-) -> Option<ScoutedHello> {
+) -> Option<&'t HelloRow> {
     window_hellos::<S, C>(clock, ask, true, table, buffer);
-    table.first().map(HelloRow::to_hello)
+    table.first()
 }
 
 fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'static>(

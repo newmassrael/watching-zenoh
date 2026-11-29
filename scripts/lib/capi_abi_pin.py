@@ -73,7 +73,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 67
+EXPECTED_VERSION = 68
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
@@ -573,6 +573,11 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # (ABI 66) -- which containers a handle still reads: two `uint64_t` the
     # CALLER owns out, nothing retained. One symbol.
     "wz_dissect_live_oldest_container": 66,
+    # (ABI 68) -- a handle told that the oldest containers of its capture are
+    # gone lets go of what it kept from them: an integer in and a `uint64_t`
+    # the CALLER owns out, nothing retained. One symbol; the memory rule does
+    # not move, and the containers below that number are the caller's again.
+    "wz_dissect_live_release_containers": 68,
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,
