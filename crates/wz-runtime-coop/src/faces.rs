@@ -869,6 +869,18 @@ impl ReadFacts {
         }
     }
 
+    /// The facts as a step of the link that took `took` (a unit of its input, or none) leaves
+    /// them: a step that took nothing leaves no input to read at once, whatever the link says it
+    /// holds, so the next read waits on the link instead of reading at once for nothing again, as
+    /// zenoh-pico's read waits on its socket after a read that brought nothing
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`).
+    #[must_use]
+    pub fn after_step(mut self, took: bool) -> Self {
+        self.holds_input &= took;
+        self
+    }
+
     /// The facts as one word, written at once.
     fn word(self) -> u32 {
         let mut word = 0;
@@ -5035,6 +5047,36 @@ mod tests {
             facts.read(),
             ReadFacts::default(),
             "a word told over another"
+        );
+    }
+
+    /// A step that took no unit of its link's input leaves no input to read at once, and changes
+    /// nothing else; a step that took one leaves the facts as the link tells them.
+    ///
+    /// # Control
+    ///
+    /// A step that took a unit keeps the input the link holds. An `after_step` that kept
+    /// `holds_input` whatever the step took reds the second assertion.
+    #[test]
+    fn a_step_that_took_nothing_leaves_no_input_to_read_at_once() {
+        let told = ReadFacts {
+            established: true,
+            holds_input: true,
+            waits_for_buffer: true,
+            close_reason: Some(CloseReason::Generic),
+        };
+        assert_eq!(
+            told.after_step(true),
+            told,
+            "CONTROL: a step that took a unit"
+        );
+        assert_eq!(
+            told.after_step(false),
+            ReadFacts {
+                holds_input: false,
+                ..told
+            },
+            "no input to read at once"
         );
     }
 

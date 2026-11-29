@@ -534,3 +534,42 @@ hold writes it. The confined form's cell word is read under the lock as before.
 Tests: `tests::listen_host::a_round_trip_costs_each_side_one_wait_one_read_and_one_write` (cherry-picked
 from the rtt lane, `ONE_TRIP.takes` 3 to 2), `tests::listen_host::each_hold_leaves_the_sessions_next_due_for_the_read_task`,
 `due_word::tests::an_owned_due_word_reads_as_a_lent_one`.
+
+## 22. The wait chain and the open, read body by body (em11)
+
+Figures of the em11 images (`pico-api-coop-nostd` 534,564 B, driver area 69,423 B over 642
+bodies; `pico-client-coop-nostd` 166,591 B, driver 21,035 B over 373), by the body each line lies
+in.
+
+**The wait.** The api image's `link_wait` is 1,869 B: its own lines, `Core::idle_wait` (the
+session's dues: the gets', the replays', the jobs', the read's faces', the groups'),
+`TransportState::idle_wait` (the groups' entries, 611 B with the session's) and
+`LinkSupervisor::idle_wait` (1,258 B: each face's life wake and its link's entry, the ports', the
+wake beside them) inlined into it. These are three layers of one gather, each read once, not three
+gathers: since T3b the supervisor's walk of the faces is a walk of the read's rows (the face table's
+places are the rows' record columns), so the gather walks the one table once, under the one take
+the read makes for it. What zenoh-pico's read does instead is no gather at all: it waits on its one
+peer socket set, built at each read from the peer list
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`). The client's wait
+(`wait_on_faces` 454 + 68 B, `IdleWait::wait` 289 B) is the same gather over one face.
+
+The one thing held twice is the read task's kept set (`KeptWaits::set`, at most `QUIET_RUN`
+entries): a copy of the supervisor's buffer, kept by the read because the buffer is the session's,
+handed back under its lock after each wait (`LinkSupervisor::waited`). Folding the copy into the
+buffer means the read task holds the session's buffer across its steady passes and hands it back
+when it gathers again or ends its read; a program's read on another thread meanwhile waits behind
+it (`IdleWait::Behind`), where today it gathers a wait of its own on the same entries. That trades
+a copy of at most eight entries and its capture for a change in what a second reader does; it is
+not taken without the owner of the read semantics deciding it.
+
+**The open.** `open_links` (506 + 343 + 333 + 241 + 146 B over five owners in the api image) is the
+dial and the ports' and groups' opening inlined into the open, and its handshake loop is the read's
+own bodies (`pump_turn`, `drive_link`, `turn_replay`, `pay_site`, `link_wait`) glued by
+`open_turn` and `open_wait`: the open steps the pump before it looks and makes no wait after the
+step that established its link, which `tests::open_turn` pins. No body of it is a second copy of a
+read's body.
+
+So neither is a structural duplicate left in this lane; the lane's remaining driver bodies each do
+one job (section 14), and what they cost past zenoh-pico's is what wz does past it (several faces,
+ports, groups, the session's dues in one wait).
