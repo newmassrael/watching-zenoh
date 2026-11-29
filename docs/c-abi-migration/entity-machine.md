@@ -213,12 +213,34 @@ Both cases link the second form alone: `alloc` with `tx-lend-only`, each declara
 `check_outbound` then `dispatch_declare_lent` of one `LentDeclaration`, each retraction
 `named_key_body` then `dispatch_declare_lent`. The `not(alloc)` form (an MCU without a heap)
 writes the same two calls without the recording wrapper. E1 therefore collapses the two lent forms
-into one body per direction, `SessionLinkActions::send_declare_lent_entity` and
-`send_undeclare_lent_entity`, keyed by the entity's kind as data, the recording made inside by the
+into one body per direction, `SessionLinkActions::send_declare_entity` and
+`send_undeclare_entity`, keyed by the entity's kind as data (`DeclaredKind`), the recording made inside by the
 kind; the per-kind sends keep only the owned form (`alloc` without `tx-lend-only`, the tokio
 engine's) and call the one lent body otherwise. The coop engine's `told` and `Retract::tell` call
 the one body directly, so `SubscriberRow::declare`, `QueryableRow::declare`,
 `liveliness::declare_token` and their three retracts go. No fourth form is written.
+
+## 5b. What the code steps did, and what E2 and E3 need first
+
+- E1 (`fbbbd6b45e`): `DeclaredKind` and the two bodies of section 5a; the coop engine's `told`
+  and `Retract::tell` call them (`Retract::Entity` carries the kind), and the per-kind wrappers
+  `SubscriberRow::declare`/`retract`, `QueryableRow::declare`/`retract`,
+  `liveliness::declare_token`/`retract_token` are gone.
+- E1b (`db8e1246f4`): `told` is generic over the link's actions, so the explain lists it once per
+  sink type (five bodies, 571+531+343+209+115 in section 2). The row is now read into a
+  `Declared` value by one body generic over nothing (`replay::declared_value`), and only the send
+  stays in each copy.
+- E3 as written (the token fan pinning every row, section 4a) moves the behaviour but deletes no
+  body: a one-hold pin of the liveliness rows is a second `pin_subscribers`, instantiated over
+  another call type, with a stack array of `MAX_LIVELINESS_SUBSCRIPTIONS` calls beside it. The
+  structure that deletes the token fan is zenoh-pico's: a liveliness subscriber is a subscriber
+  row of another kind in the one subscriber table, reached by the one pinned walk keyed by the
+  kind. That folds `LivelinessSubscribers` into `Subscribers` (row, sink and table), which is
+  E3's real size; it is not started here.
+- E2 (tokens as `DeclKind::Token` rows of `RemoteDeclPeer`) reaches `PeerTokens` in every
+  host: the tokio registry, `OwedTokens` and `FaceToken` (the lost link's owed tokens), the
+  lent and on-use policies' `keep_rows_in` and `split_off`, the quotas and the peer slot lines.
+  It is not started here.
 
 ## 5. The steps, what each deletes, and the target per case
 
