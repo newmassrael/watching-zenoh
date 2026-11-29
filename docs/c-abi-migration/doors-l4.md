@@ -243,3 +243,55 @@ its place's fill, and no door body changes.
 
 Nothing of L4-1 to L4-7 was built or run by this lane; main compiles each SHA, and each is a
 coherent measurement point.
+
+## 10. The open and the scout, read against zenoh-pico's
+
+Readings: the twin's size ledger explain of 11-29 (`explain-grr5-api.json`, the same doors area
+136,932 B), whole bodies by area.
+
+### 10.1 What zenoh-pico does, line by line
+
+- `vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_open(z_owned_session_t *zs, z_moved_config_t *config, const z_open_options_t *options) {`
+  (496 B, doors): the options or their defaults, the session allocated, `_z_open` called, the
+  read and lease tasks started. `vendor/zenoh-pico/src/net/session.c` @
+  `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {` (558 + 123 B)
+  reads the locators once (`_z_locators_by_config`, or `_z_locators_by_scout` with neither) and
+  opens the one transport (`_z_open_locators_client`, `_z_open_connect_locator` 1,115,
+  `_z_open_locators_peer` 458, `_z_new_transport` 898): about 3,150 B in all, the transport's
+  build included.
+- `vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_scout(z_moved_config_t *config, z_moved_closure_hello_t *callback, const z_scout_options_t *options) {`
+  (145 + 82 B): the three keys read with `_z_config_get` and `strtol`, then
+  `vendor/zenoh-pico/src/session/scout.c` @ `_z_hello_slist_t *_z_scout_inner(` (1,992 + 126 B)
+  opens one link per interface, sends one Scout, reads Hellos into a list until the timeout
+  (`_z_scout_process_hello` 255), and the list is handed to the callback.
+  `_z_locators_by_scout` runs the same with `exit_on_first` and copies the first Hello's locators
+  into the open's connect list (`@ _z_string_svec_copy(locators, &hello->_locators, true);`).
+
+### 10.2 wz's bodies
+
+| part | wz (area) | zenoh-pico |
+|---|---:|---:|
+| `z_open` (the cooperative open, `open_on_coop`, inlined) | 3,736 doors, 2,335 + 297 of it in other areas' lines | 496 |
+| `open_request` (the reading, the pools, the scout lookup) | 2,103 doors | (in `_z_open`) |
+| `z_scout` with `run_scout` and `lend_hello` | 1,910 doors | 145 + 82 |
+| `ScoutConfig::read` | 915 doors | (inline in `z_scout`) |
+| `window_hellos` (the window over the interfaces) | 1,387 driver, 326 language | `_z_scout_inner` 1,992 |
+| `HelloTable::stage` | 727 codec | `_z_scout_process_hello` 255 |
+| `HelloRow::to_hello` and the scouted `Vec<String>` | 806 sessions | `_z_string_svec_copy` |
+| the scouting machine (`ScoutingPolicy` on the table engine) | about 600 transport | none: `_z_scout_inner` is straight-line |
+
+The open is no door family: `z_open`'s doors bytes are the engine's open (its config's
+`pico_*` numbers, the link stack, the arena's plan, the handle's place) inlined into the export,
+the work zenoh-pico does in `_z_open` and `_z_new_transport` in its sessions area. Moving it
+under another symbol moves no byte. What the open does twice is the read of the scouted node's
+locators: copied into owned strings (`to_hello`), checked, then written into the engine's rows.
+
+### 10.3 Steps
+
+| step | change | deletes | expected (twin; client) | owner |
+|---|---|---|---|---|
+| SC-1 | the open reads the first Hello's locators where the window's table keeps them, the table held from the lookup until the engine has written its rows, as zenoh-pico copies them once into its connect list | `HelloRow::to_hello`, the scouted `Vec<String>` of the cooperative open, the strings' list of the dial | -900 to -1,300 (sessions, doors); client 0 (no scout) | this lane |
+| SC-2 | the scouting machine compiled, its window a straight-line loop as `_z_scout_inner` | the table engine's `ScoutingPolicy` instance, `HelloTable::stage`'s staging | -1,500 to -2,500 | B1 (SCE ADR 0159 follow-up) |
+| OP-1 | the open's `pico_*` numbers read once into the region plan the build fixes, where no config of the build states a limit | the derivations at each open | -800 to -1,500 twin, -300 to -600 client | open-next with B1 |
+
+SC-2 and OP-1 need the compiled machines and the region plan's owner; this lane takes SC-1.
