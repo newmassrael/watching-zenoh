@@ -1651,9 +1651,9 @@ struct GroupPlace<T> {
 
 /// One session of a group, beside its dispatcher in the group's place: its
 /// parameters, its transport, the cells of its join as the session holds them (the JOIN its face
-/// asks, where it says when it is next due, the meter it spaces what it receives on), the group's
-/// stage as it reads it, where the walk of a datagram the transport keeps stopped, and its
-/// beacon's and sweep's cadences on the clock's epoch.
+/// asks, the meter it spaces what it receives on), the group's stage as it reads it, where the walk
+/// of a datagram the transport keeps stopped, and its one due: its beacon, its members' first lapse
+/// and its chains' first deadline.
 #[cfg(not(wz_round))]
 struct GroupRun<T> {
     params: MulticastParams,
@@ -1858,8 +1858,8 @@ impl<T: GroupTransport> GroupPlace<T> {
 #[cfg(not(wz_round))]
 impl<T: GroupTransport> GroupRun<T> {
     /// One step: the stop, the carrier, the frame the stage's driver holds, the beacon, then up
-    /// to `turn.most` datagrams read, each walked into `events` as it is read, and the sweep on a
-    /// step that read none. The order is the MCU image's loop's over a stage
+    /// to `turn.most` datagrams read, each walked into `events` as it is read, and, at the due,
+    /// the members' leases and the chains judged. The order is the MCU image's loop's over a stage
     /// (`MulticastPump::step_reading`), whose comments say why each part stands where it does;
     /// everything the group sends leaves through the stage on the thread that sends it, so no pull
     /// seam is read and nothing is written here but the frame the socket refused, the beacon and
@@ -1962,7 +1962,6 @@ impl<T: GroupTransport> GroupRun<T> {
         transport.service();
 
         let may_stop = transport.keeps_input();
-        let mut received = false;
         let mut read: usize = 0;
         while read < turn.most.get() {
             let mut stopped = None;
@@ -1993,13 +1992,11 @@ impl<T: GroupTransport> GroupRun<T> {
             if let Some(stopped) = stopped {
                 transport.keep();
                 *resume = Some(stopped);
-                received |= took;
                 break;
             }
             if !took {
                 break;
             }
-            received = true;
             read = read.saturating_add(1);
         }
         *read_to_bound = read == turn.most.get();
@@ -2008,24 +2005,22 @@ impl<T: GroupTransport> GroupRun<T> {
         if unsafe { dispatcher.exclusive() }.take_lapse_rearm() {
             due.rearm();
         }
-        // The members and chains are judged on a step that read nothing, the due held past until
-        // one does.
-        if received || !due_came {
+        // The members' leases and the chains are judged at the due, whatever this step read, as a
+        // link's lease is: a member heard since its lease was read lapses later, and the walk finds
+        // it so. Before the due nothing of them is read.
+        if !due_came {
             return None;
         }
         // The members whose lease lapsed as they were last heard, and the chains past their
         // deadline, go; what is left is held as the next due.
-        sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
-            '_,
-            '_,
-        >| {
-            events.event(event)
-        });
-        due.hold(
-            beacon_due(*beaconed_ms)
-                .min(dispatcher.get().lapse_due_ms())
-                .min(reasm.due_ms()),
-        );
+        let lapse_ms =
+            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
+                '_,
+                '_,
+            >| {
+                events.event(event)
+            });
+        due.hold(beacon_due(*beaconed_ms).min(lapse_ms).min(reasm.due_ms()));
         None
     }
 }
@@ -3021,12 +3016,17 @@ mod place_tests {
     /// The first beacon of a member of the group, which another session in a place of its own
     /// sends.
     fn member_beacon(shell: &Shell) -> alloc::vec::Vec<u8> {
+        member_beacon_of(shell, [0x11, 0x22, 0x33, 0x44])
+    }
+
+    /// The first beacon of the member `zid` names.
+    fn member_beacon_of(shell: &Shell, zid: [u8; 4]) -> alloc::vec::Vec<u8> {
         let member_wire = Rc::new(RefCell::new(Wire::default()));
         let member_shared = GroupShared::new(());
         let mut member = GroupPlace::empty();
         member.build(GroupSessionSeed {
             params: MulticastParams {
-                zid: wz_session_core::session_zid::SessionZid::from_array([0x11, 0x22, 0x33, 0x44]),
+                zid: wz_session_core::session_zid::SessionZid::from_array(zid),
                 ..params()
             },
             ..seed(&member_wire, &member_shared)
@@ -3034,6 +3034,51 @@ mod place_tests {
         assert!(shell.step(&mut member).is_none());
         let join = member_wire.borrow().seen[0].clone();
         join
+    }
+
+    /// A member's lease is judged at its due whatever the step reads, as a link's is: a member that
+    /// fell silent goes once a whole lease passed since it was heard, on a step that reads another
+    /// member's datagram. The CONTROL is the step before its lease passed, which keeps both.
+    /// Turned red by a lease judged only on a step that read nothing (`GroupRun::step`).
+    #[test]
+    fn a_silent_members_lease_is_judged_at_its_due_on_a_step_that_reads_another() {
+        let shell = Shell::new();
+        let silent = member_beacon_of(&shell, [0x11, 0x22, 0x33, 0x44]);
+        let talking = member_beacon_of(&shell, [0x55, 0x66, 0x77, 0x88]);
+        let at_silent = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let at_talking = SocketAddr::from(([127, 0, 0, 1], 7448));
+        let members = member_place();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = GroupShared::new(());
+        let mut group = GroupPlace::empty();
+        group.build(GroupSessionSeed {
+            table: Rc::clone(&members),
+            ..seed(&wire, &shared)
+        });
+        let mut arrive = |datagram: &alloc::vec::Vec<u8>, from: SocketAddr, at_ms: u64| {
+            shell.now_us.set(at_ms * 1_000);
+            wire.borrow_mut()
+                .inbound
+                .push_back((datagram.clone(), from));
+            assert!(shell.step(&mut group).is_none());
+        };
+        arrive(&silent, at_silent, 0);
+        arrive(&talking, at_talking, 0);
+        assert_eq!(table_of(&members).members().count(), 2);
+        arrive(&talking, at_talking, 4_000);
+        assert_eq!(
+            table_of(&members).members().count(),
+            2,
+            "CONTROL: no lease passed yet"
+        );
+        arrive(&talking, at_talking, 6_000);
+        let left: alloc::vec::Vec<SocketAddr> =
+            table_of(&members).members().map(|m| m.locator).collect();
+        assert_eq!(
+            left,
+            [at_talking],
+            "the silent member's lease passed at 5,001"
+        );
     }
 
     /// The sink a step hands a member's arrival to reads the group's member table, as the face
@@ -3206,6 +3251,8 @@ mod place_tests {
         clock: CoopTime<Frozen>,
         stop: Cell<bool>,
         router: RefCell<CoopReassembly>,
+        /// The read's reading of the clock each step is made at.
+        now_us: Cell<u64>,
     }
 
     impl Shell {
@@ -3217,6 +3264,7 @@ mod place_tests {
                 clock,
                 stop: Cell::new(false),
                 router: RefCell::new(mcu_reassembly(&SessionPolicy::defaults())),
+                now_us: Cell::new(0),
             }
         }
 
@@ -3239,7 +3287,7 @@ mod place_tests {
                     clock: &self.clock,
                     stop: &self.stop,
                     most: core::num::NonZeroUsize::MIN,
-                    now_us: 0,
+                    now_us: self.now_us.get(),
                 },
                 &mut *self.router.borrow_mut(),
                 events,
