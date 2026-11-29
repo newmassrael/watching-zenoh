@@ -61,7 +61,7 @@
 
 use sce_forge_runtime::codec::{Bounded, CodecError};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{InlineBytes, SceSink, SliceSink};
+use sce_forge_runtime::codec::{SceBytes, SceSink, SliceSink};
 use sce_forge_runtime::heapless::Vec as HeaplessVec;
 use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::lent::{
@@ -126,7 +126,10 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 #[cfg(feature = "codec-declare")]
 #[derive(Clone)]
 pub struct NamedKeyexpr {
-    body: Bounded<InlineBytes<NAMED_KEYEXPR_BYTES>, NAMED_KEYEXPR_BYTES>,
+    body: Bounded<
+        SceBytes<NAMED_KEYEXPR_BYTES, sce_forge_runtime::portable::Inline>,
+        NAMED_KEYEXPR_BYTES,
+    >,
 }
 
 /// The longest `ext_keyexpr` body a [`NamedKeyexpr`] holds: the inner header, a

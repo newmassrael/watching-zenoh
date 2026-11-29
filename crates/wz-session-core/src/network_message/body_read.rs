@@ -40,19 +40,6 @@ pub(super) fn byte(cursor: &mut SceCursor<'_>) -> Result<u8, CodecError> {
 /// A `vle_u64` field: one byte read here, any longer number by the runtime's reader, which
 /// answers for it what the codec answers.
 #[inline(always)]
-pub(super) fn vle_u64(cursor: &mut SceCursor<'_>) -> Result<u64, CodecError> {
-    match cursor.peek_u8() {
-        Ok(byte) if byte & 0x80 == 0 => {
-            cursor.advance(1)?;
-            Ok(u64::from(byte))
-        }
-        _ => cursor.read_vle_u64(),
-    }
-}
-
-/// A `vle_u64` field: one byte read here, any longer number by the runtime's reader, which
-/// answers for it what the codec answers.
-#[inline(always)]
 fn vle_u64(cursor: &mut SceCursor<'_>) -> Result<u64, CodecError> {
     match cursor.peek_u8() {
         Ok(byte) if byte & 0x80 == 0 => {
