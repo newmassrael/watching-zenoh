@@ -1437,18 +1437,6 @@ pub fn parse_inbound_consuming_into(
     Ok(used)
 }
 
-/// [`parse_inbound_consuming_into`] over a unit that can be shared (see
-/// [`parse_inbound_consuming_in`]).
-#[cfg(feature = "alloc")]
-pub fn parse_inbound_consuming_in_into(
-    unit: &RxBytes,
-    out: &mut InboundFrame,
-) -> Result<usize, InboundParseError> {
-    let used = parse_unit_into(unit.as_slice(), Some(unit), out)?;
-    refuse_unnamed_zid(out)?;
-    Ok(used)
-}
-
 /// The form a Frame's or a Fragment's own extension chain is kept in, read where the head's SN
 /// ends ([`decode_frame_head`], [`decode_fragment_head`]): the owned entries of a decoded message,
 /// or the [`InPlaceExtChain`] of one read where it lies. Each form reads the chain to the entry

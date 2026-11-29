@@ -8998,36 +8998,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(used)
     }
 
-    /// [`Self::handle_inbound_consuming_into`] over a unit that can be shared (see
-    /// [`Self::handle_inbound_consuming_in`]).
-    #[cfg(feature = "alloc")]
-    pub fn handle_inbound_consuming_in_into<X: Receipt>(
-        &self,
-        unit: &crate::link::RxBytes,
-        out: &mut InboundFrame,
-        receipt: X,
-    ) -> Result<usize, InboundParseError> {
-        let used = crate::inbound::parse_inbound_consuming_in_into(unit, out)?;
-        self.observe_inbound(out, receipt);
-        Ok(used)
-    }
-
-    /// [`Self::handle_inbound_consuming`] over a unit that can be shared: the
-    /// frame it returns holds a range of `unit` where the other one holds a
-    /// copy (see [`crate::inbound::parse_inbound_consuming_in`]). Everything
-    /// the handler does with the frame is the same code, in `observe_inbound`.
-    #[cfg(feature = "alloc")]
-    pub fn handle_inbound_consuming_in(
-        &self,
-        unit: &crate::link::RxBytes,
-    ) -> Result<(InboundFrame, usize), InboundParseError> {
-        let parsed = crate::inbound::parse_inbound_consuming_in(unit);
-        if let Ok((frame, _)) = &parsed {
-            self.observe_inbound(frame, ReadClock);
-        }
-        parsed
-    }
-
     /// [`Self::observe_control`] for a decoded message. It reads the frame where it lies: an
     /// `InboundFrame` is 712 bytes on the fixed profile, and a by-value pass (a parameter, a
     /// destructuring, a returned tuple) is one more such slot in the frame of the dispatch that
