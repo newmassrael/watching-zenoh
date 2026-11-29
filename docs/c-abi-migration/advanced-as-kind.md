@@ -294,6 +294,8 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 | `42adf88e9a` | S1: a job's shared closure arm (`Tick::Shared`) only in builds with `shared-sinks` (the Rust API, the tokio engine); the cooperative C library's ticker table runs and drops plain jobs alone | yes: expected `pico-api-coop-nostd` -100 to -300 B, client 0 (the client build runs no jobs), receive Ir 0 |
 | `cf18c85600` | P1's reading (+291 B where -3,500 was expected) and its two clippy reds. Where the bytes went: the deleted plane held the publisher's put, its declare and its retraction each as one out-of-line body (the composite's `put_sample`, `PicoPlane::declare_publisher`, the composite's `Drop`); the block wrote them as plain methods, which the optimizer copied into each caller: `Block::publish` into the put and the delete, `PlainPublisher::declare` (the key's declaration and the filter's) into the publisher's and the heartbeat's, `Block::retract` into the undeclare and the refused declaration. Each is out of line again. The pending get's row is a union each kind writes and reads (`GetRecord`), so the recovery take reads no other kind's record and has no arm for one | yes: expected `pico-api-coop-nostd` -2,000 to -4,000 B against `834bad6897`, client 0 |
 
+| `357d5b49ea` | a heartbeat's number read from its four bytes in place (`heartbeat_number`), so the subscriber links no deserializer, as the publisher since P1 links no serializer; one non-generic search of a free source row (`vacant_among`) for the sequenced and the timestamped tables | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0, receive Ir 0 |
+
 ### 9.1 What is left of the replacement
 
 - **S5, the per-source column under the session's lock.** The subscriber's machine (`State`: the
@@ -312,3 +314,15 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 Main is asked to read the twin at `cf18c85600`: if the `advanced` step is still over +33,748 B, the
 step-library explain before and after `advanced` (section 8, item 2) names the bodies over, and the
 next step is chosen from those bodies, not from this list.
+
+### 9.2 The bodies left that this lane owns, and what each would take
+
+Read from the explain of the integration tip before P1 (`explain-grr5-api.json`, 2026-11-29), the
+bodies it names for advanced in the twin, less those P1 to S4 deleted:
+
+| body (B) | what it is | what removing it takes |
+|---|---|---|
+| `declare_subscriber_state` 6,430, `ze_declare_background_advanced_subscriber` 1,013 | the host's declaration inlined in the door, now over the declarer and the rows (S2, S3) | re-read at `cf18c85600` before anything more: S2 and S3 deleted the forms, the per-entity counts and the anchors this body carried |
+| `State::admit` 2,163, `drain_timestamped` 1,338, `Outlet::hold` 991, `hold_sequenced` 908, `flush_sequenced` 906, `RecordRing::write` 864 | the sample walk over the held-back samples, which lie in a ring of the subscriber's own bytes (no heap), where zenoh-pico keeps a heap map | the subscriber's row kind in the engine's table (9.1, S5); the ring is the no-heap form of the held samples, a structure cost, not a copy |
+| the cache's answer (`query_handler_reading` closures 1,119 + 577, `selector_u32` 429) and `Samples::keep` 971 | the cache's queryable answering `_sn`, `_max` and `_time` from the session's ring, over `Arc<Samples>` and a boxed reach of the ring | the store as data of the publisher's row (its owner id and depth in the session's ring) answered by a plain function over the row: it needs the publisher's place counted while a query reads it, as a plain queryable's place is (`queryable_sink_at`), since an undeclare of a queryable does not wait for a query in flight |
+| `time_range` 5,827 | the `_time` grammar | a behaviour row (5.2) |
