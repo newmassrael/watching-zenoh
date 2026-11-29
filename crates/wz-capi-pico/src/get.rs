@@ -10,31 +10,28 @@
 //! session's whole peer set") and threads every face's replies back into the one
 //! C reply closure.
 //!
-//! ## Completion is the count of the get's legs, and nothing else
+//! ## Completion is the drop of the get's one callback
 //!
 //! pico signals a get's completion by running the reply closure's
 //! `drop(context)` once, when no further reply can arrive
 //! (`_z_query`/`_z_trigger_query_reply_final`, and `_z_drop_handler_execute`
 //! directly when `remaining_finals == 0`, `src/net/primitives.c:560-562`). Here
 //! a get lies in a place of its session's (`GetPlace`), the C closure in it, and
-//! each face's pending query holds one count of the place through the leg's reply
-//! callback: the leg's end, whatever ends it, lets its count go, and the last
-//! count let go of gives the place back, which drops the closure → the C
+//! the engine is handed one callback over the place, which it drops once, when the
+//! get is over (`SessionEngine::get_on_wire`): once its last leg ended and its
+//! issue returned, or within the call for a get that reached nobody or was
+//! refused. That drop gives the place back, which drops the closure → the C
 //! `drop(context)`.
 //!
-//! An N-finals COUNTER — the obvious alternative — is not merely inelegant, it
-//! is WRONG here, and the difference is a hang. A face that dies mid-flight
-//! takes its whole `ReplyRegistry` down with it: its pending entry is DROPPED,
-//! never swept, so it fires no final and a counter waiting for it never reaches
-//! zero. Counting the legs' callbacks handles that case (the dropped entry drops
-//! the callback, letting its count go) with the same code path as a real final,
-//! a timeout sweep, a per-face issue error, and the zero-faces get. It is also
-//! PROMPT: no path has to wait for a deadline to conclude the get is over.
+//! The legs are the engine's to count, where they are its fact: the cooperative
+//! engine keeps one row a get, which its legs and its asker's own leg hold; the
+//! tokio engine asks each face a query of its own, each holding a count of the
+//! one callback. A face that dies mid-flight drops its pending entry, and its leg
+//! with it, so no path waits for a Final that will not come, and none has to wait
+//! for a deadline to conclude the get is over.
 //!
-//! The C thread therefore holds the place as its owner across the whole fan
-//! loop and lets go of it after. Without that, face 1 answering (and its entry
-//! dropping) before face 2's `query` is issued would take the count to zero and
-//! complete the get early.
+//! The door reads nothing of the place once it has handed the callback over: the
+//! engine may have ended the get, and given the place back, before it returns.
 //!
 //! ## CONSOLIDATION — the gap is CLOSED, and one divergence remains (R311y321)
 //!
@@ -136,6 +133,7 @@ use wz_capi_port::{Refusal, ReplyCallback};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -354,13 +352,54 @@ unsafe fn clone_reply_marshal(src: *const z_loaned_reply_t) -> Result<*mut c_voi
     let Some(marshal) = reply_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
+    keep_reply_copy(marshal)
+}
+
+/// A copy of `marshal` in a place of its own from the pool of replies, bound at its final address:
+/// what every door that keeps a reply past its callback makes, the reply's and the error's alike,
+/// which lend the one marshal under two types. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is
+/// full or the copy's bytes find no room.
+#[inline(never)]
+fn keep_reply_copy(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
     let copy = marshal.deep_copy().map_err(crate::bytes::NoRoom::code)?;
     let owned = slot.fill(copy);
-    (*owned).bind();
+    // SAFETY: the slot was filled with the copy just now, at the place it keeps.
+    unsafe { (*owned).bind() };
     Ok(owned.cast::<c_void>())
+}
+
+/// The one body of the two reply clones (`z_reply_clone`, `z_reply_err_clone`): the owned block at
+/// `dst`, of the type `facts` describes, nulled and then holding a kept copy of the marshal at
+/// `src`. `Z_ERR_NULL` for a null `dst`, or a null `src` with `dst` left null.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
+/// handle; `src` is null or a marshal this crate lent a callback.
+#[inline(never)]
+unsafe fn clone_reply_into(
+    dst: *mut u8,
+    src: *const ReplyMarshal,
+    facts: &crate::abi::TypeFacts,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if dst.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_null(dst, facts);
+        if src.is_null() {
+            return Z_ERR_NULL;
+        }
+        match keep_reply_copy(&*src) {
+            Ok(handle) => {
+                dst.cast::<*mut c_void>().write(handle);
+                Z_OK
+            }
+            Err(code) => code,
+        }
+    })
 }
 
 crate::abi::impl_boxed_element!(
@@ -495,54 +534,58 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 // zero while one is running, on either thread.
 unsafe impl Sync for CReplyClosure {}
 
-/// The querier-side `accept_replies` gate — pico's
-/// `if (!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr))`
-/// -> discard the reply (`~/zenoh-pico/src/session/query.c:121-127`).
+/// The door's own judgement of a get's replies, kept where the get's rows judge differently from
+/// zenoh-pico: `if (!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr))` -> the
+/// reply dropped (`vendor/zenoh-pico/src/session/query.c` @
+/// `!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr)`).
 ///
-/// This is the RECEIVE half of `accept_replies`, and it is on by default:
-/// `_anyke` is false unless the caller asked for `Z_REPLY_KEYEXPR_ANY`
-/// (`primitives.c:575-578`), and the default is `Z_REPLY_KEYEXPR_MATCHING_QUERY`
-/// (`api/constants.h:291`). [`appends_anyke`] is the SEND half; a getter
-/// with only the send half would still surface a reply on a key disjoint from
-/// its query, which pico silently drops.
+/// A query's replies are judged by its row in the session's tables, on every engine (the
+/// cooperative engine's `SessionTables::admit_reply`, the tokio engine's `ReplyRegistry`), with
+/// the acceptance the options state (`QueryOptions::effective_accept_replies`): the door keeps no
+/// key for them and judges nothing again. It keeps one for two gets only:
 ///
-/// It matters precisely because this crate is a drop-in against FOREIGN peers:
-/// R3a's responder already enforces `reply ⊆ query` before emitting
-/// ([`crate::query::z_query_reply`]), so a wz↔wz deployment never exercises this
-/// — but a real pico/zenoh peer is exactly what pico defends against here, and
-/// it is the deployment the crate exists for.
-///
-/// Routed through the SAME intersection SSOT the responder side uses
-/// ([`crate::reply_keyexpr::received_reply_is_covered`] over
-/// [`wz_session_core::reply_acceptance::reply_keyexpr_intersects`]) rather than re-derived, so
-/// the two halves cannot drift apart.
+/// - a query whose parameters carry `_anyke` with a value: zenoh-pico reads only a bare `_anyke`
+///   as the flag (`vendor/zenoh-pico/src/utils/query_params.c` @
+///   `bool _z_parameters_has_anyke(`), the row reads any `_anyke` key as zenoh does
+///   (`selector_params::has_param`), so the row takes every key where zenoh-pico takes the
+///   matching ones ([`door_judges`]);
+/// - a liveliness snapshot, whose rows judge no key on either engine, where zenoh-pico judges each
+///   token (`vendor/zenoh-pico/src/session/liveliness.c` @
+///   `if (!_z_keyexpr_intersects(&pq->_key, &ke)) {`).
 pub(crate) struct ReplyGate {
-    /// The keyexpr the get asked under — pico's `pen_qry->_key`: a block of the session's key
-    /// arena, which a key of the same text shares, so the get keeps no copy of its own.
+    /// The keyexpr the get asked under, zenoh-pico's `pen_qry->_key`: a block of the session's key
+    /// arena, which a key of the same text shares.
     pub(crate) query_keyexpr: crate::keyexpr::KeyText,
-    /// pico's `pen_qry->_anyke`: set when the caller passed
-    /// `Z_REPLY_KEYEXPR_ANY` OR wrote `_anyke` into the selector itself
-    /// (`primitives.c:575-578` ORs the two).
-    pub(crate) anyke: bool,
 }
 
-/// Fire the C reply callback for one inbound reply on one face.
+impl ReplyGate {
+    /// Whether the get admits `view`: an Err always, as zenoh-pico hands an Err with no key looked
+    /// at (`vendor/zenoh-pico/src/session/query.c` @ `_z_trigger_query_reply_err`); any other when
+    /// its key intersects the asked key, taken as the answering peer's text
+    /// ([`crate::reply_keyexpr::received_reply_is_covered`]).
+    fn admits(&self, view: &dyn ReplyView) -> bool {
+        view.kind() == ReplyKind::Err
+            || crate::reply_keyexpr::received_reply_is_covered(
+                self.query_keyexpr.as_str(),
+                view.keyexpr(),
+            )
+    }
+}
+
+/// Fire the C reply callback for one reply a leg of the get was handed, which the get's row
+/// admitted, and the door's `gate` too where it keeps one ([`ReplyGate`]).
 ///
 /// Marshals the wz [`ReplyView`] into a borrowed `z_loaned_reply_t` and invokes
 /// `call`. The marshal is valid only for that call — pico's contract, which is
 /// why the C side must copy anything it keeps.
-pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &dyn ReplyView) {
+pub(crate) fn fire_reply(closure: &CReplyClosure, gate: Option<&ReplyGate>, view: &dyn ReplyView) {
     let call = match closure.call {
         Some(f) => f,
         None => return,
     };
     // pico drops a reply the query does not accept BEFORE building it
     // (`query.c:121-127`) — the callback never sees it.
-    if !crate::reply_keyexpr::received_reply_is_covered(
-        gate.query_keyexpr.as_str(),
-        view.keyexpr(),
-        gate.anyke,
-    ) {
+    if gate.is_some_and(|gate| !gate.admits(view)) {
         return;
     }
     // SAFETY: the marshal is dropped at the end of this call, inside the borrow of `view`.
@@ -979,6 +1022,10 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
     let mut opts = QueryOptionsOf::get()
         .with_allowed_destination(qos.destination)
         .with_timeout_ms(get_timeout_ms(timeout_ms))
+        // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
+        // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
+        // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
+        .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent)
         // R311y551 — the request-side QoS trio. This function's own doc, and
         // `z_get`'s, used to record these as "carried for layout and dropped —
         // a NAMED DIVERGENCE ... wz's `QueryOptions` has no QoS arm to route
@@ -1004,7 +1051,7 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
         opts.set_encoding_ref(encoding);
     }
     if let Some(si) = &value_meta.source_info {
-        opts = opts.with_source_info(si.clone());
+        opts.set_source_info(si.clone());
     }
 
     // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
@@ -1014,8 +1061,8 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
     // those bytes exactly. An unknown value takes the same path as pico's own
     // `!=` predicate would.
     match target {
-        Z_QUERY_TARGET_ALL => opts = opts.with_target(QueryTarget::All),
-        Z_QUERY_TARGET_ALL_COMPLETE => opts = opts.with_target(QueryTarget::AllComplete),
+        Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
+        Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
         _ => {}
     }
 
@@ -1054,7 +1101,7 @@ fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
         _ => None,
     };
     if let Some(requested) = requested {
-        opts = opts.with_consolidation(ConsolidationMode::resolve_auto_on(
+        opts.set_consolidation(ConsolidationMode::resolve_auto_on(
             requested,
             parameters_has_time_selector(parameters),
         ));
@@ -1106,8 +1153,20 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
 /// The `!_anyke_in_parameters` guard is pico's own ("extra _anyke parameter only
 /// if it's not already in the parameters list"), so a caller that wrote `_anyke`
 /// by hand AND asked for ANY does not get it twice.
-fn appends_anyke(parameters: &[u8], accept_replies: z_reply_keyexpr_t) -> bool {
-    accept_replies == crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY && !parameters_has_anyke(parameters)
+///
+/// `written` is whether the parameters carry the bare flag already ([`parameters_has_anyke`]),
+/// read once by the get for this and for [`door_judges`].
+fn appends_anyke(written: bool, accept_replies: z_reply_keyexpr_t) -> bool {
+    accept_replies == crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY && !written
+}
+
+/// Whether the door judges a query's replies itself ([`ReplyGate`]): only where zenoh-pico reads
+/// the get as accepting the matching keys alone (`pico_any`, the option's `_anyke` or a bare one
+/// in the parameters, is false) and the get's row reads it as accepting every key
+/// (`row_accepts`, `QueryOptions::effective_accept_replies`), which a hand-written `_anyke` with a
+/// value is. Everywhere else the row's judgement is zenoh-pico's, and the door keeps no key.
+fn door_judges(pico_any: bool, row_accepts: ReplyKeyExpr) -> bool {
+    !pico_any && row_accepts == ReplyKeyExpr::Any
 }
 
 // --- z_get -----------------------------------------------------------------
@@ -1120,12 +1179,17 @@ fn appends_anyke(parameters: &[u8], accept_replies: z_reply_keyexpr_t) -> bool {
 /// any of them later would leak it and leave the caller's owned struct non-null. A payload or an
 /// attachment the program moved out of a callback's sample is copied here, and with no room for
 /// the copy the get is refused once its closure is adopted ([`Self::adopt`]).
+///
+/// The one value the get carries for the length of the call: taken where the door's frame keeps
+/// it, read there by the adoption and lent from there as the get's ask ([`Self::ask`]), so what
+/// the options moved in is moved once.
 pub(crate) struct GetMoved {
     payload: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
     attachment: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
     encoding: Option<crate::encoding::OwnedEncoding>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
-    token: Option<Strong<CancellationToken>>,
+    /// The token the program handed the get, which the door takes before it asks.
+    pub(crate) token: Option<Strong<CancellationToken>>,
 }
 
 impl GetMoved {
@@ -1160,51 +1224,32 @@ impl GetMoved {
         }
     }
 
-    /// The get's closure, adopted and nulled at its source as pico does, with what the get
-    /// carries. A null `callback` is `Z_ERR_NULL`, what was taken let go of. A payload or an
-    /// attachment that had no room to be copied refuses the get with its code once the closure is
-    /// adopted, so the closure's drop reports the get over. One body for `z_get` and
-    /// `z_querier_get`, out of line so that neither door holds a copy of it.
+    /// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
+    /// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
+    /// its code once the closure is adopted, so the closure's drop reports the get over. What was
+    /// taken stays where it lies, let go of with it on a refusal and lent as the ask otherwise. One
+    /// body for `z_get` and `z_querier_get`, out of line so that neither door holds a copy of it.
     ///
     /// # Safety
     /// `callback` must be null or a valid moved reply closure.
     #[inline(never)]
     pub(crate) unsafe fn adopt(
-        self,
+        &self,
         callback: *mut z_moved_closure_reply_t,
-    ) -> Result<(GetHeld, CReplyClosure), ZResult> {
+    ) -> Result<CReplyClosure, ZResult> {
         if callback.is_null() {
             return Err(Z_ERR_NULL);
         }
         let closure = adopt_reply_closure(callback);
-        let (payload, attachment) = match (self.payload, self.attachment) {
-            (Ok(payload), Ok(attachment)) => (payload, attachment),
-            (Err(no_room), _) | (_, Err(no_room)) => return Err(no_room.code()),
-        };
-        let held = GetHeld {
-            payload,
-            attachment,
-            encoding: self.encoding,
-            source_info: self.source_info,
-            token: self.token,
-        };
-        Ok((held, closure))
+        if let (Err(no_room), _) | (_, Err(no_room)) = (&self.payload, &self.attachment) {
+            return Err(no_room.code());
+        }
+        Ok(closure)
     }
-}
 
-/// What a get carries for the length of the call, its closure adopted ([`GetMoved::adopt`]).
-pub(crate) struct GetHeld {
-    payload: Option<crate::bytes::ByteBuf>,
-    attachment: Option<crate::bytes::ByteBuf>,
-    encoding: Option<crate::encoding::OwnedEncoding>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The token the program handed the get, which the door takes before it asks.
-    pub(crate) token: Option<Strong<CancellationToken>>,
-}
-
-impl GetHeld {
     /// The ask of a get shaped `shape` with `parameters`, lending what the get carries. A get
-    /// with no encoding of its own sends its value with `fallback`, a querier's.
+    /// with no encoding of its own sends its value with `fallback`, a querier's. Asked once its
+    /// closure was adopted, which refused a payload or an attachment that had no room.
     pub(crate) fn ask<'a>(
         &'a mut self,
         parameters: &'a [u8],
@@ -1219,8 +1264,8 @@ impl GetHeld {
             consolidation: shape.consolidation,
             timeout_ms: shape.timeout_ms,
             accept_replies: shape.accept_replies,
-            payload: held.payload.as_ref(),
-            attachment: held.attachment.as_ref(),
+            payload: held.payload.as_ref().ok().and_then(Option::as_ref),
+            attachment: held.attachment.as_ref().ok().and_then(Option::as_ref),
             qos: shape.qos,
             value_meta: PicoQueryValueMeta {
                 encoding: held
@@ -1319,7 +1364,7 @@ pub(crate) unsafe fn get_inner(
     options: *mut z_get_options_t,
     addressed: Result<Option<Vec<u8>>, ZResult>,
 ) -> ZResult {
-    let moved = if options.is_null() {
+    let mut moved = if options.is_null() {
         GetMoved::none()
     } else {
         GetMoved::take(
@@ -1332,7 +1377,7 @@ pub(crate) unsafe fn get_inner(
     };
     // From here the adopted closure owns the C `drop(context)`, so every early return below frees
     // it, and, because the drop IS the completion signal, reports the get over.
-    let (mut held, mut cclosure) = match moved.adopt(callback) {
+    let mut cclosure = match moved.adopt(callback) {
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
@@ -1365,8 +1410,8 @@ pub(crate) unsafe fn get_inner(
     // `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`).
     let engine = crate::session::engine_held(handle);
     let wire = wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine));
-    let token = held.token.take().map(TokenRef::shared);
-    let ask = held.ask(params_in, shape, None);
+    let token = moved.token.take().map(TokenRef::shared);
+    let ask = moved.ask(params_in, shape, None);
     issue_get(engine, ke, wire, &ask, cclosure, token, target_peer)
 }
 
@@ -1469,7 +1514,7 @@ impl PicoQueryQos {
 /// A querier is exactly "a keyexpr plus get options, bound to a session" in both
 /// pico and wz, so the two entry points differ only in where those three come
 /// from; duplicating the body would have put the `_anyke` normalisation and the
-/// receive-side [`ReplyGate`] in two places, and those two must agree or a
+/// reading of what the door judges ([`door_judges`]) in two places, and those two must agree or a
 /// reply is silently dropped.
 ///
 /// The caller has already adopted the C closure, so `closure` owns the
@@ -1489,24 +1534,24 @@ pub(crate) fn issue_get(
     token: Option<TokenRef>,
     target_peer: Option<Vec<u8>>,
 ) -> ZResult {
-    let anyke = appends_anyke(ask.parameters, ask.accept_replies);
+    let written = parameters_has_anyke(ask.parameters);
+    let anyke = appends_anyke(written, ask.accept_replies);
+    let mut opts = get_options(ask, anyke);
 
     // pico's `pen_qry->_anyke` is the OR of the option and the selector the
     // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
-    // (`~/zenoh-pico/src/net/primitives.c:575-582`). The flag the get appends is
-    // one of the two, so the receive gate and the transmitted bytes agree.
-    // The gate holds the key the get asked under, kept where the session keeps its keys, and the
-    // get is sent naming the gate's: one text. A key the session has no room for refuses the get,
-    // the closure dropped, so it is reported over.
-    let gate = match crate::keyexpr::KeyText::of_session(engine, keyexpr) {
-        Ok(query_keyexpr) => ReplyGate {
-            query_keyexpr,
-            anyke: anyke || parameters_has_anyke(ask.parameters),
-        },
-        Err(code) => return code,
+    // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply by the
+    // acceptance it reads off the options; the door keeps the asked key, where the session keeps
+    // its keys, only for a get the two read apart ([`door_judges`]). A key the session has no
+    // room for refuses the get, the closure dropped, so it is reported over.
+    let gate = if door_judges(anyke || written, opts.effective_accept_replies()) {
+        match crate::keyexpr::KeyText::of_session(engine, keyexpr) {
+            Ok(query_keyexpr) => Some(ReplyGate { query_keyexpr }),
+            Err(code) => return code,
+        }
+    } else {
+        None
     };
-
-    let mut opts = get_options(ask, anyke);
 
     // A target reaches here only from `zext_get_to_peer`, which admitted it by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be handed
@@ -1527,55 +1572,56 @@ pub(crate) fn issue_get(
         engine,
         crate::object_slot::Kind::Get,
         closure,
+        keyexpr,
         gate,
         token,
-        |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
+        &mut |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
     )
 }
 
-/// Fan one C get across every connected face and, where its destination admits
-/// session-local traffic, once to the session's own queryables, returning `Z_OK`.
-/// The legs are the engine's ([`wz_capi_port::SessionEngine::get_on_wire`]): the
-/// tokio engine's registry fan, shared with the zenoh-c ABI, or the cooperative
-/// engine's one link.
+/// Ask one C get of the engine across every connected face and, where its destination admits
+/// session-local traffic, of the session's own queryables, returning `Z_OK`. The legs are the
+/// engine's ([`wz_capi_port::SessionEngine::get_on_wire`]): the tokio engine's registry fan,
+/// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
 ///
-/// The get lies in a place of its session's ([`GetPlace`], of `kind`): its C
-/// closure, its reply gate and its cancellation registration, so it takes no memory
-/// of its own. A session with no place left refuses it, as pico refuses a pending
-/// query its heap cannot hold (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), the closure dropped,
-/// so the get is reported over with nothing sent. Each leg's callback holds one
-/// count of the place ([`leg_callback`]), and the C thread holds the place as its
-/// owner for the whole fan. That is load-bearing: without it, a leg answering and
-/// dropping its pending entry before the NEXT leg's `query` is issued would take
-/// the count to zero and run the C `drop(context)` — completing the get while it
-/// was still being issued.
+/// The get lies in a place of its session's ([`GetPlace`], of `kind`): its C closure, the
+/// door's reply gate where it keeps one ([`ReplyGate`]) and its cancellation registration, so it
+/// takes no memory of its own. A session with no place left refuses it, as pico refuses a pending
+/// query its heap cannot hold (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), the closure dropped, so the get
+/// is reported over with nothing sent. The engine is handed the get's one callback over the place
+/// ([`get_callback`]), whose drop at the get's end gives the place back, and the door reads
+/// nothing of the place after: the engine may have ended the get before it returned.
 ///
 /// An engine issues its legs with none of its locks held across a leg: a leg can
 /// stage work whose drain fires a C callback, and a pico callback is explicitly
 /// allowed to re-enter the session (`z_put` from inside one is supported).
 ///
-/// Zero legs is `Z_OK` with no query issued: the C thread's hold is then the last,
-/// so the C `drop(context)` runs here on the C thread and the get completes
-/// immediately with no reply. That is pico's own behaviour for an empty peer set
-/// — `_z_query` runs `_z_drop_handler_execute(dropper, arg)` on the caller
-/// thread when `remaining_finals == 0` (`src/net/primitives.c:560-562`).
+/// Zero legs is `Z_OK` with no query issued: the engine drops the callback within the call, so
+/// the C `drop(context)` runs on the C thread and the get completes immediately with no reply.
+/// That is pico's own behaviour for an empty peer set — `_z_query` runs
+/// `_z_drop_handler_execute(dropper, arg)` on the caller thread when `remaining_finals == 0`
+/// (`src/net/primitives.c:560-562`).
 ///
-/// `issue` is the engine's call, handed the key the get asks under, the fan to record each leg
-/// against and the factory that mints a leg's callback: `get_on_wire` for a query,
-/// `liveliness_get_on_wire` for a liveliness snapshot. Both are asked in the one way, so the
-/// place, the cancellation, the leg's ownership and the order they are dropped in are stated
-/// once.
+/// `issue` is the engine's call, handed `keyexpr`, the key the get asks under, which the engine
+/// keeps in the get's rows, the fan the engine tags the legs with, which lies in the place, and
+/// the get's callback: `get_on_wire` for a query, `liveliness_get_on_wire` for a liveliness
+/// snapshot. Both are asked in the one way, so the place, the cancellation, the callback's
+/// ownership and the order they are dropped in are stated once.
+/// It is compiled once: `issue` is a trait object, the edge where the two kinds part, so a
+/// build with both links one body of the fan and not a copy for each.
+/// The engine's issue of one get, as [`fan_get`] hands it the key, the fan a token cancels and
+/// the get's one callback.
+pub(crate) type IssueGet<'a> =
+    dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
+
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
     closure: CReplyClosure,
-    gate: ReplyGate,
+    keyexpr: &str,
+    gate: Option<ReplyGate>,
     token: Option<TokenRef>,
-    issue: impl FnOnce(
-        &str,
-        Option<&CancellableFan>,
-        &mut dyn FnMut() -> ReplyCallback,
-    ) -> Result<usize, Refusal>,
+    issue: &mut IssueGet<'_>,
 ) -> ZResult {
     let Some(slot) = crate::object_slot::Slot::<GetPlace>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -1588,61 +1634,52 @@ pub(crate) fn fan_get(
     // live pending queries behind.
     //
     // R2949 — the registration lies in the get's place, so it drops only when the
-    // LAST leg lets the place go, after the C closure, and the token's `cancel`
+    // get's callback lets the place go, after the C closure, and the token's `cancel`
     // waits for that, as pico's `_z_sync_group_wait` does.
     //
     // The fan is the registration: it lies in the place, and is linked into the token's list
-    // where it lies, so registering takes no memory.
+    // where it lies, so registering takes no memory. A get with no token has none: no engine is
+    // handed one and no token holds one, so the place keeps nothing to let go of.
     let cancellable = token.is_some();
-    // The count of the legs is made where it stays, as a kernel's lock is.
-    // SAFETY: the place is sized and aligned for a `GetPlace` and holds none, and each field is
-    // written once through a pointer to it, so a whole one stands there after.
+    // SAFETY: the place is sized and aligned for a `GetPlace` and holds none, and a whole one is
+    // written there.
     let place = unsafe {
         slot.fill_in_place(|at| {
-            core::ptr::addr_of_mut!((*at).get).write(PendingGet {
+            at.write(GetPlace {
                 closure,
                 gate,
-                fan: CancellableFan::new(),
+                fan: cancellable.then(CancellableFan::new),
             });
-            crate::ffi::OpenClosures::init_at(core::ptr::NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at).legs),
-            ));
         })
     };
-    if let Some(token) = token {
-        // SAFETY: the place was filled just above and does not move until it is given back,
-        // which drops the fan; no engine has the fan yet.
-        if !unsafe { (*place).get.fan.register(token) } {
+    // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
+    // here; the fan read here does not move until the place is given back, which drops it, and
+    // the engine reads it only while it holds the get's callback.
+    let fan = unsafe { (*place).fan.as_ref() };
+    if let (Some(token), Some(fan)) = (token, fan) {
+        // SAFETY: the fan lies in the place, where it stays until the place is given back, and no
+        // engine has it yet.
+        if !unsafe { fan.register(token) } {
             // ALREADY CANCELLED. Upstream's
             // `_z_cancellation_token_add_on_cancel_handler` answers
             // `Z_ERR_CANCELLED` here, `_z_query` unregisters the pending
             // query it had just created and returns that error, and NO
             // Query reaches the wire
             // (`src/session/cancellation.c:171-181`,
-            // `src/net/primitives.c:606-629`). The place goes back with no leg,
-            // so the C `drop(context)` still runs: the get is reported over,
-            // as upstream's `_z_unregister_pending_query` rollback reports it.
-            // SAFETY: the owner lets go of the place once, here, having minted no leg.
-            unsafe { release_get(place) };
+            // `src/net/primitives.c:606-629`). The place goes back with no callback
+            // made, so the C `drop(context)` still runs: the get is reported over,
+            // as upstream's `_z_unregister_pending_query` rollback reports it. It goes back by
+            // the body a callback's end gives it back by, so the place's drop is compiled once.
+            // SAFETY: no callback of the place was made: the door gives it back once, here.
+            unsafe { end_get(place.cast::<c_void>()) };
             return crate::result::Z_ERR_CANCELLED;
         }
     }
     // R2959 — a declared key goes out as its alias where the leg can name one, and the
-    // reply gate still matches the literal. A leg whose issue fails is not one: its
-    // callback was dropped with its rolled-back pending entry, letting its count go, so
-    // it cannot hold the get open, and if EVERY leg fails, the release below completes it.
-    // SAFETY: the place was filled just above and this thread holds it as its owner until
-    // the release below, so the key read here stands for the call.
-    let asked = unsafe { (*place).get.gate.query_keyexpr.as_str() };
-    // SAFETY: as the key's: the fan stands in the place while its owner holds it.
-    let fan = cancellable.then(|| unsafe { &(*place).get.fan });
-    let issued = issue(asked, fan, &mut || {
-        // SAFETY: the place stands while its owner holds it, which it does until every leg
-        // is minted.
-        unsafe { leg_callback(place) }
-    });
-    // SAFETY: the owner lets go of the place once, here, after the last leg was minted.
-    unsafe { release_get(place) };
+    // reply gate still matches the literal. The engine drops the callback once the get is over,
+    // within the call for one that reached nobody or was refused: the place is not read after.
+    // SAFETY: the place was filled just above, and its one callback is made here.
+    let issued = issue(keyexpr, fan, unsafe { get_callback(place) });
     match issued {
         // Zero legs included: a get that reached nobody is over, as pico's is.
         Ok(_) => Z_OK,
@@ -1650,74 +1687,51 @@ pub(crate) fn fan_get(
     }
 }
 
-/// One get the program issued, as its place keeps it ([`GetPlace`]).
+/// The place of one get the program issued, held by the get's one callback ([`get_callback`]),
+/// whose drop at the get's end gives it back: its C `drop(context)` runs, and the get is over.
 ///
 /// R2949 — the DROP ORDER is the contract: fields drop in declaration order, so
-/// the C closure goes before the fan, which is the get's registration on its token, and a
-/// `cancel` waiting on the fan cannot return while the C `drop(context)` is still pending.
-pub(crate) struct PendingGet {
-    closure: CReplyClosure,
-    gate: ReplyGate,
-    fan: CancellableFan,
-}
-
-/// The place of one get the program issued: the get, and the count of what holds it, its legs'
-/// callbacks and, while the fan runs, the C thread that issues it. The last count let go of
-/// gives the place back, which drops the get: its C `drop(context)` runs, and the get is over.
+/// the C closure goes before the fan, which is the registration on its token of a get that has
+/// one, and a `cancel` waiting on the fan cannot return while the C `drop(context)` is still
+/// pending.
 pub(crate) struct GetPlace {
-    get: PendingGet,
-    legs: crate::ffi::OpenClosures,
+    closure: CReplyClosure,
+    gate: Option<ReplyGate>,
+    fan: Option<CancellableFan>,
 }
 
-/// One leg's reply callback over the get at `place`, holding one count of it until it is
-/// dropped: it hands each reply the gate admits to the C closure, and its drop, the leg's end,
-/// lets the count go ([`end_leg`]).
+/// The get's one reply callback over its place: it hands each reply the get's row admitted, and
+/// the door's gate where it keeps one, to the C closure, and its drop, the get's end, gives the
+/// place back ([`end_get`]).
 ///
 /// # Safety
-/// `place` is a filled [`GetPlace`] whose owner still holds it.
-unsafe fn leg_callback(place: *mut GetPlace) -> ReplyCallback {
+/// `place` is a filled [`GetPlace`] no callback of which was made: the one made here is what
+/// gives it back.
+unsafe fn get_callback(place: *mut GetPlace) -> ReplyCallback {
     /// # Safety
-    /// `context` is a place whose count this leg holds.
+    /// `context` is a place the callback holds.
     unsafe fn call(context: *mut c_void, view: &dyn ReplyView) {
-        // SAFETY: the caller's: the place stands while this leg holds a count of it.
-        let get = unsafe { &(*context.cast::<GetPlace>()).get };
-        fire_reply(&get.closure, &get.gate, view);
+        // SAFETY: the caller's: the place stands while the callback holds it.
+        let get = unsafe { &*context.cast::<GetPlace>() };
+        fire_reply(&get.closure, get.gate.as_ref(), view);
     }
-    /// # Safety
-    /// As `call`'s, called once, after the leg's last call.
-    unsafe fn end_leg(context: *mut c_void) {
-        let place = context.cast::<GetPlace>();
-        // SAFETY: the caller's: this leg's count is let go of once, here; the place is given
-        // back by the one that lets the last count go after its owner let go of it.
-        unsafe {
-            if (*place).legs.close_one() {
-                crate::object_slot::release_entity(place);
-            }
-        }
-    }
-    // SAFETY: the caller's: the place stands, and the count opened here keeps it standing
-    // until `end_leg` lets it go.
-    unsafe {
-        (*place).legs.open_one();
-        // `call` reads the closure and the gate through a shared borrow, which the plane's
-        // `Sync` argument admits from any thread (`CReplyClosure`), and `end_leg` runs once,
-        // after the last call.
-        ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_leg))
-    }
+    // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
+    // closure and the gate through a shared borrow, which the plane's `Sync` argument admits from
+    // any thread (`CReplyClosure`), and `end_get` runs once, after the last call.
+    unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
 }
 
-/// The owner of the get at `place` lets go of it: given back now when no leg holds it (zero
-/// legs, or every leg ended already), or by the last leg's end.
+/// The get's end: its place, at `context`, dropped (the C closure, then the gate and the fan) and
+/// given back. The one body that does it, for the callback's drop and for a get refused before its
+/// callback was made ([`fan_get`]), so the place's drop is compiled once; out of line, since the
+/// callback reaches it through a pointer whatever the inliner does with the other caller.
 ///
 /// # Safety
-/// `place` is a filled [`GetPlace`], let go of by its owner once, here.
-unsafe fn release_get(place: *mut GetPlace) {
-    // SAFETY: the caller's.
-    unsafe {
-        if (*place).legs.retire() {
-            crate::object_slot::release_entity(place);
-        }
-    }
+/// `context` is a filled [`GetPlace`] nothing else gives back, not read after this call.
+#[inline(never)]
+unsafe fn end_get(context: *mut c_void) {
+    // SAFETY: the caller's: the place is given back once, here.
+    unsafe { crate::object_slot::release_entity(context.cast::<GetPlace>()) };
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -1729,7 +1743,7 @@ unsafe fn release_get(place: *mut GetPlace) {
 ///
 /// Of `options`: `payload`, `attachment`, `target`, `timeout_ms` and
 /// `accept_replies` are honoured — the last on BOTH halves (the `_anyke`
-/// selector append and the receive-side `ReplyGate`).
+/// selector append and the get's row, which judges each reply's key).
 ///
 /// `consolidation` is TRANSMITTED but not applied: see `THE CONSOLIDATION
 /// DIVERGENCE` in the module doc. `encoding` is unreachable (opaque, no exported
@@ -1864,15 +1878,6 @@ const _: () = {
     assert!(core::mem::size_of::<z_owned_reply_err_t>() == REPLY_ERR_BYTES);
 };
 
-impl z_owned_reply_err_t {
-    fn null_value() -> Self {
-        Self {
-            handle: core::ptr::null_mut(),
-            _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
-        }
-    }
-}
-
 /// The ENCODING of an error reply's value (pico `z_reply_err_encoding`).
 ///
 /// Reads through the SAME `ReplyMarshal` both producers point at — see
@@ -1903,29 +1908,10 @@ pub unsafe extern "C" fn z_reply_err_clone(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_reply_err_t::null_value();
-        let Some(marshal) = reply_err_marshal(src) else {
-            return Z_ERR_NULL;
-        };
-        // A deep copy of the WHOLE marshal, not just the error blob: the owned
-        // value has to answer `z_reply_err_payload` AND `z_reply_err_encoding`
-        // after the callback frame is gone, and both read the marshal.
-        let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let copy = match marshal.deep_copy() {
-            Ok(copy) => copy,
-            Err(no_room) => return no_room.code(),
-        };
-        let owned = slot.fill(copy);
-        (*owned).bind();
-        (*dst).handle = owned as *mut c_void;
-        Z_OK
-    })
+    // A copy of the WHOLE marshal, not just the error blob: the owned value answers
+    // `z_reply_err_payload` AND `z_reply_err_encoding` after the callback frame is gone, and both
+    // read the marshal.
+    clone_reply_into(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts())
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`).
@@ -2055,7 +2041,7 @@ pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_er
 
 /// Deep-copy a reply into an owned one (pico `z_reply_clone`).
 ///
-/// Routed through the SAME `clone_reply_marshal` `z_reply_take_from_loaned`
+/// Routed through the SAME `keep_reply_copy` `z_reply_take_from_loaned`
 /// uses, so the two cannot diverge; the only difference is that this leaves the
 /// source intact.
 ///
@@ -2067,22 +2053,7 @@ pub unsafe extern "C" fn z_reply_clone(
     dst: *mut z_owned_reply_t,
     this_: *const z_loaned_reply_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_reply_t::null_value();
-        if this_.is_null() {
-            return Z_ERR_NULL;
-        }
-        match clone_reply_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    clone_reply_into(dst.cast(), this_.cast(), <z_owned_reply_t>::facts())
 }
 
 /// The global id of the entity that sent a reply (pico
@@ -2190,6 +2161,52 @@ mod tests {
         );
     }
 
+    /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply
+    /// of its own, a null destination is refused, and a null source is refused with the
+    /// destination left null whatever it held.
+    ///
+    /// # Control
+    ///
+    /// A body that does not null the destination before it refuses a null source leaves the
+    /// stale handle in place and reds the last assertion.
+    #[test]
+    fn both_reply_clones_keep_a_copy_through_one_body() {
+        let view = Stamped { time: Some(42) };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&view) };
+        marshal.bind();
+        let at = &marshal as *const ReplyMarshal;
+        // SAFETY: a bound marshal, as a callback is lent it; each clone is dropped once, and the
+        // stale handle below is never read.
+        unsafe {
+            let mut reply = z_owned_reply_t::null_value();
+            assert_eq!(z_reply_clone(&mut reply, at.cast()), Z_OK);
+            assert!(!reply.handle.is_null());
+            assert_ne!(
+                reply.handle.cast_const(),
+                at.cast::<c_void>(),
+                "a copy of its own"
+            );
+            let mut err = z_owned_reply_err_t {
+                handle: core::ptr::null_mut(),
+                _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+            };
+            assert_eq!(z_reply_err_clone(&mut err, at.cast()), Z_OK);
+            assert!(!err.handle.is_null());
+            assert_ne!(err.handle, reply.handle, "each clone keeps its own");
+            z_reply_drop(z_reply_move(&mut reply));
+            z_reply_err_drop(z_reply_err_move(&mut err));
+
+            assert_eq!(z_reply_clone(core::ptr::null_mut(), at.cast()), Z_ERR_NULL);
+            err.handle = at.cast_mut().cast::<c_void>();
+            assert_eq!(z_reply_err_clone(&mut err, core::ptr::null()), Z_ERR_NULL);
+            assert!(
+                err.handle.is_null(),
+                "a refused clone leaves its destination null"
+            );
+        }
+    }
+
     /// The time word the reply's sample answers `z_sample_timestamp` with.
     fn sample_time(view: &Stamped) -> Option<u64> {
         // SAFETY: the marshal is dropped before `view`.
@@ -2211,6 +2228,23 @@ mod tests {
             "from the parts"
         );
         assert_eq!(sample_time(&Stamped { time: None }), None, "none stated");
+    }
+
+    /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
+    /// its dropper alone, whatever else its options state. Turned red by `get_options` leaving the
+    /// options' default, upstream zenoh's timeout reply.
+    #[test]
+    fn a_pico_get_asks_its_deadline_told_silently() {
+        use wz_session_core::reply_sink::DeadlineTold;
+        assert_eq!(
+            get_options(&asking(&[]), false).deadline_told(),
+            DeadlineTold::Silent
+        );
+        assert_eq!(
+            get_options(&asking(b"_time=[..]"), true).deadline_told(),
+            DeadlineTold::Silent,
+            "with parameters and the flag appended"
+        );
     }
 
     /// pico rewrites `timeout_ms == 0` to `Z_GET_TIMEOUT_DEFAULT` before
@@ -2328,7 +2362,10 @@ mod tests {
             accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
             ..asking(params_in)
         };
-        let opts = get_options(&any, appends_anyke(params_in, any.accept_replies));
+        let opts = get_options(
+            &any,
+            appends_anyke(parameters_has_anyke(params_in), any.accept_replies),
+        );
         assert!(lent(opts.parameters.as_ref()), "the parameters are lent");
         assert_eq!(
             opts.parameters.as_deref().map(<[u8]>::as_ptr),
@@ -2343,10 +2380,13 @@ mod tests {
             accept_replies,
             ..asking(parameters)
         };
-        get_options(&ask, appends_anyke(parameters, accept_replies))
-            .sent_parameters()
-            .map(alloc::borrow::Cow::into_owned)
-            .unwrap_or_default()
+        get_options(
+            &ask,
+            appends_anyke(parameters_has_anyke(parameters), accept_replies),
+        )
+        .sent_parameters()
+        .map(alloc::borrow::Cow::into_owned)
+        .unwrap_or_default()
     }
 
     /// `accept_replies = ANY` is transmitted by APPENDING `_anyke` to the
@@ -2393,63 +2433,131 @@ mod tests {
         }
     }
 
-    /// The RECEIVE half of `accept_replies`: a reply the query does not accept
-    /// is dropped before the C callback ever sees it, pico's
-    /// `!_anyke && !_z_keyexpr_intersects` (`~/zenoh-pico/src/session/query.c:121`).
-    ///
-    /// It is an INTERSECTION, so a wildcard get admits concrete replies — the
-    /// ordinary case, not an edge one. Shares the responder side's SSOT, so this
-    /// also pins the two halves against drifting apart.
+    /// A reply the door's gate does not accept is dropped before the C callback ever sees it,
+    /// pico's `!_z_keyexpr_intersects` (`vendor/zenoh-pico/src/session/query.c` @
+    /// `!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr)`), an intersection, so a
+    /// wildcard get admits a concrete reply; an Err passes whatever its key, as zenoh-pico's
+    /// `_z_trigger_query_reply_err` looks at none; and a get whose door keeps no gate hands every
+    /// reply its row admitted. Turned red by `ReplyGate::admits` judging an Err's key, by a gate
+    /// that compares texts in place of intersecting, and by `fire_reply` judging with no gate.
     #[test]
-    fn the_reply_gate_drops_what_the_query_does_not_accept() {
-        let matching = crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
-        let any = crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY;
+    fn the_door_judges_a_reply_only_where_it_keeps_a_gate() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
 
-        // The default is MATCHING_QUERY, so the gate is ON by default.
-        let gate = |ke: &str, accept| ReplyGate {
-            query_keyexpr: crate::keyexpr::KeyText::owned(ke).expect("the test's heap"),
-            anyke: parameters_has_anyke(&sent(b"", accept)),
-        };
+        /// A reply of `key` and `kind`, its payload a byte.
+        struct Keyed {
+            key: &'static str,
+            kind: ReplyKind,
+        }
+        impl ReplyView for Keyed {
+            fn rid(&self) -> wz_session_core::wire_id::RequestId {
+                1
+            }
+            fn keyexpr(&self) -> &str {
+                self.key
+            }
+            fn kind(&self) -> ReplyKind {
+                self.kind
+            }
+            fn payload(&self) -> &[u8] {
+                b"v"
+            }
+            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+                None
+            }
+        }
 
-        let g = gate("a/**", matching);
-        assert!(
-            !g.anyke,
-            "MATCHING_QUERY is the default and leaves anyke off"
-        );
-        assert!(crate::reply_keyexpr::received_reply_is_covered(
-            g.query_keyexpr.as_str(),
-            "a/b",
-            g.anyke
-        ));
-        assert!(
-            !crate::reply_keyexpr::received_reply_is_covered(
-                g.query_keyexpr.as_str(),
-                "z/b",
-                g.anyke
-            ),
-            "a reply on a disjoint key must be dropped — pico's query.c:121"
-        );
-
-        // ANY switches the gate off wholesale, on both halves at once.
-        let g = gate("a/**", any);
-        assert!(
-            g.anyke,
-            "Z_REPLY_KEYEXPR_ANY must reach the receive gate too"
-        );
-        assert!(crate::reply_keyexpr::received_reply_is_covered(
-            g.query_keyexpr.as_str(),
-            "z/b",
-            g.anyke
-        ));
-
-        // pico ORs the option with a hand-written selector
-        // (`primitives.c:575-582`), so `_anyke` in the caller's own parameters
-        // opens the gate even under MATCHING_QUERY.
-        let g = ReplyGate {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted(_reply: *mut z_loaned_reply_t, _context: *mut c_void) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let closure = CReplyClosure::uncounted(core::ptr::null_mut(), Some(counted), None);
+        let gate = ReplyGate {
             query_keyexpr: crate::keyexpr::KeyText::owned("a/**").expect("the test's heap"),
-            anyke: parameters_has_anyke(&sent(b"_anyke", matching)),
         };
-        assert!(g.anyke, "a hand-written _anyke selector must open the gate");
+        let handed = |gate: Option<&ReplyGate>, key, kind| {
+            let before = CALLS.load(Ordering::SeqCst);
+            fire_reply(&closure, gate, &Keyed { key, kind });
+            CALLS.load(Ordering::SeqCst) - before
+        };
+
+        assert_eq!(
+            handed(Some(&gate), "a/b", ReplyKind::Put),
+            1,
+            "a concrete key under the pattern"
+        );
+        assert_eq!(
+            handed(Some(&gate), "z/b", ReplyKind::Put),
+            0,
+            "a disjoint key is dropped, pico's query.c"
+        );
+        assert_eq!(
+            handed(Some(&gate), "z/b", ReplyKind::Err),
+            1,
+            "an Err passes, as pico's does"
+        );
+        assert_eq!(
+            handed(None, "z/b", ReplyKind::Put),
+            1,
+            "no gate: the row judged it, and the door hands it"
+        );
+    }
+
+    /// The door keeps a gate only for a get its reading and its row's part on: zenoh-pico reads a
+    /// bare `_anyke` (the option's appended, or one the caller wrote) as the flag, the row reads any
+    /// `_anyke` key off the options (`QueryOptions::effective_accept_replies`). A plain get, one that
+    /// asks for any key, one that writes `_anyke` by hand and one that writes a decoy reach the row
+    /// as zenoh-pico reads them, and the door judges none of them; one that writes `_anyke` with a
+    /// value is any key to the row and the matching ones to zenoh-pico, and the door judges it.
+    /// Turned red by `door_judges` reading its arguments otherwise, by `issue_get` not ORing a
+    /// written flag into zenoh-pico's reading, and by the options losing the appended flag.
+    #[test]
+    fn the_door_keeps_a_gate_only_where_its_reading_and_the_rows_part() {
+        let any = crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY;
+        let matching = crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
+        // What `issue_get` reads: zenoh-pico's acceptance, the row's, and whether the door judges.
+        let read = |parameters: &[u8], accept_replies| {
+            let written = parameters_has_anyke(parameters);
+            let anyke = appends_anyke(written, accept_replies);
+            let ask = GetAsk {
+                accept_replies,
+                ..asking(parameters)
+            };
+            let row = get_options(&ask, anyke).effective_accept_replies();
+            let pico_any = anyke || written;
+            (pico_any, row, door_judges(pico_any, row))
+        };
+        let (any_key, matching_keys) = (ReplyKeyExpr::Any, ReplyKeyExpr::MatchingQuery);
+        assert_eq!(
+            read(b"", matching),
+            (false, matching_keys, false),
+            "a plain get"
+        );
+        assert_eq!(
+            read(b"a=1", any),
+            (true, any_key, false),
+            "the option's flag, appended"
+        );
+        assert_eq!(
+            read(b"_anyke", matching),
+            (true, any_key, false),
+            "a bare flag by hand"
+        );
+        assert_eq!(
+            read(b"a=1;_anyke", any),
+            (true, any_key, false),
+            "both, the flag once"
+        );
+        assert_eq!(
+            read(b"no_anyke", matching),
+            (false, matching_keys, false),
+            "a decoy"
+        );
+        assert_eq!(
+            read(b"_anyke=1", matching),
+            (false, any_key, true),
+            "a flag with a value: any key to the row, the matching ones to zenoh-pico"
+        );
     }
 
     /// The receive half reads the answering peer's key as the text it arrived as: a reply keyed
@@ -2465,14 +2573,11 @@ mod tests {
         );
         for query in ["a/**", "a/b", "z/*"] {
             assert_eq!(
-                crate::reply_keyexpr::received_reply_is_covered(query, off_canon, false),
+                crate::reply_keyexpr::received_reply_is_covered(query, off_canon),
                 wz_session_core::reply_acceptance::reply_keyexpr_intersects(query, off_canon),
                 "{query}"
             );
         }
-        assert!(crate::reply_keyexpr::received_reply_is_covered(
-            "z/*", off_canon, true
-        ));
     }
 
     /// pico resolves AUTO on the client: `_time=` in the selector → NONE, else
@@ -2578,15 +2683,17 @@ mod tests {
         );
         assert_eq!(named(7, ""), None);
     }
-    /// A get lies in a place of its session's from its fan to its last leg's end: two legs held past
-    /// the fan keep it, the second one's end runs the C drop once and gives the place back; a get
-    /// with no leg is over at once; a session with no place left refuses the get, its C drop
-    /// run; a get with a token registers the fan lying in its place, and one whose token is
-    /// cancelled already is refused with its place given back. Turned red by a get whose place goes back under a leg still held, or never, or by one
-    /// that takes memory of its own instead of a place.
+    /// A get lies in a place of its session's until the engine drops its one callback: a callback
+    /// the engine holds past the call keeps it, and its drop runs the C drop once and gives the
+    /// place back; a get with no leg and a refused get are over within the call, their callback
+    /// dropped by the engine; a session with no place left refuses the get, its C drop run; a get
+    /// with a token registers the fan lying in its place, and one whose token is cancelled already
+    /// is refused with its place given back. Turned red by a door that gives the place back
+    /// itself after the call (a second release), or by a get whose place goes back under a
+    /// callback still held, or never, or by one that takes memory of its own instead of a place.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_gets_place_goes_back_with_its_last_leg() {
+    fn a_gets_place_goes_back_with_its_callback() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -2599,9 +2706,10 @@ mod tests {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
         let closure = || CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop));
-        let gate = || ReplyGate {
-            query_keyexpr: crate::keyexpr::KeyText::owned("demo/get").expect("the test's heap"),
-            anyke: false,
+        let gate = || {
+            Some(ReplyGate {
+                query_keyexpr: crate::keyexpr::KeyText::owned("demo/get").expect("the test's heap"),
+            })
         };
 
         let mut session = listening_on_loopback();
@@ -2617,71 +2725,109 @@ mod tests {
         let places = free(&engine);
         assert!(places > 0, "the session's limit admits pending gets");
 
-        let mut legs = Vec::new();
+        let mut held = None;
         let code = fan_get(
             &engine,
             Kind::Get,
             closure(),
+            "demo/get",
             gate(),
             None,
-            |asked, fan, leg| {
-                assert_eq!(asked, "demo/get", "the get asks under the gate's key");
-                assert!(fan.is_none(), "a get with no token records no leg");
-                legs.push(leg());
-                legs.push(leg());
+            &mut |asked, fan, callback| {
+                assert_eq!(
+                    asked, "demo/get",
+                    "the get asks under the key it was handed"
+                );
+                assert!(fan.is_none(), "a get with no token hands no fan");
+                held = Some(callback);
                 Ok(2)
             },
         );
         assert_eq!(code, Z_OK);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "two legs hold the get");
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            0,
+            "the callback the engine holds holds the get"
+        );
         assert_eq!(free(&engine), places - 1, "the get holds one place");
-        drop(legs.pop());
-        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "one leg still holds it");
-        assert_eq!(free(&engine), places - 1);
-        drop(legs.pop());
+        drop(held.take());
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             1,
-            "the last leg's end is the get's"
+            "the callback's drop is the get's end"
         );
         assert_eq!(free(&engine), places, "and gives the place back");
 
-        let code = fan_get(&engine, Kind::Get, closure(), gate(), None, |_, _, _| Ok(0));
+        let code = fan_get(
+            &engine,
+            Kind::Get,
+            closure(),
+            "demo/get",
+            gate(),
+            None,
+            &mut |_, _, _| Ok(0),
+        );
         assert_eq!(code, Z_OK, "a get that reached nobody is over");
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
         assert_eq!(free(&engine), places);
 
-        let held: Vec<Slot<u64>> =
-            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::Get)).collect();
-        let code = fan_get(&engine, Kind::Get, closure(), gate(), None, |_, _, _| Ok(0));
-        assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        let code = fan_get(
+            &engine,
+            Kind::Get,
+            closure(),
+            "demo/get",
+            gate(),
+            None,
+            &mut |_, _, _| Err(Refusal::TableFull),
+        );
+        assert_ne!(code, Z_OK, "a refused get is told so");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             3,
+            "a refused get is over once"
+        );
+        assert_eq!(free(&engine), places, "and its place is back once");
+
+        let held: Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::Get)).collect();
+        let code = fan_get(
+            &engine,
+            Kind::Get,
+            closure(),
+            "demo/get",
+            gate(),
+            None,
+            &mut |_, _, _| Ok(0),
+        );
+        assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            4,
             "the refused get is reported over"
         );
         drop(held);
 
         // A get with a token: its fan, registered on the token where it lies in the place, is
-        // the one the engine is handed, and goes with the last leg.
+        // the one the engine is handed, and goes with the get's callback.
         let token = CancellationToken::new().expect("a token place is free");
-        let mut legs = Vec::new();
+        let mut kept = None;
         let code = fan_get(
             &engine,
             Kind::Get,
             closure(),
+            "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, fan, leg| {
+            &mut |_, fan, callback| {
                 assert!(fan.is_some(), "a get with a token hands its fan");
-                legs.push(leg());
+                kept = Some(callback);
                 Ok(1)
             },
         );
         assert_eq!(code, Z_OK);
         assert_eq!(token.active(), 1, "the fan in the place is registered");
-        drop(legs);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 4);
+        drop(kept);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 5);
         assert_eq!(token.active(), 0, "the fan went with the place");
         assert_eq!(free(&engine), places);
 
@@ -2691,14 +2837,15 @@ mod tests {
             &engine,
             Kind::Get,
             closure(),
+            "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, _, _| panic!("a cancelled get issues no leg"),
+            &mut |_, _, _| panic!("a cancelled get issues no leg"),
         );
         assert_eq!(code, crate::result::Z_ERR_CANCELLED);
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
-            5,
+            6,
             "the cancelled get is reported over"
         );
         assert_eq!(free(&engine), places, "and its place is back");
@@ -2707,6 +2854,76 @@ mod tests {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
+    /// A query and a liveliness snapshot are fanned by the one body, each in a place of its own
+    /// kind: the place is taken from the kind's pool, held while a leg holds it, and given back
+    /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
+    /// from one pool whatever the kind, or one that mints a leg without holding the place.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness-get"
+    ))]
+    #[test]
+    fn a_query_and_a_snapshot_are_fanned_by_one_body() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        let free = |kind: Kind| {
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, kind)).collect();
+            claimed.len()
+        };
+        for (round, kind) in [Kind::Get, Kind::LivelinessGet].into_iter().enumerate() {
+            let other = if kind == Kind::Get {
+                Kind::LivelinessGet
+            } else {
+                Kind::Get
+            };
+            let (places, others) = (free(kind), free(other));
+            assert!(places > 0, "the session's limit admits {kind:?}");
+            let mut legs = Vec::new();
+            let code = fan_get(
+                &engine,
+                kind,
+                CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop)),
+                "demo/get",
+                None,
+                None,
+                &mut |_, _, callback| {
+                    legs.push(callback);
+                    Ok(1)
+                },
+            );
+            assert_eq!(code, Z_OK);
+            assert_eq!(free(kind), places - 1, "the place is of {kind:?}");
+            assert_eq!(free(other), others, "and of no other kind");
+            assert_eq!(DROPS.load(Ordering::SeqCst), round, "the leg holds it");
+            drop(legs);
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                round + 1,
+                "its end is the get's"
+            );
+            assert_eq!(free(kind), places, "and gives the place back");
+        }
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]
@@ -2807,9 +3024,10 @@ mod tests {
 
         let before = DROPS.load(Ordering::SeqCst);
         let mut owned = closure();
+        let mut held = GetMoved::none();
         // SAFETY: `owned` is a valid closure moved into the call.
-        let adopted = unsafe { GetMoved::none().adopt(z_closure_reply_move(&mut owned)) };
-        let (mut held, cclosure) = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
+        let adopted = unsafe { held.adopt(z_closure_reply_move(&mut owned)) };
+        let cclosure = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
         assert!(held.token.is_none());
         let ask = held.ask(b"p=1", GetShape::defaults(), None);

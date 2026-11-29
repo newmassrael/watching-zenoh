@@ -90,7 +90,7 @@ pub(crate) struct PicoSessionExt {
 impl PicoSessionExt {
     /// A session of role `mode` and identity `zid`, under `policy` and `limits`, the snapshots its
     /// open resolved; with the connectivity plane, over the faces of `engine`, the engine that runs
-    /// it, and the text of the endpoint it joined its `group` by, which its open wrote.
+    /// it.
     ///
     /// The clock STAMPS whatever the role, which is pico's: its timestamps come
     /// from the session's own clock and zid unconditionally
@@ -109,19 +109,23 @@ impl PicoSessionExt {
     /// honour): the open asks `clock_refused` and refuses such a session, which would stamp
     /// nothing in place of the clock pico always gives one. Dropping it lets go of the watch.
     ///
-    /// `None` when the heap has no room for the session's last time given, or, with the
-    /// connectivity plane, when the session has no place for its hub or the hub's watch
-    /// ([`lodging_place`]), which the open answers as pico answers a session it cannot allocate;
-    /// nothing is watched then.
+    /// `None`, with the advanced plane, when the heap has no room for the last time given the
+    /// session shares with it, or, with the connectivity plane, when the session has no place for
+    /// its hub or the hub's watch ([`lodging_place`]), which the open answers as pico answers a
+    /// session it cannot allocate; nothing is watched then.
     pub(crate) fn new(
         mode: WhatAmI,
         zid: &[u8],
         policy: SessionPolicy,
         limits: SessionLimits,
         #[cfg(feature = "connectivity")] engine: &EngineHold,
-        #[cfg(feature = "connectivity")] group: Option<crate::connectivity::GroupText>,
     ) -> Option<Self> {
+        // Shared with the advanced plane's publishers, the last time given is a block of the heap;
+        // a build without the plane holds it here, in the session's own state.
+        #[cfg(feature = "advanced")]
         let time = crate::last_timestamp::SessionTime::try_new()?;
+        #[cfg(not(feature = "advanced"))]
+        let time = crate::last_timestamp::SessionTime::new();
         // The snapshot is read by the clock and by a door a policy governs: a build with neither
         // a clock nor `query` reads none of it.
         #[cfg(not(any(feature = "query", feature = "advanced", feature = "clock-source")))]
@@ -140,7 +144,7 @@ impl PicoSessionExt {
         )))]
         let _ = limits;
         #[cfg(feature = "connectivity")]
-        let connectivity = Connectivity::new(lodging_place(engine)?, group);
+        let connectivity = Connectivity::new(lodging_place(engine)?);
         #[cfg(feature = "connectivity")]
         let watch_id = {
             // Weak: the engine holds the watch, and a strong hold in it would keep the engine
@@ -326,7 +330,6 @@ mod tests {
             policy,
             SessionLimits::defaults(),
             &shared.as_engine(),
-            None,
         )
         .expect("the test's heap");
         assert_eq!(
@@ -349,7 +352,6 @@ mod tests {
                 policy,
                 SessionLimits::defaults(),
                 &shared.as_engine(),
-                None,
             )
             .expect("the test's heap")
         }
@@ -384,5 +386,43 @@ mod tests {
             built += 1;
         }
         assert!(built >= 1, "the build's domain holds at least its default");
+    }
+}
+
+/// A session's own state in a build whose every part of it lies in the handle's place.
+#[cfg(all(
+    test,
+    not(any(
+        feature = "advanced",
+        feature = "clock-source",
+        feature = "connectivity",
+        feature = "admin-space"
+    ))
+))]
+mod heapless_tests {
+    use super::PicoSessionExt;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::WhatAmI;
+
+    /// A build without the advanced plane makes the session's state with the heap full, so its
+    /// open has no refusal of memory here, and the state's time gives from the session's own last
+    /// time given. Turned red by the last time given taken from the heap again
+    /// (`SessionTime::try_new` in `PicoSessionExt::new` whatever the build), which the refusal
+    /// answers with `None`.
+    #[test]
+    fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
+        let ext = crate::test_heap::refused(|| {
+            PicoSessionExt::new(
+                WhatAmI::Client,
+                &[0x2d; 16],
+                SessionPolicy::defaults(),
+                SessionLimits::defaults(),
+            )
+        })
+        .expect("no part of the state is of the heap");
+        assert!(ext.mode == WhatAmI::Client);
+        assert_eq!(ext.time.give(7), Some(7));
+        assert_eq!(ext.time.give(7), Some(8));
     }
 }

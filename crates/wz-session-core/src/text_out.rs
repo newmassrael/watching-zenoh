@@ -9,7 +9,7 @@
 //! `&mut String`, so a node that wanted its admin reply without an allocator
 //! could not have it: the body, each reply key, the config document and the
 //! surface manifest were all `String`s that grew on the heap. [`crate::text_out::TextOut`] is the
-//! one seam they now write through, and it has two sinks:
+//! one seam they now write through, and it has three sinks:
 //!
 //! - `String` (with `alloc`): grows, never refuses, is what the AP has always
 //!   used, and writes the same bytes it always wrote;
@@ -18,7 +18,10 @@
 //!   sink stops taking text (so what it holds is a prefix, never a prefix with a
 //!   hole), keeps COUNTING the bytes the writer asked for, and
 //!   [`crate::text_out::FixedText::finish`] answers `Err(Overflow { needed, capacity })`, which is
-//!   what the caller refuses and counts.
+//!   what the caller refuses and counts;
+//! - [`crate::text_out::SliceText`]: the same contract over bytes the caller lends, one body for
+//!   every length, so a text written once into a buffer of the stack and, past it, again into an
+//!   allocation of the length the first write counted goes through one sink.
 //!
 //! The writers stay infallible in signature ([`crate::text_out::TextOut::push_str`] returns
 //! nothing), because a document of three hundred `push_str` calls with a `?` on
@@ -68,39 +71,22 @@ pub trait TextOut: fmt::Write {
     /// IPv4, and for IPv6 the RFC 5952 text `Ipv6Addr`'s `Display` writes (lowercase hexadecimal
     /// groups, the first longest run of two or more zero groups as `::`, an IPv4-mapped address
     /// as `::ffff:a.b.c.d`). A link names its ends in this text, and zenoh names them with that
-    /// `Display`, so the two read the same.
+    /// `Display`, so the two read the same. One write of the whole text (`address_text`).
     fn push_ip(&mut self, ip: IpAddr) {
-        match ip {
-            IpAddr::V4(v4) => push_ipv4(self, v4),
-            IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    self.push_str("::ffff:");
-                    push_ipv4(self, v4);
-                    return;
-                }
-                let mut text = [0u8; IPV6_TEXT_LEN];
-                self.push_str(ipv6_text(v6.segments(), &mut text));
-            }
-        }
+        let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
+        self.push_str(address_text(ip, None, &mut text));
     }
 
     /// Append `at` as `{at}` prints it, without going through `core::fmt`: `a.b.c.d:port` for
-    /// IPv4, `[ip]:port` for IPv6 and `[ip%scope]:port` when it names a scope.
+    /// IPv4, `[ip]:port` for IPv6 and `[ip%scope]:port` when it names a scope. One write of the
+    /// whole text (`address_text`).
     fn push_socket_addr(&mut self, at: SocketAddr) {
-        match at {
-            SocketAddr::V4(v4) => push_ipv4(self, *v4.ip()),
-            SocketAddr::V6(v6) => {
-                self.push_str("[");
-                self.push_ip(IpAddr::V6(*v6.ip()));
-                if v6.scope_id() != 0 {
-                    self.push_str("%");
-                    self.push_u64(u64::from(v6.scope_id()));
-                }
-                self.push_str("]");
-            }
-        }
-        self.push_str(":");
-        self.push_u64(u64::from(at.port()));
+        let scope = match at {
+            SocketAddr::V4(_) => 0,
+            SocketAddr::V6(v6) => v6.scope_id(),
+        };
+        let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
+        self.push_str(address_text(at.ip(), Some((at.port(), scope)), &mut text));
     }
 }
 
@@ -131,14 +117,65 @@ impl fmt::Display for AddrText<IpAddr> {
     }
 }
 
-/// `a.b.c.d`, as [`TextOut::push_ip`] writes an IPv4 address.
-fn push_ipv4<W: TextOut + ?Sized>(out: &mut W, ip: Ipv4Addr) {
+/// `ip` as [`TextOut::push_ip`] writes it, or, with `end` (a port and a scope), as
+/// [`TextOut::push_socket_addr`] writes a socket address: an IPv6 one in brackets with its scope
+/// after `%` when it names one, then the port after `:`. Written at the front of `text`: the
+/// text. One body for every sink, out of line, as [`ipv6_text`] is: composed through a sink's own
+/// writes, the octets, the brackets and the port were a copy of the address's writer in each sink
+/// an image writes an address to, and a sink too short for the address held a piece of it.
+#[inline(never)]
+fn address_text(
+    ip: IpAddr,
+    end: Option<(u16, u32)>,
+    text: &mut [u8; SOCKET_ADDR_TEXT_LEN],
+) -> &str {
+    let bracketed = end.is_some() && ip.is_ipv6();
+    let mut len = 0;
+    if bracketed {
+        len = put_ascii(text, len, b"[");
+    }
+    match ip {
+        IpAddr::V4(v4) => len = put_ipv4(text, len, v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => {
+                len = put_ascii(text, len, b"::ffff:");
+                len = put_ipv4(text, len, v4);
+            }
+            None => {
+                let mut groups = [0u8; IPV6_TEXT_LEN];
+                len = put_ascii(text, len, ipv6_text(v6.segments(), &mut groups).as_bytes());
+            }
+        },
+    }
+    if let Some((port, scope)) = end {
+        if bracketed {
+            if scope != 0 {
+                len = put_ascii(text, len, b"%");
+                len = put_decimal(text, len, u64::from(scope));
+            }
+            len = put_ascii(text, len, b"]");
+        }
+        len = put_ascii(text, len, b":");
+        len = put_decimal(text, len, u64::from(port));
+    }
+    ascii(text.get(..len))
+}
+
+/// `a.b.c.d` copied into `text` at `len`: the length after it.
+fn put_ipv4(text: &mut [u8], mut len: usize, ip: Ipv4Addr) -> usize {
     for (at, octet) in ip.octets().into_iter().enumerate() {
         if at > 0 {
-            out.push_str(".");
+            len = put_ascii(text, len, b".");
         }
-        out.push_u64(u64::from(octet));
+        len = put_decimal(text, len, u64::from(octet));
     }
+    len
+}
+
+/// `n` in decimal copied into `text` at `len`: the length after it.
+fn put_decimal(text: &mut [u8], len: usize, n: u64) -> usize {
+    let mut digits = [0u8; 20];
+    put_ascii(text, len, decimal(n, &mut digits).as_bytes())
 }
 
 /// The longest text [`TextOut::push_ip`] writes: an IPv6 address of eight groups of four digits
@@ -198,7 +235,7 @@ fn ipv6_text(groups: [u16; 8], text: &mut [u8; IPV6_TEXT_LEN]) -> &str {
 }
 
 /// Copy `bytes` into `text` at `len`: the length after them. Bytes past the end of `text` are
-/// not written, which [`ipv6_text`]'s bound keeps from happening.
+/// not written, which the bounds of [`ipv6_text`] and [`address_text`] keep from happening.
 fn put_ascii(text: &mut [u8], len: usize, bytes: &[u8]) -> usize {
     let end = len.saturating_add(bytes.len());
     match text.get_mut(len..end) {
@@ -456,6 +493,55 @@ impl<const N: usize> fmt::Write for FixedText<N> {
 
 impl<const N: usize> TextOut for FixedText<N> {}
 
+/// Text written into bytes the caller lends, under [`FixedText`]'s contract: what does not fit is
+/// refused and counted, what is held stays a prefix of the document, and [`Self::finish`] answers
+/// `Ok` only if nothing was refused. One body for every length of buffer, so a writer that writes
+/// a text into a buffer of its stack and, past it, again into one of the length the first write
+/// counted ([`Overflow::needed`]) writes both through the same sink.
+pub struct SliceText<'a> {
+    bytes: &'a mut [u8],
+    /// Bytes asked for, whether they fit or not; while none was refused, the bytes held.
+    demanded: usize,
+}
+
+impl<'a> SliceText<'a> {
+    /// An empty text over `bytes`.
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes, demanded: 0 }
+    }
+
+    /// The text taken out as a result: `Ok` only if nothing was refused.
+    pub fn finish(&self) -> Result<&str, Overflow> {
+        match self.bytes.get(..self.demanded) {
+            // Only whole texts are copied in, so what is held is UTF-8 and reads as it.
+            Some(held) => Ok(core::str::from_utf8(held).unwrap_or_default()),
+            None => Err(Overflow {
+                needed: self.demanded,
+                capacity: self.bytes.len(),
+            }),
+        }
+    }
+}
+
+impl fmt::Write for SliceText<'_> {
+    // Out of line, as `FixedText`'s is: every piece a writer pushes is a call of this.
+    #[inline(never)]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let at = self.demanded;
+        let wanted = at.saturating_add(s.len());
+        self.demanded = wanted;
+        // Past a refusal `at` is past the bytes, so nothing more is written and the text held
+        // stays a prefix.
+        let Some(into) = self.bytes.get_mut(at..wanted) else {
+            return Err(fmt::Error);
+        };
+        into.copy_from_slice(s.as_bytes());
+        Ok(())
+    }
+}
+
+impl TextOut for SliceText<'_> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,6 +642,88 @@ mod tests {
             let mut t: FixedText<64> = FixedText::new();
             t.push_socket_addr(at);
             assert_eq!(t.finish(), Ok(std::format!("{at}").as_str()), "{at:?}");
+        }
+    }
+
+    /// An address is one write of its whole text: a fixed sink too short for it keeps none of it
+    /// and counts all of it, as it does any text it refuses. Turned red by an address composed
+    /// through the sink a piece at a time, which leaves the pieces that fit in the refused sink.
+    #[test]
+    fn an_address_is_written_whole_or_not_at_all() {
+        let at = SocketAddr::from(([192, 168, 1, 50], 7447));
+        let mut short: FixedText<8> = FixedText::new();
+        short.push_str("udp/");
+        short.push_socket_addr(at);
+        assert_eq!(short.prefix(), "udp/");
+        assert_eq!(
+            short.overflow(),
+            Some(Overflow {
+                needed: "udp/192.168.1.50:7447".len(),
+                capacity: 8
+            })
+        );
+        let mut short: FixedText<4> = FixedText::new();
+        short.push_ip(at.ip());
+        assert_eq!(short.prefix(), "");
+        assert_eq!(
+            short.overflow().map(|o| o.needed),
+            Some("192.168.1.50".len())
+        );
+    }
+
+    /// A text over lent bytes holds what fits and, past them, holds a prefix and counts the whole
+    /// document, so a second write into bytes of the length counted holds all of it. Turned red
+    /// by a write that copies the part of a piece that fits (the text held is no longer a prefix
+    /// of whole pieces) or that stops counting at a refusal.
+    #[test]
+    fn a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not() {
+        let at = SocketAddr::from(([192, 168, 1, 50], 7447));
+        let whole = "udp/192.168.1.50:7447";
+        let mut short = [0u8; 8];
+        let mut text = SliceText::new(&mut short);
+        text.push_str("udp/");
+        text.push_socket_addr(at);
+        text.push_str("");
+        assert_eq!(
+            text.finish(),
+            Err(Overflow {
+                needed: whole.len(),
+                capacity: 8
+            })
+        );
+        assert_eq!(&short[..4], b"udp/", "the piece that fit");
+        assert_eq!(&short[4..], [0; 4], "nothing of the refused address");
+        let mut exact = [0u8; "udp/192.168.1.50:7447".len()];
+        let mut text = SliceText::new(&mut exact);
+        text.push_str("udp/");
+        text.push_socket_addr(at);
+        assert_eq!(text.finish(), Ok(whole));
+        let mut none: [u8; 0] = [];
+        assert_eq!(SliceText::new(&mut none).finish(), Ok(""), "an empty text");
+    }
+
+    /// A text over lent bytes writes every piece as a fixed sink does. Turned red by a write that
+    /// puts a piece anywhere but after the one before it.
+    #[test]
+    fn a_text_over_lent_bytes_writes_as_a_fixed_sink_does() {
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let scoped = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            7446,
+            0,
+            3,
+        ));
+        for at in [SocketAddr::from(([10, 0, 0, 1], 7447)), scoped] {
+            let mut fixed: FixedText<64> = FixedText::new();
+            let mut bytes = [0u8; 64];
+            let mut lent = SliceText::new(&mut bytes);
+            for out in [&mut fixed as &mut dyn TextOut, &mut lent] {
+                out.push_str("udp/");
+                out.push_socket_addr(at);
+                out.push('#');
+                out.push_u64(42);
+            }
+            assert_eq!(lent.finish(), fixed.finish(), "{at}");
         }
     }
 
@@ -670,6 +838,37 @@ mod tests {
         assert!(write!(t, "{}", 123).is_ok());
         assert!(write!(t, "{}", 45).is_err());
         assert_eq!(t.overflow().map(|o| o.needed), Some(5));
+    }
+
+    /// A growing sink and a fixed one write an address the same, as the formatter writes it: a scoped
+    /// IPv6 end, an IPv4-mapped one and an IPv4 one, each with its port and bare. Turned red by a
+    /// sink whose address writer is not the one composer's.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn every_sink_writes_an_address_as_the_formatter_does() {
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let ends = [
+            SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                7446,
+                0,
+                3,
+            )),
+            SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped(), 7447)),
+            SocketAddr::from(([224, 0, 0, 224], 7446)),
+        ];
+        for at in ends {
+            let mut s = alloc::string::String::new();
+            s.push_socket_addr(at);
+            s.push(' ');
+            s.push_ip(at.ip());
+            let mut f: FixedText<128> = FixedText::new();
+            f.push_socket_addr(at);
+            f.push(' ');
+            f.push_ip(at.ip());
+            assert_eq!(f.finish(), Ok(s.as_str()), "{at:?}");
+            assert_eq!(s, std::format!("{at} {}", at.ip()), "{at:?}");
+        }
     }
 
     #[cfg(feature = "alloc")]

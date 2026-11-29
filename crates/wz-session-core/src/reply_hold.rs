@@ -10,7 +10,9 @@
 //! over a [`ReplyHold`] ([`consolidate`], [`flush_latest`]), whatever holds the replies: the
 //! owned replies of one get on the heap (`reply_sink::HeapHold`), or the rows of the session's
 //! one table of held replies ([`HeldReplies`]), each row tagged with the get it belongs to, its
-//! bytes in the row, so holding a reply takes no allocation.
+//! bytes in the row, so holding a reply takes no allocation. A row of that table is made once and
+//! then filled, freed and filled again where it lies: a row is the room of a whole reply, and a
+//! reply is a few dozen bytes of it, so nothing writes or moves a row whole after it is made.
 //!
 //! [`ReplyHold`]: crate::reply_hold::ReplyHold
 //! [`consolidate`]: crate::reply_hold::consolidate
@@ -156,10 +158,12 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
 }
 
 /// One held reply, read as a reply: whose it is, what it is, and its bytes (key, payload, schema,
-/// attachment, in that order) in the row. Taken out of the hold whole
-/// ([`HeldReplies::take`]), so it is delivered with no lock on the hold.
+/// attachment, in that order) in the row. Its parts are copied out of the hold into a room of the
+/// caller's ([`HeldReplies::take_into`], [`Self::room`]), so it is delivered with no lock on the
+/// hold.
 pub struct HeldReply<O, P: Storage> {
-    owner: O,
+    /// The get the row holds a reply of; none for a free row of a hold, and for a room.
+    owner: Option<O>,
     rid: crate::wire_id::RequestId,
     kind: ReplyKind,
     whole: bool,
@@ -180,8 +184,14 @@ pub struct HeldReply<O, P: Storage> {
 }
 
 impl<O, P: Storage> HeldReply<O, P> {
-    /// An empty row of `owner`'s, filled by [`Self::fill`].
-    fn empty(owner: O) -> Self {
+    /// A room a reply taken out of a hold is copied into ([`HeldReplies::take_into`]), owned by no
+    /// get, for its caller to hand out with no lock on the hold.
+    pub fn room() -> Self {
+        Self::empty(None)
+    }
+
+    /// An empty row of `owner`'s, or of nobody's, filled by [`Self::fill`].
+    fn empty(owner: Option<O>) -> Self {
         Self {
             owner,
             rid: 0,
@@ -204,7 +214,10 @@ impl<O, P: Storage> HeldReply<O, P> {
         }
     }
 
-    /// Make the row `reply`, written where it lies; `TooLarge` leaves it to be let go of.
+    /// Make the row `reply`, written where it lies; `TooLarge` leaves it to be let go of. Its
+    /// owner is the caller's to set. One body for a hold's row and for a room a held reply is copied
+    /// into, so neither caller keeps a copy of it.
+    #[inline(never)]
     fn fill(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
         let key = reply.keyexpr().as_bytes();
         let encoding = match reply.kind() {
@@ -439,14 +452,14 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
         self.refused
     }
 
-    /// How many replies are held, of every get.
+    /// How many replies are held, of every get: the rows a get owns, not the free ones.
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.rows.iter().filter(|row| row.owner.is_some()).count()
     }
 
     /// Whether no reply is held.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.iter().all(|row| row.owner.is_none())
     }
 
     /// The hold of `owner`'s replies, as the rule reads it.
@@ -454,27 +467,37 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
         HeldFor { hold: self, owner }
     }
 
-    /// Let go of every reply `owner` holds: a get that ended without delivering them.
+    /// Let go of every reply `owner` holds: a get that ended without delivering them. Their rows
+    /// are freed where they lie, for the next holds. Out of line: a walk of the rows is the same
+    /// for every retirement, and a get's retirement is inlined where it is called.
+    #[inline(never)]
     pub fn forget(&mut self, owner: O) {
-        self.rows.retain(|row| row.owner != owner);
+        for row in self.rows.iter_mut() {
+            if row.owner == Some(owner) {
+                row.owner = None;
+            }
+        }
     }
 
     fn held(&self, owner: O, key: &str) -> Option<&HeldReply<O, P>> {
         self.rows
             .iter()
-            .find(|row| row.owner == owner && row.key() == key)
+            .find(|row| row.owner == Some(owner) && row.key() == key)
     }
 
     fn hold(&mut self, owner: O, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
         let key = reply.keyexpr();
-        let at = match self
+        // The row of the key, else a free row, else a row made now: a row is made once, and from
+        // then on filled where it lies.
+        let found = self
             .rows
             .iter()
-            .position(|row| row.owner == owner && row.key() == key)
-        {
+            .position(|row| row.owner == Some(owner) && row.key() == key)
+            .or_else(|| self.rows.iter().position(|row| row.owner.is_none()));
+        let at = match found {
             Some(at) => at,
             None => {
-                if self.rows.push(HeldReply::empty(owner)).is_err() {
+                if self.rows.push(HeldReply::empty(None)).is_err() {
                     self.refused = self.refused.saturating_add(1);
                     return Err(HoldRefused::Full);
                 }
@@ -485,31 +508,41 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
             return Err(HoldRefused::Full);
         };
         if let Err(why) = row.fill(reply, whole) {
-            // A row half written names no reply: it goes, and the key is held no more.
-            let mut place = at;
-            let _ = self.rows.take_next_where(&mut place, |_| true);
+            // A row half written names no reply: it is freed, and the key is held no more.
+            row.owner = None;
             self.refused = self.refused.saturating_add(1);
             return Err(why);
         }
+        row.owner = Some(owner);
         Ok(())
     }
 
     fn drain(&mut self, owner: O, each: &mut dyn FnMut(&dyn ReplyView)) {
-        while let Some(row) = self.take(owner) {
-            each(&row);
+        for row in self.rows.iter_mut() {
+            if row.owner == Some(owner) {
+                row.owner = None;
+                if row.whole {
+                    each(&*row);
+                }
+            }
         }
     }
 
-    /// Take out the next whole reply `owner` holds, for its caller to deliver once the hold is let
-    /// go; a key held only for its stamp is let go of on the way. `None` once none is left.
-    pub fn take(&mut self, owner: O) -> Option<HeldReply<O, P>> {
-        let mut at = 0;
-        while let Some(row) = self.rows.take_next_where(&mut at, |row| row.owner == owner) {
-            if row.whole {
-                return Some(row);
+    /// Copy the next whole reply `owner` holds into `room`, its parts and not its row's room, for
+    /// the caller to deliver once the hold is let go, and free its row where it lies; a key held
+    /// only for its stamp is freed on the way. `false` once none is left.
+    pub fn take_into(&mut self, owner: O, room: &mut HeldReply<O, P>) -> bool {
+        for row in self.rows.iter_mut() {
+            if row.owner != Some(owner) {
+                continue;
+            }
+            row.owner = None;
+            // A room is a row's size, so what a row holds fits it.
+            if row.whole && room.fill(&*row, true).is_ok() {
+                return true;
             }
         }
-        None
+        false
     }
 }
 
@@ -653,7 +686,8 @@ mod tests {
             Consolidated::Held
         );
         assert_eq!(hold.len(), 2, "one row a key a get");
-        let taken = hold.take(1).expect("get 1 holds one reply");
+        let mut taken = HeldReply::room();
+        assert!(hold.take_into(1, &mut taken), "get 1 holds one reply");
         assert_eq!(
             (taken.keyexpr(), taken.payload(), taken.rid()),
             ("a", b"new".as_slice(), 9)
@@ -667,10 +701,52 @@ mod tests {
                 zid: &[1, 2]
             })
         );
-        assert!(hold.take(1).is_none(), "get 1 held one key");
+        assert!(!hold.take_into(1, &mut taken), "get 1 held one key");
         assert_eq!(hold.len(), 1, "get 2's reply is still held");
         hold.forget(2);
         assert!(hold.is_empty());
+    }
+
+    /// A row is made once and then filled where it lies: a reply held after another was taken out,
+    /// or after a get let go of its own, takes the row that was freed and makes none, and what is
+    /// taken out of a row is the reply the row held last, whole, with the row free after. Turned
+    /// red by a hold that pushes a row while a free one stands, by a take or a forget that leaves
+    /// a row owned, and by a take that copies an earlier reply of the row.
+    #[test]
+    fn a_freed_row_is_filled_again_where_it_lies() {
+        let mut hold = Hold::default();
+        let latest = ConsolidationMode::Latest;
+        let mut room = HeldReply::room();
+        assert_eq!(
+            apply(&mut hold, 1, latest, &put("a", b"one", 1)).0,
+            Consolidated::Held
+        );
+        assert_eq!(hold.rows.len(), 1, "the first hold makes a row");
+        assert!(hold.take_into(1, &mut room));
+        assert_eq!((room.keyexpr(), room.payload()), ("a", b"one".as_slice()));
+        assert!(hold.is_empty(), "the row taken out is free");
+        assert_eq!(
+            apply(&mut hold, 2, latest, &put("bb", b"two", 2)).0,
+            Consolidated::Held
+        );
+        assert_eq!(hold.rows.len(), 1, "the free row is filled, no row is made");
+        hold.forget(2);
+        assert!(hold.is_empty(), "the forgotten row is free");
+        assert_eq!(
+            apply(&mut hold, 3, latest, &put("c", b"three", 3)).0,
+            Consolidated::Held
+        );
+        assert_eq!(hold.rows.len(), 1);
+        assert!(
+            !hold.take_into(2, &mut room),
+            "get 2 holds nothing after it let go"
+        );
+        assert!(hold.take_into(3, &mut room));
+        assert_eq!(
+            (room.keyexpr(), room.payload(), room.attachment()),
+            ("c", b"three".as_slice(), Some(b"att".as_slice())),
+            "the room holds the row's last reply"
+        );
     }
 
     /// Under `Monotonic` a reply that is not stale goes on at once and only its key and stamp
@@ -693,9 +769,10 @@ mod tests {
             Consolidated::Forwarded
         );
         assert!(
-            hold.take(1).is_none(),
+            !hold.take_into(1, &mut HeldReply::room()),
             "a stamp record is not a reply to deliver"
         );
+        assert!(hold.is_empty(), "and the take freed its row");
     }
 
     /// An Err goes on at once in every mode, and is never held.
@@ -778,7 +855,7 @@ mod tests {
     /// key's length in place while the new key's bytes are written.
     #[test]
     fn a_refused_fill_leaves_the_row_no_key() {
-        let mut row = HeldReply::<u32, Static>::empty(1);
+        let mut row = HeldReply::<u32, Static>::empty(Some(1));
         assert_eq!(row.fill(&put("a", b"x", 1), true), Ok(()));
         assert_eq!(row.key(), "a");
         let big = std::vec![0u8; HOLD_ROW_BYTES];

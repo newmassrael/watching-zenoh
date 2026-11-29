@@ -78,6 +78,7 @@ use crate::bounded::{
 use crate::caps;
 use crate::key_arena::{KeySpace, LentKeys};
 use crate::keyexpr_match::keyexpr_intersects;
+use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 
 // R311ho — borrowed codec types for the single-source reply builders
@@ -157,6 +158,9 @@ struct LocalToken<P: Storage = Profile> {
     /// ([`Storage::Key`]): inline in the row on the static policy, a block of the session's key
     /// arena on the lent one.
     keyexpr: P::Key,
+    /// The links a peer's interest may be told of the token through: zero-sized, and every link,
+    /// without `shared-application-half`.
+    links: RowLinks,
 }
 
 /// The tokens a session holds, which a peer's liveliness Interest is answered from: the registry
@@ -166,8 +170,10 @@ struct LocalToken<P: Storage = Profile> {
 /// peer's staging stages the answer from it (`TokenAnswers::answer_iteration_event`), holding
 /// no token itself.
 pub trait HeldTokens {
-    /// Call `each` with the id and the key of every token held.
-    fn each_token(&self, each: &mut dyn FnMut(u64, &str));
+    /// Call `each` with the id and the key of every token held that the face of `to` may be told
+    /// of: a token whose links do not admit it is skipped, and tokens that keep no links are told
+    /// to every face.
+    fn each_token(&self, to: FaceLink, each: &mut dyn FnMut(u64, &str));
 
     /// The key of the token `token_id`, when it is held: `None` for one let go of between the
     /// staging of an answer and its drain, whose `DeclToken` is then skipped.
@@ -175,8 +181,8 @@ pub trait HeldTokens {
 }
 
 impl<P: Storage> HeldTokens for LocalTokenRegistry<P> {
-    fn each_token(&self, each: &mut dyn FnMut(u64, &str)) {
-        for token in self.tokens.iter() {
+    fn each_token(&self, to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
+        for token in self.tokens.iter().filter(|token| token.links.admits(to)) {
             each(token.token_id, &token.keyexpr);
         }
     }
@@ -286,6 +292,17 @@ impl<P: Storage> LocalTokenRegistry<P> {
     /// ([`Self::limit_to`]) is `Err(TableFull)`, and a keyexpr past the key bound
     /// it stated ([`Self::limit_keys_to`]) is `Err(KeyexprTooLong)`.
     pub fn register(&mut self, token_id: u64, keyexpr: &str) -> Result<bool, RegisterError> {
+        self.register_linked(token_id, keyexpr, RowLinks::ANY)
+    }
+
+    /// [`Self::register`] of a token a peer's interest is told of only through the links `links`
+    /// admits: what a half several faces share keeps for a token restricted to some links.
+    pub fn register_linked(
+        &mut self,
+        token_id: u64,
+        keyexpr: &str,
+        links: RowLinks,
+    ) -> Result<bool, RegisterError> {
         if self.tokens.iter().any(|t| t.token_id == token_id) {
             return Ok(false);
         }
@@ -303,6 +320,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
             .push(LocalToken {
                 token_id,
                 keyexpr: ke,
+                links,
             })
             .map_err(|_| RegisterError::TableFull)?;
         Ok(true)
@@ -359,6 +377,10 @@ pub struct TokenAnswers<P: Storage = Profile> {
     /// staging refuses nothing by its storage, so this is what bounds it; where the build fixes the
     /// bound to the storage's capacity it is held in no byte and the storage refuses alone.
     quota: crate::limits::MaxPendingDeclaresHeld,
+    /// The link of the face whose peer's interests are answered, which a held token's links must
+    /// admit for it to be told ([`Self::set_face_link`]). Zero-sized without
+    /// `shared-application-half`.
+    face: FaceLink,
 }
 
 impl<P: Storage> Default for TokenAnswers<P> {
@@ -367,6 +389,7 @@ impl<P: Storage> Default for TokenAnswers<P> {
             staged: BoundedVec::default(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -379,6 +402,7 @@ impl TokenAnswers<crate::bounded::Static> {
             staged: BoundedVec::new_static(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -400,7 +424,8 @@ impl TokenAnswers<crate::bounded::OnUse> {
 
 // SAFETY: the staging is a sequence of a policy whose sequences are empty at all zero bytes
 // (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of nothing
-// until the session states it (`Self::limit_to`).
+// until the session states it (`Self::limit_to`); the face's link is unnamed (`FaceLink`'s zero
+// byte).
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for TokenAnswers<P> {}
 
 impl<P: crate::bounded::LaidOut> TokenAnswers<P> {
@@ -423,6 +448,18 @@ impl<P: Storage> core::ops::Deref for TokenAnswers<P> {
 }
 
 impl<P: Storage> TokenAnswers<P> {
+    /// Say which link the face whose peer's interests this stages answers to came in on: a held
+    /// token is told only through a face its links admit ([`RowLinks::admits`]).
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.face = face;
+    }
+
+    /// The link of the face answered, [`FaceLink::UNNAMED`] until it is said.
+    pub const fn face_link(&self) -> FaceLink {
+        self.face
+    }
+
     /// Hold the staging to the `MAX_PENDING_DECLARES` its creator resolved: a chain that would leave
     /// more items staged between two drains than `quota` admits is refused whole, as a full fixed
     /// buffer refuses it, and what is staged is kept.
@@ -490,8 +527,9 @@ impl<P: Storage> TokenAnswers<P> {
         pattern: Option<&str>,
         interest_id: u64,
     ) -> Result<usize, CapacityFull<()>> {
+        let to = self.face;
         let mut matching = 0usize;
-        held.each_token(&mut |_, keyexpr| {
+        held.each_token(to, &mut |_, keyexpr| {
             if token_matches(keyexpr, pattern) {
                 matching = matching.saturating_add(1);
             }
@@ -504,7 +542,7 @@ impl<P: Storage> TokenAnswers<P> {
         let start = self.staged.len();
         let staged = &mut self.staged;
         let mut refused = false;
-        held.each_token(&mut |token_id, keyexpr| {
+        held.each_token(to, &mut |token_id, keyexpr| {
             if !refused && token_matches(keyexpr, pattern) {
                 // Staged by id only: the keyexpr stays with the holder and is read at the drain
                 // (`HeldTokens::keyexpr_for`).
@@ -817,6 +855,43 @@ mod tests {
 
     fn new_answers() -> TokenAnswers {
         TokenAnswers::default()
+    }
+
+    /// A peer's interest is answered with the held tokens its face may be told of: a token
+    /// restricted to slot 1 is staged for the face of slot 1 and not for the face of slot 2 or an
+    /// unnamed one, while the unrestricted token beside it is staged for each, every chain ended by
+    /// its `Final`. Red on the `token.links.admits(to)` filter dropped from
+    /// `LocalTokenRegistry::each_token`, or on `stage` reading a face other than its own.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn an_interest_is_answered_with_the_tokens_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let mut reg = LocalTokenRegistry::new();
+        let only_one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+        assert_eq!(reg.register_linked(1, "t/a", only_one), Ok(true));
+        assert_eq!(reg.register(2, "t/b"), Ok(true));
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        for (face, expected) in [
+            (near, [Some(1), Some(2), None].as_slice()),
+            (far, [Some(2), None].as_slice()),
+            (FaceLink::UNNAMED, [Some(2), None].as_slice()),
+        ] {
+            let mut answers = new_answers();
+            answers.set_face_link(face);
+            assert_eq!(answers.face_link(), face);
+            answers
+                .stage(&reg, None, 3)
+                .expect("an empty buffer takes the chain");
+            let staged: alloc::vec::Vec<Option<u64>> = answers
+                .iter()
+                .map(|item| match item {
+                    DeclResponseItem::Token { token_id, .. } => Some(*token_id),
+                    DeclResponseItem::Final { .. } => None,
+                })
+                .collect();
+            assert_eq!(staged, expected, "{face:?}");
+        }
     }
 
     #[test]
@@ -1178,7 +1253,7 @@ mod tests {
         struct Rows(&'static [(u64, &'static str)]);
 
         impl HeldTokens for Rows {
-            fn each_token(&self, each: &mut dyn FnMut(u64, &str)) {
+            fn each_token(&self, _to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
                 for (id, key) in self.0 {
                     each(*id, key);
                 }

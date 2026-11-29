@@ -13,9 +13,10 @@
 //!
 //! The lease's and the keep-alive's deadlines are read when one of them falls due, not at every
 //! step: a step whose input only moves them later (a receipt, a frame sent) reads none. What can
-//! bring one earlier (a duty armed, a handshake deadline that stood and no longer does, a stamp
-//! changed through its door, a lease adopted) is what the timers compare at every step, and a
-//! change there has them read the deadlines again at once. The wait a loop asks for and the
+//! bring one earlier (a duty raised or lowered, a stamp changed through its door, a lease adopted)
+//! counts a move of the link's deadlines, and the timers compare that count and whether a
+//! handshake deadline stands at every step: a change there has them read the deadlines again at
+//! once. The wait a loop asks for and the
 //! check it hands the time to keep one reading: the loop's question answers the first instant
 //! as last read, which is never later than the deadline itself.
 //!
@@ -48,16 +49,14 @@ pub struct TransportTimers {
 }
 
 /// What the link's lease and keep-alive deadlines were read under: whether a handshake deadline
-/// stood, which keeps the lease's check out, whether each duty was armed, and the link's count of
-/// writes that may have brought a deadline earlier. Each is a word read with no lock, and a step
-/// whose input moves a deadline only later changes none of them.
+/// stood, which keeps the lease's check out, and the link's count of writes that may have brought
+/// a deadline earlier, a duty raised or lowered among them (`LinkState::set_lease_armed`). The
+/// count is a word read with no lock, and a step whose input moves a deadline only later moves it
+/// not.
 #[derive(Clone, Copy)]
 struct ReadUnder {
     moved: u64,
     handshake: bool,
-    lease_armed: bool,
-    #[cfg(feature = "transport-keepalive")]
-    keepalive_armed: bool,
 }
 
 impl ReadUnder {
@@ -67,25 +66,15 @@ impl ReadUnder {
         actions: &SessionLinkActions<R, T>,
         handshake: bool,
     ) -> Self {
-        use core::sync::atomic::Ordering;
         Self {
             moved: actions.link.deadlines_moved(),
             handshake,
-            lease_armed: actions.link.lease_armed.load(Ordering::SeqCst),
-            #[cfg(feature = "transport-keepalive")]
-            keepalive_armed: actions.link.keepalive_armed.load(Ordering::SeqCst),
         }
     }
 
     /// Whether deadlines read under `self` still hold under `now`.
     fn holds_under(self, now: Self) -> bool {
-        #[cfg(feature = "transport-keepalive")]
-        if self.keepalive_armed != now.keepalive_armed {
-            return false;
-        }
-        self.moved == now.moved
-            && self.handshake == now.handshake
-            && self.lease_armed == now.lease_armed
+        self.moved == now.moved && self.handshake == now.handshake
     }
 }
 
@@ -125,10 +114,7 @@ impl TransportTimers {
             None => self.read_link_due(actions, handshake.is_some()),
         };
         let link = (link_ms != u64::MAX).then_some(link_ms);
-        [handshake, link, actions.app_wake_deadline_ms()]
-            .into_iter()
-            .flatten()
-            .min()
+        earlier(earlier(handshake, link), actions.app_wake_deadline_ms())
     }
 
     /// The first instant at which the lease's or the keep-alive's check can fall due, as the
@@ -163,11 +149,7 @@ impl TransportTimers {
         let keepalive = keepalive_wake_deadline(actions);
         #[cfg(not(feature = "transport-keepalive"))]
         let keepalive: Option<u64> = None;
-        let due_ms = lease_wake_deadline(actions)
-            .into_iter()
-            .chain(keepalive)
-            .min()
-            .unwrap_or(u64::MAX);
+        let due_ms = earlier(lease_wake_deadline(actions), keepalive).unwrap_or(u64::MAX);
         if let Some(under) = under {
             self.read_under = Some(under);
             self.link_due_ms = due_ms;
@@ -182,8 +164,8 @@ impl TransportTimers {
     /// its deadline has passed, so a session whose timers are not due raises nothing.
     ///
     /// The lease's and the keep-alive's deadlines are read again only when the first of them, as
-    /// last read, has come, or when what they were read under changed (a duty armed or lowered,
-    /// a handshake deadline that stood or no longer does, a write that may bring one earlier); a
+    /// last read, has come, or when what they were read under changed (a handshake deadline that
+    /// stood or no longer does, a write that may bring one earlier, a duty raised or lowered); a
     /// step before that compares words and reads no stamp, clock or lease.
     ///
     /// The application layer's wake is not raised here: a loop raises it before it reads its
@@ -213,6 +195,17 @@ impl TransportTimers {
         }
         self.read_under = Some(under);
         self.link_due_ms = check_link_deadlines(engine, actions, now_ms, handshake, on_event);
+    }
+}
+
+/// The earlier of two instants either of which may be absent: the one present when only one is,
+/// none when neither is. `Option`'s own order would put an absent instant first. Two words
+/// compared: a fold over an iterator of options compiles a loop of its own in each caller.
+fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(at), None) | (None, Some(at)) => Some(at),
+        (None, None) => None,
     }
 }
 
@@ -259,5 +252,26 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
         0
     } else {
         due_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::earlier;
+
+    /// The earlier of two instants is the one present, or the least of two: the wait a loop is
+    /// told is never put off by an instant that is absent, and never brought to one. The CONTROL
+    /// is `Option`'s own order, which reads an absent instant as the least. Turned red by an
+    /// absent instant read as the earliest, or a present one dropped.
+    #[test]
+    fn the_earlier_of_two_instants_is_the_present_one_or_the_least() {
+        assert!(None < Some(0_u64), "CONTROL: Option orders none first");
+        assert_eq!(earlier(None, None), None);
+        assert_eq!(earlier(Some(5), None), Some(5));
+        assert_eq!(earlier(None, Some(5)), Some(5));
+        assert_eq!(earlier(Some(5), Some(3)), Some(3));
+        assert_eq!(earlier(Some(3), Some(5)), Some(3));
+        assert_eq!(earlier(Some(u64::MAX), Some(4)), Some(4));
+        assert_eq!(earlier(Some(7), Some(7)), Some(7));
     }
 }

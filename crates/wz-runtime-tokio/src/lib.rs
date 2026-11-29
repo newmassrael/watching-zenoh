@@ -141,6 +141,19 @@ pub fn route_trace(line: core::fmt::Arguments<'_>) {
     route_event!("{}", line);
 }
 
+/// Whether a `wz::routing` line ([`route_trace`]) is written now: what a caller asks before it
+/// gathers what only such a line reads.
+pub fn route_tracing() -> bool {
+    #[cfg(feature = "tracing-spans")]
+    {
+        tracing::enabled!(target: "wz::routing", tracing::Level::DEBUG)
+    }
+    #[cfg(not(feature = "tracing-spans"))]
+    {
+        log::log_enabled!(target: "wz::routing", log::Level::Debug)
+    }
+}
+
 /// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
 /// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
 /// judge a duplicate delivery by this pair (`unique_timestamps`), so the router's egress lines,
@@ -175,6 +188,12 @@ pub mod link_interfaces;
 pub mod plugin;
 #[cfg(feature = "transport-unicast")]
 pub mod session_glue;
+
+// A face whose link its own thread reads, stepped through the session's unicast transport as the
+// cooperative engine steps the session of a link: the drive of a blocking link without the
+// `select!` of `session_glue`'s loop.
+#[cfg(feature = "transport-unicast")]
+pub mod face_pump;
 
 /// The spans of upstream's routing code, opened by the sinks a session installs on the
 /// registries of what its link declared (see the module's own doc).
@@ -2974,9 +2993,6 @@ pub(crate) async fn poll_framed<S, A>(
 where
     S: tokio::io::AsyncRead + Unpin,
     A: frame_arena::FrameArena,
-    // R2971 — a completed frame is handed up AS its buffer, so the buffer must
-    // be storage a frame can be a range of.
-    A::Buf: RxStorage + 'static,
 {
     // What a frame that came whole out of a read ahead left behind: the bytes of the frames
     // after it. Set and used in one call with no await between (the frame completes the
@@ -3215,7 +3231,7 @@ where
                     // handle over the same allocation rather than a second one.
                     // Now the buffer leaves the state machine WITH the frame,
                     // as the range after its prefix, and goes home when the
-                    // last range of it drops — a recycled box to its free list,
+                    // last range of it drops — a recycled slot free in its ring,
                     // a pool slot to the node's table. An empty batch still
                     // reads as no messages and its buffer goes home at once.
                     let empty = payload.is_empty();
@@ -3235,11 +3251,11 @@ where
                     // R3037 -- THE COMPLETION EDGE. The read returned the last
                     // byte of the frame, so what filled the buffer is finished
                     // and everything downstream of here only reads: the arena
-                    // says so in its own lifecycle before the frame is shared.
-                    let frame = arena.complete(frame);
+                    // says so in its own lifecycle as it hands the frame up,
+                    // as the range after its prefix (R2971).
                     let end = frame.as_ref().len();
-                    let storage: std::sync::Arc<dyn RxStorage> = std::sync::Arc::new(frame);
-                    let bytes = RxBytes::shared(storage, w..end)
+                    let bytes = arena
+                        .hand_up(frame, w..end)
                         .expect("a frame's payload is a range of that frame");
                     return LinkEvent::Rx(RxFrame::new(bytes));
                 }

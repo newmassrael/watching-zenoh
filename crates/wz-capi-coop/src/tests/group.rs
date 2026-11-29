@@ -124,7 +124,14 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
     // stack refuses to join is refused when it answers.
     for endpoint in ["udp/192.0.2.9:7447", "udp/239.9.9.9:7447#iface=lan9"] {
         match open_member(&network, 1, member_config(1, endpoint)) {
-            Err(OpenError::Group(why)) => assert!(why.endpoint.starts_with(endpoint), "{why}"),
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert_eq!(
+                    member_config(1, endpoint).endpoint_text(why.endpoint),
+                    endpoint,
+                    "the group's text is read from its row of the config"
+                );
+            }
             Err(other) => panic!("{endpoint}: refused as {other:?}"),
             Ok(_) => panic!("{endpoint}: opened"),
         }
@@ -216,9 +223,10 @@ fn a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked() {
     SessionDrive::close(&*member);
 }
 
-/// Walking the faces of a session whose group was joined by the longest endpoint its rows hold
-/// allocates nothing: the other member's row is written in place, its endpoint whole. Turned red
-/// by a walk that builds a member's snapshot, which allocates.
+/// Walking the faces of a session whose group was joined by the longest endpoint it takes
+/// allocates nothing: the other member's row is written in place and counts the endpoint the group
+/// holds, whole. Turned red by a walk that builds a member's snapshot, which allocates, or a row
+/// that copies the group's endpoint past its bound.
 #[cfg(feature = "connectivity")]
 #[test]
 fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
@@ -242,7 +250,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
     let row = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
-    assert_eq!(row.group_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert_eq!(row.group.as_deref(), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
@@ -743,17 +751,16 @@ mod asked {
         opts.timeout_ms = 3_000;
         let seen = Arc::new(Mutex::new(Seen::default()));
         let into = Arc::clone(&seen);
-        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, &mut || {
-            into.lock().unwrap().open += 1;
-            let ends = Ends(Arc::clone(&into));
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                ends.0.lock().unwrap().replies.push((
-                    view.kind(),
-                    view.keyexpr().to_owned(),
-                    view.payload().to_vec(),
-                ));
-            })
+        into.lock().unwrap().open += 1;
+        let ends = Ends(into);
+        let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ends.0.lock().unwrap().replies.push((
+                view.kind(),
+                view.keyexpr().to_owned(),
+                view.payload().to_vec(),
+            ));
         });
+        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, callback);
         (issued, seen)
     }
 
@@ -1109,7 +1116,7 @@ mod mapped {
             &WireKey::aliased(id, None),
             &opts,
             None,
-            &mut || ReplyCallback::shared(|_view: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_view: &dyn ReplyView| {}),
         );
         assert!(issued.is_ok(), "the get was asked");
         // The query is the first datagram after the clear that is not a beacon.
@@ -1286,9 +1293,25 @@ mod mapped {
         let held = first
             .acquire_keyexpr("demo/mapped/r")
             .expect("a session with ids left declares a keyexpr");
+        // The first told the group the key while it was alone: what carries the key from the
+        // first after this is an answer to an ask.
+        network.datagrams.lock().unwrap().clear();
         let second = open_member(&network, 2, redialling(2)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
+        // The first join's ask is answered before the cut, so an answer read after it is the new
+        // join's: knowing each other's JOIN says nothing of the ask that follows it.
+        eventually(
+            "the first to answer the ask of the second's first join",
+            || {
+                network
+                    .datagrams
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            },
+        );
 
         network.cut(2);
         // What the second sends from here on is its new join's: the old one's link is closed.
@@ -2229,6 +2252,54 @@ mod in_place {
         assert!(
             session.link_polls() - polls <= 1,
             "one move of the links at most for the burst"
+        );
+        SessionDrive::close(&*session);
+    }
+
+    /// A member's frames end their runs of Pushes as a link's frames do: what a run put off is
+    /// drained at the end of the frame it came in (`Registry::settle`), once a frame, and not
+    /// once for every datagram a step of the group read. CONTROL: every frame's sample is heard.
+    /// Turned red by a group's walk whose sink is told no frame's end, which drains a step's
+    /// Pushes once after the step.
+    #[cfg(all(feature = "query", not(wz_round)))]
+    #[test]
+    fn a_members_frame_drains_its_pushes_at_its_end() {
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/drained/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/drained/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/drained/{sn}")]),
+            );
+        }
+        let settled = session.settles();
+        SessionDrive::read(&*session, false).expect("the session reads");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample, by the one read"
+        );
+        assert!(
+            session.settles() - settled >= FRAMES as usize,
+            "each frame's Pushes drained at its end"
         );
         SessionDrive::close(&*session);
     }

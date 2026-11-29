@@ -247,7 +247,12 @@ impl QueryRoute {
     /// Keep the query `view` describes past its callback: called from inside it.
     fn hold_query(&self, view: &dyn QueryView) -> HeldRoute {
         match self {
-            Self::Face(face) => HeldRoute::Face(face.hold_query(view)),
+            // A queryable of the node's shared half is held on the face the query arrived on,
+            // which the row's registration does not name.
+            Self::Face(face) => HeldRoute::Face(match TokioQueryHolder::arrived() {
+                Some(arrived) => arrived.hold_query(view),
+                None => face.hold_query(view),
+            }),
             #[cfg(feature = "router-node")]
             Self::Node(node) => HeldRoute::Node(node.hold_current()),
         }

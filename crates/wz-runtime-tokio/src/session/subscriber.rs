@@ -8,6 +8,8 @@
 //! `wz_runtime_tokio::session::Subscriber` is unchanged.
 
 use super::*;
+#[cfg(feature = "transport-unicast")]
+use wz_session_core::row_callback::RowCallback as _;
 
 /// R245 — options bundle for [`Session::declare_subscriber`].
 /// Mirrors zenoh-pico's `z_subscriber_options_t`
@@ -35,6 +37,8 @@ pub struct SubscribeOptions {
     expose_timestamp: Option<bool>,
     /// What a full delivery lane does, when the declaration says: see [`Self::with_overload`].
     overload: Option<wz_session_core::policy::SubscriberOverload>,
+    /// The links the entity is limited to: see [`Self::with_links`].
+    links: wz_session_core::link_restriction::RowLinks,
 }
 
 /// The key an entity's `Undeclare*` names beside its id, in the wire form it
@@ -66,6 +70,19 @@ impl RetractionName {
 }
 
 impl SubscribeOptions {
+    /// Limit the subscriber to the links `links` admits: a session that several faces open over one
+    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
+    /// ([`crate::session::Session::set_face_link`]). Every link by default.
+    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// The links the subscriber is limited to ([`Self::with_links`]).
+    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
+        self.links
+    }
+
     /// Default options — `allowed_origin = Locality::Any`, id-only retraction.
     pub fn new() -> Self {
         Self::default()
@@ -197,13 +214,10 @@ pub struct Subscriber<R: SessionRuntime = TokioRuntime> {
     pub(super) id: SubscriptionId,
     pub(super) keyexpr: String,
     pub(super) options: SubscribeOptions,
-    /// R311lh — the deferred-fire cell holding the user callback (the
-    /// registry-installed sink only stages an owned `Sample` copy; the
-    /// drain runs the callback outside the observer lock — the R311lf
-    /// lock-free callback invariant on the subscriber-sample plane).
-    /// Unconditional like the plane itself (the subscriber registry is
-    /// always compiled).
-    pub(super) cell: SampleCell<R>,
+    /// What the handle holds of the callback, which its teardown stops: the deferred cell of an
+    /// exclusive one, or the latch of a shared one. Either way the row's sink never runs the
+    /// callback under the observer lock.
+    pub(super) callback: SubscriberCallback<R>,
     /// R311lo — RAII disarm flag. [`Self::undeclare`] runs the teardown
     /// once and clears this so the natural [`Drop`] frees the owned
     /// fields (keyexpr String, the Session Arc clone, the cell Arc)
@@ -230,6 +244,131 @@ pub struct Subscriber<R: SessionRuntime = TokioRuntime> {
 /// convention).
 pub(super) type BoxedSampleCallback = Box<dyn FnMut(&dyn SampleView) + Send + 'static>;
 
+/// What a subscriber's handle holds of its callback, which is what its teardown stops.
+pub(super) enum SubscriberCallback<R: SessionRuntime> {
+    /// An exclusive callback in its deferred cell, called by the jobs its sink stages.
+    Exclusive(SampleCell<R>),
+    /// A shared callback and the latch of its calls, called by the dispatch that matched it
+    /// (`super::sample_round`).
+    #[cfg(feature = "transport-unicast")]
+    Shared(super::sample_round::SharedSampleCallback),
+}
+
+impl<R: SessionRuntime> SubscriberCallback<R> {
+    /// Begin no call of the callback from here: a sample matched before and not handed yet is
+    /// not handed.
+    pub(super) fn stop(&self) {
+        match self {
+            Self::Exclusive(cell) => cell.kill(),
+            #[cfg(feature = "transport-unicast")]
+            Self::Shared(callback) => {
+                callback.retire();
+            }
+        }
+    }
+}
+
+/// How a declaration hands its subscriber's callback, which decides how its row reaches it.
+pub(super) trait CallbackForm {
+    /// The sink the row keeps and what the handle keeps, for a callback shown each sample's
+    /// timestamp when `expose`, staging on `queue` what it hands at a drain.
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink);
+}
+
+/// An exclusive callback (`FnMut`): called once at a time, in the order the session accepted
+/// its samples, through a deferred cell.
+pub(super) struct ExclusiveCallback<F>(pub(super) F);
+
+impl<F: FnMut(&dyn SampleView) + Send + 'static> CallbackForm for ExclusiveCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        let mut callback = self.0;
+        // `entity-timestamp-opt-in`: the one place a subscriber's samples are handed to its
+        // callback, so the one place the declaration's choice about the timestamp is applied.
+        let callback = move |sample: &dyn SampleView| {
+            if expose {
+                callback(sample);
+            } else {
+                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
+                    sample,
+                ));
+            }
+        };
+        let (cell, sink) = deferred_sample_sink(queue, callback);
+        (SubscriberCallback::Exclusive(cell), sink)
+    }
+}
+
+/// A shared callback (`Fn + Send + Sync`): called through a shared borrow, from the thread of
+/// the dispatch that matched it, with no cell between the row and the call.
+#[cfg(feature = "transport-unicast")]
+pub(super) struct SharedCallback<F>(pub(super) F);
+
+#[cfg(feature = "transport-unicast")]
+impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for SharedCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        install_shared(self.0, None, queue, expose)
+    }
+}
+
+/// A shared callback whose row tells `watch` each sample as it is offered
+/// ([`super::OfferWatch`]).
+#[cfg(feature = "transport-unicast")]
+pub(super) struct WatchedCallback<F> {
+    pub(super) callback: F,
+    pub(super) watch: super::OfferWatch,
+}
+
+#[cfg(feature = "transport-unicast")]
+impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for WatchedCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        install_shared(self.callback, Some(self.watch), queue, expose)
+    }
+}
+
+/// The row's sink and the handle's part of a shared callback, its row watched by `watch` when
+/// there is one.
+#[cfg(feature = "transport-unicast")]
+fn install_shared<R: SessionRuntime, F: Fn(&dyn SampleView) + Send + Sync + 'static>(
+    callback: F,
+    watch: Option<super::OfferWatch>,
+    queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    expose: bool,
+) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+    // The timestamp choice is made once here, and not at every call.
+    let callback: super::sample_round::SharedSampleFn = if expose {
+        Box::new(callback)
+    } else {
+        Box::new(move |sample: &dyn SampleView| {
+            callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
+                sample,
+            ));
+        })
+    };
+    let callback = super::sample_round::SharedSampleCallback::new(callback);
+    let sink =
+        super::sample_round::SharedSampleSink::new(callback.clone(), queue.clone()).watched(watch);
+    (
+        SubscriberCallback::Shared(callback),
+        wz_session_core::sink::BoxedSink::from_frame_sink(sink),
+    )
+}
+
 /// R311ou — the type-erased wire retraction a ROUTED subscriber carries.
 /// `Session<_, _, Unicast>::declare_subscriber` emitted a
 /// `Declare(DeclSubscriber)` to announce the subscription to the router, so on
@@ -250,47 +389,31 @@ pub(super) type SubscriberRetraction = Box<dyn FnMut() + Send + 'static>;
 pub(super) type SampleCell<R> =
     wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedSampleCallback>;
 
-// R311mp (Level B, B4) — `deferred_sample_sink` is the helper
-// [`Session::declare_subscriber`] installs; that declare method became
-// TRANSPORT-AGNOSTIC in B4 (it reads only `self.fires` + the observer's
-// subscriber registry, never `self.actions()`), so this helper's `impl`
-// block is ungated too — it compiles in EVERY transport configuration
-// (unicast-only / both / the multicast-only build a multicast `Session`
-// declares subscribers in). B2 had gated it `transport-unicast` only
-// because `declare_subscriber` was still in the unicast block then; B4
-// lifted both. (The aliased counterpart `declare_subscriber_aliased` stays
-// unicast: it resolves through the unicast outbound mapping table, which a
-// connectionless multicast session has no analogue of.)
-impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, Tp> {
-    /// R311lh — build the deferred cell + the staging sink one
-    /// `declare_subscriber{_aliased}` call installs in the registry:
-    /// the sink materializes each matched borrowed view into the owned
-    /// retention [`crate::sample::Sample`] (via `Sample::from_view` —
-    /// full-fidelity copy including the five rich metadata fields) and
-    /// stages one queue job per sample; the job redelivers the owned
-    /// sample as `&dyn SampleView` when it invokes the user callback
-    /// OUTSIDE the observer lock. The callback signature is unchanged —
-    /// deferral is invisible at the type level.
-    pub(super) fn deferred_sample_sink(
-        &self,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
-    ) -> (SampleCell<R>, wz_session_core::sink::BoxedSink) {
-        let erased: BoxedSampleCallback = Box::new(callback);
-        let cell: SampleCell<R> = wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
-        let sink = DeferredSampleSink {
-            cell: cell.clone(),
-            queue: self.fires.clone(),
-            batch: None,
-            spare: Arc::new(R::new_mutex(PlainLists::default())),
-        };
-        (
-            cell,
-            wz_session_core::sink::BoxedSink::from_frame_sink(sink),
-        )
-    }
+/// R311lh — build the deferred cell + the staging sink an exclusive callback's declaration
+/// installs in the registry: the sink materializes each matched borrowed view into the owned
+/// retention [`crate::sample::Sample`] (via `Sample::from_view` — full-fidelity copy including
+/// the five rich metadata fields) and stages one job on `queue` per sample; the job redelivers
+/// the owned sample as `&dyn SampleView` when it invokes the user callback OUTSIDE the observer
+/// lock. The callback signature is unchanged — deferral is invisible at the type level.
+fn deferred_sample_sink<R: SessionRuntime>(
+    queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    callback: impl FnMut(&dyn SampleView) + Send + 'static,
+) -> (SampleCell<R>, wz_session_core::sink::BoxedSink) {
+    let erased: BoxedSampleCallback = Box::new(callback);
+    let cell: SampleCell<R> = wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
+    let sink = DeferredSampleSink {
+        cell: cell.clone(),
+        queue: queue.clone(),
+        row: super::frame_offer::RowKey::new(),
+        spare: Arc::new(R::new_mutex(PlainLists::default())),
+    };
+    (
+        cell,
+        wz_session_core::sink::BoxedSink::from_frame_sink(sink),
+    )
 }
 
-/// The sink [`Session::deferred_sample_sink`] installs in the subscriber registry: it never
+/// The sink [`deferred_sample_sink`] installs in the subscriber registry: it never
 /// runs the callback (the observer lock is held), it stages the callback's call on the
 /// deferred-fire queue.
 ///
@@ -307,12 +430,21 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
 struct DeferredSampleSink<R: SessionRuntime> {
     cell: SampleCell<R>,
     queue: wz_session_core::deferred_fire::DeferredFireQueue<R>,
-    /// The plain `Put`s of the frame being delivered, gathered until its end.
-    batch: Option<PlainBatch>,
+    /// The row's name among the rows a thread gathers a frame for: the plain `Put`s of the frame
+    /// being delivered are gathered by the thread that offers them (`PLAIN_BATCHES`), so two
+    /// threads offering this row a frame each never gather into one batch.
+    row: super::frame_offer::RowKey,
     /// The lists of a frame whose job has run, handed back by the job for the next frame to
     /// gather into: a frame of a stream is gathered and delivered with the room the frame
     /// before it made, not with lists, and key text, of its own.
     spare: Arc<<R as Runtime>::Mutex<PlainLists>>,
+}
+
+thread_local! {
+    /// The plain `Put`s each exclusive row was offered of the frame this thread is reading,
+    /// gathered until the frame's end.
+    static PLAIN_BATCHES: core::cell::RefCell<super::frame_offer::FrameOffers<PlainBatch>> =
+        const { core::cell::RefCell::new(super::frame_offer::FrameOffers::new()) };
 }
 
 /// What a callback is called with for the plain `Put`s of one frame.
@@ -339,6 +471,28 @@ struct PlainLists {
 }
 
 impl PlainBatch {
+    /// Gather `sample`, a plain `Put` of this batch's frame.
+    fn gather(&mut self, sample: &wz_session_core::sink::PlainSample<'_>) {
+        // A sample that names the key of the one offered before it in this frame, to every sink
+        // alike, was given the entry of that one: no text is compared. Otherwise the last key
+        // first, since consecutive messages of a stream carry the same one.
+        let repeated = if sample.repeats_previous_key() {
+            self.lists.items.last().map(|last| last.key as usize)
+        } else {
+            None
+        };
+        let index = match repeated {
+            Some(index) => index,
+            None => self.key_entry(sample.keyexpr()),
+        };
+        let range = sample.payload_range();
+        self.lists.items.push(PlainItem {
+            key: index as u32,
+            range: (range.start as u32, range.end as u32),
+            qos: sample.qos(),
+        });
+    }
+
     /// The entry of `key` among this frame's keys, made in the room of an earlier frame's key
     /// when there is one.
     fn key_entry(&mut self, key: &str) -> usize {
@@ -375,37 +529,21 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
     }
 
     fn plain(&mut self, sample: &wz_session_core::sink::PlainSample<'_>) {
-        let spare = &self.spare;
-        let batch = self.batch.get_or_insert_with(|| PlainBatch {
-            frame: sample.frame().clone(),
-            single_run: sample.frame().single_run_len().is_some(),
-            reliability: sample.reliability(),
-            lists: R::with_mutex_mut(spare, core::mem::take),
-            keys_held: 0,
-        });
-        let key = sample.keyexpr();
-        // A sample that names the key of the one offered before it in this frame, to every sink
-        // alike, was given the entry of that one: no text is compared. Otherwise the last key
-        // first, since consecutive messages of a stream carry the same one.
-        let repeated = if sample.repeats_previous_key() {
-            batch.lists.items.last().map(|last| last.key as usize)
-        } else {
-            None
-        };
-        let index = match repeated {
-            Some(index) => index,
-            None => batch.key_entry(key),
-        };
-        let range = sample.payload_range();
-        batch.lists.items.push(PlainItem {
-            key: index as u32,
-            range: (range.start as u32, range.end as u32),
-            qos: sample.qos(),
+        PLAIN_BATCHES.with(|batches| {
+            let mut batches = batches.borrow_mut();
+            let batch = batches.entry(self.row, || PlainBatch {
+                frame: sample.frame().clone(),
+                single_run: sample.frame().single_run_len().is_some(),
+                reliability: sample.reliability(),
+                lists: R::with_mutex_mut(&self.spare, core::mem::take),
+                keys_held: 0,
+            });
+            batch.gather(sample);
         });
     }
 
     fn plain_frame_end(&mut self) {
-        let Some(batch) = self.batch.take() else {
+        let Some(batch) = PLAIN_BATCHES.with(|batches| batches.borrow_mut().take(self.row)) else {
             return;
         };
         let cell = self.cell.clone();
@@ -496,9 +634,9 @@ impl<R: SessionRuntime> Subscriber<R> {
     /// subscription stays declared on both sides of the wire.
     ///
     /// Dropping the handle afterwards frees its owned fields, the retraction
-    /// closure included, without running it; the registry's staging sink
-    /// holds its own clone of the cell, so delivery does not depend on the
-    /// handle.
+    /// closure included, without running it; the registry's sink holds its
+    /// own clone of the cell or the shared callback, so delivery does not
+    /// depend on the handle.
     pub fn background(mut self) {
         self.armed = false;
     }
@@ -507,9 +645,9 @@ impl<R: SessionRuntime> Subscriber<R> {
     /// single source of the kill-then-unregister discipline (R311lh
     /// previously had to keep the `undeclare` and `Drop` bodies in
     /// lock-step by hand). Idempotent via `armed`: the first caller
-    /// kills the deferred cell FIRST (suppressing a sample staged before
-    /// this call but not yet drained, so the callback never observes a
-    /// post-undeclare sample), unregisters the staging sink under the
+    /// stops the callback FIRST (suppressing a sample matched before
+    /// this call but not yet handed, so the callback never observes a
+    /// post-undeclare sample), unregisters the row's sink under the
     /// observer lock, and only then, with the lock let go, sends the
     /// wire retraction; a second call is a no-op. Returns
     /// whether THIS call removed the registry entry. `unregister` is
@@ -521,7 +659,7 @@ impl<R: SessionRuntime> Subscriber<R> {
             return false;
         }
         self.armed = false;
-        self.cell.kill();
+        self.callback.stop();
         // R311ou — emit the wire `Declare(UndeclSubscriber)` for a ROUTED
         // subscriber, as zenoh-pico's `_z_undeclare_subscriber` does
         // (`_z_send_undeclare` and `_z_unregister_subscription`,
@@ -594,7 +732,7 @@ impl<R: SessionRuntime> Subscriber<R> {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
                         .reevaluate_matching(&*face.remote_subscribers, &|c| {
-                            c.locality.allows_local() && subscribers.has_local_matching(&c.keyexpr)
+                            c.matches_local(subscribers)
                         });
                 });
             }
@@ -609,6 +747,98 @@ impl<R: SessionRuntime> Drop for Subscriber<R> {
         // `undeclare`, so this frees the owned fields without a second
         // unregister.
         let _ = self.teardown();
+    }
+}
+
+/// A subscriber's row in the application half its session reaches, apart from what any link was
+/// told of it ([`SubscriberAnnouncement`]): the faces of one node that share a half hold one row
+/// for a subscriber and tell each link of it on their own. Made by
+/// [`Session::register_subscriber_row_shared`].
+///
+/// Dropping the row stops its callback and takes the subscription out of the table, re-judging
+/// the matching listeners its going changes; it sends nothing. A holder drops the row before
+/// the announcements made of it, so that no link's drive loop announces the subscription again
+/// after its retraction: the loop resolves an interest reply against the table and sends it under
+/// the declaration order the retraction waits for.
+#[non_exhaustive]
+pub struct SubscriberRow<R: SessionRuntime = TokioRuntime> {
+    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+    id: SubscriptionId,
+    keyexpr: String,
+    options: SubscribeOptions,
+    callback: SubscriberCallback<R>,
+}
+
+impl<R: SessionRuntime> SubscriberRow<R> {
+    #[cfg(feature = "transport-unicast")]
+    pub(super) fn new(
+        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+        id: SubscriptionId,
+        keyexpr: String,
+        options: SubscribeOptions,
+        callback: SubscriberCallback<R>,
+    ) -> Self {
+        Self {
+            observer,
+            id,
+            keyexpr,
+            options,
+            callback,
+        }
+    }
+
+    /// The id the table gave the row, which every link is told the subscription under.
+    pub fn id(&self) -> SubscriptionId {
+        self.id
+    }
+
+    /// The literal key the row matches.
+    pub fn keyexpr(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// The options the row was registered with.
+    pub fn options(&self) -> &SubscribeOptions {
+        &self.options
+    }
+}
+
+impl<R: SessionRuntime> Drop for SubscriberRow<R> {
+    fn drop(&mut self) {
+        self.callback.stop();
+        let _ = Subscriber::<R>::retire(&self.observer, self.id);
+    }
+}
+
+/// What one link was told of a [`SubscriberRow`]: dropping it sends the link the retraction,
+/// under the declaration order of the session that told it, and leaves the row registered. A
+/// subscription the link was not told of (one local to the session, or a build without the
+/// declaration codec) holds no retraction and sends nothing. Made by
+/// [`Session::announce_subscriber_row`].
+#[non_exhaustive]
+pub struct SubscriberAnnouncement<R: SessionRuntime = TokioRuntime> {
+    declaration_order: Arc<<R as Runtime>::Mutex<wz_session_core::owed_replies::OwedReplies>>,
+    retraction: Option<SubscriberRetraction>,
+}
+
+impl<R: SessionRuntime> SubscriberAnnouncement<R> {
+    #[cfg(feature = "transport-unicast")]
+    pub(super) fn new(
+        declaration_order: Arc<<R as Runtime>::Mutex<wz_session_core::owed_replies::OwedReplies>>,
+        retraction: Option<SubscriberRetraction>,
+    ) -> Self {
+        Self {
+            declaration_order,
+            retraction,
+        }
+    }
+}
+
+impl<R: SessionRuntime> Drop for SubscriberAnnouncement<R> {
+    fn drop(&mut self) {
+        if let Some(mut retract) = self.retraction.take() {
+            R::with_mutex_mut(&*self.declaration_order, |_owed| retract());
+        }
     }
 }
 
@@ -652,6 +882,24 @@ pub enum SubscribeAliasError {
     /// The session's subscriber table refused the local registration, and
     /// nothing was announced. Projected from [`SubscribeError::Refused`].
     Refused(RegisterError),
+}
+
+/// What a literal subscriber declare reports of the error its routed declare answered: the same
+/// refusal, as the literal form's type.
+#[cfg(feature = "transport-unicast")]
+pub(super) fn literal_subscribe_error(e: SubscribeAliasError) -> SubscribeError {
+    match e {
+        SubscribeAliasError::InvalidKeyexpr(inner) => SubscribeError::InvalidKeyexpr(inner),
+        SubscribeAliasError::ExceedsCapacity => SubscribeError::ExceedsCapacity,
+        SubscribeAliasError::FeatureDisabled => SubscribeError::FeatureDisabled,
+        SubscribeAliasError::TransportUnavailable => SubscribeError::TransportUnavailable,
+        SubscribeAliasError::FragmentChainAbandoned => SubscribeError::FragmentChainAbandoned,
+        SubscribeAliasError::Refused(refusal) => SubscribeError::Refused(refusal),
+        // A literal announce names no mapping, so none can be unknown.
+        SubscribeAliasError::UnknownMapping(id) => {
+            unreachable!("a literal subscriber declare reported unknown mapping {id}")
+        }
+    }
 }
 
 #[cfg(feature = "transport-unicast")]
@@ -829,7 +1077,7 @@ mod plain_lists_tests {
         let mut sink = DeferredSampleSink {
             cell: wz_session_core::deferred_fire::DeferredListenerCell::new(callback),
             queue: queue.clone(),
-            batch: None,
+            row: crate::session::frame_offer::RowKey::new(),
             spare: Arc::new(TokioRuntime::new_mutex(PlainLists::default())),
         };
         let serializer = TokioRuntime::new_mutex(());
@@ -862,6 +1110,55 @@ mod plain_lists_tests {
             kept,
             (3, true),
             "the lists come back with their keys' room and no items"
+        );
+    }
+
+    /// A frame another thread offered the row and did not end is not gathered into this thread's
+    /// frame: the batch this thread hands over holds its own `Put` alone, read against its own
+    /// frame. Red on a batch the row keeps for every thread, where this frame's range is read
+    /// against the other thread's frame and its `Put` is handed over beside this one.
+    #[test]
+    fn a_frame_another_thread_left_open_is_not_gathered_into_this_threads_frame() {
+        let delivered: Delivered = Arc::default();
+        let seen = Arc::clone(&delivered);
+        let callback: BoxedSampleCallback = Box::new(move |view: &dyn SampleView| {
+            seen.lock()
+                .expect("the log")
+                .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+        });
+        let queue = wz_session_core::deferred_fire::DeferredFireQueue::<TokioRuntime>::new();
+        let sink = std::sync::Mutex::new(DeferredSampleSink {
+            cell: wz_session_core::deferred_fire::DeferredListenerCell::new(callback),
+            queue: queue.clone(),
+            row: crate::session::frame_offer::RowKey::new(),
+            spare: Arc::new(TokioRuntime::new_mutex(PlainLists::default())),
+        });
+        let reliability = wz_session_core::reliability::Reliability::default();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let frame = wz_session_core::link::RxBytes::from(b"ab".to_vec());
+                    sink.lock().expect("the sink").plain(&PlainSample::new(
+                        "k/a",
+                        &frame,
+                        (0, 2),
+                        reliability,
+                        None,
+                    ));
+                })
+                .join()
+                .expect("the other thread");
+        });
+        let frame = wz_session_core::link::RxBytes::from(b"cd".to_vec());
+        {
+            let mut sink = sink.lock().expect("the sink");
+            sink.plain(&PlainSample::new("k/b", &frame, (0, 2), reliability, None));
+            sink.plain_frame_end();
+        }
+        queue.drain(&TokioRuntime::new_mutex(()));
+        assert_eq!(
+            *delivered.lock().expect("the log"),
+            vec![("k/b".to_owned(), b"cd".to_vec())]
         );
     }
 }

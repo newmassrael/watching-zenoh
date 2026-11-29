@@ -933,6 +933,53 @@ fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
     });
 }
 
+/// Every kind is undeclared by one body (`CoopEngine::undeclare_row`), and each port call hands
+/// it only the rows of the kinds it retracts: a token's undeclaration given a subscriber's row
+/// lets the subscriber stand, and a subscriber's given a token's row lets the token stand; each
+/// own call takes its row (the CONTROL). Turned red by a call that hands the one body a row of a
+/// kind it does not retract.
+#[cfg(feature = "liveliness")]
+#[test]
+fn each_undeclaration_takes_only_the_rows_of_its_own_kinds() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let plain = Arc::new(AtomicUsize::new(0));
+        let subscriber = declare_subscriber(&engine, "demo/k/s", &plain).expect("a row is free");
+        let token = engine
+            .declare_liveliness_token_on_wire("demo/k/t", WireKey::literal(), None)
+            .expect("a row is free");
+        sim.reads_until(&engine, "the router to see the token", || {
+            router.seen(|s| s.tokens.len()) == 1
+        });
+
+        engine.undeclare_liveliness_token(subscriber);
+        assert!(
+            engine.entity_id_of(subscriber).is_some(),
+            "a token's undeclaration lets a subscriber stand"
+        );
+        assert_eq!(plain.load(Ordering::SeqCst), 0, "its sink is held");
+        engine.undeclare_subscriber(token);
+        assert!(
+            engine.entity_id_of(token).is_some(),
+            "a subscriber's undeclaration lets a token stand"
+        );
+
+        engine.undeclare_liveliness_token(token);
+        assert!(
+            engine.entity_id_of(token).is_none(),
+            "CONTROL: the token's own call takes it"
+        );
+        engine.undeclare_subscriber(subscriber);
+        assert_eq!(
+            plain.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the subscriber's own call takes it"
+        );
+    });
+}
+
 /// A key longer than a row holds (`MAX_KEYEXPR_BYTES`) is refused, before an id is taken, its
 /// callback let go of with the refusal, nothing sent; the key of the bound itself is taken.
 #[test]

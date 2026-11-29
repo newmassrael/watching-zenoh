@@ -33,154 +33,22 @@
 //! allocator and no unwinding can do about a malformed reply: the drain skips it, as it
 //! skips a reply whose bounded field overflows on the heap profile.
 
-use sce_forge_runtime::codec::{CodecError, SceSink, SliceSink};
+use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::wire_const;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF, EXT_FLAG_Z};
 use crate::lent_control::with_z;
+use crate::lent_layout::Layout;
 use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use crate::sample::QosLevel;
-// Every integer here is written as the codec runtime writes a `u64`: a `u16` or a `u32` ends on
-// its own data before the narrower width's cap could bind, so one count serves every width.
-use wz_codecs::vle::zint_len as vle_len;
 
 /// The bit the generated `Response::encode` derives from the key's `Local` arm.
 const LOCAL_KEY: u8 = 0x40;
 
-/// The sum of byte counts, saturated: a count past `usize` is a window no buffer lends, so the
-/// reserve refuses it rather than lend a window of a wrapped length.
-fn sum<const N: usize>(counts: [usize; N]) -> usize {
-    counts.into_iter().fold(0, usize::saturating_add)
-}
-
-/// A window of a transmit buffer being filled front to back. The writer measured the message
-/// first, so every store lands inside it; a store that did not would be a wrong measure, which
-/// the tests hold the length to and which the window records as a short measure, not a stray
-/// write: [`Window::filled`] is then false and the reply is refused.
-struct Window<'w> {
-    /// What is left of the window, front first.
-    rest: &'w mut [u8],
-    /// A store found no room left.
-    short: bool,
-}
-
-impl Window<'_> {
-    /// Every store found its room and no byte of the window is left: the measure was the
-    /// writer's.
-    fn filled(&self) -> bool {
-        !self.short && self.rest.is_empty()
-    }
-}
-
-/// What the direct layout writes a reply into, front to back: a window of the measured length, or
-/// a sink written in turn ([`SinkOut`]).
-trait LayoutOut {
-    fn byte(&mut self, value: u8);
-    fn bytes(&mut self, value: &[u8]);
-    fn vle(&mut self, value: u64);
-}
-
-impl LayoutOut for Window<'_> {
-    fn byte(&mut self, value: u8) {
-        match core::mem::take(&mut self.rest).split_first_mut() {
-            Some((slot, rest)) => {
-                *slot = value;
-                self.rest = rest;
-            }
-            None => self.short = true,
-        }
-    }
-
-    fn bytes(&mut self, value: &[u8]) {
-        match core::mem::take(&mut self.rest).split_at_mut_checked(value.len()) {
-            Some((into, rest)) => {
-                into.copy_from_slice(value);
-                self.rest = rest;
-            }
-            None => self.short = true,
-        }
-    }
-
-    /// `value` as the codec runtime writes a VLE: seven bits at a time with the continuation
-    /// flag, and the ninth byte, when there is one, carrying its last eight bits whole. The loop
-    /// runs to the length the value has, so it is not unrolled to the widest one at each call.
-    ///
-    /// Out of line: a reply writes up to nine VLEs, and each inlined copy of the loop cost more
-    /// than the call.
-    #[inline(never)]
-    fn vle(&mut self, value: u64) {
-        let mut rest = value;
-        for _ in 1..vle_len(value) {
-            self.byte((rest as u8 & 0x7F) | 0x80);
-            rest = rest.wrapping_shr(7);
-        }
-        self.byte(rest as u8);
-    }
-}
-
-/// The direct layout written into a sink in turn: for a transmit buffer that hands out no window
-/// (the fragment window of `transport-fragmentation`) and for [`ResponseWriter::encode`]. The
-/// first error the sink answers is kept, and nothing after it is written.
-struct SinkOut<'s, S> {
-    sink: &'s mut S,
-    failed: Option<CodecError>,
-}
-
-impl<S: SceSink> SinkOut<'_, S>
-where
-    CodecError: From<S::Error>,
-{
-    fn store(&mut self, write: impl FnOnce(&mut S) -> Result<(), S::Error>) {
-        if self.failed.is_none() {
-            self.failed = write(&mut *self.sink).err().map(CodecError::from);
-        }
-    }
-
-    /// What the sink answered: the first error, or none.
-    fn finish(self) -> Result<(), CodecError> {
-        match self.failed {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
-impl<S: SceSink> LayoutOut for SinkOut<'_, S>
-where
-    CodecError: From<S::Error>,
-{
-    fn byte(&mut self, value: u8) {
-        self.store(|sink| sink.write_u8(value));
-    }
-
-    fn bytes(&mut self, value: &[u8]) {
-        self.store(|sink| sink.write_bytes(value));
-    }
-
-    fn vle(&mut self, value: u64) {
-        self.store(|sink| sink.write_vle_u64(value));
-    }
-}
-
-/// The bytes an encoding takes after its header: the packed id, and the schema's length and bytes
-/// when it carries one.
-fn encoding_len(encoding: Option<crate::reply_stage::EncodingParts<'_>>) -> usize {
-    let Some(encoding) = encoding else {
-        return 0;
-    };
-    let mut len = vle_len(u64::from(encoding.packed_id));
-    if let Some(schema) = encoding.schema {
-        len = sum([len, vle_len(schema.len() as u64), schema.len()]);
-    }
-    len
-}
-
-/// [`encoding_len`]'s bytes into `out`.
-fn write_encoding<O: LayoutOut>(
-    out: &mut O,
-    encoding: Option<crate::reply_stage::EncodingParts<'_>>,
-) {
+/// An encoding's bytes after its header: the packed id, and the schema's length and bytes when it
+/// carries one.
+fn write_encoding(out: &mut Layout<'_>, encoding: Option<crate::reply_stage::EncodingParts<'_>>) {
     let Some(encoding) = encoding else {
         return;
     };
@@ -253,25 +121,6 @@ impl BodyExtras<'_> {
         stamped | chained
     }
 
-    /// The bytes the extras take in the body: the timestamp's time, its identity's length and
-    /// bytes, and each entry's header, length and value.
-    fn len(&self) -> usize {
-        let timestamp = self.timestamp.map_or(0, |stamp| {
-            sum([
-                vle_len(stamp.time),
-                vle_len(stamp.zid.len() as u64),
-                stamp.zid.len(),
-            ])
-        });
-        let source_info = if self.source_info.is_empty() {
-            0
-        } else {
-            entry_len(self.source_info)
-        };
-        let attachment = self.attachment.map_or(0, |(_, bytes)| entry_len(bytes));
-        sum([timestamp, source_info, attachment])
-    }
-
     /// The protocol bounds the codec's encoder holds the extras to: a timestamp's identity of at
     /// most [`TIMESTAMP_ZID_MAX`] bytes, an attachment of at most a `u32` length.
     fn bounds(&self) -> Result<(), CodecError> {
@@ -286,7 +135,7 @@ impl BodyExtras<'_> {
 
     /// The timestamp into `out`, as the codec writes one: the time, then the identity's length
     /// and bytes.
-    fn write_timestamp<O: LayoutOut>(&self, out: &mut O) {
+    fn write_timestamp(&self, out: &mut Layout<'_>) {
         if let Some(stamp) = self.timestamp {
             out.vle(stamp.time);
             out.vle(stamp.zid.len() as u64);
@@ -296,36 +145,18 @@ impl BodyExtras<'_> {
 
     /// The extension chain into `out`: the source info, then the attachment, the chain flag on
     /// each entry but the last.
-    fn write_chain<O: LayoutOut>(&self, out: &mut O) {
+    fn write_chain(&self, out: &mut Layout<'_>) {
         if !self.source_info.is_empty() {
-            write_entry(
-                out,
+            out.zbuf_entry(
                 crate::ext_header::body_eid::SOURCE_INFO,
                 self.attachment.is_some(),
                 self.source_info,
             );
         }
         if let Some((header, bytes)) = self.attachment {
-            write_entry(out, header, false, bytes);
+            out.zbuf_entry(header, false, bytes);
         }
     }
-}
-
-/// The bytes a ZBuf extension entry of `value` takes: its header, its length and its value.
-fn entry_len(value: &[u8]) -> usize {
-    sum([1, vle_len(value.len() as u64), value.len()])
-}
-
-/// A ZBuf extension entry into `out`: `header` with the chain flag when `more` entries follow,
-/// then the value's length and bytes.
-fn write_entry<O: LayoutOut>(out: &mut O, header: u8, more: bool, value: &[u8]) {
-    out.byte(if more {
-        header | EXT_FLAG_Z
-    } else {
-        header & !EXT_FLAG_Z
-    });
-    out.vle(value.len() as u64);
-    out.bytes(value);
 }
 
 /// Whether a transmit buffer that hands out no window can be written: only the fragment window of
@@ -375,38 +206,42 @@ pub enum ResponseRefusal {
 }
 
 /// The body of an identity extension (`[(zid_len - 1) << 4 | zid | VLE(eid) |
-/// VLE(sn)?]`), made in an array on the writer. The bytes
+/// VLE(sn)?]`), laid out in an array on the writer. The bytes
 /// `encode_responder_ext_body` and `encode_source_info_ext_body` make in a `Vec`.
 #[derive(Clone)]
 struct IdentityBody {
-    bytes: sce_forge_runtime::heapless::Vec<u8, IDENTITY_EXT_BODY_BYTES>,
+    bytes: [u8; IDENTITY_EXT_BODY_BYTES],
+    len: u8,
 }
 
 impl IdentityBody {
     const NONE: Self = Self {
-        bytes: sce_forge_runtime::heapless::Vec::new(),
+        bytes: [0; IDENTITY_EXT_BODY_BYTES],
+        len: 0,
     };
 
     /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked
-    /// that `zid` is 1 to 16 bytes, so the array holds the whole body.
+    /// that `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would
+    /// be refused as `BufferOverflow`, not cut.
     fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
         let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
-        let mut sink = SliceSink::new(&mut bytes);
-        sink.write_u8((zid.len() as u8).wrapping_sub(1).wrapping_shl(4))?;
-        sink.write_bytes(zid)?;
-        sink.write_vle_u64(u64::from(eid))?;
+        let mut out = Layout::window(&mut bytes);
+        out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
+        out.bytes(zid);
+        out.vle(u64::from(eid));
         if let Some(sn) = sn {
-            sink.write_vle_u64(u64::from(sn))?;
+            out.vle(u64::from(sn));
         }
-        // What the sink wrote fits the list it came from, whose capacity is the array's.
-        let bytes = sce_forge_runtime::heapless::Vec::from_slice(sink.into_written())
-            .map_err(|()| CodecError::BufferOverflow)?;
-        Ok(Self { bytes })
+        let left = out.left().ok_or(CodecError::BufferOverflow)?;
+        // What is left is a part of the array, so the length laid out is at most its 27 bytes.
+        let len = u8::try_from(IDENTITY_EXT_BODY_BYTES.wrapping_sub(left))
+            .map_err(|_| CodecError::BufferOverflow)?;
+        Ok(Self { bytes, len })
     }
 
     /// The body's bytes, as the extension's value.
     fn value(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.get(..usize::from(self.len)).unwrap_or_default()
     }
 }
 
@@ -510,20 +345,14 @@ impl<'a> ResponseWriter<'a> {
     /// Encode the `Response` into any sink, written in turn by the direct layout: the bytes the
     /// codec's own encoder writes for the same reply (`encode_generic`, the tests' reference). A
     /// transmit sink is written through [`Self::encode_tx`], which stores a reply in one window.
-    pub fn encode<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
+    pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
         self.direct_bounds()?;
         self.write_through(sink)
     }
 
     /// The direct layout into `sink` in turn, the bounds already held.
-    fn write_through<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
-    where
-        CodecError: From<S::Error>,
-    {
-        let mut out = SinkOut { sink, failed: None };
+    fn write_through(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
+        let mut out = Layout::in_turn(sink);
         self.write_layout(&mut out);
         out.finish()
     }
@@ -544,29 +373,15 @@ impl<'a> ResponseWriter<'a> {
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {
         self.direct_bounds()?;
-        // A buffer with an end of its own hands out all its room: the reply is written in one
-        // pass, its length where the writer stopped, and nothing is counted first.
-        let at = sink.position();
-        if let Some(room) = sink.reserve_rest() {
-            let total = room.len();
-            let out = self.write_window(room);
-            let written = if out.short {
-                None
-            } else {
-                Some(total.wrapping_sub(out.rest.len()))
-            };
-            sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
-            return match written {
-                Some(_) => Ok(()),
-                None => Err(CodecError::BufferOverflow),
-            };
-        }
-        match sink.reserve(self.direct_len())? {
-            Some(window) => self.write_direct(window),
-            None if WINDOWLESS_REACHABLE => self.write_through(sink),
-            // Every buffer of a build without fragmentation hands out a window.
-            None => Err(CodecError::BufferOverflow),
-        }
+        // Every buffer of a build without fragmentation hands out a window.
+        crate::lent_layout::store_tx(
+            sink,
+            WINDOWLESS_REACHABLE,
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> {
+                self.write_layout(out);
+                Ok(())
+            },
+        )
     }
 
     /// The bytes [`Self::encode_tx`] writes for this reply, counted by the direct layout with
@@ -610,78 +425,11 @@ impl<'a> ResponseWriter<'a> {
         within(payload.len(), u32::MAX as usize)
     }
 
-    /// The bytes [`Self::write_layout`] writes, counted: the same layout, summed.
+    /// The bytes [`Self::write_layout`] writes, counted: the same layout, laid out into nothing.
     fn direct_len(&self) -> usize {
-        let parts = &self.parts;
-        let PartsView {
-            body,
-            qos_extension,
-        } = self.direct_view();
-        let responder = self.responder.value();
-        let name = self.key_name();
-        let suffix = name.suffix.map_or(0, |suffix| {
-            sum([vle_len(suffix.len() as u64), suffix.len()])
-        });
-        let envelope = sum([
-            1,
-            vle_len(u64::from(parts.rid)),
-            vle_len(u64::from(name.id)),
-            suffix,
-        ]);
-        let qos = if qos_extension {
-            sum([1, vle_len(u64::from(parts.qos.raw))])
-        } else {
-            0
-        };
-        let identity = if responder.is_empty() {
-            0
-        } else {
-            sum([1, vle_len(responder.len() as u64), responder.len()])
-        };
-        let body = match body {
-            BodyView::Put {
-                payload,
-                encoding,
-                extras,
-            } => sum([
-                2,
-                extras.len(),
-                encoding_len(encoding),
-                vle_len(payload.len() as u64),
-                payload.len(),
-            ]),
-            BodyView::Del { extras } => sum([2, extras.len()]),
-            #[cfg(feature = "query-reply-err")]
-            BodyView::Err { payload, encoding } => sum([
-                1,
-                encoding_len(encoding),
-                vle_len(payload.len() as u64),
-                payload.len(),
-            ]),
-        };
-        sum([envelope, qos, identity, body])
-    }
-
-    /// The reply's bytes into a window of exactly [`Self::direct_len`] bytes, as
-    /// [`Self::write_layout`] writes them.
-    fn write_direct(&self, window: &mut [u8]) -> Result<(), CodecError> {
-        if self.write_window(window).filled() {
-            Ok(())
-        } else {
-            Err(CodecError::BufferOverflow)
-        }
-    }
-
-    /// The reply's bytes from the front of `window`, as [`Self::write_direct`] writes them, and
-    /// what is left of the window: a window longer than the reply keeps its tail, and one shorter
-    /// is marked short.
-    fn write_window<'w>(&self, window: &'w mut [u8]) -> Window<'w> {
-        let mut out = Window {
-            rest: window,
-            short: false,
-        };
+        let mut out = Layout::count();
         self.write_layout(&mut out);
-        out
+        out.counted()
     }
 
     /// The reply's bytes into `out`, in the order the generated encoders write them: the
@@ -692,7 +440,11 @@ impl<'a> ResponseWriter<'a> {
     /// Reply's header and a Put's (its header, timestamp, encoding, extension chain and payload)
     /// or a Del's (its header, timestamp and extension chain), or an Err's (its header, encoding
     /// and payload).
-    fn write_layout<O: LayoutOut>(&self, out: &mut O) {
+    ///
+    /// The one body of the reply's bytes, for its count, its window and its sink alike: out of
+    /// line, so no caller holds a copy of it.
+    #[inline(never)]
+    fn write_layout(&self, out: &mut Layout<'_>) {
         let parts = &self.parts;
         let PartsView {
             body,
@@ -724,9 +476,7 @@ impl<'a> ResponseWriter<'a> {
             out.vle(u64::from(parts.qos.raw));
         }
         if responder {
-            out.byte(RESPONDER_EXT_HEADER & !EXT_FLAG_Z);
-            out.vle(identity.len() as u64);
-            out.bytes(identity);
+            out.zbuf_entry(RESPONDER_EXT_HEADER, false, identity);
         }
         // A Put and an Err end alike, in their payload: written once for both.
         let carried = match body {
@@ -770,8 +520,8 @@ impl<'a> ResponseWriter<'a> {
         }
     }
 
-    /// What a directly written reply writes besides its fixed parts, read once for the length and
-    /// again for the bytes: the body (a Put's payload and the encoding a build that emits it
+    /// What a directly written reply writes besides its fixed parts, read by the bounds and by each
+    /// layout: the body (a Put's payload and the encoding a build that emits it
     /// writes, a Del, or an Err's payload and encoding, a Put and a Del with what else they carry),
     /// and whether the envelope carries the QoS.
     fn direct_view(&self) -> PartsView<'_> {
@@ -1214,6 +964,7 @@ mod tests {
     use crate::sample::SourceInfo;
     use crate::tx_buf::TxBuf as _;
     use alloc::vec::Vec;
+    use sce_forge_runtime::codec::SliceSink;
 
     /// The bytes the owned path writes for `parts`.
     fn owned_bytes(parts: &ReplyParts<'_>) -> Vec<u8> {
@@ -1759,7 +1510,7 @@ mod tests {
     /// transmit path (the direct writer for a plain reply), and counted alike. The literal is the
     /// CONTROL. A key past the literal's bound is refused by both sides whatever it is named by.
     ///
-    /// Turned red by a direct writer that writes the literal whatever the key (`write_direct`'s
+    /// Turned red by a direct writer that writes the literal whatever the key (`write_layout`'s
     /// header and key bytes), by a measure that counts the literal (`direct_len`), or by a
     /// `naming` that keeps no key.
     #[cfg(feature = "shared-key-ids")]
@@ -1885,86 +1636,82 @@ mod tests {
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
     }
 
-    /// A window filled to its last byte is the writer's measure; a store past its end, or a
-    /// byte left over, is a wrong measure, which is refused and writes nothing past the window.
+    /// A transmit buffer that hands out no window is written in turn by the one layout, the codec's
+    /// bytes, in a build that can meet one (`transport-fragmentation`); elsewhere such a buffer is
+    /// refused whole. A buffer whose room runs out part way answers its refusal. Turned red by an
+    /// in-turn path that writes another layout than the window's, or that drops the sink's refusal.
     #[test]
-    fn a_window_the_measure_got_wrong_is_refused_and_not_overrun() {
-        let mut exact = [0u8; 4];
-        let mut out = Window {
-            rest: &mut exact,
-            short: false,
-        };
-        out.byte(0x11);
-        out.bytes(&[0x22, 0x33]);
-        out.byte(0x44);
-        assert!(out.filled());
-        assert_eq!(exact, [0x11, 0x22, 0x33, 0x44]);
-
-        let mut small = [0u8; 2];
-        let mut out = Window {
-            rest: &mut small,
-            short: false,
-        };
-        out.byte(0x11);
-        out.bytes(&[0x22, 0x33]);
-        assert!(!out.filled(), "a store past the end");
-        assert_eq!(
-            small,
-            [0x11, 0x00],
-            "the store that did not fit wrote nothing"
-        );
-
-        let mut large = [0u8; 3];
-        let mut out = Window {
-            rest: &mut large,
-            short: false,
-        };
-        out.bytes(&[0x22, 0x33]);
-        assert!(!out.filled(), "a byte left over");
-    }
-
-    /// The window writes a VLE as the codec runtime does, at each width it changes at and at the
-    /// ninth byte that carries eight bits whole. Turned red by a `Window::vle` that stops short of
-    /// the value's length or writes a tenth byte.
-    #[test]
-    fn a_window_writes_a_vle_as_the_codec_writes_it() {
-        let mut compared = 0usize;
-        for value in [
-            0u64,
-            0x7F,
-            0x80,
-            0x3FFF,
-            0x4000,
-            u64::from(u32::MAX),
-            (1 << 56) - 1,
-            1 << 56,
-            u64::MAX,
-        ] {
-            let mut expected = [0u8; 16];
-            let mut sink = SliceSink::new(&mut expected);
-            sink.write_vle_u64(value).expect("room");
-            let len = sink.position();
-            let mut written = [0u8; 16];
-            let mut out = Window {
-                rest: &mut written[..len],
-                short: false,
-            };
-            out.vle(value);
-            assert!(out.filled(), "{value:#x}: the window is the codec's length");
-            assert_eq!(written[..len], expected[..len], "{value:#x}");
-            compared += 1;
+    fn a_buffer_that_hands_out_no_window_is_written_in_turn() {
+        /// A buffer of `.1` bytes at most that hands out no window.
+        struct NoWindow(Vec<u8>, usize);
+        impl crate::tx_buf::TxBuf for NoWindow {
+            type Error = CodecError;
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+            fn as_slice(&self) -> &[u8] {
+                &self.0
+            }
+            fn truncate(&mut self, len: usize) {
+                self.0.truncate(len);
+            }
+            fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+                if self.0.len() + bytes.len() > self.1 {
+                    return Err(CodecError::BufferOverflow);
+                }
+                self.0.extend_from_slice(bytes);
+                Ok(())
+            }
         }
-        assert_eq!(compared, 9);
-    }
-
-    /// A count past `usize` saturates, so it asks for a window no buffer lends.
-    #[test]
-    fn a_sum_of_counts_past_usize_saturates() {
-        assert_eq!(sum([1, 2, 3]), 6);
-        assert_eq!(sum([usize::MAX, 1]), usize::MAX);
-        assert_eq!(vle_len(0x7f), 1);
-        assert_eq!(vle_len(0x80), 2);
-        assert_eq!(vle_len(u64::MAX), 9);
-        assert_eq!(vle_len(u64::from(u32::MAX)), 5);
+        let kinds = [
+            PartsKind::Reply {
+                body: PartsBody::Put(b"in turn"),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            PartsKind::Reply {
+                body: PartsBody::Del,
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+        ];
+        let mut compared = 0usize;
+        for kind in kinds {
+            for responder in [None, Some((&[1u8, 2, 3, 4][..], 5))] {
+                let parts = ReplyParts {
+                    rid: 300,
+                    keyexpr: "demo/in/turn",
+                    responder,
+                    qos: QOS_DECLARE,
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    ts_stack: None,
+                    kind,
+                };
+                let writer = ResponseWriter::new(parts).expect("writable");
+                let mut generic = [0u8; 256];
+                let mut reference = SliceSink::new(&mut generic);
+                writer.encode_generic(&mut reference).expect("fits");
+                let len = reference.position();
+                assert_eq!(writer.direct_len(), len, "the count");
+                let mut buf = NoWindow(Vec::new(), 1024);
+                let mut tx = crate::tx_buf::TxSink::over(&mut buf);
+                let written = writer.encode_tx(&mut tx);
+                if WINDOWLESS_REACHABLE {
+                    written.expect("written in turn");
+                    assert_eq!(buf.0, &generic[..len], "{responder:?}");
+                } else {
+                    assert_eq!(written, Err(CodecError::BufferOverflow));
+                }
+                let mut short = NoWindow(Vec::new(), len - 1);
+                let mut tx = crate::tx_buf::TxSink::over(&mut short);
+                assert_eq!(writer.encode_tx(&mut tx), Err(CodecError::BufferOverflow));
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 2 * 2);
     }
 }

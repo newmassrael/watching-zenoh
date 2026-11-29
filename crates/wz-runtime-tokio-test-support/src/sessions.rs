@@ -12,13 +12,16 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sce_rust_runtime::Hal;
+use sce_rust_runtime::{Engine, Hal};
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::SessionFsmUnicastEvent as FsmEvent;
+use wz_runtime_tokio::session_fsm_unicast::{
+    SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastPolicy,
+};
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    LinkSendOutcome, SessionInitParams, SessionLinkActions, SessionZid, SigningKey, WhatAmI,
+    DriverLoopOutcome, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
+    SessionLinkActions, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 
@@ -626,6 +629,28 @@ pub async fn establish_capability_pair_between(
         |recorder| -> Arc<dyn BoxedLinkDriver + Send + Sync> { recorder },
     )
     .await
+    .0
+}
+
+/// The state machine of a session of the tokio engine, as `new_session_engine` makes it.
+pub type SessionFsmEngine = Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>;
+
+/// [`establish_capability_pair_between`], offering nothing, with the responding session's engine,
+/// standing in `Established`: for a test that drives that session's own loop, over a link it
+/// hands the initiator's frames.
+pub async fn establish_pair_with_responder_engine(
+    init_zid: u8,
+    resp_zid: u8,
+) -> (EstablishedPair, SessionFsmEngine) {
+    establish_pair(
+        init_zid,
+        resp_zid,
+        false,
+        false,
+        |_| {},
+        |recorder| -> Arc<dyn BoxedLinkDriver + Send + Sync> { recorder },
+    )
+    .await
 }
 
 /// [`establish_capability_pair_between`], offering nothing, whose responding session writes to
@@ -637,11 +662,64 @@ pub async fn establish_pair_through(
     resp_zid: u8,
     wrap: impl FnOnce(Arc<LifecycleRecordingDriver>) -> Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> EstablishedPair {
-    establish_pair(init_zid, resp_zid, false, false, |_| {}, wrap).await
+    establish_pair(init_zid, resp_zid, false, false, |_| {}, wrap)
+        .await
+        .0
 }
 
-/// The one handshake drive of [`establish_capability_pair_between`] and
-/// [`establish_pair_through`].
+/// What the responding session's drive reads of what the initiating session sends in `send`:
+/// each frame the initiator writes meanwhile, handed to the responder through `engine` (the
+/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, a unit's
+/// parked rest read before the next frame as the drive reads it. A test hands the outcomes to
+/// whatever dispatches the responder's events, as the responder's drive would.
+pub async fn hand_responder(
+    pair: &EstablishedPair,
+    engine: &mut SessionFsmEngine,
+    send: impl FnOnce(&SessionLinkActions),
+) -> Vec<DriverLoopOutcome> {
+    let before = pair.init_driver.snapshot().sends.len();
+    send(pair.init_actions.as_ref());
+    let frames: Vec<LinkEvent> = pair
+        .init_driver
+        .snapshot()
+        .sends
+        .iter()
+        .skip(before)
+        .map(|(bytes, _)| LinkEvent::Rx(RxFrame::new(bytes.clone())))
+        .collect();
+    let written = frames.len();
+    let mut link = QueueDriver::with(frames);
+    let mut outcomes = Vec::with_capacity(written);
+    for _ in 0..written {
+        outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
+        while pair.resp_actions.holds_pending_batch() {
+            outcomes.push(poll_and_dispatch_one(&mut link, &pair.resp_actions, engine).await);
+        }
+    }
+    outcomes
+}
+
+/// [`hand_responder`] of the initiator declaring a subscriber on `keyexpr`, named whole on the
+/// wire, under `id`: what a session's peer tells it when the peer subscribes. Panics when the
+/// initiator refuses the declaration, which a build without `declare-subscriber` does.
+pub async fn peer_declares_subscriber(
+    pair: &EstablishedPair,
+    engine: &mut SessionFsmEngine,
+    id: u32,
+    keyexpr: &str,
+) -> Vec<DriverLoopOutcome> {
+    hand_responder(pair, engine, |peer| {
+        peer.with_outbound_key(0, Some(keyexpr), |key| {
+            peer.send_declare_subscriber(id, key)
+        })
+        .expect("the peer declares its subscriber");
+    })
+    .await
+}
+
+/// The one handshake drive of [`establish_capability_pair_between`],
+/// [`establish_pair_through`] and [`establish_pair_with_responder_engine`]: the pair, and the
+/// responding session's engine.
 async fn establish_pair(
     init_zid: u8,
     resp_zid: u8,
@@ -649,7 +727,7 @@ async fn establish_pair(
     resp_offer: bool,
     apply_offer: impl Fn(&Arc<SessionLinkActions>),
     wrap_resp: impl FnOnce(Arc<LifecycleRecordingDriver>) -> Arc<dyn BoxedLinkDriver + Send + Sync>,
-) -> EstablishedPair {
+) -> (EstablishedPair, SessionFsmEngine) {
     let init_driver = Arc::new(LifecycleRecordingDriver::default());
     let resp_driver = Arc::new(LifecycleRecordingDriver::default());
 
@@ -712,12 +790,15 @@ async fn establish_pair(
     let mut d = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(open_ack))]);
     poll_and_dispatch_one(&mut d, &init_actions, &mut init_engine).await;
 
-    EstablishedPair {
-        init_actions,
-        resp_actions,
-        init_driver,
-        resp_driver,
-    }
+    (
+        EstablishedPair {
+            init_actions,
+            resp_actions,
+            init_driver,
+            resp_driver,
+        },
+        resp_engine,
+    )
 }
 
 #[cfg(test)]

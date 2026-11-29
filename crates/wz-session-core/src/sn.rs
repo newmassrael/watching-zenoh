@@ -599,6 +599,17 @@ impl<W: WordCell> RxSnWords<W> {
         }
     }
 
+    /// Each channel one before the next number a member's JOIN states for it, on the JOIN's ring.
+    fn seed_pair(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) {
+        let seeds = [
+            (&self.reliable, next_reliable),
+            (&self.best_effort, next_best_effort),
+        ];
+        for (channel, next) in seeds {
+            channel.store(rx_word(Some(decrement(mask, next))), Ordering::Release);
+        }
+    }
+
     fn row(&self) -> RxSn {
         RxSn {
             reliable: word_rx(self.reliable.load(Ordering::Acquire)),
@@ -630,17 +641,19 @@ impl<W: WordCell> RxSnWords<W> {
     }
 }
 
-/// The unicast inbound SN gates of [`RxConduits`] and the ring they judge on, each a word of the
-/// runtime's (`SessionRuntime::Word`: an atomic where threads hold the session, a cell where one
-/// task does) and none under a lock: every inbound `Frame` and `Fragment` is judged here, with a
-/// load and a compare-and-swap of its channel's word. The receives of an aggregated session's
-/// links judge one set of gates; the compare-and-swap orders two that judge one channel at once.
+/// The inbound SN gates of [`RxConduits`] and the ring they judge on, a link's for its one peer
+/// and a group's for each member, each a word of the runtime's (`SessionRuntime::Word`: an atomic
+/// where threads hold the session, a cell where one task does) and none under a lock: every
+/// inbound `Frame` and `Fragment` is judged here, with a load and a compare-and-swap of its
+/// channel's word. The receives of an aggregated session's links judge one set of gates; the
+/// compare-and-swap orders two that judge one channel at once.
 ///
-/// The ring is the one the peer's capabilities give, and the writer of those capabilities keeps it
-/// in step with them, so a frame reads no row of the session's facts for it. A seed and a clear
-/// write every channel, and neither runs while a frame of the same transport is judged: the seed
-/// is the admitted Open's, before any data frame, and the clear a reopen's, once the transport
-/// is gone.
+/// A link's ring is the one the peer's capabilities give, and the writer of those capabilities
+/// keeps it in step with them, so a frame reads no row of the session's facts for it; a member's
+/// is the one its JOIN states. A seed and a clear write every channel, and neither runs while a
+/// frame of the same transport is judged: a link's seed is the admitted Open's, before any data
+/// frame, and its clear a reopen's, once the transport is gone; a member's seed is each of its
+/// JOINs', made under the hold of the group's dispatcher its frames are judged under.
 pub struct RxConduitWords<W: WordCell> {
     ring: W,
     #[cfg(feature = "transport-qos")]
@@ -699,6 +712,36 @@ impl<W: WordCell> RxConduitWords<W> {
     /// Seed every conduit one before `initial_sn` on the gates' ring, as [`RxConduits::seed`].
     pub fn seed(&self, initial_sn: Sn) {
         self.hold(Some(decrement(self.ring(), initial_sn)));
+    }
+
+    /// Seed from a member's JOIN that states one pair of next numbers, its DEFAULT conduit's
+    /// (zenoh-pico's `_z_conduit_sn_list_decrement`): the gates judge on the JOIN's ring from now
+    /// on, each channel of the DEFAULT conduit holds one before the number the JOIN states for it,
+    /// and every other conduit the ring's origin, whatever an earlier JOIN of the member seeded
+    /// there (zenoh-pico re-copies the whole `_sn_rx_sns` from every JOIN).
+    pub fn seed_join(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) {
+        self.set_ring(mask);
+        #[cfg(feature = "transport-qos")]
+        self.hold(Some(0));
+        self.select(crate::qos::Priority::DEFAULT)
+            .seed_pair(mask, next_reliable, next_best_effort);
+    }
+
+    /// Seed from a member's JOIN that states a pair of next numbers for every priority: each
+    /// conduit one before its own pair on the JOIN's ring (zenoh's
+    /// `priority_rx[i].sync(next_sns[i])`, multicast/transport.rs), not from one origin as
+    /// [`Self::seed`] seeds a link's, which would refuse as stale a stream whose numbers lie far
+    /// from the DEFAULT conduit's.
+    #[cfg(feature = "transport-qos")]
+    pub fn seed_join_per_priority(
+        &self,
+        mask: Sn,
+        pairs: &[MulticastRxPair; crate::qos::Priority::NUM],
+    ) {
+        self.set_ring(mask);
+        for (conduit, pair) in self.conduits.iter().zip(pairs) {
+            conduit.seed_pair(mask, pair.reliable, pair.best_effort);
+        }
     }
 
     /// Every channel back to having admitted nothing; the ring stays.
@@ -878,130 +921,13 @@ impl MulticastTxConduits {
     }
 }
 
-/// R311y227 — one multicast per-peer RX SN gate pair (last-seen reliable +
-/// best_effort), the raw-[`Sn`] twin of the unicast [`RxSn`] (no unseeded `Option`
-/// state — a multicast slot is ALWAYS JOIN-seeded before any frame). One per
-/// `Priority` conduit inside [`MulticastRxConduits`].
+/// The next numbers a member's JOIN states for one conduit's two channels: a qos JOIN's
+/// extension states one pair for each priority, from which
+/// `RxConduitWords::seed_join_per_priority` seeds the member's gates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MulticastRxPair {
     pub reliable: Sn,
     pub best_effort: Sn,
-}
-
-/// R311y227 — the multicast per-peer RX SN conduits: one [`MulticastRxPair`] per
-/// `Priority` when `transport-qos` compiles (the per-peer RX twin of the TX
-/// [`MulticastTxConduits`], mirroring zenoh's per-peer `priority_rx`,
-/// `io/zenoh-transport/src/multicast/transport.rs`), else the single 2-channel
-/// pair — the pico-faithful multicast default. The array SHAPE is compile-time
-/// (an MCU no-alloc build never compiles `transport-qos`, so a peer table stays
-/// 2-channel). A non-qos peer fills only the DEFAULT conduit (its frames carry no
-/// `ext_qos` → decoded priority DEFAULT), so its gate is identical to the pre-QoS
-/// single pair. The RX mirror of the seed/gate the raw `PeerSlot.rx_sn_*` fields
-/// carried before R311y227.
-#[derive(Debug, Clone, PartialEq, Eq)]
-// Without `transport-qos` the single `conduit` field's `Default` is trivially
-// derivable (clippy::derivable_impls); under the feature the `[_; NUM]` array has
-// no generic `Default`, so the seed-all-conduits default is written by hand below
-// — the same split `RxConduits` uses.
-#[cfg_attr(not(feature = "transport-qos"), derive(Default))]
-pub struct MulticastRxConduits {
-    #[cfg(feature = "transport-qos")]
-    conduits: [MulticastRxPair; crate::qos::Priority::NUM],
-    #[cfg(not(feature = "transport-qos"))]
-    conduit: MulticastRxPair,
-}
-
-#[cfg(feature = "transport-qos")]
-impl Default for MulticastRxConduits {
-    fn default() -> Self {
-        Self {
-            conduits: [MulticastRxPair::default(); crate::qos::Priority::NUM],
-        }
-    }
-}
-
-impl MulticastRxConduits {
-    /// The `(priority)` conduit — `conduits[priority]` under `transport-qos`, the
-    /// single conduit otherwise (priority ignored, no cfg-skew — mirrors
-    /// [`RxConduits::select_mut`] / [`MulticastTxConduits::select_mut`]).
-    #[inline]
-    fn select_mut(&mut self, _priority: crate::qos::Priority) -> &mut MulticastRxPair {
-        #[cfg(feature = "transport-qos")]
-        {
-            _priority.of_mut(&mut self.conduits)
-        }
-        #[cfg(not(feature = "transport-qos"))]
-        {
-            &mut self.conduit
-        }
-    }
-
-    /// Seed the DEFAULT conduit's two channels one before the JOIN-advertised
-    /// `next_sn_*` — the NON-qos path (a non-qos peer advertises a single 2-channel
-    /// pair; zenoh-pico `_z_conduit_sn_list_decrement`). Every other conduit stays
-    /// at 0: a non-qos peer never sends a non-DEFAULT frame. Identical to the
-    /// pre-R311y227 `PeerSlot::seed_from_join` 2-SN seed.
-    pub fn seed_plain(&mut self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) {
-        // JOIN-authoritative reset: a non-qos peer advertises ONLY the DEFAULT
-        // 2-channel pair, so every OTHER conduit returns to its unseeded baseline.
-        // This clears any stale non-DEFAULT baseline a recycled slot — or a peer
-        // that was qos on a PRIOR JOIN and re-JOINs non-qos (or whose qos ext
-        // fails to parse) — left behind, closing the re-JOIN-consistency gap the
-        // R311y227 review flagged. pico re-copies the whole `_sn_rx_sns` from every
-        // JOIN (multicast/rx.c:453-456), so a full reset is the faithful model.
-        *self = Self::default();
-        let d = self.select_mut(crate::qos::Priority::DEFAULT);
-        d.reliable = decrement(mask, next_reliable);
-        d.best_effort = decrement(mask, next_best_effort);
-    }
-
-    /// Seed EVERY priority conduit one before its OWN JOIN-advertised `next_sn`
-    /// pair — the qos path. The JOIN `ext_qos` carries `Priority::NUM` DISTINCT
-    /// pairs, so each conduit gates on its own origin; this is NOT the single-origin
-    /// unicast [`RxConduits::seed`] (mirror-latent-gap: a shared origin would
-    /// stale-drop the high-priority stream whose SN sits far from the low's).
-    /// zenoh `priority_rx[i].sync(next_sns[i])`, multicast/transport.rs.
-    #[cfg(feature = "transport-qos")]
-    pub fn seed_per_priority(
-        &mut self,
-        mask: Sn,
-        pairs: &[MulticastRxPair; crate::qos::Priority::NUM],
-    ) {
-        for (c, p) in self.conduits.iter_mut().zip(pairs.iter()) {
-            c.reliable = decrement(mask, p.reliable);
-            c.best_effort = decrement(mask, p.best_effort);
-        }
-    }
-
-    /// Admit one inbound frame SN on its `(priority, reliable)` conduit — the
-    /// half-window [`precedes`] gate against THAT conduit's last-seen SN; a pass
-    /// advances the baseline. `false` = stale / duplicate / reordered (the caller
-    /// drops the frame). Under a non-qos peer `priority` is DEFAULT and only the
-    /// DEFAULT conduit is ever exercised, so this is byte-identical to the
-    /// pre-R311y227 single-pair `precedes`-then-store gate.
-    pub fn admit(
-        &mut self,
-        priority: crate::qos::Priority,
-        mask: Sn,
-        reliable: bool,
-        sn: Sn,
-    ) -> bool {
-        let pair = self.select_mut(priority);
-        let last = if reliable {
-            pair.reliable
-        } else {
-            pair.best_effort
-        };
-        if !precedes(mask, last, sn) {
-            return false;
-        }
-        if reliable {
-            pair.reliable = sn;
-        } else {
-            pair.best_effort = sn;
-        }
-        true
-    }
 }
 
 #[cfg(test)]
@@ -1597,20 +1523,16 @@ mod tests {
         assert_eq!(tx.mint(Priority::DEFAULT, true), 4);
     }
 
-    /// R311y227 — the multicast per-peer RX conduits gate INDEPENDENTLY (the RX
-    /// twin of `rx_conduits_gate_independently_per_priority`, seeded from a qos
-    /// peer's DISTINCT per-priority JOIN SNs): a high-priority frame at SN=205 and
-    /// a low-priority frame at a much lower SN=6 BOTH admit, because each gates on
-    /// its own conduit seeded from its own advertised origin. The pre-R311y227
-    /// single gate would drop the low frame as out-of-window after the high.
+    /// A member's gates, seeded from a qos JOIN's DISTINCT pair per priority, judge each priority
+    /// on its own origin: a high-priority frame at SN=205 and a low-priority frame at a much lower
+    /// SN=6 BOTH admit. Turned red by a per-priority seed that seeds every conduit from one origin,
+    /// as a link's seed does, which drops the low frame as stale after the high one.
     #[cfg(feature = "transport-qos")]
     #[test]
-    fn mcast_rx_conduits_gate_independently_per_priority() {
+    fn member_gates_judge_each_priority_on_its_own_origin() {
         use crate::qos::Priority;
         let mask = mask_from_res(0x02);
-        let mut rx = MulticastRxConduits::default();
-        // Seed each conduit from its OWN advertised next-SN (RealTime near 200,
-        // Background near 5) — the per-priority seed, NOT a shared origin.
+        let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
         let mut pairs = [MulticastRxPair::default(); Priority::NUM];
         pairs[Priority::RealTime as usize] = MulticastRxPair {
             reliable: 200,
@@ -1620,48 +1542,107 @@ mod tests {
             reliable: 5,
             best_effort: 0,
         };
-        rx.seed_per_priority(mask, &pairs);
-        // High conduit admits its forward SN=205 (baseline was 199).
-        assert!(rx.admit(Priority::RealTime, mask, true, 205));
-        // Low conduit still admits the FAR-LOWER SN=6 off its own baseline (4) — a
-        // shared gate would have advanced to 205 and dropped 6 as stale.
-        assert!(
-            rx.admit(Priority::Background, mask, true, 6),
+        rx.seed_join_per_priority(mask, &pairs);
+        assert_eq!(rx.ring(), mask, "the JOIN's ring is the one judged on");
+        assert_eq!(
+            rx.admit_judged(Priority::RealTime, true, 205),
+            RxAdmit::Gap { missing: 5 },
+            "the high conduit admits its forward SN off its own baseline, 199"
+        );
+        assert_eq!(
+            rx.admit_judged(Priority::Background, true, 6),
+            RxAdmit::Gap { missing: 1 },
             "the low conduit gates on its own origin, independent of high"
         );
-        // Within each conduit the half-window duplicate gate still holds.
-        assert!(
-            !rx.admit(Priority::RealTime, mask, true, 205),
-            "high dup is stale"
+        assert_eq!(
+            rx.admit_judged(Priority::RealTime, true, 205),
+            RxAdmit::Stale
         );
-        assert!(
-            !rx.admit(Priority::Background, mask, true, 6),
-            "low dup is stale"
+        assert_eq!(
+            rx.admit_judged(Priority::Background, true, 6),
+            RxAdmit::Stale
         );
     }
 
-    /// R311y227 — the non-qos `seed_plain` seeds ONLY the DEFAULT conduit from the
-    /// base 2-channel `next_sn` (the pico-faithful path a non-qos peer advertises),
-    /// leaving the gate byte-identical to the pre-R311y227 single pair.
+    /// A JOIN that states one pair seeds the DEFAULT conduit's two channels, each from its own
+    /// number, on the JOIN's ring. Turned red by a seed that holds both channels at one number, or
+    /// keeps the ring the gates were built on.
     #[test]
-    fn mcast_rx_conduits_seed_plain_gates_default_conduit() {
+    fn a_plain_join_seeds_the_default_conduits_two_channels() {
         use crate::qos::Priority;
         let mask = mask_from_res(0x02);
-        let mut rx = MulticastRxConduits::default();
-        rx.seed_plain(mask, 10, 20); // next_reliable=10, next_best_effort=20
-        assert!(
-            rx.admit(Priority::DEFAULT, mask, true, 10),
-            "first reliable at 10 admits"
+        let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
+        rx.seed_join(mask, 10, 20);
+        assert_eq!(rx.ring(), mask);
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, true, 10),
+            RxAdmit::Accept
         );
-        assert!(
-            !rx.admit(Priority::DEFAULT, mask, true, 10),
-            "duplicate stale"
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, true, 10),
+            RxAdmit::Stale,
+            "a duplicate is stale"
         );
-        assert!(
-            rx.admit(Priority::DEFAULT, mask, false, 20),
-            "first best-effort at 20 admits"
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, false, 20),
+            RxAdmit::Accept,
+            "the best-effort channel holds its own number"
         );
     }
+
+    /// A member's gates judge on the ring its JOIN states: on the 7-bit ring the step from `0x7F`
+    /// to 0 is the next frame, and a frame half the ring ahead is stale. Turned red by a seed that
+    /// leaves the ring the gates were built on (a ring of 0 refuses every frame).
+    #[test]
+    fn a_member_judges_on_the_ring_its_join_states() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x00);
+        let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
+        rx.seed_join(mask, 0x7F, 0);
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, true, 0x7F),
+            RxAdmit::Accept
+        );
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, true, 0),
+            RxAdmit::Accept,
+            "the seam of the JOIN's ring"
+        );
+        assert_eq!(
+            rx.admit_judged(Priority::DEFAULT, true, 0x40),
+            RxAdmit::Stale
+        );
+    }
+
+    /// A member that JOINs again stating one pair, after a JOIN that stated one per priority,
+    /// has every other conduit back at the ring's origin. Turned red by a plain seed that leaves
+    /// the other conduits as the earlier JOIN seeded them: from there a frame at SN=5 is behind
+    /// by more than half the ring and stale.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_plain_join_puts_every_other_conduit_back_at_the_origin() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
+        let mut pairs = [MulticastRxPair::default(); Priority::NUM];
+        pairs[Priority::RealTime as usize] = MulticastRxPair {
+            reliable: 0x0800_0000,
+            best_effort: 0,
+        };
+        rx.seed_join_per_priority(mask, &pairs);
+        rx.seed_join(mask, 10, 20);
+        assert_eq!(
+            rx.admit_judged(Priority::RealTime, true, 5),
+            RxAdmit::Gap { missing: 4 },
+            "judged from the origin"
+        );
+        assert_eq!(
+            rx.admit_judged(Priority::Background, true, 0),
+            RxAdmit::Stale,
+            "a frame at the origin is not past it"
+        );
+    }
+
     /// The word follows the domain: 64 bits where `bits-64` is allowed, 32
     /// bits otherwise, and the widest ring the build runs is the one the
     /// domain allows.

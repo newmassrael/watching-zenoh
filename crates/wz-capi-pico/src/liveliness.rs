@@ -43,7 +43,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-use crate::keyexpr::{declared_of, outbound_keyexpr, DeclaredKeyexpr, EntityKey};
+use crate::keyexpr::{declared_of, DeclaredKeyexpr, EntityKey};
 // The engine's operations, which a build of the cooperative engine reaches as its own type; a
 // build that reaches it as the port's object calls them on that object.
 #[cfg(not(feature = "engine-tokio"))]
@@ -208,14 +208,14 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
         if token.is_null() {
             return Z_ERR_NULL;
         }
-        // A closed session takes no declaration.
-        let handle = match crate::session::open_session_handle(zs) {
-            Ok(handle) => handle,
-            Err(code) => return code,
-        };
-        // The gate every declaration takes: a key not in canon form is `Z_EINVAL`.
-        let ke = match outbound_keyexpr(keyexpr) {
-            Ok(key) => key,
+        // A closed session takes no declaration, and the gate every declaration takes refuses a
+        // key not in canon form with `Z_EINVAL`.
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Refuse,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
         // The token's place is taken from its session before it is declared, so a session with
@@ -388,8 +388,8 @@ unsafe fn declare_liveliness_subscriber_with(
     *owned = z_owned_closure_sample_t::null_value();
 
     // A closed session takes no declaration; the closure consumed above runs its drop.
-    let handle = crate::session::open_session_handle(zs)?;
-    let ke = outbound_keyexpr(keyexpr)?;
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     // A NULL options pointer is pico's "defaults", not an error.
     let history = !options.is_null() && (*options).history;
     let engine = engine_held(handle);
@@ -628,22 +628,17 @@ pub unsafe extern "C" fn z_liveliness_get(
         // a tiny one and expires the snapshot immediately.
         let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
 
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the
-        // interest by construction; the gate is carried anyway so this plane
-        // uses the same admission rule as `z_get` rather than a second one that
-        // could drift.
-        // The gate keeps the one copy of the key the get asks under, where the session keeps its
-        // keys, and the get is sent naming the gate's, as `z_get` sends its own: one text.
+        // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
+        // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
+        // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
+        // the session keeps its keys, and judges by the rule a query's door gate judges by.
         let engine = engine_held(handle);
         let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
-            Ok(query_keyexpr) => crate::get::ReplyGate {
-                query_keyexpr,
-                anyke: false,
-            },
+            Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
             Err(code) => return code,
         };
 
-        // The place, the cancellation, each leg's ownership and the order they drop in are the
+        // The place, the cancellation, the callback's ownership and the order they drop in are the
         // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
         // issued, as upstream does (`src/net/liveliness.c:341` registers it before
         // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
@@ -652,10 +647,24 @@ pub unsafe extern "C" fn z_liveliness_get(
             engine,
             crate::object_slot::Kind::LivelinessGet,
             closure,
-            gate,
+            ke,
+            Some(gate),
             token.map(wz_capi_port::cancellation::TokenRef::shared),
-            |asked, fan, leg| {
-                engine.liveliness_get_on_wire(asked, &WireKey::literal(), timeout_ms, fan, leg)
+            &mut |asked, fan, callback| {
+                engine.liveliness_get_on_wire(
+                    wz_capi_port::LivelinessGetAsk {
+                        keyexpr: asked,
+                        wire: &WireKey::literal(),
+                        timeout_ms,
+                        // zenoh-pico's liveliness get keeps no deadline at all
+                        // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                        // `_ZP_UNUSED(timeout_ms);`) and never hands an error reply: the
+                        // deadline wz keeps ends it with the drop alone.
+                        told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                    },
+                    fan,
+                    callback,
+                )
             },
         )
     })

@@ -112,8 +112,8 @@ impl z_owned_closure_matching_status_t {
 /// The engine calls it from more than one thread (the thread that delivers, and the program's own
 /// inside a declare, where an already-matching listener is told at once), never two calls at
 /// once for one listener: the cooperative engine takes the callback out of the listener's row for
-/// each call, and the tokio engine calls it under its aggregate's lock
-/// (`wz_capi_core::faces::deliver_matching_flip`). Its `drop(context)` runs once, when the engine
+/// each call, and the tokio engine calls it through the cell of the listener's one row in the
+/// node's half, which makes its calls one at a time. Its `drop(context)` runs once, when the engine
 /// lets the callback go after its last call.
 type MatchingCClosure = CClosure<z_closure_matching_status_callback_t>;
 
@@ -146,6 +146,9 @@ pub(crate) struct MatchingKept {
     closure: MatchingCClosure,
     link: FilterLink,
 }
+
+// The closure and the link are each taken out by what holds them, so the place ends nothing.
+impl crate::object_slot::KeptPast for MatchingKept {}
 
 /// A matching listener's place: its handle's state, which the handle lets go of (none for a
 /// background listener, which has no handle), and what is kept past it; the last of the handle,

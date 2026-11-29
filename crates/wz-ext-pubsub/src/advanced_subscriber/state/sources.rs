@@ -12,6 +12,81 @@
 
 use wz_session_core::caps;
 
+/// A row's generation, which a get's tag carries ([`SourceTag`]). The sweep
+/// (`advanced-retention`) lets a source go whatever it waits on, so there it is a count moved on
+/// each time the row is let go of, and a get whose source went finds another count in the row.
+#[cfg(feature = "advanced-retention")]
+type Generation = u32;
+
+/// A row's generation where no sweep runs: a source keeps its row while a get of it is in flight
+/// (it is not idle), so the slot alone names it and the generation is nothing.
+#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Generation;
+
+/// The generation of each row of a table.
+#[cfg(feature = "advanced-retention")]
+struct Generations([Generation; caps::MAX_ADVANCED_SOURCES]);
+
+#[cfg(feature = "advanced-retention")]
+impl Generations {
+    const fn new() -> Self {
+        Self([0; caps::MAX_ADVANCED_SOURCES])
+    }
+
+    fn of(&self, slot: usize) -> Generation {
+        self.0.get(slot).copied().unwrap_or_default()
+    }
+
+    /// The row in `slot` was let go of: a tag made before names it no more.
+    fn let_go(&mut self, slot: usize) {
+        if let Some(generation) = self.0.get_mut(slot) {
+            *generation = generation.wrapping_add(1);
+        }
+    }
+}
+
+/// The generations of a table where no sweep runs: nothing.
+#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
+struct Generations;
+
+#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
+impl Generations {
+    const fn new() -> Self {
+        Self
+    }
+
+    fn of(&self, _slot: usize) -> Generation {
+        Generation
+    }
+}
+
+/// The row of the source a get was asked for, by which the get's end reaches the row again with no
+/// search of the table: its slot in its kind's table and the row's generation, so a get whose
+/// source was let go of while it was in flight reaches no other source that took the row.
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceTag {
+    slot: usize,
+    generation: Generation,
+}
+
+#[cfg(feature = "advanced-recovery")]
+impl SourceTag {
+    /// The tag of the row in `slot` of a table whose generations are `generations`.
+    fn at(generations: &Generations, slot: usize) -> Self {
+        Self {
+            slot,
+            generation: generations.of(slot),
+        }
+    }
+
+    /// The slot of the row.
+    pub(super) fn slot(self) -> usize {
+        self.slot
+    }
+}
+
 /// A source's row: its key, its state, and when it was last met, in its table's own count.
 struct Row<K, V> {
     key: K,
@@ -22,6 +97,9 @@ struct Row<K, V> {
 /// The sources of one kind a subscriber orders at once.
 pub(super) struct Sources<K, V> {
     rows: [Option<Row<K, V>>; caps::MAX_ADVANCED_SOURCES],
+    /// The generation of each row, which a get's tag names it by.
+    #[cfg(feature = "advanced-recovery")]
+    generations: Generations,
     /// How many rows, from the first, have held a source: every row past them is free, so a scan
     /// stops there. A bound the compiler cannot see keeps each scan one loop, where the table's
     /// constant length had it copied out once for each row.
@@ -35,6 +113,8 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     pub(super) fn new() -> Self {
         Self {
             rows: core::array::from_fn(|_| None),
+            #[cfg(feature = "advanced-recovery")]
+            generations: Generations::new(),
             used: 0,
             met: 0,
         }
@@ -66,8 +146,12 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         self.find(key).is_some()
     }
 
-    /// The row of `key` and its slot, if it has one, not counted as met.
-    #[cfg(feature = "advanced-recovery")]
+    /// The row of `key` and its slot, if it has one, not counted as met: the liveliness token's
+    /// word on a timestamped source, which names it by its key alone.
+    #[cfg(any(
+        all(test, feature = "advanced-recovery"),
+        all(feature = "advanced-history", feature = "advanced-retention")
+    ))]
     pub(super) fn get_mut(&mut self, key: &K) -> Option<(usize, &mut V)> {
         let slot = self.find(key)?;
         let row = self.rows.get_mut(slot)?.as_mut()?;
@@ -123,15 +207,36 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         }
     }
 
-    /// Every row, with its slot and key, in the order of the slots.
+    /// The tag of the row in `slot`, which a get asked for the source it holds carries.
     #[cfg(feature = "advanced-recovery")]
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &K, &mut V)> + '_ {
+    pub(super) fn tag(&self, slot: usize) -> SourceTag {
+        SourceTag::at(&self.generations, slot)
+    }
+
+    /// The row `tag` names, while it holds the source the tag was made for: none once that source
+    /// was let go of, when another generation is in the slot, or when the slot holds none.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn tagged_mut(&mut self, tag: SourceTag) -> Option<(&K, &mut V)> {
+        if self.generations.of(tag.slot) != tag.generation {
+            return None;
+        }
+        let row = self.rows.get_mut(tag.slot)?.as_mut()?;
+        Some((&row.key, &mut row.value))
+    }
+
+    /// Every row, with its tag and key, in the order of the slots.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (SourceTag, &K, &mut V)> + '_ {
         let used = self.used;
+        let generations = &self.generations;
         self.rows
             .iter_mut()
             .take(used)
             .enumerate()
-            .filter_map(|(slot, row)| row.as_mut().map(|row| (slot, &row.key, &mut row.value)))
+            .filter_map(move |(slot, row)| {
+                row.as_mut()
+                    .map(|row| (SourceTag::at(generations, slot), &row.key, &mut row.value))
+            })
     }
 
     /// Keep the rows `keep(slot, state)` says to and let the others go; the answer is how many
@@ -147,6 +252,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
             };
             if goes {
                 *row = None;
+                self.generations.let_go(slot);
                 gone += 1;
             }
         }
@@ -260,6 +366,59 @@ mod tests {
             table.get_mut(&1).map(|(slot, value)| (slot, *value)),
             Some((1, 1))
         );
+    }
+
+    /// A tag reaches the row it was made for, with its key, and a tag of a slot that holds no
+    /// source reaches nothing; the walk of the rows carries the tags the table makes for them.
+    /// Turned red by a lookup that reads another slot than the tag names.
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn a_tag_reaches_the_row_it_was_made_for() {
+        const { assert!(caps::MAX_ADVANCED_SOURCES >= 4, "the case needs four rows") };
+        let mut table = Sources::new();
+        for key in 0..3 {
+            meet(&mut table, key);
+        }
+        let tag = table.tag(1);
+        assert_eq!(tag.slot(), 1);
+        assert_eq!(
+            table.tagged_mut(tag).map(|(key, value)| (*key, *value)),
+            Some((1, 1))
+        );
+        let never_held = table.tag(caps::MAX_ADVANCED_SOURCES - 1);
+        assert!(
+            table.tagged_mut(never_held).is_none(),
+            "a slot that holds no source"
+        );
+        let walked: Vec<SourceTag> = table.iter_mut().map(|(tag, _, _)| tag).collect();
+        assert_eq!(walked, [table.tag(0), table.tag(1), table.tag(2)]);
+    }
+
+    /// A tag made for a source the sweep let go of reaches nothing, not even the source that took
+    /// its row next, which a tag of its own reaches. Turned red by a sweep that leaves the row's
+    /// generation where it was (`Generations::let_go` in `retain`): the old tag would reach the
+    /// new source and close a get that is not its own.
+    #[cfg(feature = "advanced-retention")]
+    #[test]
+    fn a_tag_of_a_source_let_go_reaches_nothing_after() {
+        let mut table = Sources::new();
+        for key in 0..3 {
+            meet(&mut table, key);
+        }
+        let old = table.tag(1);
+        assert_eq!(table.retain(|slot, _| slot != 1), 1);
+        assert_eq!(
+            meet(&mut table, 9),
+            Some(1),
+            "the new source takes the row let go"
+        );
+        assert!(
+            table.tagged_mut(old).is_none(),
+            "the old source's tag reaches nothing"
+        );
+        let new = table.tag(1);
+        assert_ne!(new, old);
+        assert_eq!(table.tagged_mut(new).map(|(key, _)| *key), Some(9));
     }
 
     #[cfg(feature = "advanced-retention")]

@@ -186,6 +186,14 @@ impl Slots<'_> {
         Some(Core::rank(self.meta, at))
     }
 
+    /// Whether a slot holds the row `row` names, `row` the bits of its handle, live or retired
+    /// while it is pinned: [`SlotMap::holds_slot`] of it.
+    pub fn holds(self, row: NonZeroU32) -> bool {
+        Handle::<()>::from_bits(row).is_some_and(|handle| {
+            Core::find(self.meta, handle.place(), handle.generation, true).is_some()
+        })
+    }
+
     /// The bits of the handle of the live row at `rank` in slot order: the row
     /// [`SlotMap::nth_live`] finds.
     pub fn nth_live(self, rank: usize) -> Option<NonZeroU32> {

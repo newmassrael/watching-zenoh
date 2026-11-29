@@ -117,6 +117,7 @@ use crate::keyexpr_match::keyexpr_intersects_text;
 use crate::keyexpr_match::{
     keyexpr_intersects_asked, keyexpr_intersects_text_with, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS,
 };
+use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 use crate::row_pool::{PeerSeq, RowList, RowRead};
@@ -274,6 +275,8 @@ struct Subscriber<C, P: Storage = Profile> {
     /// dispatch invariant (every inbound Push is treated as remote
     /// until self-publish loopback lands in a future round).
     allowed_origin: crate::locality::Locality,
+    /// The links the subscriber hears, read beside its locality where the faces share the table.
+    links: RowLinks,
     /// The subscriber entity the image declares on this pattern, when the table has a closed key
     /// set: a message is then delivered by the selection of its key and this number, with no
     /// text compared. `None` for an open table, and for a row made before the table was given
@@ -410,6 +413,9 @@ pub struct SubscriberPeer<P: Storage = Profile> {
     /// allowance a message from it is asked against. `None` is a peer not declared, which a closed
     /// image that declares its peers allows nothing.
     class: Option<ClassId>,
+    /// The link of the face this side is, which the rows of an application half that several
+    /// faces share admit a message from or not (`RowLinks::admits`). Zero-sized without that half.
+    face: FaceLink,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -626,6 +632,9 @@ struct InterestSide<P: Storage = Profile> {
     /// answered by its `Final` alone, as one whose key is past the bound is.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     keys: P::Keys,
+    /// The link of the face this side answers: a subscription restricted to some links is told
+    /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
+    face: FaceLink,
 }
 
 /// The rows of a side's interests, in the policy's sequence of a peer's rows.
@@ -781,10 +790,15 @@ fn subscription_matches_interest(pattern: &str, interest: Option<&str>) -> bool 
     }
 }
 
-/// Whether any subscription of `subs` intersects the interest `pattern` (`None` = match-all).
+/// Whether any subscription of `subs` a peer through `face` may be told of intersects the interest
+/// `pattern` (`None` = match-all).
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-fn any_matches<L: LocalSubscribers + ?Sized>(subs: &L, pattern: Option<&str>) -> bool {
-    subs.any_subscription(&mut |_, sub_pattern, _| {
+fn any_matches<L: LocalSubscribers + ?Sized>(
+    subs: &L,
+    pattern: Option<&str>,
+    face: FaceLink,
+) -> bool {
+    subs.any_subscription(face, &mut |_, sub_pattern, _| {
         subscription_matches_interest(sub_pattern, pattern)
     })
 }
@@ -1086,10 +1100,24 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ///
     /// Once the table has handed out every `u32` declaration id it refuses
     /// with [`RegisterError::IdsExhausted`], on every backing.
+    #[inline]
     pub fn register_sink(
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
+        sink: C,
+    ) -> Result<SubscriptionId, RegisterError> {
+        self.register_sink_linked(keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_sink`] of a subscriber that hears only the faces whose links `links`
+    /// admits ([`RowLinks::admits`]): what a table that several faces share registers a restricted
+    /// entity with. It refuses as `register_sink` does.
+    pub fn register_sink_linked(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
@@ -1151,6 +1179,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
                 pattern: key,
                 pattern_facts,
                 allowed_origin,
+                links,
                 entity,
                 sink,
             })
@@ -1548,7 +1577,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             view.keyexpr(),
-            false,
+            HeardFrom::Session,
             false,
             |id, row| {
                 SampleDelivery::<C, _>::deliver(&mut (), id, row, view, turn);
@@ -1566,6 +1595,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         &mut self,
         key: KeyId,
         text: &str,
+        face: FaceLink,
         deliver: impl FnMut(SubscriptionId, RowAccess<'_, C>),
     ) -> Option<usize> {
         #[cfg(feature = "key-set-closed")]
@@ -1576,12 +1606,13 @@ impl<C, P: Storage> SubscriberTable<C, P> {
                 catalogue,
                 key,
                 text,
+                face,
                 deliver,
             ))
         }
         #[cfg(not(feature = "key-set-closed"))]
         {
-            let _ = (key, text, deliver);
+            let _ = (key, text, face, deliver);
             None
         }
     }
@@ -1627,7 +1658,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             subs.deliver_from_peer(
                 sample.keyexpr(),
                 self.class,
-                PeerDelivery::default(),
+                PeerDelivery {
+                    face: self.face,
+                    ..PeerDelivery::default()
+                },
                 |id, row| {
                     cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
@@ -2404,12 +2438,13 @@ fn fire_by_selection<C, P: Storage>(
     catalogue: &crate::key_catalogue::KeyCatalogue<'_>,
     key: KeyId,
     text: &str,
+    face: FaceLink,
     mut deliver: impl FnMut(SubscriptionId, RowAccess<'_, C>),
 ) -> usize {
     let selection = catalogue.selection(key, EntityKind::Subscriber);
     let mut fired = 0usize;
     for subscriber in subscribers.iter_mut() {
-        if !subscriber.allowed_origin.allows_remote() {
+        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.admits(face) {
             continue;
         }
         let reached = match subscriber.entity {
@@ -2446,9 +2481,10 @@ const fn memo_slots<P: Storage>(stated: usize) -> usize {
 struct MemoSlot<P: Storage> {
     /// The table epoch the answer was worked out at.
     epoch: u64,
-    /// The locality the answer was worked out for: wire-arrived and local-origin
-    /// deliveries filter on different sides of a subscriber's `allowed_origin`.
-    remote: bool,
+    /// The origin the answer was worked out for: wire-arrived and local-origin deliveries filter
+    /// on different sides of a subscriber's `allowed_origin`, and a peer's message is heard only
+    /// by the rows whose links admit the face it came in on.
+    heard: HeardFrom,
     /// The key. Where the policy fixes capacity it holds `MATCH_MEMO_KEY_BYTES`, and a longer key
     /// is not remembered (it is matched each time it arrives).
     key: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P>,
@@ -2457,10 +2493,9 @@ struct MemoSlot<P: Storage> {
 }
 
 impl<P: Storage> MemoSlot<P> {
-    /// Whether the slot's answer holds for a delivery at `epoch` that arrived from the wire
-    /// (`remote`) or not.
-    fn answers(&self, epoch: u64, remote: bool) -> bool {
-        self.epoch == epoch && self.remote == remote
+    /// Whether the slot's answer holds for a delivery at `epoch` from the origin `heard`.
+    fn answers(&self, epoch: u64, heard: HeardFrom) -> bool {
+        self.epoch == epoch && self.heard == heard
     }
 }
 
@@ -2554,6 +2589,37 @@ pub(crate) struct RowRef<'a> {
     pub(crate) pattern: &'a str,
     pub(crate) facts: KeyFacts,
     pub(crate) origin: crate::locality::Locality,
+    /// The faces a peer's message reaches the row through.
+    pub(crate) links: RowLinks,
+}
+
+/// Where a message the subscribers are matched against comes from: the session itself, or a peer
+/// through the face whose link [`FaceLink`] names, which a row hears only when its links admit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeardFrom {
+    /// The session's own publish.
+    Session,
+    /// A peer's message, through the face of this link.
+    Peer(FaceLink),
+}
+
+impl HeardFrom {
+    /// From a peer through `face` when `remote`, else from the session.
+    pub const fn remote_through(remote: bool, face: FaceLink) -> Self {
+        if remote {
+            Self::Peer(face)
+        } else {
+            Self::Session
+        }
+    }
+}
+
+/// Who a peer's message delivered through a kept answer came from: the row of the image's
+/// allowance the session found for the peer, and the face it came in on.
+#[derive(Clone, Copy)]
+pub(crate) struct PeerOf {
+    pub(crate) class: Option<ClassId>,
+    pub(crate) face: FaceLink,
 }
 
 /// The rows of a table of the session's subscribers, by position, as the receive path reads them:
@@ -2589,6 +2655,7 @@ impl<C, P: Storage> Subscriber<C, P> {
             pattern: &self.pattern,
             facts: self.pattern_facts,
             origin: self.allowed_origin,
+            links: self.links,
         }
     }
 }
@@ -2608,6 +2675,7 @@ impl<C, P: Storage> SubscriberRows
                 pattern: &subscriber.pattern,
                 facts: subscriber.pattern_facts,
                 origin: subscriber.allowed_origin,
+                links: subscriber.links,
             };
             f(
                 position,
@@ -2645,6 +2713,13 @@ pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
     })
 }
 
+/// [`any_local_match`] over every row, whatever origin it accepts.
+#[cfg(feature = "shared-application-half")]
+pub(crate) fn any_local_match_any_origin<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+    let facts = KeyFacts::of(key);
+    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+}
+
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
 /// holding other fields of the registry borrowed (the in-place delivery, whose keyexpr may be the
 /// peer table's own literal) can fire with them still borrowed. A key remembered at this epoch
@@ -2664,25 +2739,23 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     memo: &mut MatchMemo<P>,
     epoch: u64,
     key: &str,
-    is_remote: bool,
+    heard: HeardFrom,
     repeats_previous: bool,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     // No slots: the memory is out, and the message is matched by the scan alone.
     if memo.slot_count() == 0 {
-        return scan_subscribers(rows, key, is_remote, deliver, |_| {}).unwrap_or(0);
+        return scan_subscribers(rows, key, heard, deliver, |_| {}).unwrap_or(0);
     }
     let last = memo.last_answer().filter(|&at| {
         memo.slots
             .get(at)
             .and_then(Option::as_ref)
-            .is_some_and(|slot| {
-                slot.answers(epoch, is_remote) && (repeats_previous || slot.key == key)
-            })
+            .is_some_and(|slot| slot.answers(epoch, heard) && (repeats_previous || slot.key == key))
     });
     let at = last.unwrap_or_else(|| memo.slot_of(key));
     if let Some(Some(slot)) = memo.slots.get(at) {
-        if last.is_some() || (slot.answers(epoch, is_remote) && slot.key == key) {
+        if last.is_some() || (slot.answers(epoch, heard) && slot.key == key) {
             // The field, as `answered_by` writes it: `slot` still borrows the slots.
             memo.last_at = at.saturating_add(1);
             for position in slot.hits.iter() {
@@ -2699,7 +2772,7 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     // remembered.
     let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
     let mut every_hit_noted = true;
-    let Some(fired) = scan_subscribers(rows, key, is_remote, deliver, |position| {
+    let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
         // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
         // cut to fit would name another subscriber, so a key that matched one there is
         // delivered by this scan and not remembered (a table of a fixed-capacity build never
@@ -2729,7 +2802,7 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     };
     *entry = Some(MemoSlot {
         epoch,
-        remote: is_remote,
+        heard,
         key: text,
         hits,
     });
@@ -2754,7 +2827,7 @@ pub(crate) fn fire_into_marked<R: SubscriberRows>(
     epoch: u64,
     key: &str,
     gate: &mut KeyGate<'_>,
-    class: Option<ClassId>,
+    peer: PeerOf,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     if let Some(set) = mark.answer(epoch) {
@@ -2768,7 +2841,7 @@ pub(crate) fn fire_into_marked<R: SubscriberRows>(
         }
         return fired;
     }
-    fire_into_marked_afresh(rows, mark, epoch, key, gate, class, deliver)
+    fire_into_marked_afresh(rows, mark, epoch, key, gate, peer, deliver)
 }
 
 /// [`fire_into_marked`] of a key whose places `mark` does not keep at `epoch`: a refusal kept
@@ -2780,20 +2853,20 @@ fn fire_into_marked_afresh<R: SubscriberRows>(
     epoch: u64,
     key: &str,
     gate: &mut KeyGate<'_>,
-    class: Option<ClassId>,
+    peer: PeerOf,
     deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     if let Some(counter) = mark.refusal(epoch) {
         gate.count_refusal(counter);
         return 0;
     }
-    if let Err(why) = peer_admission(gate, key, class) {
+    if let Err(why) = peer_admission(gate, key, peer.class) {
         mark.keep_refused(epoch, why.counter());
         return 0;
     }
     let mut set = crate::match_set::SubscriberSet::EMPTY;
     let mut whole = true;
-    let Some(fired) = scan_subscribers(rows, key, true, deliver, |place| {
+    let Some(fired) = scan_subscribers(rows, key, HeardFrom::Peer(peer.face), deliver, |place| {
         whole &= set.insert(place);
     }) else {
         return 0;
@@ -2813,26 +2886,29 @@ pub(crate) fn past_matcher_depth(keyexpr: &str, facts: KeyFacts) -> bool {
         && keyexpr.split('/').count() > MAX_KEYEXPR_CHUNKS
 }
 
-/// Whether a message on `keyexpr`, read as `facts`, from a peer when `is_remote` and from the
-/// session itself otherwise, reaches the subscriber `row`: its locality admits the origin and its
+/// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
+/// its locality admits the origin, its links admit the face a peer's message came in on, and its
 /// pattern intersects the key. The rule of every walk of the subscribers ([`scan_subscribers`]
 /// and the walk that pins one row at a time).
 pub(crate) fn row_reaches(
     row: &RowRef<'_>,
     keyexpr: &str,
     facts: KeyFacts,
-    is_remote: bool,
+    heard: HeardFrom,
 ) -> bool {
-    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), is_remote)
+    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
 }
 
 /// [`row_reaches`] for a key whose facts are read only where a row's answer needs them
 /// ([`AskedKey`]): the one rule, which a walk over every row asks with the key it keeps.
-pub(crate) fn row_reaches_asked(row: &RowRef<'_>, key: &mut AskedKey<'_>, is_remote: bool) -> bool {
-    let pass = if is_remote {
-        row.origin.allows_remote()
-    } else {
-        row.origin.allows_local()
+pub(crate) fn row_reaches_asked(
+    row: &RowRef<'_>,
+    key: &mut AskedKey<'_>,
+    heard: HeardFrom,
+) -> bool {
+    let pass = match heard {
+        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.admits(face),
+        HeardFrom::Session => row.origin.allows_local(),
     };
     // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
     // applies the fixed backing's depth bound to it, the same defensive
@@ -2850,7 +2926,7 @@ pub(crate) fn row_reaches_asked(row: &RowRef<'_>, key: &mut AskedKey<'_>, is_rem
 pub(crate) fn scan_subscribers<R: SubscriberRows>(
     rows: &mut R,
     keyexpr: &str,
-    is_remote: bool,
+    heard: HeardFrom,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
     mut hit: impl FnMut(usize),
 ) -> Option<usize> {
@@ -2878,7 +2954,7 @@ pub(crate) fn scan_subscribers<R: SubscriberRows>(
     // (`vendor/zenoh-pico/src/session/keyexpr.c` @ `fast path for identical key expressions`).
     let mut key = AskedKey::new(keyexpr);
     rows.each_row_mut(|position, row, id, sink| {
-        if row_reaches_asked(&row, &mut key, is_remote) {
+        if row_reaches_asked(&row, &mut key, heard) {
             // R311gb-2b — deliver via the DIP seam (borrowed view,
             // no projection step). On MCU the sink is a closed `enum`
             // whose `deliver` injects; on AP a `BoxedSink` closure.
@@ -3118,6 +3194,7 @@ impl<P: Storage> Default for SubscriberPeer<P> {
             #[cfg(feature = "storage-profile")]
             compose: Default::default(),
             class: None,
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3159,6 +3236,7 @@ impl SubscriberPeer<crate::bounded::Static> {
             #[cfg(feature = "storage-profile")]
             compose: (),
             class: None,
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3179,15 +3257,16 @@ unsafe impl crate::bounded::ZeroEmpty for SubscriberPeerRows {}
 /// two handles to the key arena, its aliases' and its interests'.
 pub const SUBSCRIBER_PEER_LINES: usize = 2;
 
-// SAFETY: of the region policy, at all zero bytes: the aliases are a `FixedIdMap` and the interests
-// a static sequence (`ZeroEmpty`), the staging a `LentSeq` of no rows, each key arena handle a
-// `LentKeys` of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), the staging
+// its sequence of no rows, each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
-// one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`);
+// one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
+// the face's link is unnamed (`FaceLink`'s zero byte);
 // the memory of the keys' subscribers keeps no answer (`MatchEntry` with `kept` false);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
-// `ComposeInline` (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
-unsafe impl crate::bounded::ZeroEmpty for SubscriberPeer<crate::bounded::Region> {}
+// its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
 impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
     /// The description of a side at `at` and, in a region, its [`SubscriberPeerRows`] at `rows`:
@@ -3544,6 +3623,27 @@ impl<P: Storage> SubscriberPeer<P> {
     /// The declared peer this session's peer was said to be, `None` when none was.
     pub const fn class(&self) -> Option<ClassId> {
         self.class
+    }
+
+    /// Say which link this side's face came in on, which the rows of an application half that
+    /// several faces share admit its messages by. An answer kept under another link may not hold.
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.face = face;
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        {
+            self.interests.face = face;
+        }
+        #[cfg(all(
+            feature = "storage-profile",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ))]
+        self.matches.forget();
+    }
+
+    /// The link this side's face came in on, [`FaceLink::UNNAMED`] until it is said.
+    pub const fn face_link(&self) -> FaceLink {
+        self.face
     }
 
     /// R311y739 — install OUR id space, the `M=0` half of the pair.
@@ -4119,6 +4219,7 @@ impl<P: Storage> Default for InterestSide<P> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: Default::default(),
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4223,6 +4324,7 @@ impl InterestSide<crate::bounded::Static> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: crate::bounded::InlineKeys,
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4334,7 +4436,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump is one chain too, staged whole or not at all
         // (`Self::stage_concrete_chain` says why): one reply under the
         // interest's own keyexpr where any subscription matches, then its `Final`.
-        let replies: usize = if !any_matches(&*subs, pattern) {
+        let replies: usize = if !any_matches(&*subs, pattern, self.face) {
             0
         } else if !row_held {
             // The aggregate reply resolves its keyexpr and decl id THROUGH
@@ -4416,8 +4518,9 @@ impl<P: Storage> InterestSide<P> {
         interest_id: u64,
         pattern: Option<&str>,
     ) -> usize {
+        let face = self.face;
         let mut replies = 0usize;
-        subs.for_each_subscription(&mut |_, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |_, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
                 replies = replies.saturating_add(1);
             }
@@ -4431,7 +4534,7 @@ impl<P: Storage> InterestSide<P> {
         let start = self.staged.len();
         let mut refused = false;
         let staged = &mut self.staged;
-        subs.for_each_subscription(&mut |subscription_id, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
             if !refused && subscription_matches_interest(sub_pattern, pattern) {
                 refused = staged
                     .push(SubInterestReply::Concrete {
@@ -4510,10 +4613,11 @@ impl<P: Storage> InterestSide<P> {
         // A buffer of its own, as in `push_registered`.
         let mut hits: BoundedVec<u64, { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
             BoundedVec::default();
+        let face = self.face;
         for row in self.rows_ref().into_rows() {
             if row.aggregate
                 && row.announced
-                && !any_matches(subs, Some(&*row.keyexpr))
+                && !any_matches(subs, Some(&*row.keyexpr), face)
                 && hits.push(row.interest_id).is_err()
             {
                 break;
@@ -4775,13 +4879,14 @@ impl<P: Storage> SubscriberPeer<P> {
             staged,
             refusals,
             reply_quota,
+            face,
             ..
         } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             let (interest_id, aggregate, watermark) =
                 (row.interest_id, row.aggregate, row.watermark);
             let mut told = false;
-            subs.for_each_subscription(&mut |subscription_id, pattern, _| {
+            subs.for_each_subscription(*face, &mut |subscription_id, pattern, _| {
                 if subscription_id < watermark
                     || !subscription_matches_interest(pattern, Some(&*row.keyexpr))
                 {
@@ -4862,7 +4967,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let row = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate && row.announced)?;
-        if any_matches(subs, Some(&*row.keyexpr)) {
+        if any_matches(subs, Some(&*row.keyexpr), self.interests.face) {
             return None;
         }
         row.announced = false;
@@ -4885,7 +4990,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 .rows_ref()
                 .into_rows()
                 .find(|row| row.interest_id == *interest_id)
-                .filter(|row| any_matches(subs, Some(&*row.keyexpr)))
+                .filter(|row| any_matches(subs, Some(&*row.keyexpr), self.interests.face))
                 .map(|row| (u64::from(row.aggregate_decl_id), &*row.keyexpr)),
             SubInterestReply::Concrete {
                 subscription_id, ..
@@ -4930,7 +5035,20 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
-        let id = self.register_sink(keyexpr_pattern, allowed_origin, sink)?;
+        self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_sink_for`] of a subscriber that hears, and is told to, only the faces
+    /// whose links `links` admits ([`Self::register_sink_linked`]).
+    pub fn register_sink_for_linked(
+        &mut self,
+        peer: &mut SubscriberPeer<P>,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
+        sink: C,
+    ) -> Result<SubscriptionId, RegisterError> {
+        let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         {
             self.stage_future_subscriber_pushes(&mut peer.interests, id);
@@ -4995,12 +5113,19 @@ pub trait LocalSubscribers {
     /// at least this one.
     fn next_subscription_id(&self) -> u64;
 
-    /// Hand `f` each subscription: its id, its pattern and the origins it hears.
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality));
+    /// Hand `f` each subscription a peer through the face of `to` may be told of (its links
+    /// admit `to`): its id, its pattern and the origins it hears.
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    );
 
-    /// Whether `f` holds for any subscription, asked in registration order until it does.
+    /// Whether `f` holds for any subscription a peer through the face of `to` may be told of,
+    /// asked in registration order until it does.
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool;
 
@@ -5017,6 +5142,11 @@ pub trait LocalSubscribers {
 
     /// Whether a subscription that hears what the session itself publishes intersects `key`.
     fn has_local_matching(&self, key: &str) -> bool;
+
+    /// Whether any subscription intersects `key`, whatever origin it accepts: the local half of
+    /// a matching criterion that counts as zenoh's session does.
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool;
 
     /// Hand `deliver` the sink of each subscription whose pattern intersects `key` and whose
     /// origins admit a sample from the session itself (`local`) or from a peer, in the table's
@@ -5060,6 +5190,7 @@ pub trait LocalSubscribers {
         &mut self,
         key: &str,
         class: Option<ClassId>,
+        face: FaceLink,
         _mark: &mut crate::match_set::MatchEntry,
         deliver: D,
     ) -> usize
@@ -5071,6 +5202,7 @@ pub trait LocalSubscribers {
             class,
             PeerDelivery {
                 no_allocation: true,
+                face,
                 ..PeerDelivery::default()
             },
             deliver,
@@ -5115,6 +5247,9 @@ pub struct PeerDelivery {
     /// The delivery may not allocate (the in-place receive path): a table whose match cache
     /// allocates a slot the first time it sees a key matches afresh instead.
     pub no_allocation: bool,
+    /// The link of the face the message came in on: a row of an application half that several
+    /// faces share hears it only when its links admit this one.
+    pub face: FaceLink,
 }
 
 impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
@@ -5130,8 +5265,12 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         self.next_id
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality)) {
-        for subscriber in self.subscribers.iter() {
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    ) {
+        for subscriber in self.subscribers.iter().filter(|row| row.links.admits(to)) {
             f(
                 subscriber.id.as_u64(),
                 &subscriber.pattern,
@@ -5142,14 +5281,16 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool {
         self.subscribers.iter().any(|subscriber| {
-            f(
-                subscriber.id.as_u64(),
-                &subscriber.pattern,
-                subscriber.allowed_origin,
-            )
+            subscriber.links.admits(to)
+                && f(
+                    subscriber.id.as_u64(),
+                    &subscriber.pattern,
+                    subscriber.allowed_origin,
+                )
         })
     }
 
@@ -5172,6 +5313,11 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         any_local_match(&self.subscribers, key)
     }
 
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        any_local_match_any_origin(&self.subscribers, key)
+    }
+
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
@@ -5184,7 +5330,7 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             key,
-            !local,
+            HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
             deliver,
         )
@@ -5200,18 +5346,19 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         match self.admission(key, true, class) {
             Admission::Refused => return 0,
             Admission::Numbered(id) => {
-                if let Some(fired) = self.deliver_by_selection(id, key, &mut deliver) {
+                if let Some(fired) = self.deliver_by_selection(id, key, how.face, &mut deliver) {
                     return fired;
                 }
             }
             Admission::Matched => {}
         }
+        let heard = HeardFrom::Peer(how.face);
         // A heap table's cache slot allocates the first time it sees a key (the key's text and
         // the list of what it matched): where that is not allowed the key is matched as text,
         // which costs the heap nothing. A fixed table's slots are already in place, so there the
         // cache costs no allocation and is used.
         if how.no_allocation && !P::ENFORCES_CAPACITY {
-            return scan_subscribers(&mut self.subscribers, key, true, deliver, |_| {})
+            return scan_subscribers(&mut self.subscribers, key, heard, deliver, |_| {})
                 .unwrap_or(0);
         }
         fire_into_memoized(
@@ -5219,7 +5366,7 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             key,
-            true,
+            heard,
             how.repeats_previous,
             deliver,
         )
@@ -5876,6 +6023,46 @@ mod tests {
             Reliability::Reliable,
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the matching key, once");
+    }
+
+    /// A peer's push reaches a subscriber restricted to some links only through a face whose link
+    /// the restriction names: the side hands the table the face it was told it is.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_peers_push_reaches_a_restricted_subscriber_only_through_a_named_face() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counted = counter.clone();
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table
+            .register_sink_linked(
+                "topic/a",
+                crate::locality::Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(move |_| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("an empty table has room");
+        let mut peer: SubscriberPeer = SubscriberPeer::default();
+        let push = || NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a")));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "a face with no link named"
+        );
+        peer.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "a link the set does not name"
+        );
+        peer.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "the link the set names");
+        assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
     }
 
     /// R2662 (open-debt item 763) — A WILDCARD-ADDRESSED PUT REACHES A CONCRETE
@@ -6966,6 +7153,9 @@ mod tests {
     #[cfg(all(
         feature = "session-multicast",
         feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
@@ -8132,6 +8322,37 @@ mod tests {
         // The prediction agrees with the delivery.
         let sample = Sample::new_put("home/temp", b"1".to_vec());
         assert_eq!(registry.local_publish(&mut (), &sample), 1);
+    }
+
+    /// A criterion that counts as zenoh's session does sees a subscriber that hears peers alone,
+    /// and one of a publisher that admits no local destination still sees none. Red on
+    /// `PublisherCriterion::matches_local` asking `has_local_matching` whatever
+    /// `local_any_origin` says, or on `any_local_match_any_origin` keeping the origin gate.
+    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
+    #[test]
+    fn a_criterion_of_any_origin_counts_a_subscriber_that_hears_peers_alone() {
+        use crate::declare::subscriber::PublisherCriterion;
+        use crate::locality::Locality;
+        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
+        table
+            .register_with_locality("home/temp", Locality::Remote, |_s| {})
+            .expect("no quota is stated on this table");
+        let pico = PublisherCriterion::new("home/*", Locality::Any).expect("a short key");
+        assert!(
+            !pico.matches_local(&table),
+            "the pico rule counts only subscribers that hear the session"
+        );
+        assert!(pico
+            .clone()
+            .with_local_any_origin(true)
+            .matches_local(&table));
+        let remote = PublisherCriterion::new("home/*", Locality::Remote)
+            .expect("a short key")
+            .with_local_any_origin(true);
+        assert!(
+            !remote.matches_local(&table),
+            "a publisher of remote destinations counts no subscriber of its own session"
+        );
     }
 
     #[test]
@@ -10820,7 +11041,9 @@ mod local_subscribers_tests {
         assert!(table.next_subscription_id() > remote.as_u64());
         assert_eq!(table.pattern_of(remote.as_u64()), Some("a/b"));
         let mut seen = std::vec::Vec::new();
-        table.for_each_subscription(&mut |id, _pattern, origin| seen.push((id, origin)));
+        table.for_each_subscription(FaceLink::UNNAMED, &mut |id, _pattern, origin| {
+            seen.push((id, origin))
+        });
         assert_eq!(
             seen,
             std::vec![
@@ -10896,5 +11119,87 @@ mod local_subscribers_tests {
         );
         assert_eq!(any_heard.load(Ordering::Relaxed), 2);
         assert_eq!(remote_heard.load(Ordering::Relaxed), 1);
+    }
+
+    /// A row restricted to some links hears a peer's message only through a face of one of them,
+    /// an answer the match memory kept for one face's message is not handed another face's, and
+    /// the session's own publish, which comes through no link, reaches it.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_restricted_row_hears_a_peer_only_through_a_face_its_links_name() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        let any = table.register("a/b", |_| {}).unwrap();
+        let only_far = table
+            .register_sink_linked(
+                "a/b",
+                Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut heard = |face: FaceLink| {
+            let mut ids = std::vec::Vec::new();
+            let how = PeerDelivery {
+                face,
+                ..PeerDelivery::default()
+            };
+            let fired =
+                table.deliver_from_peer("a/b", None, how, |id, _row: RowAccess<'_, BoxedSink>| {
+                    ids.push(id)
+                });
+            assert_eq!(fired, ids.len());
+            ids
+        };
+        assert_eq!(heard(far), std::vec![any, only_far]);
+        assert_eq!(
+            heard(near),
+            std::vec![any],
+            "the far face's kept answer is not the near one's"
+        );
+        assert_eq!(heard(FaceLink::UNNAMED), std::vec![any]);
+        assert_eq!(heard(far), std::vec![any, only_far]);
+        assert_eq!(
+            table.fire_matching("a/b", true, false, |_, _row: RowAccess<'_, BoxedSink>| {}),
+            2,
+            "the session's own publish reaches both"
+        );
+    }
+
+    /// A peer's interest is answered with the subscriptions its face may be told of: one
+    /// restricted to another link is left out of the answer.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "declare-subscriber",
+        feature = "interest-answer"
+    ))]
+    #[test]
+    fn an_interest_is_answered_with_the_subscriptions_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table.register("a/b", |_| {}).unwrap();
+        table
+            .register_sink_linked(
+                "a/c",
+                Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut near: SubscriberPeer = SubscriberPeer::default();
+        near.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        let mut far: SubscriberPeer = SubscriberPeer::default();
+        far.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut near, 1, None, false, true, false),
+            1,
+            "the near face is not told of the subscription restricted to the far link"
+        );
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut far, 1, None, false, true, false),
+            2
+        );
     }
 }

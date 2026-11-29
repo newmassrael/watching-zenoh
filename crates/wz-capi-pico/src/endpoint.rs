@@ -14,7 +14,9 @@
 
 // An endpoint's text is cut at an ASCII separator by the locator grammar's one cut, which reads it a
 // byte at a time and searches for no character's encoding.
-use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
+use wz_session_core::locator_grammar::{
+    split_byte, split_locator_and_config, split_once_byte as cut,
+};
 
 /// The most config keys a link pico declares reads: the raweth link's four ([`config_keys`]).
 const MAX_KEYS: usize = 4;
@@ -53,8 +55,8 @@ pub(crate) struct PicoEndpoint<'a> {
 impl<'a> PicoEndpoint<'a> {
     /// Read `endpoint` as pico's link of `keys` reads it.
     pub(crate) fn read(endpoint: &'a str, keys: &'static [&'static str]) -> Self {
-        let (locator, config) = cut(endpoint, b'#').unwrap_or((endpoint, ""));
-        let locator = cut(locator, b'?').map_or(locator, |(bare, _)| bare);
+        // The locator and the config, the text up to its first cut scanned once for both.
+        let (locator, config) = split_locator_and_config(endpoint);
         // Read into the value handed back, so no value is built apart and then moved in.
         let mut read = Self {
             locator,
@@ -98,7 +100,7 @@ impl<'a> PicoEndpoint<'a> {
     /// pair of its own, the compiler writes the loop out once per key the longest link has and
     /// its first pair apart from the rest.
     #[inline(never)]
-    fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
+    pub(crate) fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
         put(self.locator);
         let mut before = separator;
         for (at, &key) in self.keys.iter().enumerate() {
@@ -114,20 +116,11 @@ impl<'a> PicoEndpoint<'a> {
     }
 
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
-    #[cfg(any(test, feature = "connectivity"))]
+    #[cfg(all(test, not(feature = "engine-tokio")))]
     pub(crate) fn text_len(&self, separator: &str) -> usize {
         let mut len = 0usize;
         self.write_text(separator, |piece| len = len.saturating_add(piece.len()));
         len
-    }
-
-    /// The text pico keeps of the endpoint ([`Self::write_text`]), made once at its length: the
-    /// one copy of it its holder keeps.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn text(&self, separator: &str) -> alloc::string::String {
-        let mut text = alloc::string::String::with_capacity(self.text_len(separator));
-        self.write_text(separator, |piece| text.push_str(piece));
-        text
     }
 }
 

@@ -724,7 +724,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // Stage 3 — the synchronous dispatch core of `poll_and_dispatch_one` lives in
 // wz-session-core so the lwIP MCU loop shares it; the AP async wrapper calls it
 // after the one `.await`.
-use wz_session_core::drive::{dispatch_link_event, dispatch_pending};
+use wz_session_core::drive::{dispatch_link_event_at, dispatch_pending_at};
 
 /// R76 — production driver loop unit. Poll a single `LinkEvent` from
 /// `driver` and forward it through the inbound chain so the session
@@ -751,19 +751,43 @@ pub async fn poll_and_dispatch_one<D: LinkDriver>(
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
 ) -> DriverLoopOutcome {
+    poll_and_dispatch_timed(driver, actions, engine, || actions.clock.now_monotonic_ms())
+        .await
+        .0
+}
+
+/// One turn of a loop that keeps the time of its turns: [`poll_and_dispatch_one`], with `now`
+/// read once, when the turn has its input (the parked rest of the last unit, or what the link
+/// returned). The reading is the receipt the session stamps for what the turn reads, and is
+/// handed back with the outcome for the loop's own use of the turn's time, its reassembly: a
+/// turn reads the clock once.
+async fn poll_and_dispatch_timed<D: LinkDriver>(
+    driver: &mut D,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    now: impl Fn() -> u64,
+) -> (DriverLoopOutcome, u64) {
     // R311y632 (§17) — the parked remainder of the LAST framing unit comes
     // first, before this poll blocks on the link. A unit is a batch, and its
     // second message is already in hand; reaching for the link first would
     // deliver it only when the peer next speaks — a loss if it never does.
     // Every caller of this function loops, so this is where the walk resumes
     // without any of them changing.
-    if let Some(outcome) = dispatch_pending(actions, engine) {
-        return outcome;
+    if actions.holds_pending_batch() {
+        let now_ms = now();
+        if let Some(outcome) = dispatch_pending_at(actions, engine, now_ms) {
+            return (outcome, now_ms);
+        }
     }
     // Stage 3 — the synchronous dispatch core is the runtime-agnostic
-    // `wz_session_core::drive::dispatch_link_event`; this AP wrapper keeps only
+    // `wz_session_core::drive::dispatch_link_event_at`; this AP wrapper keeps only
     // the one `.await` (the `D: LinkDriver` poll) the no_std core cannot host.
-    dispatch_link_event(driver.poll_event().await, actions, engine)
+    let event = driver.poll_event().await;
+    let now_ms = now();
+    (
+        dispatch_link_event_at(event, actions, engine, now_ms),
+        now_ms,
+    )
 }
 
 // R311di-7 — LeaseCheckOutcome moved to wz-session-core::lease.
@@ -997,19 +1021,21 @@ async fn wait_revised<'n>(
 /// What the link yielded when the loop looked for it without waiting, held until the loop's
 /// poll arm hands it on. See [`take_what_is_waiting`].
 ///
-/// The next outcome of the link: the one held, if there is one, else the link's own. The held
-/// one is first because it was read first; whatever follows it (the rest of its framing
-/// unit, the next frame) comes from the link in the order it always did.
+/// The next outcome of the link, with the time its turn read it: the one held, if there is
+/// one, else the link's own. The held one is first because it was read first; whatever follows
+/// it (the rest of its framing unit, the next frame) comes from the link in the order it always
+/// did.
 async fn next_outcome<D: LinkDriver>(
-    held: &mut Option<DriverLoopOutcome>,
+    held: &mut Option<(DriverLoopOutcome, u64)>,
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
-) -> DriverLoopOutcome {
-    if let Some(outcome) = held.take() {
-        return outcome;
+    now: impl Fn() -> u64,
+) -> (DriverLoopOutcome, u64) {
+    if let Some(taken) = held.take() {
+        return taken;
     }
-    poll_and_dispatch_one(driver, actions, engine).await
+    poll_and_dispatch_timed(driver, actions, engine, now).await
 }
 
 /// Before the loop judges the peer silent, take what the peer has already sent.
@@ -1025,15 +1051,16 @@ async fn next_outcome<D: LinkDriver>(
 ///
 /// Nothing waiting costs one poll that returns pending; the check then runs as it always did.
 fn take_what_is_waiting<D: LinkDriver>(
-    held: &mut Option<DriverLoopOutcome>,
+    held: &mut Option<(DriverLoopOutcome, u64)>,
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    now: impl Fn() -> u64,
 ) {
     if held.is_some() {
         return;
     }
-    *held = now_or_never(poll_and_dispatch_one(driver, actions, engine));
+    *held = now_or_never(poll_and_dispatch_timed(driver, actions, engine, now));
 }
 
 /// Poll `future` once with a waker that does nothing, and answer what it gave if it finished.
@@ -1436,9 +1463,9 @@ struct SessionDrive {
     // replaced when the deadline moves earlier. A handshake phase arms it for
     // its own deadline, exactly.
     armed_ms: Option<u64>,
-    // An outcome taken off the link by a deadline wake, to be delivered first
-    // (see [`take_what_is_waiting`]).
-    held: Option<DriverLoopOutcome>,
+    // An outcome taken off the link by a deadline wake, with the time its turn read it, to be
+    // delivered first (see [`take_what_is_waiting`]).
+    held: Option<(DriverLoopOutcome, u64)>,
     max_iters: Option<usize>,
     iter: usize,
     // Whether the caller signals its deadline's revisions (`ExtraDeadline::revised`).
@@ -1497,8 +1524,26 @@ impl SessionDrive {
         // iterates well within the reassembly window. `sweep_reporting` (the
         // shared SSOT with the MCU loop) raises a `ReassemblyTimeout` event
         // when an eviction occurs so the observer sees it.
+        // The time of this head, read once for the reassembly sweep and the deadline below. A
+        // sweep that reported an eviction ran the observer, whose callbacks take what time they
+        // take, so the deadline is then decided at a reading of its own.
         #[cfg(feature = "reassembly")]
-        sweep_reporting(&mut self.reasm, now(), &mut hooks.on_event);
+        let loop_now_ms = {
+            let swept_at = now();
+            let mut reported = false;
+            let mut report = |event: IterationEvent<'_, '_>| {
+                reported = true;
+                (hooks.on_event)(event);
+            };
+            sweep_reporting(&mut self.reasm, swept_at, &mut report);
+            if reported {
+                now()
+            } else {
+                swept_at
+            }
+        };
+        #[cfg(not(feature = "reassembly"))]
+        let loop_now_ms = now();
         // This iteration's deadline. During the handshake phases the
         // tracker yields the host-owned handshake deadline; in Established
         // it disarms and the earlier of the lease-expiry deadline and the
@@ -1513,7 +1558,6 @@ impl SessionDrive {
         // the link poll). `Some((abs_ms, Some(event)))` = handshake
         // timeout to raise; `Some((abs_ms, None))` = lease / keepalive
         // deadline (-> run both checks, each self-guarded).
-        let loop_now_ms = now();
         let deadline = match self
             .deadline_tracker
             .poll(engine.get_current_state(), loop_now_ms)
@@ -1840,8 +1884,10 @@ where
                     // R2922 — a request staged from outside the loop. Fall
                     // through: the loop head raises it.
                     _ = actions.out_of_band_signalled() => {}
-                    outcome = next_outcome(&mut drive.held, driver, actions, engine) => {
-                        let units = drive.take(outcome, actions, now(), &mut hooks.lend());
+                    taken = next_outcome(&mut drive.held, driver, actions, engine, now) => {
+                        // The time the turn read it at, which its stamp took too.
+                        let (outcome, received_ms) = taken;
+                        let units = drive.take(outcome, actions, received_ms, &mut hooks.lend());
                         // R2703 — AFTER dispatch, and awaited. A buffered
                         // subscription whose consumer is behind suspends the
                         // loop right here instead of dropping the sample. It is
@@ -1893,7 +1939,7 @@ where
                         if drive.fired(kind, actions, engine, &now, &mut hooks.lend()) {
                             // Before the loop judges the peer silent, take what it has
                             // already sent ([`take_what_is_waiting`]).
-                            take_what_is_waiting(&mut drive.held, driver, actions, engine);
+                            take_what_is_waiting(&mut drive.held, driver, actions, engine, now);
                             drive.liveness_checks(actions, engine, &now, &mut hooks.lend());
                         }
                     }
@@ -1901,14 +1947,14 @@ where
             }
             Head::Wait(Wait::Link) => {
                 // R2922 — the same out-of-band wake as the select arm above.
-                let outcome = tokio::select! {
+                let taken = tokio::select! {
                     _ = actions.out_of_band_signalled() => None,
-                    outcome = poll_and_dispatch_one(driver, actions, engine) => Some(outcome),
+                    taken = poll_and_dispatch_timed(driver, actions, engine, now) => Some(taken),
                 };
-                let Some(outcome) = outcome else {
+                let Some((outcome, received_ms)) = taken else {
                     continue;
                 };
-                let units = drive.take(outcome, actions, now(), &mut hooks.lend());
+                let units = drive.take(outcome, actions, received_ms, &mut hooks.lend());
                 // R2703 — same placement and same park as the select arm; see
                 // there. This arm arms no deadline, so the park finds nothing
                 // to keep alive and waits plainly — but it goes through the
@@ -2195,6 +2241,102 @@ mod tests {
         ));
         adapter.close_blocking();
         assert_eq!(*sent.lock().unwrap(), vec![b"frame".to_vec()]);
+    }
+
+    /// A loop head reads the clock once: the reassembly sweep and the deadline are decided at one
+    /// reading, which a sweep that evicted nothing leaves standing. Counted through the `now` the
+    /// head is lent, so no clock decides the count.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_loop_head_reads_the_clock_once() {
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut drive = SessionDrive::new(&SessionTimeouts::spec_defaults(), &actions, None, false);
+        let reads = core::cell::Cell::new(0u32);
+        let now = || {
+            reads.set(reads.get() + 1);
+            0
+        };
+        let mut hooks = DriveClosures {
+            on_event: |_: IterationEvent<'_, '_>| {},
+            next_extra_deadline: || -> Option<u64> { None },
+            ingress: |_: &mut DriverLoopOutcome| {},
+            after_dispatch: || None::<core::future::Ready<()>>,
+        };
+        let _ = drive.head(&actions, &mut engine, &now, &mut hooks.lend());
+        assert_eq!(reads.get(), 1, "a head reads the clock once");
+    }
+
+    /// A link that returns `frame` once and then has nothing more to read.
+    #[cfg(feature = "codec-keep-alive")]
+    struct OneFrame(Option<Vec<u8>>);
+
+    #[cfg(feature = "codec-keep-alive")]
+    impl LinkDriver for OneFrame {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn send(&mut self, _: &TxFrame<'_>, _: Reliability) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn poll_event(&mut self) -> crate::LinkEvent {
+            match self.0.take() {
+                Some(bytes) => crate::LinkEvent::Rx(crate::RxFrame::new(bytes)),
+                None => core::future::pending().await,
+            }
+        }
+    }
+
+    /// A turn of the loop reads the clock once, when the link has returned what it read: that
+    /// reading is the receipt the session stamps and the time the turn hands back for the loop's
+    /// own use, and the dispatch reads no clock of its own. The turn's reading is far from the
+    /// session's own clock, which a stamp of that clock would show. Turned red by a decode that
+    /// stamps a reading of its own, or a turn that reads the clock twice.
+    #[cfg(feature = "codec-keep-alive")]
+    #[tokio::test]
+    async fn a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock() {
+        const TURN_MS: u64 = 7_000_000;
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut link = OneFrame(Some(vec![wz_codecs::wire_const::T_MID_KEEP_ALIVE]));
+        let reads = core::cell::Cell::new(0u32);
+        let (_, at) = poll_and_dispatch_timed(&mut link, &actions, &mut engine, || {
+            reads.set(reads.get() + 1);
+            TURN_MS
+        })
+        .await;
+        assert_eq!(
+            (reads.get(), at),
+            (1, TURN_MS),
+            "the turn reads the clock once and hands the reading back"
+        );
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|stamp| *stamp),
+            Some(TURN_MS),
+            "the receipt is stamped at the turn's reading"
+        );
     }
 
     /// R69 / R311ei — `signing_key_from_os_entropy` yields a 32-byte
@@ -4561,7 +4703,7 @@ mod rx_sn_gate_tests {
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
-            let _ = super::dispatch_link_event(
+            let _ = wz_session_core::drive::dispatch_link_event(
                 crate::LinkEvent::Rx(crate::RxFrame::new(wire)),
                 &actions,
                 &mut engine,
@@ -8018,15 +8160,9 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         TokioRuntime::with_mutex_mut(&actions.link.close_reason, |reason| {
             *reason = Some(wz_session_core::close_reason::CloseReason::Generic)
         });
@@ -8039,18 +8175,12 @@ mod reconnect_tx_tests {
             "reset must drop Established so declare gates hold until re-handshake"
         );
         assert!(
-            !actions
-                .link
-                .lease_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.lease_armed(),
             "no lease monitor runs over the re-dial window"
         );
         #[cfg(feature = "transport-keepalive")]
         assert!(
-            !actions
-                .link
-                .keepalive_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.keepalive_armed(),
             "no keepalive worker runs over the re-dial window"
         );
         assert_eq!(

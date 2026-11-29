@@ -95,12 +95,84 @@ impl MatchingSink for BoxedMatchingSink {
     }
 }
 
+/// The peer half a matching watch counts a vote of: one face's peer, whose declarations the
+/// watch is re-evaluated against when that face's dispatch changes them. A watch of an application
+/// half that several faces share matches while ANY of their peers declares what it watches, and
+/// each face can re-judge only its own peer under its own lock, so the watch keeps who votes
+/// `true` and its verdict is the union of the votes and the session's own entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchingVoter(u64);
+
+impl MatchingVoter {
+    /// The voter of a peer half that is the only one its watches meet: a half of the static
+    /// policy, or one laid out in zeroed bytes.
+    pub const SOLE: Self = Self(0);
+
+    /// A voter no other peer half made by this call has. A target without 64-bit atomics serves
+    /// one peer a session and shares [`Self::SOLE`].
+    pub fn next() -> Self {
+        #[cfg(target_has_atomic = "64")]
+        {
+            static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+            Self(NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            Self::SOLE
+        }
+    }
+}
+
+/// The voters whose peers match a watch. One peer is the common case and takes no allocation;
+/// `more` is empty whenever `first` is `None`. Kept only where a half is shared by several faces:
+/// a half one face uses has one peer, whose last judgement is the verdict.
+#[cfg(feature = "shared-application-half")]
+struct Voters {
+    first: Option<MatchingVoter>,
+    more: Vec<MatchingVoter>,
+}
+
+#[cfg(feature = "shared-application-half")]
+impl Voters {
+    const fn none() -> Self {
+        Self {
+            first: None,
+            more: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.first.is_none()
+    }
+
+    /// Record whether `voter`'s peer matches.
+    fn set(&mut self, voter: MatchingVoter, matches: bool) {
+        let held = self.first == Some(voter) || self.more.contains(&voter);
+        if matches == held {
+            return;
+        }
+        if matches {
+            match self.first {
+                None => self.first = Some(voter),
+                Some(_) => self.more.push(voter),
+            }
+        } else if self.first == Some(voter) {
+            self.first = self.more.pop();
+        } else if let Some(index) = self.more.iter().position(|known| *known == voter) {
+            self.more.swap_remove(index);
+        }
+    }
+}
+
 /// One registered watch: the watched CRITERION, the last delivered
-/// verdict, and the sink to fire on a flip.
+/// verdict, the peers whose declarations match it, and the sink to fire on a
+/// flip.
 struct MatchingWatch<C, K> {
     id: u64,
     criterion: K,
     last: bool,
+    #[cfg(feature = "shared-application-half")]
+    voters: Voters,
     sink: C,
 }
 
@@ -145,8 +217,9 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
         }
     }
 
-    /// Register a watch over `keyexpr`, seeded with the CURRENT verdict
-    /// (`initial`). Returns the watch id for
+    /// Register a watch over `keyexpr`, seeded with the CURRENT verdict: the
+    /// vote of `matching_peer`, the peer that matches it now if one does, or
+    /// `local`, whether the session's own entities do. Returns the watch id for
     /// [`unregister`](Self::unregister).
     ///
     /// ## Registration FIRES when already matching (pico parity)
@@ -183,10 +256,26 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
     /// tier installs a DEFERRED sink that merely stages, so a user callback
     /// registered through `Publisher::declare_matching_listener` runs outside
     /// the lock and is unconstrained.
-    pub fn register(&mut self, criterion: K, initial: bool, sink: C) -> u64 {
+    pub fn register(
+        &mut self,
+        criterion: K,
+        matching_peer: Option<MatchingVoter>,
+        local: bool,
+        sink: C,
+    ) -> u64 {
         let id = self.next_id;
         // A u64 counted up by one a registration does not come back round in any session's life.
         self.next_id = self.next_id.wrapping_add(1);
+        #[cfg(feature = "shared-application-half")]
+        let mut voters = Voters::none();
+        #[cfg(feature = "shared-application-half")]
+        if let Some(voter) = matching_peer {
+            voters.set(voter, true);
+        }
+        #[cfg(feature = "shared-application-half")]
+        let initial = !voters.is_empty() || local;
+        #[cfg(not(feature = "shared-application-half"))]
+        let initial = matching_peer.is_some() || local;
         let mut sink = sink;
         if initial {
             sink.on_matching_changed(true);
@@ -195,6 +284,8 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
             id,
             criterion,
             last: initial,
+            #[cfg(feature = "shared-application-half")]
+            voters,
             sink,
         };
         match self.watches.as_mut() {
@@ -226,28 +317,47 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
             .is_none_or(|watches| watches.is_empty())
     }
 
-    /// Re-evaluate every watch against `has_matching` (the owning
-    /// registry's membership consult) and fire each sink whose verdict
-    /// FLIPPED, recording the new verdict. Returns the count fired —
-    /// a same-verdict sweep fires nothing (pico transition-only).
+    /// Re-evaluate every watch after a change to what `voter`'s peer declares:
+    /// `remote` is that peer's membership consult, which records its vote, and
+    /// `local` the session's own, asked only of a watch no peer votes for. Fire
+    /// each sink whose verdict FLIPPED, recording the new verdict. Returns the
+    /// count fired — a same-verdict sweep fires nothing (pico transition-only).
     #[inline]
-    pub fn reevaluate(&mut self, has_matching: impl Fn(&K) -> bool) -> usize {
+    pub fn reevaluate(
+        &mut self,
+        voter: MatchingVoter,
+        remote: impl Fn(&K) -> bool,
+        local: impl Fn(&K) -> bool,
+    ) -> usize {
         if !C::WATCHES {
             return 0;
         }
-        self.reevaluate_by(&has_matching)
+        self.reevaluate_by(voter, &remote, &local)
     }
 
-    /// [`Self::reevaluate`] over the consult as one type: every caller writes a closure of its
-    /// own, and the sweep is one body whatever the closure, not a copy for each.
+    /// [`Self::reevaluate`] over the consults as one type: every caller writes closures of its
+    /// own, and the sweep is one body whatever the closures, not a copy for each.
     #[inline(never)]
-    fn reevaluate_by(&mut self, has_matching: &dyn Fn(&K) -> bool) -> usize {
+    fn reevaluate_by(
+        &mut self,
+        voter: MatchingVoter,
+        remote: &dyn Fn(&K) -> bool,
+        local: &dyn Fn(&K) -> bool,
+    ) -> usize {
         let mut fired = 0usize;
         let Some(watches) = self.watches.as_mut() else {
             return 0;
         };
+        #[cfg(not(feature = "shared-application-half"))]
+        let _ = voter;
         for watch in watches.iter_mut() {
-            let now = has_matching(&watch.criterion);
+            #[cfg(feature = "shared-application-half")]
+            let now = {
+                watch.voters.set(voter, remote(&watch.criterion));
+                !watch.voters.is_empty() || local(&watch.criterion)
+            };
+            #[cfg(not(feature = "shared-application-half"))]
+            let now = remote(&watch.criterion) || local(&watch.criterion);
             if now != watch.last {
                 watch.last = now;
                 watch.sink.on_matching_changed(now);
@@ -277,23 +387,33 @@ mod tests {
     fn watch_fires_on_flip_only() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
-        let id = list.register("home/temp".into(), false, recording_sink(&log));
+        let id = list.register("home/temp".into(), None, false, recording_sink(&log));
         assert_eq!(list.len(), 1);
 
         // Same verdict: silent.
-        assert_eq!(list.reevaluate(|_| false), 0);
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |_| false, |_| false),
+            0
+        );
         assert!(log.lock().unwrap().is_empty(), "no fire without a flip");
 
         // false -> true: one fire carrying `true`.
-        assert_eq!(list.reevaluate(|_| true), 1);
+        assert_eq!(list.reevaluate(MatchingVoter::SOLE, |_| true, |_| false), 1);
         // true again: silent.
-        assert_eq!(list.reevaluate(|_| true), 0);
+        assert_eq!(list.reevaluate(MatchingVoter::SOLE, |_| true, |_| false), 0);
         // true -> false: one fire carrying `false`.
-        assert_eq!(list.reevaluate(|_| false), 1);
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |_| false, |_| false),
+            1
+        );
         assert_eq!(*log.lock().unwrap(), vec![true, false]);
 
         assert!(list.unregister(id));
-        assert_eq!(list.reevaluate(|_| true), 0, "unregistered watch is gone");
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |_| true, |_| false),
+            0,
+            "unregistered watch is gone"
+        );
         assert!(!list.unregister(id), "double unregister reports false");
     }
 
@@ -311,18 +431,30 @@ mod tests {
     fn registering_an_already_matching_watch_fires_true_once() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
-        list.register("home/temp".into(), true, recording_sink(&log));
+        list.register(
+            "home/temp".into(),
+            Some(MatchingVoter::SOLE),
+            false,
+            recording_sink(&log),
+        );
         assert_eq!(
             *log.lock().unwrap(),
             vec![true],
             "an already-matching registration must fire true immediately"
         );
 
-        assert_eq!(list.reevaluate(|_| true), 0, "seeded: no re-fire");
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |_| true, |_| false),
+            0,
+            "seeded: no re-fire"
+        );
         assert_eq!(*log.lock().unwrap(), vec![true]);
 
         // And the flip DOWN still works from the seeded state.
-        assert_eq!(list.reevaluate(|_| false), 1);
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |_| false, |_| false),
+            1
+        );
         assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
@@ -334,7 +466,7 @@ mod tests {
     fn registering_a_non_matching_watch_stays_silent() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
-        list.register("home/temp".into(), false, recording_sink(&log));
+        list.register("home/temp".into(), None, false, recording_sink(&log));
         assert!(log.lock().unwrap().is_empty());
     }
 
@@ -345,12 +477,81 @@ mod tests {
         let log_a = Arc::new(Mutex::new(Vec::new()));
         let log_b = Arc::new(Mutex::new(Vec::new()));
         let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
-        list.register("home/a".into(), false, recording_sink(&log_a));
-        list.register("home/b".into(), false, recording_sink(&log_b));
+        list.register("home/a".into(), None, false, recording_sink(&log_a));
+        list.register("home/b".into(), None, false, recording_sink(&log_b));
 
-        assert_eq!(list.reevaluate(|k| k == "home/a"), 1);
+        assert_eq!(
+            list.reevaluate(MatchingVoter::SOLE, |k| k == "home/a", |_| false),
+            1
+        );
         assert_eq!(*log_a.lock().unwrap(), vec![true]);
         assert!(log_b.lock().unwrap().is_empty());
+    }
+
+    /// A watch two peers vote for matches while either does: the second peer's vote and the first
+    /// one's withdrawal flip nothing, and the last withdrawal flips it to `false`. Red on a watch
+    /// that keeps one verdict, which the first peer's withdrawal would flip while the second
+    /// peer still matches.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_watch_matches_while_any_peer_votes_for_it() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
+        list.register("home/temp".into(), None, false, recording_sink(&log));
+        let (first, second) = (MatchingVoter::next(), MatchingVoter::next());
+        assert_ne!(first, second);
+        assert_eq!(list.reevaluate(first, |_| true, |_| false), 1);
+        assert_eq!(list.reevaluate(second, |_| true, |_| false), 0);
+        assert_eq!(
+            list.reevaluate(first, |_| false, |_| false),
+            0,
+            "the second still votes"
+        );
+        assert_eq!(*log.lock().unwrap(), vec![true]);
+        assert_eq!(list.reevaluate(second, |_| false, |_| false), 1);
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
+    }
+
+    /// The session's own entities hold a watch no peer votes for, and a peer's vote seeded at
+    /// registration is withdrawn by that peer alone. Red on a registration that seeds the verdict
+    /// and records no vote, which another peer's sweep would flip to `false`.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_vote_seeded_at_registration_is_the_matching_peers() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
+        let (seeded, other) = (MatchingVoter::next(), MatchingVoter::next());
+        list.register(
+            "home/temp".into(),
+            Some(seeded),
+            false,
+            recording_sink(&log),
+        );
+        assert_eq!(list.reevaluate(other, |_| false, |_| false), 0);
+        assert_eq!(
+            list.reevaluate(seeded, |_| false, |_| true),
+            0,
+            "held by the session's own"
+        );
+        assert_eq!(list.reevaluate(other, |_| false, |_| false), 1);
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
+    }
+
+    /// Where no half is shared a watch keeps no vote: its verdict is the peer re-evaluated last
+    /// or the session's own entities, as a half one face uses needs, so a withdrawal flips it
+    /// whatever another voter judged before. Red on a build that keeps votes without the
+    /// feature, whose second voter would still hold the watch `true`.
+    #[cfg(not(feature = "shared-application-half"))]
+    #[test]
+    fn without_a_shared_half_a_watch_is_judged_by_the_peer_re_evaluated_last() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
+        list.register("home/temp".into(), None, false, recording_sink(&log));
+        let (first, second) = (MatchingVoter::next(), MatchingVoter::next());
+        assert_eq!(list.reevaluate(first, |_| true, |_| false), 1);
+        assert_eq!(list.reevaluate(second, |_| true, |_| false), 0);
+        assert_eq!(list.reevaluate(first, |_| false, |_| false), 1);
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
     /// A sink type of no value holds no watch: its re-evaluation asks no consult, and its tables
@@ -367,7 +568,14 @@ mod tests {
             const WATCHES: bool = false;
         }
         let mut never: MatchingWatchList<Never, String> = MatchingWatchList::new();
-        assert_eq!(never.reevaluate(|_| unreachable!("no consult is asked")), 0);
+        assert_eq!(
+            never.reevaluate(
+                MatchingVoter::SOLE,
+                |_| unreachable!("no consult is asked"),
+                |_| unreachable!("no consult is asked"),
+            ),
+            0
+        );
         assert!(!crate::declare::holds_watches::<Never>());
         assert!(
             crate::declare::holds_watches::<BoxedMatchingSink>(),

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! R311y528 — the MATCHING plane across MORE THAN ONE FACE, which is the entire
-//! reason `MatchAggregate` exists and was the one thing R311y527 shipped no test
-//! for.
+//! R311y528 — the MATCHING plane across MORE THAN ONE FACE: the one verdict the
+//! listener's watch in the node's half keeps over every face's peer, the one thing
+//! R311y527 shipped no test for.
 //!
 //! ## What was untested, and why a green suite meant nothing
 //!
@@ -100,9 +100,17 @@ unsafe extern "C" fn on_flag_drop(ctx: *mut c_void) {
 
 // --- helpers ---------------------------------------------------------------
 
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_runtime_tokio_test_support::free_port;
 
-unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
+/// Open a session of `role` on `port`, its config stating `limits` when the session holds
+/// more than it opens with (`ZEXT_CONFIG_LIMITS_KEY`).
+unsafe fn open_role_stating(
+    port: u16,
+    key: u8,
+    role: &str,
+    limits: Option<&CStr>,
+) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -110,6 +118,16 @@ unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
         zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
         Z_OK
     );
+    if let Some(limits) = limits {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                limits.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -120,11 +138,11 @@ unsafe fn open_role(port: u16, key: u8, role: &str) -> z_owned_session_t {
 }
 
 unsafe fn open_listen(port: u16) -> z_owned_session_t {
-    open_role(port, Z_CONFIG_LISTEN_KEY, "listener")
+    open_role_stating(port, Z_CONFIG_LISTEN_KEY, "listener", None)
 }
 
 unsafe fn open_connect(port: u16) -> z_owned_session_t {
-    open_role(port, Z_CONFIG_CONNECT_KEY, "dialer")
+    open_role_stating(port, Z_CONFIG_CONNECT_KEY, "dialer", None)
 }
 
 unsafe fn declare_publisher(session: &z_owned_session_t, keyexpr: &CStr) -> z_owned_publisher_t {
@@ -484,11 +502,10 @@ fn a_matching_callback_may_reenter_the_session_while_the_aggregate_is_held() {
     let _program = crate::programs::admit();
     // The lock order the R311y528 fix rests on, exercised rather than argued.
     //
-    // `deliver_matching_flip` holds the entry's aggregate mutex across the C
-    // call; that is only safe because no path takes the registry lock FIRST.
-    // A C callback re-entering the session takes them in the surviving order
-    // (aggregate -> registry) and must complete. A regression that restored
-    // `registry -> aggregate` in `face_down` or the declare path stalls the
+    // The listener's row makes its C calls one at a time, and no path makes one
+    // while holding the registry lock. A C callback re-entering the session
+    // takes the registry from inside its call and must complete. A regression
+    // that made a call under the registry in `face_down` or the declare path stalls the
     // drive thread here, and the bounded barrier turns that stall into a RED
     // with a message instead of a hung suite.
     let port = free_port();
@@ -772,7 +789,15 @@ fn a_querier_matches_on_remote_queryables_not_remote_subscribers() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     unsafe {
-        let mut listener = open_listen(port);
+        // The listener holds two matching listeners, the querier's and the publisher's, past
+        // the one a session opens with: the node's one application half holds each listener's
+        // row and refuses one past the limits the session was opened with.
+        let mut listener = open_role_stating(
+            port,
+            Z_CONFIG_LISTEN_KEY,
+            "listener",
+            Some(c"MAX_MATCHING_LISTENERS=2"),
+        );
 
         // A QUERIER and a PUBLISHER on the SAME keyexpr, each with its own
         // matching listener. Same key, different scope — so the two logs

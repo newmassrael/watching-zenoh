@@ -323,6 +323,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             naming,
             compose,
             class,
+            face,
             matches,
             ..
         } = self;
@@ -356,15 +357,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
             None => None,
         };
         let reached = match mark {
-            Some(mark) => subs.deliver_from_peer_marked(sample.keyexpr, *class, mark, |id, row| {
-                cx.deliver_ref(id, row, &sample, turn);
-                turn = FanOut::later();
-            }),
+            Some(mark) => {
+                subs.deliver_from_peer_marked(sample.keyexpr, *class, *face, mark, |id, row| {
+                    cx.deliver_ref(id, row, &sample, turn);
+                    turn = FanOut::later();
+                })
+            }
             None => subs.deliver_from_peer(
                 sample.keyexpr,
                 *class,
                 PeerDelivery {
                     no_allocation: true,
+                    face: *face,
                     ..PeerDelivery::default()
                 },
                 |id, row| {
@@ -526,6 +530,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 self.class,
                 PeerDelivery {
                     repeats_previous: repeats,
+                    face: self.face,
                     ..PeerDelivery::default()
                 },
                 |id, row| {

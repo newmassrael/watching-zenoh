@@ -65,7 +65,7 @@ use crate::prelude::*;
 use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
 use crate::reply_keyexpr::{z_reply_keyexpr_t, Z_REPLY_KEYEXPR_MATCHING_QUERY};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
-use crate::session::{session_handle, z_loaned_session_t};
+use crate::session::z_loaned_session_t;
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
 
 // --- options ---------------------------------------------------------------
@@ -413,15 +413,17 @@ pub unsafe extern "C" fn z_declare_querier(
         } else {
             crate::encoding::take_moved_encoding((*options).encoding)
         };
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
-        let session = PicoSession::of(handle);
-        // Read where the caller's key lies: the declaration below keeps its own.
-        let ke = match crate::keyexpr::outbound_keyexpr(keyexpr) {
-            Ok(k) => k,
+        // Read where the caller's key lies: the declaration below keeps its own. A closed
+        // session is met by the declaration.
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
+        let session = PicoSession::of(handle);
         // pico dereferences `options` only when non-null and otherwise takes the
         // defaults, so a null `options` is a valid default querier — which is
         // exactly what `z_get_lat.c` passes.
@@ -543,7 +545,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 ) -> ZResult {
     guarded(|| {
         // The moved parts of the options are taken first, as `z_get` takes its own (`GetMoved`).
-        let moved = if options.is_null() {
+        let mut moved = if options.is_null() {
             GetMoved::none()
         } else {
             GetMoved::take(
@@ -554,7 +556,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
                 (*options).take_cancellation_token(),
             )
         };
-        let (mut held, mut closure) = match moved.adopt(callback) {
+        let mut closure = match moved.adopt(callback) {
             Ok(adopted) => adopted,
             Err(code) => return code,
         };
@@ -586,7 +588,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
             return Z_OK;
         }
         let params_in = crate::get::parameters_in(parameters, parameters_len);
-        let token = Some(match held.token.take() {
+        let token = Some(match moved.token.take() {
             Some(token) => TokenRef::shared(token),
             // SAFETY: the querier's token lies in its place, which is not given back before
             // `free_querier` has cancelled the token, and that waits for every fan on it.
@@ -594,7 +596,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
         });
         // A get's own encoding wins; without one the value is sent with the
         // encoding the querier was declared with.
-        let ask = held.ask(params_in, state.shape, state.encoding.as_ref());
+        let ask = moved.ask(params_in, state.shape, state.encoding.as_ref());
         issue_get(
             engine,
             state.entity.keyexpr(),

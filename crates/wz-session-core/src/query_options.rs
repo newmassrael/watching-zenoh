@@ -312,6 +312,9 @@ pub struct QueryOptionsOf<'a> {
     /// are written so that lent parameters are not copied to append it
     /// (`with_parameters_lent_anyke`). The parameters the get sends are [`Self::sent_parameters`].
     anyke: bool,
+    /// How the get tells its caller that its deadline passed before its answer did: see
+    /// [`Self::with_deadline_told`].
+    deadline_told: crate::reply_sink::DeadlineTold,
 }
 
 /// The options a holder keeps past the call they were made for: every slot its own
@@ -346,6 +349,7 @@ impl<'a> QueryOptionsOf<'a> {
             expose_timestamp,
             remote_inclusion,
             anyke: _,
+            deadline_told,
         } = self;
         QueryOptionsOf {
             allowed_destination,
@@ -369,6 +373,7 @@ impl<'a> QueryOptionsOf<'a> {
             expose_timestamp,
             remote_inclusion,
             anyke: false,
+            deadline_told,
         }
     }
 
@@ -438,6 +443,20 @@ impl<'a> QueryOptionsOf<'a> {
     /// See [`Self::with_remote_inclusion`].
     pub fn remote_inclusion(&self) -> bool {
         self.remote_inclusion
+    }
+
+    /// Tell the caller that the get's deadline passed as `told` says: zenoh's timeout reply
+    /// before the end (the default, upstream zenoh's and zenoh-c's behaviour), or the end alone, as
+    /// zenoh-pico's get ends. The engine that asks the get keeps it in the get's row, and reads it
+    /// where the deadline ends the get.
+    pub fn with_deadline_told(mut self, told: crate::reply_sink::DeadlineTold) -> Self {
+        self.deadline_told = told;
+        self
+    }
+
+    /// See [`Self::with_deadline_told`].
+    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
+        self.deadline_told
     }
 
     /// Pin the query-side locality predicate.
@@ -539,8 +558,14 @@ impl<'a> QueryOptionsOf<'a> {
     /// elides the Q_T flag on the wire — same shape as the
     /// default-constructed QueryOptions, so callers can chain this
     /// builder unconditionally without per-feature cfg at the call site).
-    #[cfg_attr(not(feature = "query-target"), allow(unused_mut))]
     pub fn with_target(mut self, target: QueryTarget) -> Self {
+        self.set_target(target);
+        self
+    }
+
+    /// [`Self::with_target`] on options in place, for a caller that sets it only on a condition
+    /// and would otherwise move the whole options value through the setter and back.
+    pub fn set_target(&mut self, target: QueryTarget) {
         #[cfg(feature = "query-target")]
         {
             self.target = Some(target);
@@ -549,7 +574,6 @@ impl<'a> QueryOptionsOf<'a> {
         {
             let _ = target;
         }
-        self
     }
 
     /// Pin the reply consolidation hint. `Some(mode)` flips the Q_C
@@ -559,8 +583,13 @@ impl<'a> QueryOptionsOf<'a> {
     /// `feature = "query-consolidation"`; silent no-op when off (field
     /// stays at `None`, Q_C elided — same wire shape as
     /// default-constructed).
-    #[cfg_attr(not(feature = "query-consolidation"), allow(unused_mut))]
     pub fn with_consolidation(mut self, consolidation: ConsolidationMode) -> Self {
+        self.set_consolidation(consolidation);
+        self
+    }
+
+    /// [`Self::with_consolidation`] on options in place.
+    pub fn set_consolidation(&mut self, consolidation: ConsolidationMode) {
         #[cfg(feature = "query-consolidation")]
         {
             self.consolidation = Some(consolidation);
@@ -569,7 +598,6 @@ impl<'a> QueryOptionsOf<'a> {
         {
             let _ = consolidation;
         }
-        self
     }
 
     /// Attach a Query-body payload — the querier's VALUE (paired with the
@@ -767,8 +795,14 @@ impl<'a> QueryOptionsOf<'a> {
     /// `PublishOptions::with_source_info`.
     #[cfg(feature = "query-source-info")]
     pub fn with_source_info(mut self, source_info: SourceInfo) -> Self {
-        self.source_info = Some(source_info);
+        self.set_source_info(source_info);
         self
+    }
+
+    /// [`Self::with_source_info`] on options in place.
+    #[cfg(feature = "query-source-info")]
+    pub fn set_source_info(&mut self, source_info: SourceInfo) {
+        self.source_info = Some(source_info);
     }
 
     /// Pin a per-query timeout in milliseconds. `0` leaves the default in
@@ -1181,6 +1215,25 @@ impl<'a> QueryOptionsOf<'a> {
 mod tests {
     use super::*;
 
+    /// Options that say nothing tell a deadline by reply, and how a get tells it survives the copy
+    /// an engine keeps past the call, whether the options were lent or owned. Turned red by
+    /// `into_owned` dropping the field, or by a default that is not upstream zenoh's.
+    #[test]
+    fn how_a_deadline_is_told_is_kept_by_the_options_an_engine_keeps() {
+        use crate::reply_sink::DeadlineTold;
+        assert_eq!(QueryOptions::get().deadline_told(), DeadlineTold::Reply);
+        let silent = QueryOptions::get().with_deadline_told(DeadlineTold::Silent);
+        assert_eq!(silent.deadline_told(), DeadlineTold::Silent);
+        assert_eq!(
+            silent.to_owned_options().deadline_told(),
+            DeadlineTold::Silent
+        );
+        let lent = QueryOptionsOf::get()
+            .with_parameters_lent(b"a=1")
+            .with_deadline_told(DeadlineTold::Silent);
+        assert_eq!(lent.into_owned().deadline_told(), DeadlineTold::Silent);
+    }
+
     /// The peers' branch owes one Final a peer when the destination admits peers and none when
     /// it does not, and the whole query owes that and the loopback's one: a group of three
     /// members is owed three by its leg, whatever the session's own leg is owed.
@@ -1199,6 +1252,33 @@ mod tests {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
         assert_eq!(opts.remote_finals(0), 0, "a group with no member owes none");
+    }
+
+    /// A setter on options in place stores what its builder stores, so a caller that sets one on
+    /// a condition, with no move of the whole value, reads the same options; a slot the build does
+    /// not carry stays unset either way. Turned red by an in-place setter that stores nothing, or
+    /// another value, where the build carries the slot.
+    #[test]
+    fn the_setters_in_place_store_what_their_builders_store() {
+        let built = QueryOptions::get()
+            .with_target(QueryTarget::AllComplete)
+            .with_consolidation(ConsolidationMode::Monotonic);
+        let mut placed = QueryOptions::get();
+        placed.set_target(QueryTarget::AllComplete);
+        placed.set_consolidation(ConsolidationMode::Monotonic);
+        assert_eq!(placed.target, built.target);
+        assert_eq!(placed.consolidation, built.consolidation);
+        assert_eq!(placed.target.is_some(), cfg!(feature = "query-target"));
+        assert_eq!(
+            placed.consolidation.is_some(),
+            cfg!(feature = "query-consolidation")
+        );
+        #[cfg(feature = "query-source-info")]
+        {
+            let mut placed = QueryOptions::get();
+            placed.set_source_info(SourceInfo::new(&[0x5a], 1, 2));
+            assert_eq!(placed.source_info, Some(SourceInfo::new(&[0x5a], 1, 2)));
+        }
     }
 
     /// The loopback body answers a part the codec refuses as a value: a source info that names no

@@ -106,6 +106,8 @@ use crate::bounded::{
 };
 use crate::caps;
 use crate::key_arena::{KeySpace, LentKeys};
+use crate::link_restriction::{FaceLink, RowLinks};
+use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
 use crate::registry_error::RegisterError;
 // R311y834 — the only consumers are `QueryResponder` and the dispatcher, both
@@ -606,6 +608,8 @@ struct Queryable<C, P: Storage = Profile> {
     /// `dispatch_request` consults `allows_remote()` since every
     /// Request reaching it has been parsed off the wire.
     allowed_origin: crate::locality::Locality,
+    /// The links the queryable answers, read beside its locality where the faces share the table.
+    links: RowLinks,
     /// Whether this queryable declared itself COMPLETE (it can fully answer
     /// its keyexpr on its own) — zenoh's `Queryable.complete` /
     /// [`crate::queryable_info::QueryableInfo::complete`]. The responder-side
@@ -635,13 +639,16 @@ pub(crate) struct QueryableRef<'a> {
     pub(crate) pattern: &'a str,
     pub(crate) facts: crate::keyexpr_match::KeyFacts,
     pub(crate) origin: crate::locality::Locality,
+    /// The faces a peer's query reaches the row through, and its declaration is told to.
+    pub(crate) links: RowLinks,
     pub(crate) complete: bool,
 }
 
 impl QueryableRef<'_> {
     /// R311gb (Track 2) — the shared match SSOT for every fire of a queryable table (the wire
     /// fan-out, the no-heap borrowed fire): does this queryable's pattern match `keyexpr` under
-    /// the `is_remote` locality predicate AND the query `target`? A pattern and a keyexpr with no
+    /// the locality predicate of `heard` (and, of a peer's query, the links of its face) AND the
+    /// query `target`? A pattern and a keyexpr with no
     /// wildcard are compared as text; otherwise the bounded pattern is split into a stack chunk
     /// view (no heap), and a pattern whose canonical form exceeds
     /// [`MAX_KEYEXPR_CHUNKS`](crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) chunks (cannot happen for
@@ -660,13 +667,12 @@ impl QueryableRef<'_> {
         &self,
         keyexpr: &str,
         keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        is_remote: bool,
+        heard: HeardFrom,
         target: Option<QueryTarget>,
     ) -> bool {
-        let allowed = if is_remote {
-            self.origin.allows_remote()
-        } else {
-            self.origin.allows_local()
+        let allowed = match heard {
+            HeardFrom::Peer(face) => self.origin.allows_remote() && self.links.admits(face),
+            HeardFrom::Session => self.origin.allows_local(),
         };
         if !allowed {
             return false;
@@ -725,6 +731,7 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
                 origin: queryable.allowed_origin,
+                links: queryable.links,
                 complete: queryable.complete,
             };
             f(
@@ -744,6 +751,7 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
                 origin: queryable.allowed_origin,
+                links: queryable.links,
                 complete: queryable.complete,
             })
         })
@@ -759,13 +767,13 @@ pub(crate) fn fire_queryables<
     rows: &mut R,
     keyexpr: &str,
     keyexpr_facts: crate::keyexpr_match::KeyFacts,
-    is_remote: bool,
+    heard: HeardFrom,
     target: Option<QueryTarget>,
     mut deliver: D,
 ) -> usize {
     let mut fired: usize = 0;
     rows.each_row_mut(|row, id, sink| {
-        if row.reaches(keyexpr, keyexpr_facts, is_remote, target) {
+        if row.reaches(keyexpr, keyexpr_facts, heard, target) {
             deliver(id, sink);
             fired = fired.saturating_add(1);
         }
@@ -800,7 +808,7 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
             // Unreachable in any build that can ask: `session-matching`
             // forwards `keyexpr-includes`, and only a matching poll
             // passes `require_complete`. See the sibling note in
-            // `declare::queryable::declared_answers`.
+            // `declare::remote::reach_of`.
             #[cfg(not(feature = "keyexpr-includes"))]
             {
                 false
@@ -811,8 +819,34 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
     })
 }
 
-/// Stage into `staged` the interest-response chain a peer's QUERYABLE `Interest` is owed out of
-/// `rows` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
+/// [`any_local_queryable`] over every row, whatever origin it accepts.
+#[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
+    rows: &R,
+    query_keyexpr: &str,
+    require_complete: bool,
+) -> bool {
+    rows.any_row(|queryable| {
+        if require_complete {
+            // `shared-application-half` holds no watch without `session-matching`, which
+            // forwards `keyexpr-includes`; see `any_local_queryable`.
+            #[cfg(feature = "keyexpr-includes")]
+            {
+                queryable.complete
+                    && crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+            }
+            #[cfg(not(feature = "keyexpr-includes"))]
+            {
+                false
+            }
+        } else {
+            crate::keyexpr_match::keyexpr_intersects(queryable.pattern, query_keyexpr)
+        }
+    })
+}
+
+/// Stage into `staged` the interest-response chain a peer through the face of `to` is owed for
+/// its QUERYABLE `Interest` out of `rows`, of the queryables whose links admit `to` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
 /// `Declared` items.
 #[cfg(feature = "alloc")]
 pub(crate) fn stage_queryable_interest<R: QueryableRows>(
@@ -821,12 +855,14 @@ pub(crate) fn stage_queryable_interest<R: QueryableRows>(
     pattern: Option<&str>,
     aggregate: bool,
     staged: &mut Vec<QueryableInterestReply>,
+    to: FaceLink,
 ) -> usize {
     let interest_key = pattern.unwrap_or("**");
     let mut declared = 0usize;
     let mut merged: Option<(u64, bool)> = None;
     rows.any_row(|queryable| {
         if !queryable.origin.allows_remote()
+            || !queryable.links.admits(to)
             || !crate::keyexpr_match::keyexpr_intersects(queryable.pattern, interest_key)
         {
             return false;
@@ -879,6 +915,11 @@ pub trait LocalQueryables {
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool;
 
+    /// [`Self::has_local_queryable`] counting every queryable whatever origin it accepts: the
+    /// local half of a matching criterion that counts as zenoh's session does.
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool;
+
     /// Stage the interest-response chain a peer's QUERYABLE `Interest` is owed
     /// ([`QueryableRegistry::respond_to_queryable_interest`]): how many `Declared` items.
     #[cfg(feature = "alloc")]
@@ -888,18 +929,19 @@ pub trait LocalQueryables {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize;
 
     /// Hand `deliver` the id and the sink of each queryable a query on `keyexpr` (whose
-    /// [`KeyFacts`] are `keyexpr_facts`) reaches from a peer (`is_remote`) or the session itself,
-    /// under the query's `target`, in the table's order: how many.
+    /// [`KeyFacts`] are `keyexpr_facts`) reaches from `heard`, a peer through a face or the
+    /// session itself, under the query's `target`, in the table's order: how many.
     ///
     /// [`KeyFacts`]: crate::keyexpr_match::KeyFacts
     fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
         keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        is_remote: bool,
+        heard: HeardFrom,
         target: Option<QueryTarget>,
         deliver: D,
     ) -> usize
@@ -916,6 +958,11 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
         any_local_queryable(&self.queryables, query_keyexpr, require_complete)
     }
 
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        any_local_queryable_any_origin(&self.queryables, query_keyexpr, require_complete)
+    }
+
     #[cfg(feature = "alloc")]
     fn respond_to_queryable_interest(
         &self,
@@ -923,15 +970,23 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(&self.queryables, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(
+            &self.queryables,
+            interest_id,
+            pattern,
+            aggregate,
+            staged,
+            to,
+        )
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableId, crate::sink::RowAccess<'_, C>)>(
         &mut self,
         keyexpr: &str,
         keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        is_remote: bool,
+        heard: HeardFrom,
         target: Option<QueryTarget>,
         deliver: D,
     ) -> usize {
@@ -939,7 +994,7 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
             &mut self.queryables,
             keyexpr,
             keyexpr_facts,
-            is_remote,
+            heard,
             target,
             deliver,
         )
@@ -2554,6 +2609,9 @@ pub struct QueryPeer {
     /// (decision D12): handed to every matched queryable as [`QueryView::requester`]. All zero
     /// bytes, which no zid is, when none was proved, so a face of zero bytes has proved none.
     requester: [u8; 16],
+    /// The link of this face, which the queryables of an application half that several faces
+    /// share answer a query from or not (`RowLinks::admits`). Zero-sized without that half.
+    face: FaceLink,
     /// The most bytes of selector parameters (`QUERY_PARAMETERS_MAX_BYTES`) a query from a peer
     /// may carry for a queryable to run it: what the creator of the session resolved
     /// ([`Self::limit_query_sizes_to`]), the build's value until it does.
@@ -2582,7 +2640,7 @@ pub struct QueryPeer {
     shm: crate::extshm::ShmReceiveState,
 }
 
-// SAFETY: no requester is all zero bytes; the size bounds are `Limited` (`ZeroEmpty`, a bound of
+// SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
 // nothing until the session states them); no refusal is a zero count; the policy value is a
 // `ZeroOption` of none, read as the build's default; the shared-memory state is `ZeroEmpty`.
 unsafe impl crate::bounded::ZeroEmpty for QueryPeer {}
@@ -2599,6 +2657,7 @@ impl QueryPeer {
     pub const fn new() -> Self {
         Self {
             requester: NO_REQUESTER,
+            face: FaceLink::UNNAMED,
             max_parameters: crate::limit_binding::Limited::build_default(),
             max_attachment: crate::limit_binding::Limited::build_default(),
             oversize_refused: 0,
@@ -2651,6 +2710,18 @@ impl QueryPeer {
         } else {
             Some(self.requester)
         }
+    }
+
+    /// Say which link this face came in on, which the queryables of an application half that
+    /// several faces share answer its queries by.
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.face = face;
+    }
+
+    /// The link this face came in on, [`FaceLink::UNNAMED`] until it is said.
+    pub const fn face_link(&self) -> FaceLink {
+        self.face
     }
 
     /// State the `query-unanswerable-final` value of the session about to be dispatched, from
@@ -2837,10 +2908,31 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// onto an id a live queryable may still hold, where upstream's counter
     /// wraps (`zenoh/src/net/runtime/mod.rs` @
     /// `self.next_id.fetch_add(1, Ordering::SeqCst)`).
+    #[inline]
     pub fn register_sink(
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
+        complete: bool,
+        sink: C,
+    ) -> Result<QueryableId, RegisterError> {
+        self.register_sink_linked(
+            keyexpr_pattern,
+            allowed_origin,
+            RowLinks::ANY,
+            complete,
+            sink,
+        )
+    }
+
+    /// [`Self::register_sink`] of a queryable that answers only the faces whose links `links`
+    /// admits ([`RowLinks::admits`]): what a registry that several faces share registers a
+    /// restricted entity with. It refuses as `register_sink` does.
+    pub fn register_sink_linked(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
         complete: bool,
         sink: C,
     ) -> Result<QueryableId, RegisterError> {
@@ -2894,6 +2986,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
                 pattern: key,
                 pattern_facts,
                 allowed_origin,
+                links,
                 complete,
                 sink,
             })
@@ -2997,8 +3090,16 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         pattern: Option<&str>,
         aggregate: bool,
         staged: &mut Vec<QueryableInterestReply>,
+        to: FaceLink,
     ) -> usize {
-        stage_queryable_interest(&self.queryables, interest_id, pattern, aggregate, staged)
+        stage_queryable_interest(
+            &self.queryables,
+            interest_id,
+            pattern,
+            aggregate,
+            staged,
+            to,
+        )
     }
 }
 
@@ -3037,7 +3138,7 @@ impl<C: QuerySink, P: Storage> QueryableRegistry<C, P> {
             &mut self.queryables,
             keyexpr,
             keyexpr_facts,
-            is_remote,
+            HeardFrom::remote_through(is_remote, FaceLink::UNNAMED),
             target,
             |_, sink| {
                 if let Some(sink) = sink.held() {
@@ -3324,7 +3425,7 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
             self,
             &mut (),
             Asker {
-                remote: false,
+                heard: HeardFrom::Session,
                 requester: None,
             },
             envelope,
@@ -3366,7 +3467,7 @@ where
         queryables,
         cx,
         Asker {
-            remote: false,
+            heard: HeardFrom::Session,
             requester: None,
         },
         envelope,
@@ -3620,7 +3721,7 @@ impl QueryPeer {
             queryables,
             cx,
             Asker {
-                remote: true,
+                heard: HeardFrom::Peer(self.face),
                 requester: self.requester(),
             },
             envelope,
@@ -3904,9 +4005,9 @@ fn project_owned_query<'q>(
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 #[derive(Clone, Copy)]
 struct Asker {
-    /// This face's peer, and not the session itself, whose queryables that answer only the
-    /// session's own queries are not reached by it.
-    remote: bool,
+    /// This face's peer through its link, or the session itself: a queryable that answers only
+    /// the session's own queries is not reached by a peer, nor one whose links do not admit it.
+    heard: HeardFrom,
     /// Who the link proved the peer to be (decision D12): `None` when it proved no one, and for
     /// the session's own query.
     requester: Option<[u8; 16]>,
@@ -3930,10 +4031,7 @@ fn fire_query<L: LocalQueryables, X, S: Storage>(
 where
     L::Sink: QueryDelivered<X, L::RowId>,
 {
-    let Asker {
-        remote: is_remote,
-        requester,
-    } = asker;
+    let Asker { heard, requester } = asker;
     let QueryEnvelope { rid, target, qos } = envelope;
     let QueryProjection {
         parameters: parameters_view,
@@ -3979,7 +4077,7 @@ where
     let accept_mode = ReplyKeyExpr::from_parameter_bytes(parameters_view);
     // The query's key is read once for every queryable it is matched against.
     let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
-    queryables.fire_matching_queryables(keyexpr, keyexpr_facts, is_remote, target, |id, row| {
+    queryables.fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, |id, row| {
         // R311y834 — the acceptance mode comes from the QUERY's own
         // selector parameters, the same token the requester's gate
         // reads (R311y833). `parameters_view` is already the
@@ -4012,7 +4110,7 @@ where
             // R311li — loopback origin marker (pico _is_local
             // parity); the deferred Session-tier sink routes
             // its replies by this.
-            is_local: !is_remote,
+            is_local: heard == HeardFrom::Session,
             qos,
         };
         // R3061 -- a value held as a shareable buffer is lent as one, and so is
@@ -7306,6 +7404,93 @@ mod tests {
         assert_eq!(replies_bm.len(), 2);
     }
 
+    /// A peer's queryable interest is answered with the queryables its face may be told of: one
+    /// restricted to another link is left out of the answer.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_queryable_interest_is_answered_with_the_queryables_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        use crate::locality::Locality;
+        let mut reg = QueryableRegistry::new();
+        reg.register("q/a", |_q, _responder| {})
+            .expect("no quota is stated on this table");
+        reg.register_sink_linked(
+            "q/b",
+            Locality::Any,
+            RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+            /*complete=*/ false,
+            BoxedQuerySink::new(|_q, _responder| {}),
+        )
+        .unwrap();
+        let mut staged = Vec::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        assert_eq!(
+            reg.respond_to_queryable_interest(1, None, false, &mut staged, near),
+            1
+        );
+        staged.clear();
+        assert_eq!(
+            reg.respond_to_queryable_interest(1, None, false, &mut staged, far),
+            2
+        );
+    }
+
+    /// A peer's query reaches a queryable restricted to some links only through a face whose link
+    /// the restriction names, and the session's own query reaches it whatever its links.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_peers_query_reaches_a_restricted_queryable_only_through_a_named_face() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        use crate::locality::Locality;
+        use crate::request_build::build_request_query_with_target;
+        let mut reg = QueryableRegistry::new();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        reg.register_sink_linked(
+            "metrics/cpu",
+            Locality::Any,
+            RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+            /*complete=*/ true,
+            BoxedQuerySink::new(move |_q, responder| {
+                h.fetch_add(1, Ordering::SeqCst);
+                responder.reply(b"far");
+            }),
+        )
+        .unwrap();
+        let mut ask = |peer: &mut QueryPeer| {
+            let mut replies = ReplyStage::new();
+            peer.dispatch_request(
+                &mut reg,
+                &build_request_query_with_target(
+                    1,
+                    crate::wire_key::WireKey::literal("metrics/cpu").expect("a literal key"),
+                    QueryTarget::AllComplete,
+                )
+                .unwrap(),
+                &HashMap::new(),
+                &mut replies,
+            )
+            .matched
+        };
+        let mut peer = QueryPeer::default();
+        assert_eq!(ask(&mut peer), 0, "a face with no link named");
+        peer.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        assert_eq!(ask(&mut peer), 0, "a link the set does not name");
+        peer.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        assert_eq!(ask(&mut peer), 1, "the link the set names");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
+        let own = reg.fire_matching_queryables(
+            "metrics/cpu",
+            crate::keyexpr_match::KeyFacts::of("metrics/cpu"),
+            HeardFrom::Session,
+            None,
+            |_, _| {},
+        );
+        assert_eq!(own, 1, "the session's own query comes through no link");
+    }
+
     #[test]
     fn dispatch_request_reads_allcomplete_target_from_the_wire() {
         // The wire path: `dispatch_request` lifts the target off the Request's
@@ -8181,6 +8366,33 @@ mod local_matching_tests {
     /// (`_z_locality_allows_local(queryable->_allowed_origin)`,
     /// `vendor/zenoh-pico/src/net/filtering.c:146`); zenoh reads only the
     /// keyexpr, and this atom's `P=` is pico.
+    /// A criterion that counts as zenoh's session does sees a queryable that answers peers
+    /// alone, and still asks a complete one of a complete target. Red on
+    /// `QuerierCriterion::matches_local` asking `has_local_queryable` whatever
+    /// `local_any_origin` says, or on `any_local_queryable_any_origin` dropping the
+    /// completeness gate.
+    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
+    #[test]
+    fn a_criterion_of_any_origin_counts_a_queryable_that_answers_peers_alone() {
+        use crate::declare::queryable::QuerierCriterion;
+        let mut reg = QueryableRegistry::new();
+        reg.register_with_locality("home/temp", Locality::Remote, |_q, _r| {})
+            .expect("no quota is stated on this table");
+        let pico = QuerierCriterion::new("home/temp", Locality::Any, false).expect("a short key");
+        assert!(
+            !pico.matches_local(&reg),
+            "the pico rule counts only queryables that answer the session"
+        );
+        assert!(pico.clone().with_local_any_origin(true).matches_local(&reg));
+        let complete = QuerierCriterion::new("home/temp", Locality::Any, true)
+            .expect("a short key")
+            .with_local_any_origin(true);
+        assert!(
+            !complete.matches_local(&reg),
+            "an incomplete queryable answers no complete target"
+        );
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_queryable() {
         let mut reg = QueryableRegistry::new();

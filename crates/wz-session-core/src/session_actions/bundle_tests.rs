@@ -950,7 +950,7 @@ mod handshake_records {
         ];
         let (read, _) = read_control(&wire).expect("an InitAck");
         let facts = *read.facts();
-        actions.observe_control(&facts);
+        actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot).as_deref(),
             Some(&ZID[..]),
@@ -959,7 +959,10 @@ mod handshake_records {
         let ControlFacts::Init(init) = facts else {
             panic!("an Init: {facts:?}");
         };
-        actions.observe_control(&ControlFacts::Init(InitFacts { zid: None, ..init }));
+        actions.observe_control(
+            &ControlFacts::Init(InitFacts { zid: None, ..init }),
+            crate::session_actions::TurnTime(0),
+        );
         assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot),
             None,
@@ -1903,10 +1906,13 @@ mod chain_cut_without_a_stop_fragment {
     use crate::session_actions::SessionLinkActions;
 
     /// A link that has room while it holds fewer than `room_until` frames, lends its one slot
-    /// while it holds fewer than `lend_until`, and keeps each frame sent.
+    /// while it holds fewer than `lend_until` and has granted fewer than `grant_until` asks
+    /// (`grants` counts them), and keeps each frame sent.
     struct CuttingLink {
         room_until: AtomicUsize,
         lend_until: AtomicUsize,
+        grants: AtomicUsize,
+        grant_until: AtomicUsize,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
     }
@@ -1916,9 +1922,17 @@ mod chain_cut_without_a_stop_fragment {
             Arc::new(Self {
                 room_until: AtomicUsize::new(room_until),
                 lend_until: AtomicUsize::new(lend_until),
+                grants: AtomicUsize::new(0),
+                grant_until: AtomicUsize::new(usize::MAX),
                 slot: Mutex::new(alloc::vec![0; 8192]),
                 sent: Mutex::new(Vec::new()),
             })
+        }
+
+        /// Grant the next `asks` asks for a slot and refuse every one after them.
+        fn grant_only(&self, asks: usize) {
+            let granted = self.grants.load(Ordering::SeqCst);
+            self.grant_until.store(granted + asks, Ordering::SeqCst);
         }
 
         /// How many frames the link holds.
@@ -1930,6 +1944,7 @@ mod chain_cut_without_a_stop_fragment {
         fn free(&self) {
             self.room_until.store(usize::MAX, Ordering::SeqCst);
             self.lend_until.store(usize::MAX, Ordering::SeqCst);
+            self.grant_until.store(usize::MAX, Ordering::SeqCst);
         }
     }
 
@@ -1956,7 +1971,10 @@ mod chain_cut_without_a_stop_fragment {
         }
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-            (self.held() < self.lend_until.load(Ordering::SeqCst)).then_some(TxSlotGrant {
+            let grant = self.grants.fetch_add(1, Ordering::SeqCst);
+            (self.held() < self.lend_until.load(Ordering::SeqCst)
+                && grant < self.grant_until.load(Ordering::SeqCst))
+            .then_some(TxSlotGrant {
                 slot: TxSlot(0),
                 headroom: 0,
             })
@@ -2078,6 +2096,63 @@ mod chain_cut_without_a_stop_fragment {
         assert_eq!(
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
+        );
+    }
+
+    /// A first fragment its link lends no slot for leaves nothing of the chain, and the number
+    /// the message's frame took is given back: the put is refused for want of a slot, counted
+    /// once, and the next frame carries SN 0. Turned red by the `unmint` of a chain that ends
+    /// at its first fragment taken out of `emit_fragment_chain` (the next frame on SN 1).
+    #[test]
+    fn a_first_fragment_with_no_slot_gives_the_frames_number_back() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        // The frame's slot, which the message is found past, and none for its first fragment.
+        link.grant_only(1);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
+        );
+        assert_eq!(link.held(), 0, "nothing of the chain left");
+        assert_eq!(
+            actions.tx_refusals().no_slot,
+            1,
+            "the refusal is counted once"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the next put reached the link");
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the chain gave back"
+        );
+    }
+
+    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
+    /// is given back: the cap is asked once the first fragment's write has measured the message,
+    /// before that fragment leaves. Turned red by the cap taken out of `admit_chain` (the chain
+    /// leaves), or by the chain's `unmint` at its first fragment taken out (the next frame on
+    /// SN 1).
+    #[test]
+    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        actions.set_max_reassembly_bytes(long / 2);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::ExceedsReassemblyCap))
+        );
+        assert_eq!(link.held(), 0, "nothing of the chain left");
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the next put reached the link");
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the chain gave back"
         );
     }
 }
@@ -2473,6 +2548,51 @@ mod lent_window {
             link.aborts.load(Ordering::SeqCst),
             0,
             "no slot was given back"
+        );
+    }
+
+    /// A put its writer refuses, in a window: the window's slot answers the refusal as a message
+    /// past the budget, and the chain's first fragment, whose write runs the writer again,
+    /// answers it as the writer's, with nothing sent and the number the frame took given back.
+    /// The writer refuses a field past its bound before it writes a byte, and refuses for room
+    /// only with `BufferOverflow`, so a key past its bound is the push that reaches the chain
+    /// with the writer's refusal. Turned red by `send_fragment` answering a write refused for
+    /// another reason than room as want of a slot (a refusal counted, `NoTxSlot`), or by the
+    /// number kept (the next frame on SN 1).
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_put_past_its_key_bound_in_a_window_is_refused_as_its_writers() {
+        let (actions, link) = windowed();
+        let long = "k".repeat(usize::from(u16::MAX) + 1);
+        let key = crate::named_key::NamedKey::literal(&long).expect("a key");
+        let refused = actions.send_plain_put_qos(
+            key,
+            b"v",
+            None,
+            super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            },
+        );
+        assert_eq!(
+            refused,
+            Some(Err(SendWireError::Codec(
+                sce_forge_runtime::codec::CodecError::LengthOutOfRange
+            )))
+        );
+        assert_eq!(actions.tx_refusals().no_slot, 0, "no want of a slot");
+        assert!(
+            link.sent.lock().expect("the sends").is_empty(),
+            "nothing was sent"
+        );
+        assert_eq!(put(&actions, b"v", true), Some(Ok(())));
+        assert_eq!(actions.batch_flush(), Ok(()));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "the frame of the next put");
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the refused put gave back"
         );
     }
 }
@@ -3314,10 +3434,7 @@ mod link_stamps {
     #[test]
     fn the_lease_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(250));
         let lease = actions.adopted_lease_ms();
@@ -3341,10 +3458,7 @@ mod link_stamps {
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let stamp_ms: u64 = 4_000;
         actions
             .link
@@ -3369,10 +3483,7 @@ mod link_stamps {
     #[test]
     fn the_declaration_watch_reads_the_stamps_the_lease_read() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         // A first event noted: the watch runs from the establishment.
         actions
@@ -3409,10 +3520,7 @@ mod link_stamps {
             super::NoEntropy,
         );
         engine.initialize().unwrap_or_else(|never| match never {});
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let expiry = 100 + 1 + actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3480,10 +3588,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         assert!(
             101 < 100 + 1 + actions.adopted_lease_ms(),
@@ -3524,10 +3629,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3564,10 +3666,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3593,9 +3692,9 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after the timers read the deadlines without it is read at the next step, though
-    /// it was armed by a store that counts nothing. Turned red by timers that compare the count
-    /// alone.
+    /// A duty armed after the timers read the deadlines without it is read at the next step: its
+    /// arming counts a move, which is what the timers compare. Turned red by a
+    /// `LinkState::set_lease_armed` that counts no move (the expiry missed at its time).
     #[test]
     fn a_duty_armed_after_a_read_has_the_timers_read_again() {
         use crate::lease::LeaseCheckOutcome;
@@ -3612,10 +3711,7 @@ mod link_stamps {
             step(100).is_empty(),
             "CONTROL: no lease while the monitor is not running"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
@@ -3635,10 +3731,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         assert!(900 < 10 + 1 + lease, "CONTROL: 900 is before either expiry");
@@ -3686,10 +3779,10 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after a check is in the next step's due, though the store that armed it counts
-    /// no move: the due a step is told is never later than the duty's own. The CONTROL is the due
-    /// before the duty is armed: none. Turned red by a due that keeps what the last check read
-    /// after a duty was armed.
+    /// A duty armed after a check is in the next step's due, by the move its arming counts: the due
+    /// a step is told is never later than the duty's own. The CONTROL is the due before the duty is
+    /// armed: none. Turned red by a due that keeps what the last check read after a duty was armed,
+    /// as one does when `LinkState::set_lease_armed` counts no move.
     #[test]
     fn a_duty_armed_after_a_check_is_in_the_next_steps_due() {
         use crate::session_timeouts::SessionTimeouts;
@@ -3705,10 +3798,7 @@ mod link_stamps {
             None,
             "CONTROL: nothing is armed"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
@@ -3747,10 +3837,7 @@ mod link_stamps {
     fn a_build_without_the_declaration_watch_wakes_for_the_lease_alone() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let before = actions.link.deadlines_moved();
         actions.note_declare_finals_in(IterationEvent::AppWake);
@@ -3773,10 +3860,7 @@ mod link_stamps {
     #[test]
     fn the_keepalive_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(300));
         actions
             .link
@@ -3804,14 +3888,13 @@ mod link_stamps {
         actions.link.fact_established_at(|slot| *slot = Some(1));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         assert_eq!(
-            actions.link.stamps_while(&actions.link.lease_armed),
+            actions
+                .link
+                .stamps_while(crate::session_actions::LinkState::lease_armed),
             None,
             "the duty is lowered with them"
         );
@@ -3823,10 +3906,10 @@ mod link_stamps {
     fn a_duty_reads_the_stamps_only_while_it_is_armed() {
         let (actions, _link) = bundle();
         actions.link.fact_established_at(|slot| *slot = Some(7));
-        let armed = &actions.link.lease_armed;
-        armed.store(false, core::sync::atomic::Ordering::SeqCst);
+        let armed = crate::session_actions::LinkState::lease_armed;
+        actions.link.set_lease_armed(false);
         assert_eq!(actions.link.stamps_while(armed), None, "a lowered duty");
-        armed.store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(
             actions
                 .link
@@ -3835,6 +3918,52 @@ mod link_stamps {
             Some(Some(7)),
             "an armed one reads the row"
         );
+    }
+
+    /// Raising a duty and lowering it each count a move of the link's deadlines, which is all the
+    /// timers compare of a duty: a raised duty brings a deadline from none, a lowered one takes
+    /// it away. The CONTROL is a read of the duty, which counts nothing. Turned red by a setter
+    /// that counts no move, or a getter that counts one.
+    #[test]
+    fn raising_and_lowering_a_duty_each_count_a_move() {
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        let before = link.deadlines_moved();
+        assert!(
+            !link.lease_armed(),
+            "CONTROL: a new link runs no lease monitor"
+        );
+        assert_eq!(
+            link.deadlines_moved(),
+            before,
+            "CONTROL: a read counts nothing"
+        );
+        link.set_lease_armed(true);
+        assert!(link.lease_armed());
+        let raised = link.deadlines_moved();
+        assert_ne!(raised, before, "the lease raised counts a move");
+        link.set_lease_armed(false);
+        assert!(!link.lease_armed());
+        assert_ne!(
+            link.deadlines_moved(),
+            raised,
+            "the lease lowered counts a move"
+        );
+        #[cfg(feature = "transport-keepalive")]
+        {
+            let lowered = link.deadlines_moved();
+            link.set_keepalive_armed(true);
+            assert!(link.keepalive_armed());
+            let worker = link.deadlines_moved();
+            assert_ne!(worker, lowered, "the keepalive raised counts a move");
+            link.set_keepalive_armed(false);
+            assert!(!link.keepalive_armed());
+            assert_ne!(
+                link.deadlines_moved(),
+                worker,
+                "the keepalive lowered counts a move"
+            );
+        }
     }
 
     /// No stamp reads as none: the word that means none is never what a stamp is written as, so
@@ -4525,6 +4654,151 @@ mod unicast_transport {
         );
     }
 
+    /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
+    /// here) keeps the peer's lease: it stamps the link's last receipt, at a reading of the
+    /// session's clock, which stands at 0 here, and not at the time of the turn that read its
+    /// datagram, which the in-place read hands no further down than a `Frame`'s stamp. Turned red
+    /// by a control read that stamps nothing, or one that carries the turn's time down to it.
+    #[cfg(all(feature = "rx-in-place", feature = "codec-keep-alive"))]
+    #[test]
+    fn a_control_message_read_in_place_stamps_its_receipt_at_the_sessions_clock() {
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        assert_eq!(actions.link.fact_last_inbound_at(|slot| *slot), None);
+        let _ = transport.on_datagram(
+            &[wz_codecs::wire_const::T_MID_KEEP_ALIVE],
+            &mut engine,
+            &*actions,
+            7_000,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|slot| *slot),
+            Some(0),
+            "the receipt is stamped at the session's clock"
+        );
+    }
+
+    /// The copying receive stamps each message it reads at the time it is handed: the first
+    /// message of a unit at the time the unit was handed with, and the rest of the unit, parked,
+    /// at the time of the turn that reads it. The session's clock stands at 0 here. Turned red by
+    /// a copying decode, or the read of a parked rest, that stamps a reading of its own.
+    #[cfg(all(feature = "alloc", feature = "codec-keep-alive"))]
+    #[test]
+    fn the_copying_receive_stamps_each_message_at_the_time_it_is_handed() {
+        use crate::link::{LinkEvent, RxFrame};
+        use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        let unit = alloc::vec![T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE];
+        let _ = crate::drive::dispatch_link_event_at(
+            LinkEvent::Rx(RxFrame::new(unit)),
+            &*actions,
+            &mut engine,
+            7_000,
+        );
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|slot| *slot),
+            Some(7_000),
+            "the unit's first message is stamped at the time it was handed with"
+        );
+        assert!(
+            crate::drive::dispatch_pending_at(&*actions, &mut engine, 9_000).is_some(),
+            "the second KeepAlive was parked"
+        );
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|slot| *slot),
+            Some(9_000),
+            "the parked rest is stamped at the time of the turn that reads it"
+        );
+    }
+
+    /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
+    /// messages with no transport message around it, stamps the link's last receipt at the time of
+    /// its turn, on the copying receive and on the one in place, so the lease's expiry counts from
+    /// it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
+    /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
+    /// line is busy with data, and so sends no KeepAlive, is expired.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
+        use crate::driver_loop::DriverLoopOutcome;
+        use crate::link::{LinkEvent, RxFrame};
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        actions.link.set_lease_armed(true);
+        assert!(actions.is_lowlatency() && actions.is_established());
+        let lease = actions.adopted_lease_ms();
+        assert_eq!(
+            crate::drive::lease_wake_deadline(&*actions),
+            Some(100 + 1 + lease),
+            "CONTROL: before any receipt the lease counts from the establishment"
+        );
+        let oam = wz_codecs::lent::Oam {
+            id: 7,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let outcome = crate::drive::dispatch_link_event_at(
+            LinkEvent::Rx(RxFrame::new(oam.clone())),
+            &*actions,
+            &mut engine,
+            7_000,
+        );
+        assert!(
+            matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
+            "CONTROL: the unit is read as a lean batch: {outcome:?}"
+        );
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|slot| *slot),
+            Some(7_000),
+            "the copying receive stamps the lean unit at its turn's time"
+        );
+        assert_eq!(
+            crate::drive::lease_wake_deadline(&*actions),
+            Some(7_000 + 1 + lease),
+            "the lease counts from the lean unit's receipt"
+        );
+        #[cfg(feature = "rx-in-place")]
+        {
+            use crate::drive::DatagramPath;
+
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            let path = transport.on_datagram(
+                &oam,
+                &mut engine,
+                &*actions,
+                9_000,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                path,
+                DatagramPath::LowLatencyInPlace,
+                "CONTROL: the lean unit is read in place"
+            );
+            assert_eq!(
+                actions.link.fact_last_inbound_at(|slot| *slot),
+                Some(9_000),
+                "the receive in place stamps the lean unit at its turn's time"
+            );
+        }
+    }
+
     /// A datagram its link keeps is read on from where the last turn stopped, which the receive
     /// notes beside its record: two KeepAlives in one datagram are read over two lends of the same
     /// bytes, one a lend, and the turn between says the link is to keep it. A kept datagram read
@@ -4602,6 +4876,86 @@ mod unicast_transport {
         assert_eq!(
             holds, 0,
             "where the receive stands is its own, under no lock"
+        );
+    }
+
+    /// The read of a datagram asks the session's sink alone whether it takes another record, and
+    /// the receive alone whether the datagram stays where it lies: a session closed by the first of
+    /// two KeepAlives in a datagram its link keeps takes that one and notes where it stopped. Turned
+    /// red by a `ReadSink::takes_another` that answers anything but the session's sink (both read),
+    /// or a `ReadSink::holds_datagram` that answers the sink's and not the receive's (the datagram
+    /// the receive does not keep stopped part-way).
+    #[cfg(all(
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-keep-alive"
+    ))]
+    #[test]
+    fn a_read_stops_where_the_sessions_sink_takes_no_further_record() {
+        use crate::driver_loop::{EventSink, ReadSink};
+
+        /// A session that closes on the first event when `closes`, and would keep any datagram.
+        struct Closing {
+            closes: bool,
+            closed: bool,
+            events: usize,
+        }
+
+        impl EventSink for Closing {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {
+                self.events += 1;
+                self.closed = self.closes;
+            }
+
+            fn takes_another(&mut self) -> bool {
+                !self.closed
+            }
+
+            fn holds_datagram(&self) -> bool {
+                true
+            }
+        }
+
+        // Each read over a transport of its own: where a read stopped is the transport's.
+        let read = |holds: bool, closes: bool| -> (usize, bool) {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            let keep_alive = wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+            let mut session = Closing {
+                closes,
+                closed: false,
+                events: 0,
+            };
+            let mut turn = transport.input_at(0);
+            turn.datagram(
+                &[keep_alive, keep_alive],
+                &mut engine,
+                &*actions,
+                &mut ReadSink::new(holds, &mut session),
+            );
+            (session.events, turn.resumes_datagram())
+        };
+
+        assert_eq!(
+            read(true, true),
+            (1, true),
+            "a closed session takes the record that closed it, and the rest is kept"
+        );
+        assert_eq!(
+            read(false, true),
+            (2, false),
+            "a datagram its receive does not keep is read to its end"
+        );
+        assert_eq!(
+            read(true, false),
+            (2, false),
+            "CONTROL: an open session takes both"
         );
     }
 
