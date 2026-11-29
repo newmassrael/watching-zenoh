@@ -676,38 +676,48 @@ const _: () = assert!(crate::WAIT_SET_SOCKETS <= ws::WSA_MAXIMUM_WAIT_EVENTS as 
 /// for longer than a turn of the links.
 static NEXT_FIRST: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// The events one wait named, distinct, its wakes first, and the one it found set.
-struct Waited {
-    handles: [windows_sys::Win32::Foundation::HANDLE; crate::WAIT_SET_SOCKETS],
-    count: usize,
+/// The events of one wait, on the waiting thread's stack, none written before the wait names it:
+/// writing the set whole would write every entry of it on every wait.
+type Handles = [core::mem::MaybeUninit<windows_sys::Win32::Foundation::HANDLE>; crate::WAIT_SET_SOCKETS];
+
+/// A set of events none of which is written yet.
+const NO_HANDLES: Handles = [core::mem::MaybeUninit::uninit(); crate::WAIT_SET_SOCKETS];
+
+/// The first `count` events of `handles`.
+///
+/// # Safety
+/// The first `count` entries of `handles` are written, and `count` is at most its length.
+unsafe fn written(handles: &Handles, count: usize) -> &[windows_sys::Win32::Foundation::HANDLE] {
+    // SAFETY: the caller's contract; `MaybeUninit<T>` is laid out as `T`.
+    unsafe { core::slice::from_raw_parts(handles.as_ptr().cast(), count) }
+}
+
+/// The events one wait named to the system, distinct, its wakes first, and the one it found set.
+struct Waited<'s> {
+    named: &'s [windows_sys::Win32::Foundation::HANDLE],
     found: Option<usize>,
 }
 
-impl Waited {
+impl Waited<'_> {
     /// Whether the wait named `handle` to the system.
     fn named(&self, handle: usize) -> bool {
-        self.handles
-            .get(..self.count)
-            .is_some_and(|named| named.iter().any(|at| *at as usize == handle))
+        self.named.iter().any(|at| *at as usize == handle)
     }
 }
 
-/// One `WSAWaitForMultipleEvents` over what `on` names, for at most `timeout_ms`: the events it
-/// named and the one it found set; `None` when the wait failed. Wakes are named first, so a wake
-/// that is set ends the wait as soon as it is set, and the wait that finds it resets it; an entry
-/// it cannot name (a link of the program's, a socket whose event the system refused, one past the
-/// set) bounds the wait at a look of a millisecond. An event named twice is named once, as the
-/// system takes each handle once.
-fn wait_on_events(
+/// One `WSAWaitForMultipleEvents` over what `on` names, for at most `timeout_ms`, the events
+/// written in `handles`: the events it named and the one it found set; `None` when the wait
+/// failed. Wakes are named first, so a wake that is set ends the wait as soon as it is set, and the
+/// wait that finds it resets it; an entry it cannot name (a link of the program's, a socket whose
+/// event the system refused, one past the set) bounds the wait at a look of a millisecond. An event
+/// named twice is named once, as the system takes each handle once.
+fn wait_on_events<'s>(
     on: &[wz_runtime_coop::session_drive::LinkWait],
     timeout_ms: u32,
-) -> Option<Waited> {
+    handles: &'s mut Handles,
+) -> Option<Waited<'s>> {
     use wz_runtime_coop::session_drive::WaitOn;
-    let mut waited = Waited {
-        handles: [core::ptr::null_mut(); crate::WAIT_SET_SOCKETS],
-        count: 0,
-        found: None,
-    };
+    let mut count = 0usize;
     let mut look = false;
     let mut entries = 0usize;
     let mut wakes = 0usize;
@@ -729,16 +739,20 @@ fn wait_on_events(
                 look = true;
                 continue;
             }
-            if waited.named(handle) {
+            // SAFETY: the first `count` entries were written by this loop, below the length.
+            if unsafe { written(handles, count) }
+                .iter()
+                .any(|at| *at as usize == handle)
+            {
                 continue;
             }
-            if let Some(place) = waited.handles.get_mut(waited.count) {
-                *place = handle as windows_sys::Win32::Foundation::HANDLE;
-                waited.count += 1;
+            if let Some(place) = handles.get_mut(count) {
+                place.write(handle as windows_sys::Win32::Foundation::HANDLE);
+                count += 1;
             }
         }
         if wakes_pass {
-            wakes = waited.count;
+            wakes = count;
         }
     }
     let timeout_ms = if look {
@@ -747,51 +761,43 @@ fn wait_on_events(
         // Below the system's "for ever".
         timeout_ms.min(i32::MAX.unsigned_abs())
     };
-    if waited.count == 0 {
+    // SAFETY: the loop above wrote the first `count` entries, at most the set's length.
+    let named: &'s mut [windows_sys::Win32::Foundation::HANDLE] =
+        unsafe { core::slice::from_raw_parts_mut(handles.as_mut_ptr().cast(), count) };
+    if named.is_empty() {
         // SAFETY: a plain system call with a value argument.
         unsafe { windows_sys::Win32::System::Threading::Sleep(timeout_ms) };
-        return Some(waited);
+        return Some(Waited { named, found: None });
     }
-    if let Some(links) = waited
-        .handles
-        .get_mut(wakes..waited.count)
-        .filter(|links| links.len() > 1)
-    {
+    if let Some(links) = named.get_mut(wakes..).filter(|links| links.len() > 1) {
         links.rotate_left(
             NEXT_FIRST.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % links.len(),
         );
     }
     #[cfg(test)]
-    WAITED_EVENTS.with(|named| named.set(waited.count));
-    // SAFETY: the first `count` handles are events the entries name, live for the call (each is
-    // held by the link or the session that named it), distinct, at most the system's limit; the
-    // timeout bounds the wait, and the wait is not alertable.
+    WAITED_EVENTS.with(|counted| counted.set(named.len()));
+    // SAFETY: the handles are events the entries name, live for the call (each is held by the
+    // link or the session that named it), distinct, at most the system's limit; the timeout
+    // bounds the wait, and the wait is not alertable.
     let got = unsafe {
-        ws::WSAWaitForMultipleEvents(
-            waited.count as u32,
-            waited.handles.as_ptr(),
-            0,
-            timeout_ms,
-            0,
-        )
+        ws::WSAWaitForMultipleEvents(named.len() as u32, named.as_ptr(), 0, timeout_ms, 0)
     };
     if got == ws::WSA_WAIT_FAILED {
         return None;
     }
     let at = got.wrapping_sub(ws::WSA_WAIT_EVENT_0.unsigned_abs()) as usize;
     // A timeout's answer lies past the events named.
-    if let Some(&found) = waited
-        .handles
-        .get(..waited.count)
-        .and_then(|named| named.get(at))
-    {
+    let found = named.get(at).map(|&found| {
         if at < wakes {
             // SAFETY: a wake's event, live while its session names it.
             unsafe { ws::WSAResetEvent(found as ws::WSAEVENT) };
         }
-        waited.found = Some(found as usize);
-    }
-    Some(waited)
+        found as usize
+    });
+    Some(Waited {
+        named: &*named,
+        found,
+    })
 }
 
 /// The count of events the last wait of this thread named to the system, which the tests of a
@@ -811,7 +817,8 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         if on.is_empty() {
             return;
         }
-        let _ = wait_on_events(on, timeout_ms);
+        let mut handles = NO_HANDLES;
+        let _ = wait_on_events(on, timeout_ms, &mut handles);
     }
 
     /// The entry whose event the wait found set, every entry it could not name, whose wait was
@@ -826,7 +833,8 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         if on.is_empty() {
             return 0;
         }
-        let Some(waited) = wait_on_events(on, timeout_ms) else {
+        let mut handles = NO_HANDLES;
+        let Some(waited) = wait_on_events(on, timeout_ms, &mut handles) else {
             return on.len();
         };
         crate::front_the_ready(on, |wait| match wait.on {
