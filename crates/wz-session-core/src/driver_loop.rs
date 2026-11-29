@@ -2312,12 +2312,7 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
                 feature = "rx-lent-control"
             )
         ),
-        any(
-            test,
-            not(feature = "rx-lent-control"),
-            feature = "routing-namespace",
-            feature = "transport-compression"
-        )
+        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
     )
 ))]
 #[inline(always)]

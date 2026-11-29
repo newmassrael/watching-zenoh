@@ -2381,9 +2381,8 @@ impl<
         // message until the peer sends again.
         // A build with no allocator parks nothing: it reads the rest of a datagram
         // where the link holds it, so there is no remainder to come back to. Nor
-        // does a receive in place, but for the rest of a compressed batch, which
-        // was inflated into a buffer of its own.
-        #[cfg(feature = "alloc")]
+        // does a receive in place, which reads an inflated batch where it lies too.
+        #[cfg(all(feature = "alloc", not(feature = "rx-in-place")))]
         if self.link.takes_input() && turn.parked(&mut self.engine, &self.actions, &mut *on_event) {
             return true;
         }

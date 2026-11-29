@@ -215,30 +215,20 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         self.transport.rx.ready()
     }
 
-    /// What the receive parked of the last unit, if anything, handed to the session first, so the
-    /// rest of a batch does not wait for the peer to send again: whether there was any. The
-    /// copying receive parks the rest of every batch ([`UnicastRx::dispatch_pending`]); a receive
-    /// in place parks only the rest of a compressed one (`UnicastRx::dispatch_parked_in_place`,
-    /// with `rx-in-place`).
-    #[cfg(feature = "alloc")]
+    /// What the copying receive parked of the last unit, if anything, handed to the session first,
+    /// so the rest of a batch does not wait for the peer to send again: whether there was any
+    /// ([`UnicastRx::dispatch_pending`]). A receive in place reads a datagram to its end where it
+    /// lies, an inflated batch too, and parks nothing.
+    #[cfg(all(feature = "alloc", not(feature = "rx-in-place")))]
     pub fn parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
         on_event: &mut F,
     ) -> bool {
-        #[cfg(not(feature = "rx-in-place"))]
-        {
-            self.transport
-                .rx
-                .dispatch_pending(actions, engine, self.now_ms, on_event)
-        }
-        #[cfg(feature = "rx-in-place")]
-        {
-            self.transport
-                .rx
-                .dispatch_parked_in_place(actions, engine, self.now_ms, on_event)
-        }
+        self.transport
+            .rx
+            .dispatch_pending(actions, engine, self.now_ms, on_event)
     }
 
     /// The rest of a batch the copying receive parked ([`Self::frame`]'s), if any, handed to the

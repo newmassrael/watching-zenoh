@@ -795,12 +795,6 @@ async fn poll_and_dispatch_timed<D: LinkDriver>(
 ) -> (Vec<DriverLoopOutcome>, u64) {
     let mut rx = UnicastRx::new(());
     let mut taken = Outcomes::default();
-    if actions.holds_pending_batch() {
-        let now_ms = now();
-        if rx.dispatch_parked_in_place(actions, engine, now_ms, &mut taken) {
-            return (taken.list, now_ms);
-        }
-    }
     let event = driver.poll_event().await;
     let now_ms = now();
     rx.dispatch_event(event, actions, engine, now_ms, &mut taken);
@@ -1103,20 +1097,11 @@ async fn wait_revised<'n>(
 }
 
 /// The next input of the link, with the time its turn read it, the receipt what it holds is
-/// stamped with: the rest of a compressed batch the receive parked (`None`), before the link is
-/// waited on, or what the link returns. Nothing is read here; the loop reads it
-/// ([`SessionDrive::read`]) once the wait is over, so a wait another arm wins drops no read
-/// half done.
-async fn next_input<D: LinkDriver>(
-    driver: &mut D,
-    actions: &Arc<SessionLinkActions>,
-    now: impl Fn() -> u64,
-) -> (Option<LinkEvent>, u64) {
-    if actions.holds_pending_batch() {
-        return (None, now());
-    }
+/// stamped with. Nothing is read here; the loop reads it ([`SessionDrive::read`]) once the wait
+/// is over, so a wait another arm wins drops no read half done.
+async fn next_input<D: LinkDriver>(driver: &mut D, now: impl Fn() -> u64) -> (LinkEvent, u64) {
     let event = driver.poll_event().await;
-    (Some(event), now())
+    (event, now())
 }
 
 /// Before the loop judges the peer silent, what the peer has already sent.
@@ -1130,12 +1115,8 @@ async fn next_input<D: LinkDriver>(
 /// check, and a frame read stamps the inbound-activity time, so the check sees a live peer.
 ///
 /// Nothing waiting costs one poll that returns pending; the check then runs as it always did.
-fn input_waiting<D: LinkDriver>(
-    driver: &mut D,
-    actions: &Arc<SessionLinkActions>,
-    now: impl Fn() -> u64,
-) -> Option<(Option<LinkEvent>, u64)> {
-    now_or_never(next_input(driver, actions, now))
+fn input_waiting<D: LinkDriver>(driver: &mut D, now: impl Fn() -> u64) -> Option<(LinkEvent, u64)> {
+    now_or_never(next_input(driver, now))
 }
 
 /// Poll `future` once with a waker that does nothing, and answer what it gave if it finished.
@@ -1808,14 +1789,14 @@ impl SessionDrive {
 
     /// One input of the link, read at `now_ms`, the time its turn read it: the event the link
     /// returned (a unit read where it lies by the session's receive, its records each asked of the
-    /// caller's intake and handed to the observer as they are read; the link opened or lost), or,
-    /// with none, the rest of a compressed batch the receive parked. The namespace is stripped
+    /// caller's intake and handed to the observer as they are read; the link opened or lost). The
+    /// namespace is stripped
     /// and the ingress asked inside the receive's one walk, in that order: a policy governs the
     /// key the strip made, which is also the key this session's own alias table holds. The value
     /// is the work it cost, in turn units ([`DriveSink::units`]).
     fn read(
         &mut self,
-        input: Option<LinkEvent>,
+        input: LinkEvent,
         actions: &Arc<SessionLinkActions>,
         engine: &mut Engine<
             crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
@@ -1831,12 +1812,8 @@ impl SessionDrive {
         } = hooks;
         intake.read_unit(&mut **on_event, &mut |host: &mut dyn EventSink| {
             let mut sink = DriveSink::new(host);
-            match input.take() {
-                Some(Some(event)) => rx.dispatch_event(event, actions, engine, now_ms, &mut sink),
-                Some(None) => {
-                    rx.dispatch_parked_in_place(actions, engine, now_ms, &mut sink);
-                }
-                None => {}
+            if let Some(event) = input.take() {
+                rx.dispatch_event(event, actions, engine, now_ms, &mut sink);
             }
             units = sink.units();
         });
@@ -2074,7 +2051,7 @@ where
                     // R2922 — a request staged from outside the loop. Fall
                     // through: the loop head raises it.
                     _ = actions.out_of_band_signalled() => {}
-                    taken = next_input(driver, actions, now) => {
+                    taken = next_input(driver, now) => {
                         // The time the turn read it at, which its stamp takes too.
                         let (input, received_ms) = taken;
                         let units = drive.read(input, actions, engine, received_ms, &mut hooks.lend());
@@ -2086,7 +2063,7 @@ where
                         if drive.fired(kind, actions, engine, &now, &mut hooks.lend()) {
                             // Before the loop judges the peer silent, what it has already sent
                             // is read ([`input_waiting`]).
-                            if let Some((input, received_ms)) = input_waiting(driver, actions, now) {
+                            if let Some((input, received_ms)) = input_waiting(driver, now) {
                                 let units =
                                     drive.read(input, actions, engine, received_ms, &mut hooks.lend());
                                 after_read(units, true, actions, engine, clock, hooks, &mut turn)
@@ -2101,7 +2078,7 @@ where
                 // R2922 — the same out-of-band wake as the select arm above.
                 let taken = tokio::select! {
                     _ = actions.out_of_band_signalled() => None,
-                    taken = next_input(driver, actions, now) => Some(taken),
+                    taken = next_input(driver, now) => Some(taken),
                 };
                 let Some((input, received_ms)) = taken else {
                     continue;
@@ -5080,69 +5057,6 @@ mod rx_sn_gate_tests {
             1,
             "the clear is per-channel: best-effort rejection keeps the reliable chain"
         );
-    }
-
-    /// The receive in place reports its outcomes through its own reporter, which clears the chain
-    /// of a rejected frame's channel as the copying one does, reports the outcome once, and leaves
-    /// a chain of the other channel alone.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn the_in_place_reporter_clears_the_rejected_channels_chain() {
-        use wz_session_core::drive::{report_outcome_in_place, report_outcome_reassembling};
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-        let mut reasm: ReassemblyDispatcher<4, 4096> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-        let begin = DriverLoopOutcome::Fragment {
-            reliable: true,
-            sn: 10,
-            more: true,
-            payload: vec![0x01],
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            markers: wz_session_core::extfragment::FragmentMarkers::NONE,
-        };
-        let mut ignore = |_e: IterationEvent<'_, '_>| {};
-        report_outcome_reassembling(&begin, &mut reasm, &actions, 0, &mut ignore);
-        assert_eq!(reasm.active_chains(), 1, "chain armed");
-
-        let mut reported = 0usize;
-        let mut count = |e: IterationEvent<'_, '_>| {
-            if matches!(
-                e,
-                IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
-            ) {
-                reported += 1;
-            }
-        };
-        let rejected_be = DriverLoopOutcome::RxSnRejected {
-            reliable: false,
-            sn: 9,
-            priority: wz_session_core::qos::Priority::DEFAULT,
-        };
-        report_outcome_in_place(&rejected_be, &mut reasm, &actions, 0, &mut count);
-        assert_eq!(
-            reasm.active_chains(),
-            1,
-            "the other channel's chain is kept"
-        );
-        let rejected = DriverLoopOutcome::RxSnRejected {
-            reliable: true,
-            sn: 9,
-            priority: wz_session_core::qos::Priority::DEFAULT,
-        };
-        report_outcome_in_place(&rejected, &mut reasm, &actions, 0, &mut count);
-        assert_eq!(
-            reasm.active_chains(),
-            0,
-            "the rejected channel's chain is cleared"
-        );
-        assert_eq!(reported, 2, "each outcome reported once");
     }
 
     /// The receive in place that reassembles ends the chain of a channel whose `Frame` or

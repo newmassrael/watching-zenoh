@@ -1653,28 +1653,6 @@ pub fn dispatch_pending_at<R: SessionRuntime, T: TimeSource>(
     ))
 }
 
-/// [`dispatch_pending`] for a driver whose receive is in place ([`dispatch_datagram`],
-/// `dispatch_datagram_reassembling`): what that receive parked, which is only the rest of a
-/// compressed batch, inflated into a buffer of its own and read by the copying path. Every other
-/// datagram is read where it lies to its end, or to where the link keeps it, and nothing of it is
-/// parked. A build that does not compress parks nothing in place, and this answers `None` with
-/// no copying path in its text.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-pub fn dispatch_parked_in_place<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-) -> Option<DriverLoopOutcome> {
-    #[cfg(feature = "transport-compression")]
-    {
-        dispatch_pending(actions, engine)
-    }
-    #[cfg(not(feature = "transport-compression"))]
-    {
-        let _ = (actions, engine);
-        None
-    }
-}
-
 /// [`decide_unit_in`]'s first judgement of a handshake message, under the session's
 /// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
 /// dispatch goes no further with. A message out of the establishment step the machine is in ends
@@ -1824,7 +1802,6 @@ fn admit_head_in_place<
     T: TimeSource,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
-    unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     head: HeadGates,
@@ -1836,7 +1813,10 @@ fn admit_head_in_place<
         sn,
         received_ms,
     } = head;
-    account_unit_in_place(unit, actions);
+    // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
+    // transport message of it.
+    #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+    note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let mut to_engine = None;
     let Some(refused) = refuse_frame(actions, &mut to_engine, priority, reliable, sn) else {
@@ -1916,8 +1896,8 @@ pub enum DatagramPath {
     /// `Frame`'s payload is.
     LowLatencyInPlace,
     /// The unit was not read as a `Frame`, for the reason given: read where it lies as one
-    /// transport message, or (a compressed batch, a Fragment with no Router) copied and
-    /// dispatched by [`dispatch_link_event`].
+    /// transport message, a Fragment with no Router copied and dispatched by the copying path,
+    /// or a compressed batch inflated into a buffer of its own and its units read there.
     Copied(CopyReason),
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -1933,8 +1913,8 @@ pub enum DatagramPath {
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyReason {
-    /// The session compresses its batches: the inflated batch is a buffer of
-    /// its own, written by the decompressor.
+    /// The session compresses its batches: the datagram was inflated into a buffer of its own,
+    /// written by the decompressor, and its units were read where that buffer lies.
     Compressed,
     /// A `Fragment` on a path that holds no reassembly Router
     /// ([`dispatch_datagram`]); `dispatch_datagram_reassembling` stages one
@@ -2181,7 +2161,8 @@ const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 /// extension chain must be refused (the FSM's `framing.error` arm), each read where it lies by the
 /// copying path's decode and judgement of one transport message and nothing more; a Fragment on a
 /// path with no Router, handed up by the copying path (`dispatch_datagram_reassembling` reads a
-/// Fragment in place); and a compressed batch, inflated and read by the copying path. A `Frame` is
+/// Fragment in place). A compressed batch is inflated into a buffer of its own first, as zenoh
+/// un-wraps a batch before it reads any message, and its units are read there. A `Frame` is
 /// read to the end of its records, which is the end of its unit unless a transport message of the
 /// same batch follows the last record (a second Frame header, a KeepAlive): the walk stops there
 /// and the datagram is read on from that offset, where it lies, to its end. Nothing of a datagram
@@ -2226,15 +2207,76 @@ pub fn dispatch_datagram<
     let kept = on_event.holds_datagram();
     #[cfg(not(feature = "alloc"))]
     let kept = false;
+    account_datagram(unit, kept, reader, actions);
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+        Ok(inflated) => inflated,
+        Err(path) => return path,
+    };
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    let (unit, kept) = match &inflated {
+        Some(batch) => (batch.as_slice(), false),
+        None => (unit, kept),
+    };
     let DatagramReader { record, resume } = reader;
-    dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
+    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
         let step = UnitStep {
             resume: from,
             may_stop: kept,
             received_ms: now_ms,
         };
         dispatch_datagram_unit(unit, step, actions, engine, record, on_event)
-    })
+    });
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    if inflated.is_some() {
+        return DatagramPath::Copied(CopyReason::Compressed);
+    }
+    path
+}
+
+/// The bytes of a datagram, counted once as they came off the wire, the copying path's parity
+/// point (zenoh's `rx_bytes`): when it is first read, and not again when a datagram its link
+/// keeps is read on from where a step stopped.
+#[cfg(feature = "codec-frame")]
+fn account_datagram<R: SessionRuntime, T: TimeSource>(
+    datagram: &[u8],
+    kept: bool,
+    reader: &DatagramReader,
+    actions: &SessionLinkActions<R, T>,
+) {
+    if !(kept && reader.resumes()) {
+        account_bytes_in_place(datagram, actions);
+    }
+}
+
+/// The batch a datagram of a session that compresses its batches carries, inflated into a buffer
+/// of its own before any transport message of it is read, as zenoh un-wraps the batch first:
+/// `Ok(None)` for a session that does not compress, whose datagram is the batch. A batch that does
+/// not inflate, or would past the session's batch bound, is a framing error: the engine takes it,
+/// `on_event` is told, and the path is the answer.
+#[cfg(all(feature = "alloc", feature = "transport-compression"))]
+fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    datagram: &[u8],
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> Result<Option<alloc::vec::Vec<u8>>, DatagramPath> {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    if !actions.compresses_batches() {
+        return Ok(None);
+    }
+    match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
+        Some(batch) => Ok(Some(batch)),
+        None => {
+            engine.process_event(E::FramingError);
+            on_event.event(crate::driver_loop::IterationEvent::Poll(
+                &DriverLoopOutcome::ParseError(
+                    crate::parse_error::InboundParseError::CompressionFailed,
+                ),
+            ));
+            Err(DatagramPath::Copied(CopyReason::Compressed))
+        }
+    }
 }
 
 /// The dispatch of a datagram: its transport messages one after the other where the datagram
@@ -2375,10 +2417,14 @@ fn fragment_handed_up<
 ) -> (DatagramPath, usize, bool) {
     #[cfg(feature = "alloc")]
     {
-        let frame = crate::link::RxFrame::new(alloc::vec::Vec::from(unit));
-        on_event.event(crate::driver_loop::IterationEvent::Poll(
-            &dispatch_link_event(LinkEvent::Rx(frame), actions, engine),
-        ));
+        // The datagram's bytes were counted when it was read: the unit is dispatched alone.
+        let copied = crate::link::RxBytes::lend(alloc::vec::Vec::from(unit));
+        on_event.event(crate::driver_loop::IterationEvent::Poll(&dispatch_unit(
+            &copied,
+            actions,
+            engine,
+            crate::session_actions::ReadClock,
+        )));
         (
             DatagramPath::Copied(CopyReason::Fragment),
             unit.len(),
@@ -2433,10 +2479,9 @@ fn dispatch_copied_of<
 ///   of the slot.
 ///
 /// Every other unit takes the path [`dispatch_datagram`] takes, and its events
-/// go to `on_event` as they are, with two differences: a `Frame` the SN gate
-/// drops clears its channel's chain too, and a compressed batch, which the
-/// copying path reads, is reported through [`report_outcome_in_place`], so a
-/// fragment inside it is staged as the copying loop stages one.
+/// go to `on_event` as they are, with one difference: a `Frame` the SN gate
+/// drops clears its channel's chain too. A compressed batch is inflated first and
+/// its fragments are staged from where the inflated batch lies, as any other.
 ///
 /// One difference from the copying path is deliberate, and it is the frame
 /// path's: a completed message's records are dispatched as they are decoded, so
@@ -2474,20 +2519,38 @@ where
     let kept = on_event.holds_datagram();
     #[cfg(not(feature = "alloc"))]
     let kept = false;
+    account_datagram(unit, kept, reader, actions);
+    // A compressed batch is inflated first and its units read where the inflated batch lies, as
+    // [`dispatch_datagram`] reads them.
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+        Ok(inflated) => inflated,
+        Err(path) => return path,
+    };
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    let (unit, kept) = match &inflated {
+        Some(batch) => (batch.as_slice(), false),
+        None => (unit, kept),
+    };
     let mut rejoin = Rejoin {
         reasm,
         actions,
         now_ms,
     };
     let DatagramReader { record, resume } = reader;
-    dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
+    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
         let step = UnitStep {
             resume: from,
             may_stop: kept,
             received_ms: now_ms,
         };
         dispatch_datagram_reassembling_unit(unit, step, engine, record, &mut rejoin, on_event)
-    })
+    });
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    if inflated.is_some() {
+        return DatagramPath::Copied(CopyReason::Compressed);
+    }
+    path
 }
 
 /// [`dispatch_datagram_reassembling`] for the unit at the front of `unit`, with the
@@ -2545,22 +2608,6 @@ where
             unit.len(),
             false,
         ),
-        // The copying path reads the inflated batch, and a fragment in it is staged by the
-        // copying loop's report.
-        #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-        Err(CopyReason::Compressed) => {
-            let mut outcome = inflated_batch_outcome(unit, actions, engine);
-            settle_copied(&mut outcome, actions, on_event);
-            // The observer type of every caller of the report, so it is one instance.
-            let forward: &mut dyn FnMut(IterationEvent<'_, '_>) =
-                &mut |event: IterationEvent<'_, '_>| on_event.event(event);
-            report_outcome_in_place(&outcome, rejoin.reasm, actions, rejoin.now_ms, forward);
-            (
-                DatagramPath::Copied(CopyReason::Compressed),
-                unit.len(),
-                false,
-            )
-        }
         Err(reason) => dispatch_copied_of(unit, reason, actions, engine, on_event),
     }
 }
@@ -2585,10 +2632,6 @@ where
 /// must refuse): the transport message at its front read where the link holds it, judged as the
 /// copying path judges it, and how many bytes of the unit it was. Nothing is copied onto the heap
 /// and nothing is parked: the reader of the datagram goes on from where the message ended.
-///
-/// A compressed batch is the one unit that is copied: it is inflated into a buffer of its own,
-/// read by the copying path ([`dispatch_link_event`]), and what follows its first message is
-/// parked for the driver (`dispatch_parked_in_place`).
 #[cfg(feature = "codec-frame")]
 // Out of line: it is the path of a handshake, a KeepAlive and a Close and of the units that are not
 // read as a Frame, which is not the path of the traffic. Inlined into the dispatch of a unit, the
@@ -2602,14 +2645,6 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> (DatagramPath, usize) {
-    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if reason == CopyReason::Compressed {
-        let mut outcome = inflated_batch_outcome(unit, actions, engine);
-        settle_copied(&mut outcome, actions, on_event);
-        on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-        return (DatagramPath::Copied(reason), unit.len());
-    }
-    account_bytes_in_place(unit, actions);
     // A build with no allocator reads the unit by the one dispatch of a unit, which has no arm for
     // a `Frame` or a `Fragment` and so answers those with the framing error the copying path's
     // parse failure gave, and tells the datagram's reader where the message ended.
@@ -2626,23 +2661,6 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
     };
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     (DatagramPath::Copied(reason), consumed)
-}
-
-/// A compressed batch read in place: inflated into a buffer of its own and read by the copying
-/// path ([`dispatch_link_event`]), which parks what follows its first message for the driver
-/// (`dispatch_parked_in_place`).
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "transport-compression"
-))]
-fn inflated_batch_outcome<R: SessionRuntime, T: TimeSource>(
-    unit: &[u8],
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-) -> DriverLoopOutcome {
-    let frame = crate::link::RxFrame::new(alloc::vec::Vec::from(unit));
-    dispatch_link_event(LinkEvent::Rx(frame), actions, engine)
 }
 
 /// [`dispatch_copied`]'s answer to a `Frame` or a `Fragment` the in-place reader did not read,
@@ -2783,18 +2801,6 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     (outcome, decided, used)
 }
 
-/// The accounting `dispatch_link_event` and `dispatch_unit` do for a unit and
-/// the one transport message decoded off its front, for a unit read in place.
-#[cfg(feature = "codec-frame")]
-fn account_unit_in_place<R: SessionRuntime, T: TimeSource>(
-    unit: &[u8],
-    actions: &SessionLinkActions<R, T>,
-) {
-    account_bytes_in_place(unit, actions);
-    #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
-    note_rx_transport_message(actions);
-}
-
 /// The accounting `dispatch_link_event` does for a unit's bytes, the on-the-wire
 /// total, before anything is decoded out of it.
 #[cfg(feature = "codec-frame")]
@@ -2838,7 +2844,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     on_event: &mut F,
 ) -> DatagramPath {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    account_bytes_in_place(unit, actions);
     let carrier = RecordCarrier {
         reliable: true,
         sn: 0,
@@ -2946,7 +2951,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             sn,
             received_ms,
         };
-        admit_head_in_place(unit, actions, engine, gates, on_event)
+        admit_head_in_place(actions, engine, gates, on_event)
     };
     match admitted {
         HeadAdmission::Admitted => {}
@@ -3054,12 +3059,7 @@ impl UnitStep {
 #[cfg(all(
     feature = "codec-frame",
     feature = "alloc",
-    any(
-        test,
-        not(feature = "rx-lent-control"),
-        feature = "routing-namespace",
-        feature = "transport-compression"
-    )
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
 ))]
 fn set_message_qos(
     message: &mut crate::network_message::NetworkMessage,
@@ -3081,12 +3081,7 @@ fn set_message_qos(
 #[cfg(all(
     feature = "codec-frame",
     feature = "alloc",
-    any(
-        test,
-        not(feature = "rx-lent-control"),
-        feature = "routing-namespace",
-        feature = "transport-compression"
-    )
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
 ))]
 fn admit_message<F: crate::driver_loop::EventSink + ?Sized>(
     message: &mut crate::network_message::NetworkMessage,
@@ -3101,34 +3096,6 @@ fn admit_message<F: crate::driver_loop::EventSink + ?Sized>(
         Admission::Deliver => true,
         Admission::DeliverWith(qos) => set_message_qos(message, qos).is_ok(),
         Admission::Drop => false,
-    }
-}
-
-/// What a batch the copying path read out of a compressed one goes through before it is handed,
-/// as a record of the walk does: the session's namespace stripped (`routing-namespace`), then
-/// the host's ingress asked of each message ([`admit_message`]), a message it refuses taken out.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "transport-compression"
-))]
-pub(crate) fn settle_copied<R: SessionRuntime, T: TimeSource, F>(
-    outcome: &mut DriverLoopOutcome,
-    actions: &SessionLinkActions<R, T>,
-    on_event: &mut F,
-) where
-    F: crate::driver_loop::EventSink + ?Sized,
-{
-    #[cfg(feature = "routing-namespace")]
-    actions.apply_namespace_ingress(outcome);
-    #[cfg(not(feature = "routing-namespace"))]
-    let _ = actions;
-    if let DriverLoopOutcome::FramePayload {
-        messages, reliable, ..
-    } = outcome
-    {
-        let reliable = *reliable;
-        messages.retain_mut(|message| admit_message(message, reliable, &mut *on_event));
     }
 }
 
@@ -3618,7 +3585,7 @@ where
         sn,
         received_ms: now_ms,
     };
-    match admit_head_in_place(unit, actions, engine, gates, on_event) {
+    match admit_head_in_place(actions, engine, gates, on_event) {
         HeadAdmission::Admitted => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
@@ -3795,12 +3762,6 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
     fragments: bool,
 ) -> Result<InPlaceUnit, CopyReason> {
     use crate::ext_admit::ExtAdmission;
-    // The compressed batch is un-wrapped into a buffer of its own: the copying
-    // path's.
-    #[cfg(feature = "transport-compression")]
-    if actions.compresses_batches() {
-        return Err(CopyReason::Compressed);
-    }
     #[cfg(feature = "transport-lowlatency")]
     if actions.is_lowlatency() && actions.is_established() {
         // The lean transport frames nothing: a unit is a bare network message
@@ -3812,7 +3773,7 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
             Err(CopyReason::NotAFrame)
         };
     }
-    #[cfg(not(any(feature = "transport-compression", feature = "transport-lowlatency")))]
+    #[cfg(not(feature = "transport-lowlatency"))]
     let _ = actions;
     if let Some(head) = crate::inbound::parse_frame_in_place(unit) {
         let (head, payload_at) = head.map_err(|_| CopyReason::FrameHeadUndecodable)?;
@@ -4869,36 +4830,6 @@ fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
     // R311y215 (SN-safety F4) — clear only the (peer, reliable, priority)
     // chain the rejected frame's conduit owns, not a sibling priority's.
     reasm.abort_channel(peer.as_deref().unwrap_or(&[]), priority, reliable);
-}
-
-/// [`report_outcome_reassembling`] for a receive in place ([`dispatch_datagram_reassembling`],
-/// and what it parked, `dispatch_parked_in_place`): the outcome reported, and a channel-gate
-/// rejection clears that channel's chain. Such a receive stages every fragment where its datagram
-/// lies, so no outcome of it carries a `Fragment`, but one read out of a compressed batch, which
-/// the copying path inflated: only a build that compresses drives the pool from an outcome here,
-/// and one that does not links no decode of a reassembled chain into owned messages through it.
-#[cfg(feature = "reassembly")]
-pub fn report_outcome_in_place<R, T, const SLOTS: usize, const CAP: usize, S, P, F>(
-    outcome: &DriverLoopOutcome,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    now_ms: u64,
-    on_event: &mut F,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-    F: FnMut(IterationEvent<'_, '_>) + ?Sized,
-{
-    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    report_outcome_reassembling(outcome, reasm, actions, now_ms, on_event);
-    #[cfg(not(all(feature = "alloc", feature = "transport-compression")))]
-    {
-        let _ = now_ms;
-        on_event(IterationEvent::Poll(outcome));
-        clear_rejected_chain(outcome, reasm, actions);
-    }
 }
 
 /// The `Fragment` half of [`report_outcome_reassembling`]: drive the pool with the

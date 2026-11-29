@@ -222,11 +222,6 @@ impl<R: RxReassembly> FacePump<R> {
                 turn.end(&mut self.engine, &self.actions, on_event);
                 return None;
             }
-            // What the receive parked of the last unit: the rest of a compressed batch.
-            if turn.parked(&mut self.engine, &self.actions, &mut *on_event) {
-                turn.end(&mut self.engine, &self.actions, on_event);
-                return None;
-            }
         }
         let wait_ms = self.wait_ms(before_ms);
         let waited = self.wait_rung(link, wait_ms)?;

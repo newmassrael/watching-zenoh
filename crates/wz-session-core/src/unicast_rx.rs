@@ -67,17 +67,6 @@ pub trait RxReassembly {
         on_event: &mut F,
     );
 
-    /// Report `outcome`, one of what a receive in place parked (the rest of a compressed batch),
-    /// through the reassembly.
-    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-    fn report_parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        outcome: &DriverLoopOutcome,
-        actions: &SessionLinkActions<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    );
-
     /// Dispatch one datagram where the link holds it, its fragments staged here, with what the
     /// receive keeps from one datagram to the next (`reader`).
     #[cfg(feature = "rx-in-place")]
@@ -99,17 +88,6 @@ impl RxReassembly for () {
 
     #[cfg(feature = "alloc")]
     fn report_copied<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        outcome: &DriverLoopOutcome,
-        _actions: &SessionLinkActions<R, T>,
-        _now_ms: u64,
-        on_event: &mut F,
-    ) {
-        on_event.event(crate::driver_loop::IterationEvent::Poll(outcome));
-    }
-
-    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-    fn report_parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         outcome: &DriverLoopOutcome,
         _actions: &SessionLinkActions<R, T>,
@@ -153,26 +131,9 @@ where
         now_ms: u64,
         on_event: &mut F,
     ) {
-        // One observer type for both reports, so the report a receive in place reaches through a
-        // compressed batch is the same instance (`report_outcome_in_place`).
         let forward: &mut dyn FnMut(IterationEvent<'_, '_>) =
             &mut |event: IterationEvent<'_, '_>| on_event.event(event);
         crate::drive::report_outcome_reassembling(outcome, self, actions, now_ms, forward);
-    }
-
-    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-    fn report_parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        outcome: &DriverLoopOutcome,
-        actions: &SessionLinkActions<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        // The observer type the reassembling dispatch reports a compressed batch through too, so
-        // the two reach one instance of the report.
-        let forward: &mut dyn FnMut(IterationEvent<'_, '_>) =
-            &mut |event: IterationEvent<'_, '_>| on_event.event(event);
-        crate::drive::report_outcome_in_place(outcome, self, actions, now_ms, forward);
     }
 
     #[cfg(feature = "rx-in-place")]
@@ -285,20 +246,6 @@ where
         let reported = self.with(|router| router.report_copied(outcome, actions, now_ms, on_event));
         if reported.is_none() {
             ().report_copied(outcome, actions, now_ms, on_event);
-        }
-    }
-
-    #[cfg(feature = "rx-in-place")]
-    fn report_parked<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        outcome: &DriverLoopOutcome,
-        actions: &SessionLinkActions<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        let reported = self.with(|router| router.report_parked(outcome, actions, now_ms, on_event));
-        if reported.is_none() {
-            ().report_parked(outcome, actions, now_ms, on_event);
         }
     }
 
@@ -525,36 +472,6 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         let outcome = crate::drive::dispatch_link_event(LinkEvent::Rx(frame), actions, engine);
         self.router
             .report_copied(&outcome, actions, now_ms, on_event);
-    }
-
-    /// What a receive in place parked (the rest of a compressed batch, inflated into a buffer of
-    /// its own), if anything, dispatched and reported through the reassembly
-    /// (`crate::drive::dispatch_parked_in_place`): whether there was any.
-    #[cfg(all(feature = "alloc", feature = "rx-in-place"))]
-    #[inline(never)]
-    pub fn dispatch_parked_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) -> bool {
-        match crate::drive::dispatch_parked_in_place(actions, engine) {
-            Some(outcome) => {
-                // What the receive parked is the rest of a compressed batch, which goes through
-                // the namespace and the host's ingress as the walk's records do.
-                #[cfg(feature = "transport-compression")]
-                let outcome = {
-                    let mut outcome = outcome;
-                    crate::drive::settle_copied(&mut outcome, actions, on_event);
-                    outcome
-                };
-                self.router
-                    .report_parked(&outcome, actions, now_ms, on_event);
-                true
-            }
-            None => false,
-        }
     }
 
     /// One event of a link that hands its datagrams up as frames, at `now_ms`: a datagram
