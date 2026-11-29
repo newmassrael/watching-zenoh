@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8bb6b32c478cb978afd28c4d5bb6971c85c1422321c28fb94de26ed8df148485
+// source-hash: 9e229891e1d8f3a8ab9a2da2373f1ad7712f96cdd4d4f04135d11672f82d1461
 // source: unicast_link.scxml
 
 
@@ -71,6 +71,15 @@
 // fails the statement. `unwrap_or_else(|| d)` would move that `?` into a
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
+// docs/adr/0086, section 16.3: a machine of `platform.class: mcu`, or of none,
+// keeps every collection in itself (`Inline`), so the payload enum holds each
+// event's payload in place and is as large as its largest event by design: the
+// room a build reserves and never allocates. Boxing that variant, what this
+// perf-category lint asks for, would allocate, which such a machine is built
+// not to do. Seen 2026-11-29 under `-D warnings`: `static_composed_payload`
+// (`BatchSent`, 544 bytes) and `todo_peer` (`RecordListChange`, 9248
+// bytes). A machine of `ap` keeps its collections on the heap and stays held
+// to the lint.
 
 // SCE-MAP: unicast_link.scxml:83 :: _machine
 
@@ -477,6 +486,18 @@ impl UnicastLinkEvent {
     ];
 }
 
+/// Where this machine keeps every text, byte string, list and map it holds
+/// (docs/adr/0086, section 16.3): the storage its deployment chose, `Inline`
+/// for a machine of `platform.class: mcu` and for one generated with no
+/// deployment, `Heap` for one of `ap`. A host names it to build a value the
+/// machine takes. Named for the machine, so the machines of one package, which
+/// its index re-exports whole, each keep their own.
+#[allow(dead_code)]
+pub type UnicastLinkStorage = ::sce_rust_runtime::portable::Inline;
+
+#[allow(dead_code)]
+type SceStorage = UnicastLinkStorage;
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each
@@ -647,8 +668,9 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // both runtime profiles. The queue holds events as numbers and only the
     // payloads as this machine's type (docs/adr/0068).
     type ExternalQueue = sce_rust_runtime::EventQueue<Self::Payload, { EVENT_QUEUE_CAPACITY }>;
-    // docs/adr/0116: the document reads no person, so its events and its runs
-    // hold a slot of no size, and no field, copy or drop of a person.
+    // docs/adr/0116: the document reads no person and no deployment proves one
+    // to the machine, so its events and its runs hold a slot of no size, and no
+    // field, copy or drop of a person.
     type Principal = ::sce_rust_runtime::NoPrincipal;
 
     // W3C SCXML Appendix D internalQueue: only what this machine raises for
@@ -977,6 +999,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="arm_backoff">
             self.actions.arm_backoff();
+
                 }
             }
             UnicastLinkState::ID_Dialing => {
@@ -987,6 +1010,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="dial_endpoint">
             self.actions.dial_endpoint();
+
                 }
             }
             UnicastLinkState::ID_Up => {
@@ -997,6 +1021,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="bring_up">
             self.actions.bring_up();
+
                 }
             }
             _ => {}
@@ -1049,6 +1074,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="begin_handshake">
             self.actions.begin_handshake();
+
                 }
             },
             // Dialing, transition 4
@@ -1060,6 +1086,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
                 }
             },
             // Dialing, transition 6
@@ -1071,6 +1098,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
                 }
             },
             // Handshaking, transition 1
@@ -1082,6 +1110,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
                 }
             },
             // Handshaking, transition 2
@@ -1093,6 +1122,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
                 }
             },
             // Handshaking, transition 3
@@ -1105,8 +1135,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
 
+
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
                 }
             },
             // Handshaking, transition 4
@@ -1118,6 +1150,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
                 }
             },
             // Handshaking, transition 5
@@ -1129,6 +1162,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
                 }
             },
             // Handshaking, transition 6
@@ -1140,6 +1174,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
                 }
             },
             // Idle, transition 2
@@ -1151,6 +1186,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
                 }
             },
             // Up, transition 0
@@ -1162,6 +1198,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
+
                 }
             },
             // Up, transition 1
@@ -1174,8 +1211,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
 
+
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(not(feature = "face-departures"))] self.actions.end_session();
+
                 }
             },
             // Up, transition 2
@@ -1188,8 +1227,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
 
+
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(feature = "face-departures")] self.actions.end_session();
+
                 }
             },
             // Up, transition 3
@@ -1204,6 +1245,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             #[cfg(feature = "face-departures")] self.actions.lose_link();
+
                 }
             },
             // Up, transition 4
@@ -1215,6 +1257,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
                 }
             },
             _ => {},
@@ -1430,6 +1473,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-control`, which th
 compile_error!("feature `session-unicast-accept` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-response")))]
 compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-application-half", not(feature = "alloc")))]
+compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
 compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]

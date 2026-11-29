@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct ZbufSliceBytesField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<ZbufSliceBytesField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<4294967295>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<4294967295, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `ZbufSliceIn` and the codecs it holds ask of a storage profile.
@@ -173,9 +173,9 @@ impl<S: ZbufSliceStorage> ZbufSliceIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `ZbufSlice` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: ZbufSliceFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, _hook: &mut H) -> Self where S: ZbufSliceFrom<'f> {
         Self::read(cursor)
     }
 
@@ -298,7 +298,7 @@ impl ZbufSliceWire {
         let _d_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_len_0);
         w.write_vle_u32(src.kind())?;
         w.write_vle_u64(_d_len)?;
-        w.write_bytes(src.bytes().into_inner())?;
+        src.bytes().write_to(w)?;
         Ok(())
     }
 
@@ -343,6 +343,15 @@ impl ZbufSliceWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `ZbufSliceView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait ZbufSliceHook<'f> {}
+
+impl<'f, H: ?Sized> ZbufSliceHook<'f> for H {}
+
 /// How a list of `ZbufSlice` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -352,11 +361,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ZbufSliceWalk {
     type Entry<'b> = ZbufSliceView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        ZbufSliceView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        ZbufSliceView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: ZbufSliceHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ZbufSliceWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        ZbufSliceView::read_with(_r, _h)
+    }
 }
 
 // `ZbufSlice` holds no bounded list, embedded body or variant, so a

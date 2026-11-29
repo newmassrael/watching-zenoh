@@ -431,10 +431,12 @@ impl<'s, A0: ?Sized, A1: ?Sized, D: ?Sized> ResponseVariantSource<'s, A0, A1, D>
 }
 
 // ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Response` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`ResponseWire::encode_source`]).
-pub trait ResponseSource {
+/// What a value of `Response` says beside the arm of its variant: its
+/// presented fields. A length, a count or the flag a gated field is
+/// announced by is not among them; the encode computes those from what
+/// is. The entry of an arm (`ResponseWire::encode_{arm}`) reads them here
+/// and the arm's body apart (docs/adr/0171).
+pub trait ResponseEnvelopeSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `request_id` field.
@@ -443,11 +445,19 @@ pub trait ResponseSource {
     fn keyexpr(&self) -> &impl super::wireexpr::WireexprSource;
     /// The `extensions` field.
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>>;
+}
+
+/// What a value of `Response` says: its presented fields
+/// ([`ResponseEnvelopeSource`]) and the arm of its variant it holds. A length, a
+/// count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is
+/// ([`ResponseWire::encode_source`]).
+pub trait ResponseSource: ResponseEnvelopeSource {
     /// The arm of the variant this value holds.
     fn body(&self) -> ResponseVariantSource<'_, impl super::reply::ReplySource, impl super::err::ErrSource, impl super::reply::ReplySource>;
 }
 
-impl<T: ResponseSource + ?Sized> ResponseSource for &T {
+impl<T: ResponseEnvelopeSource + ?Sized> ResponseEnvelopeSource for &T {
     fn header(&self) -> u8 {
         (**self).header()
     }
@@ -460,6 +470,9 @@ impl<T: ResponseSource + ?Sized> ResponseSource for &T {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         (**self).extensions()
     }
+}
+
+impl<T: ResponseSource + ?Sized> ResponseSource for &T {
     fn body(&self) -> ResponseVariantSource<'_, impl super::reply::ReplySource, impl super::err::ErrSource, impl super::reply::ReplySource> {
         (**self).body()
     }
@@ -493,7 +506,24 @@ pub struct ResponseParts<'a> {
     pub body: ResponsePartsBody<'a>,
 }
 
-impl<'a> ResponseSource for ResponseParts<'a> {
+/// The fields of [`ResponseParts`] beside the arm of the variant, in the same
+/// types: a source of what a value of `Response` says beside its arm
+/// ([`ResponseEnvelopeSource`]), which the entry of an arm is handed with that
+/// arm's body (docs/adr/0171).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct ResponseEnvelopeParts<'a> {
+    /// The `header` field.
+    pub header: u8,
+    /// The `request_id` field.
+    pub request_id: u32,
+    /// The `keyexpr` field.
+    pub keyexpr: &'a super::wireexpr::WireexprParts<'a>,
+    /// The `extensions` field.
+    pub extensions: Option<::sce_forge_runtime::codec::Bounded<&'a [super::ext_entry::ExtEntryParts<'a>], { usize::MAX }, 1>>,
+}
+
+impl<'a> ResponseEnvelopeSource for ResponseParts<'a> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -506,6 +536,9 @@ impl<'a> ResponseSource for ResponseParts<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
+}
+
+impl<'a> ResponseSource for ResponseParts<'a> {
     fn body(&self) -> ResponseVariantSource<'_, impl super::reply::ReplySource, impl super::err::ErrSource, impl super::reply::ReplySource> {
         match &self.body {
             ResponsePartsBody::CodecZenohReply(_b) => ResponseVariantSource::CodecZenohReply(*_b),
@@ -515,7 +548,22 @@ impl<'a> ResponseSource for ResponseParts<'a> {
     }
 }
 
-impl<S: ResponseStorage> ResponseSource for ResponseOwned<S> {
+impl<'a> ResponseEnvelopeSource for ResponseEnvelopeParts<'a> {
+    fn header(&self) -> u8 {
+        self.header
+    }
+    fn request_id(&self) -> u32 {
+        self.request_id
+    }
+    fn keyexpr(&self) -> &impl super::wireexpr::WireexprSource {
+        self.keyexpr
+    }
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_ref().map(|_l| _l.iter())
+    }
+}
+
+impl<S: ResponseStorage> ResponseEnvelopeSource for ResponseOwned<S> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -528,6 +576,9 @@ impl<S: ResponseStorage> ResponseSource for ResponseOwned<S> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.list_iter())
     }
+}
+
+impl<S: ResponseStorage> ResponseSource for ResponseOwned<S> {
     fn body(&self) -> ResponseVariantSource<'_, impl super::reply::ReplySource, impl super::err::ErrSource, impl super::reply::ReplySource> {
         match &self.body {
             ResponseOwnedVariant::CodecZenohReply(_b) => ResponseVariantSource::CodecZenohReply(_b),
@@ -537,7 +588,7 @@ impl<S: ResponseStorage> ResponseSource for ResponseOwned<S> {
     }
 }
 
-impl<'a> ResponseSource for ResponseView<'a> {
+impl<'a> ResponseEnvelopeSource for ResponseView<'a> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -550,6 +601,9 @@ impl<'a> ResponseSource for ResponseView<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
+}
+
+impl<'a> ResponseSource for ResponseView<'a> {
     fn body(&self) -> ResponseVariantSource<'_, impl super::reply::ReplySource, impl super::err::ErrSource, impl super::reply::ReplySource> {
         match &self.body {
             ResponseViewVariant::CodecZenohReply(_b) => ResponseVariantSource::CodecZenohReply(_b),
@@ -625,6 +679,85 @@ impl ResponseWire {
         let Ok(()) = Self::write_source(src, &mut _c);
         _c.len()
     }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `ResponseVariantSource::CodecZenohReply`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_codec_zenoh_reply<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_codec_zenoh_reply(src, body, w)
+    }
+
+    /// [`Self::encode_codec_zenoh_reply`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_codec_zenoh_reply<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::reply::ReplyWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_codec_zenoh_reply`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_codec_zenoh_reply<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_codec_zenoh_reply(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `ResponseVariantSource::CodecZenohErr`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_codec_zenoh_err<S: ResponseEnvelopeSource + ?Sized, B: super::err::ErrSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_codec_zenoh_err(src, body, w)
+    }
+
+    /// [`Self::encode_codec_zenoh_err`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_codec_zenoh_err<S: ResponseEnvelopeSource + ?Sized, B: super::err::ErrSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::err::ErrWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_codec_zenoh_err`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_codec_zenoh_err<S: ResponseEnvelopeSource + ?Sized, B: super::err::ErrSource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_codec_zenoh_err(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the default arm, whose tag is `tag`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_default<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized, K: SceSink>(src: &S, tag: ResponseUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_default(src, tag, body, w)
+    }
+
+    /// [`Self::encode_default`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_default<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized, K: SceSink>(src: &S, tag: ResponseUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+        let _ = tag;
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::reply::ReplyWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_default`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_default<S: ResponseEnvelopeSource + ?Sized, B: super::reply::ReplySource + ?Sized>(src: &S, tag: ResponseUnknownTag, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_default(src, tag, body, &mut _c);
+        _c.len()
+    }
 }
 
 impl<S: ResponseSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for ResponseWire {
@@ -658,6 +791,15 @@ impl ResponseWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `ResponseView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait ResponseHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::reply::ReplyHook<'f> + super::err::ErrHook<'f> {}
+
+impl<'f, H: ?Sized> ResponseHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::reply::ReplyHook<'f> + super::err::ErrHook<'f> {}
+
 /// How a list of `Response` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -667,11 +809,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ResponseWalk {
     type Entry<'b> = ResponseView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        ResponseView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        ResponseView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: ResponseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ResponseWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        ResponseView::read_with(_r, _h)
+    }
 }
 
 // `ResponseView` is what a decode of `Response` learned, not a
@@ -706,6 +855,8 @@ impl<'a> Default for ResponseViewVariant<'a> {
 pub type ResponseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ResponseExtensionsChain {
+    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "response", field: "extensions" };
+
     fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
         _e.z()
     }
@@ -773,7 +924,7 @@ impl<'a> ResponseView<'a> {
     /// view that embeds, dispatches to or lists this one reads it through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: ResponseHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
         // per-field present_if/tlv-chain/embed/repeat helpers). Peek-byte
@@ -793,10 +944,7 @@ impl<'a> ResponseView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ResponseExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan {
-                site: ::sce_forge_runtime::codec::ChainSite { codec: "response", field: "extensions" },
-                args: [],
-            });
+            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ResponseExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -828,7 +976,7 @@ impl<'a> ResponseView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: ResponseHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 

@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct JoinZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<JoinZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `JoinIn` and the codecs it holds ask of a storage profile.
@@ -210,9 +210,9 @@ impl<S: JoinStorage> JoinIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `Join` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, s: u8, _hook: &mut H) -> Self where S: JoinFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, s: u8, _hook: &mut H) -> Self where S: JoinFrom<'f> {
         Self::read(cursor, s)
     }
 
@@ -295,7 +295,7 @@ pub trait JoinSource {
     /// The `cbyte` field.
     fn cbyte(&self) -> u8;
     /// The `zid` field.
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1>;
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>;
     /// The `lease` field.
     fn lease(&self) -> u64;
     /// The `next_sn_reliable` field.
@@ -313,7 +313,7 @@ impl<T: JoinSource + ?Sized> JoinSource for &T {
     fn cbyte(&self) -> u8 {
         (**self).cbyte()
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         (**self).zid()
     }
     fn lease(&self) -> u64 {
@@ -362,7 +362,7 @@ impl<'a> JoinSource for JoinParts<'a> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
     fn lease(&self) -> u64 {
@@ -386,7 +386,7 @@ impl<S: JoinStorage> JoinSource for JoinOwned<S> {
     fn cbyte(&self) -> u8 {
         self.cbyte
     }
-    fn zid(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 16, 1> {
+    fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid.as_bytes()
     }
     fn lease(&self) -> u64 {
@@ -437,7 +437,7 @@ impl JoinWire {
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
         w.write_u8(src.version())?;
         w.write_u8(_c_cbyte)?;
-        w.write_bytes(src.zid().into_inner())?;
+        src.zid().write_to(w)?;
         if let Some(_v) = _m_sn_res {
             w.write_u8(_v)?;
         }
@@ -492,6 +492,15 @@ impl JoinWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `JoinView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait JoinHook<'f> {}
+
+impl<'f, H: ?Sized> JoinHook<'f> for H {}
+
 /// How a list of `Join` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -501,11 +510,18 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for JoinWalk {
     type Entry<'b> = JoinView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        JoinView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        JoinView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) {  }
+}
+
+impl<'f, H: JoinHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for JoinWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        JoinView::read_with(_r, _a[0], _h)
+    }
 }
 
 // `Join` holds no bounded list, embedded body or variant, so a

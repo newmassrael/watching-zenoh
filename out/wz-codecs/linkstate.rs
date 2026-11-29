@@ -35,7 +35,7 @@ use super::locator::LocatorOwned;
 pub struct LinkstateZidField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<LinkstateZidField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<16>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `locators` of `Linkstate`, which a storage profile
@@ -473,7 +473,7 @@ pub trait LinkstateSource {
     /// The `sn` field.
     fn sn(&self) -> u64;
     /// The `zid` field.
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16>>;
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>>;
     /// The `whatami` field.
     fn whatami(&self) -> Option<u8>;
     /// The `locators` field.
@@ -492,7 +492,7 @@ impl<T: LinkstateSource + ?Sized> LinkstateSource for &T {
     fn sn(&self) -> u64 {
         (**self).sn()
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
         (**self).zid()
     }
     fn whatami(&self) -> Option<u8> {
@@ -548,7 +548,7 @@ impl<'a> LinkstateSource for LinkstateParts<'a> {
     fn sn(&self) -> u64 {
         self.sn
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
         self.zid
     }
     fn whatami(&self) -> Option<u8> {
@@ -575,7 +575,7 @@ impl<S: LinkstateStorage> LinkstateSource for LinkstateOwned<S> {
     fn sn(&self) -> u64 {
         self.sn
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
         self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
     fn whatami(&self) -> Option<u8> {
@@ -602,7 +602,7 @@ impl<'a> LinkstateSource for LinkstateView<'a> {
     fn sn(&self) -> u64 {
         self.sn
     }
-    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bytes<'_, 16>> {
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16>> {
         self.zid
     }
     fn whatami(&self) -> Option<u8> {
@@ -672,7 +672,7 @@ impl LinkstateWire {
             w.write_vle_u64(_d_zid_len)?;
         }
         if let Some(_v) = src.zid() {
-            w.write_bytes(_v.into_inner())?;
+            _v.write_to(w)?;
         }
         if let Some(_v) = src.whatami() {
             w.write_u8(_v)?;
@@ -740,6 +740,15 @@ impl LinkstateWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `LinkstateView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait LinkstateHook<'f>: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {}
+
+impl<'f, H: ?Sized> LinkstateHook<'f> for H where H: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {}
+
 /// How a list of `Linkstate` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -749,11 +758,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for LinkstateWalk {
     type Entry<'b> = LinkstateView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        LinkstateView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        LinkstateView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: LinkstateHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for LinkstateWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        LinkstateView::read_with(_r, _h)
+    }
 }
 
 // `LinkstateView` is what a decode of `Linkstate` learned, not a
@@ -840,7 +856,7 @@ impl<'a> LinkstateView<'a> {
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: LinkstateHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -956,7 +972,7 @@ impl<'a> LinkstateView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: LinkstateHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 

@@ -27,7 +27,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct WireexprNonlocalSuffixField;
 
 impl ::sce_forge_runtime::codec::HoldsStr<WireexprNonlocalSuffixField> for ::sce_forge_runtime::codec::Inline {
-    type Str = ::sce_forge_runtime::codec::InlineStr<65535>;
+    type Str = ::sce_forge_runtime::codec::SceString<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `WireexprNonlocalIn` and the codecs it holds ask of a storage profile.
@@ -185,9 +185,9 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
 
     /// [`Self::read`], under the name every view reads with a chain hook
     /// (docs/adr/0130): `WireexprNonlocal` is its own view and holds no chain,
-    /// so `_hook` is shown nothing.
+    /// so `_hook` is shown nothing and may be any hook.
     #[inline(always)]
-    pub fn read_with<'f, H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'f>, n: u8, _hook: &mut H) -> Self where S: WireexprNonlocalFrom<'f> {
+    pub fn read_with<'f, H>(cursor: &mut SceReader<'f>, n: u8, _hook: &mut H) -> Self where S: WireexprNonlocalFrom<'f> {
         Self::read(cursor, n)
     }
 
@@ -362,6 +362,15 @@ impl WireexprNonlocalWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `WireexprNonlocalView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait WireexprNonlocalHook<'f> {}
+
+impl<'f, H: ?Sized> WireexprNonlocalHook<'f> for H {}
+
 /// How a list of `WireexprNonlocal` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -371,11 +380,18 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for WireexprNonlocalWalk {
     type Entry<'b> = WireexprNonlocalView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'b> {
-        WireexprNonlocalView::read_with(_r, _a[0], _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 1]) -> Self::Entry<'b> {
+        WireexprNonlocalView::read_with(_r, _a[0], &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 1]) {  }
+}
+
+impl<'f, H: WireexprNonlocalHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for WireexprNonlocalWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
+        WireexprNonlocalView::read_with(_r, _a[0], _h)
+    }
 }
 
 // `WireexprNonlocal` holds no bounded list, embedded body or variant, so a

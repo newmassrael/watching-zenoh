@@ -40,7 +40,7 @@ pub struct ErrExtensionsField;
 pub struct ErrPayloadField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<ErrPayloadField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<4294967295>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<4294967295, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `ErrIn` and the codecs it holds ask of a storage profile.
@@ -310,7 +310,7 @@ pub trait ErrSource {
     /// The `extensions` field.
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>>;
     /// The `payload` field.
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 4294967295>;
+    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>;
 }
 
 impl<T: ErrSource + ?Sized> ErrSource for &T {
@@ -323,7 +323,7 @@ impl<T: ErrSource + ?Sized> ErrSource for &T {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         (**self).extensions()
     }
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 4294967295> {
+    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295> {
         (**self).payload()
     }
 }
@@ -354,7 +354,7 @@ impl<'a> ErrSource for ErrParts<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 4294967295> {
+    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295> {
         self.payload
     }
 }
@@ -369,7 +369,7 @@ impl<S: ErrStorage> ErrSource for ErrOwned<S> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.list_iter())
     }
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 4294967295> {
+    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295> {
         self.payload.as_bytes()
     }
 }
@@ -384,7 +384,7 @@ impl<'a> ErrSource for ErrView<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 4294967295> {
+    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295> {
         self.payload
     }
 }
@@ -426,7 +426,7 @@ impl ErrWire {
             }
         }
         w.write_vle_u64(_d_payload_len)?;
-        w.write_bytes(src.payload().into_inner())?;
+        src.payload().write_to(w)?;
         Ok(())
     }
 
@@ -471,6 +471,15 @@ impl ErrWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+/// What a read of `ErrView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait ErrHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
+
+impl<'f, H: ?Sized> ErrHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
+
 /// How a list of `Err` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -480,11 +489,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ErrWalk {
     type Entry<'b> = ErrView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        ErrView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        ErrView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: ErrHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ErrWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        ErrView::read_with(_r, _h)
+    }
 }
 
 // `ErrView` is what a decode of `Err` learned, not a
@@ -502,6 +518,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ErrWalk {
 pub type ErrExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ErrExtensionsChain {
+    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" };
+
     fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
         _e.z()
     }
@@ -569,7 +587,7 @@ impl<'a> ErrView<'a> {
     /// view that embeds, dispatches to or lists this one reads it through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: ErrHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -597,10 +615,7 @@ impl<'a> ErrView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ErrExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan {
-                site: ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" },
-                args: [],
-            });
+            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ErrExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -628,7 +643,7 @@ impl<'a> ErrView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: ErrHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 

@@ -567,10 +567,12 @@ impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> RequestVariantSource<'s,
 }
 
 // ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Request` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`RequestWire::encode_source`]).
-pub trait RequestSource {
+/// What a value of `Request` says beside the arm of its variant: its
+/// presented fields. A length, a count or the flag a gated field is
+/// announced by is not among them; the encode computes those from what
+/// is. The entry of an arm (`RequestWire::encode_{arm}`) reads them here
+/// and the arm's body apart (docs/adr/0171).
+pub trait RequestEnvelopeSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `rid` field.
@@ -579,6 +581,14 @@ pub trait RequestSource {
     fn keyexpr(&self) -> &impl super::wireexpr::WireexprSource;
     /// The `extensions` field.
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>>;
+}
+
+/// What a value of `Request` says: its presented fields
+/// ([`RequestEnvelopeSource`]) and the arm of its variant it holds. A length, a
+/// count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is
+/// ([`RequestWire::encode_source`]).
+pub trait RequestSource: RequestEnvelopeSource {
     #[cfg(not(feature = "request-put-del"))]
     /// The arm of the variant this value holds.
     fn body(&self) -> RequestVariantSource<'_, impl super::query::QuerySource, impl super::query::QuerySource>;
@@ -587,7 +597,7 @@ pub trait RequestSource {
     fn body(&self) -> RequestVariantSource<'_, impl super::msg_put::MsgPutSource, impl super::msg_del::MsgDelSource, impl super::query::QuerySource, impl super::query::QuerySource>;
 }
 
-impl<T: RequestSource + ?Sized> RequestSource for &T {
+impl<T: RequestEnvelopeSource + ?Sized> RequestEnvelopeSource for &T {
     fn header(&self) -> u8 {
         (**self).header()
     }
@@ -600,6 +610,9 @@ impl<T: RequestSource + ?Sized> RequestSource for &T {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         (**self).extensions()
     }
+}
+
+impl<T: RequestSource + ?Sized> RequestSource for &T {
     #[cfg(not(feature = "request-put-del"))]
     fn body(&self) -> RequestVariantSource<'_, impl super::query::QuerySource, impl super::query::QuerySource> {
         (**self).body()
@@ -641,7 +654,24 @@ pub struct RequestParts<'a> {
     pub body: RequestPartsBody<'a>,
 }
 
-impl<'a> RequestSource for RequestParts<'a> {
+/// The fields of [`RequestParts`] beside the arm of the variant, in the same
+/// types: a source of what a value of `Request` says beside its arm
+/// ([`RequestEnvelopeSource`]), which the entry of an arm is handed with that
+/// arm's body (docs/adr/0171).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct RequestEnvelopeParts<'a> {
+    /// The `header` field.
+    pub header: u8,
+    /// The `rid` field.
+    pub rid: u32,
+    /// The `keyexpr` field.
+    pub keyexpr: &'a super::wireexpr::WireexprParts<'a>,
+    /// The `extensions` field.
+    pub extensions: Option<::sce_forge_runtime::codec::Bounded<&'a [super::ext_entry::ExtEntryParts<'a>], { usize::MAX }, 1>>,
+}
+
+impl<'a> RequestEnvelopeSource for RequestParts<'a> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -654,6 +684,9 @@ impl<'a> RequestSource for RequestParts<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
+}
+
+impl<'a> RequestSource for RequestParts<'a> {
     #[cfg(not(feature = "request-put-del"))]
     fn body(&self) -> RequestVariantSource<'_, impl super::query::QuerySource, impl super::query::QuerySource> {
         match &self.body {
@@ -678,7 +711,22 @@ impl<'a> RequestSource for RequestParts<'a> {
     }
 }
 
-impl<S: RequestStorage> RequestSource for RequestOwned<S> {
+impl<'a> RequestEnvelopeSource for RequestEnvelopeParts<'a> {
+    fn header(&self) -> u8 {
+        self.header
+    }
+    fn rid(&self) -> u32 {
+        self.rid
+    }
+    fn keyexpr(&self) -> &impl super::wireexpr::WireexprSource {
+        self.keyexpr
+    }
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
+        self.extensions.as_ref().map(|_l| _l.iter())
+    }
+}
+
+impl<S: RequestStorage> RequestEnvelopeSource for RequestOwned<S> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -691,6 +739,9 @@ impl<S: RequestStorage> RequestSource for RequestOwned<S> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.list_iter())
     }
+}
+
+impl<S: RequestStorage> RequestSource for RequestOwned<S> {
     #[cfg(not(feature = "request-put-del"))]
     fn body(&self) -> RequestVariantSource<'_, impl super::query::QuerySource, impl super::query::QuerySource> {
         match &self.body {
@@ -715,7 +766,7 @@ impl<S: RequestStorage> RequestSource for RequestOwned<S> {
     }
 }
 
-impl<'a> RequestSource for RequestView<'a> {
+impl<'a> RequestEnvelopeSource for RequestView<'a> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -728,6 +779,9 @@ impl<'a> RequestSource for RequestView<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntrySource> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_ref().map(|_l| _l.iter())
     }
+}
+
+impl<'a> RequestSource for RequestView<'a> {
     #[cfg(not(feature = "request-put-del"))]
     fn body(&self) -> RequestVariantSource<'_, impl super::query::QuerySource, impl super::query::QuerySource> {
         match &self.body {
@@ -821,6 +875,117 @@ impl RequestWire {
         let Ok(()) = Self::write_source(src, &mut _c);
         _c.len()
     }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `RequestVariantSource::CodecZenohMsgPut`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    #[cfg(feature = "request-put-del")]
+    pub fn encode_codec_zenoh_msg_put<S: RequestEnvelopeSource + ?Sized, B: super::msg_put::MsgPutSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_codec_zenoh_msg_put(src, body, w)
+    }
+
+    /// [`Self::encode_codec_zenoh_msg_put`] without the guard a parent has already made.
+    #[doc(hidden)]
+    #[cfg(feature = "request-put-del")]
+    pub fn write_codec_zenoh_msg_put<S: RequestEnvelopeSource + ?Sized, B: super::msg_put::MsgPutSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::msg_put::MsgPutWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_codec_zenoh_msg_put`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    #[cfg(feature = "request-put-del")]
+    pub fn count_codec_zenoh_msg_put<S: RequestEnvelopeSource + ?Sized, B: super::msg_put::MsgPutSource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_codec_zenoh_msg_put(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `RequestVariantSource::CodecZenohMsgDel`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    #[cfg(feature = "request-put-del")]
+    pub fn encode_codec_zenoh_msg_del<S: RequestEnvelopeSource + ?Sized, B: super::msg_del::MsgDelSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_codec_zenoh_msg_del(src, body, w)
+    }
+
+    /// [`Self::encode_codec_zenoh_msg_del`] without the guard a parent has already made.
+    #[doc(hidden)]
+    #[cfg(feature = "request-put-del")]
+    pub fn write_codec_zenoh_msg_del<S: RequestEnvelopeSource + ?Sized, B: super::msg_del::MsgDelSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::msg_del::MsgDelWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_codec_zenoh_msg_del`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    #[cfg(feature = "request-put-del")]
+    pub fn count_codec_zenoh_msg_del<S: RequestEnvelopeSource + ?Sized, B: super::msg_del::MsgDelSource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_codec_zenoh_msg_del(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the arm `RequestVariantSource::CodecZenohQuery`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_codec_zenoh_query<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_codec_zenoh_query(src, body, w)
+    }
+
+    /// [`Self::encode_codec_zenoh_query`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_codec_zenoh_query<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::query::QueryWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_codec_zenoh_query`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_codec_zenoh_query<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized>(src: &S, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_codec_zenoh_query(src, body, &mut _c);
+        _c.len()
+    }
+
+    /// Encode what `src` says beside the arm and `body`, the body of
+    /// the default arm, whose tag is `tag`, into the caller-owned sink: the bytes
+    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// written by this arm's entry, which reaches no other arm's codec
+    /// (docs/adr/0171).
+    pub fn encode_default<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized, K: SceSink>(src: &S, tag: RequestUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+        Self::write_default(src, tag, body, w)
+    }
+
+    /// [`Self::encode_default`] without the guard a parent has already made.
+    #[doc(hidden)]
+    pub fn write_default<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized, K: SceSink>(src: &S, tag: RequestUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
+        let _ = tag;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::query::QueryWire::write_source(body, w)?;
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_default`] writes for `src` and `body`,
+    /// counted with nothing written.
+    #[doc(hidden)]
+    pub fn count_default<S: RequestEnvelopeSource + ?Sized, B: super::query::QuerySource + ?Sized>(src: &S, tag: RequestUnknownTag, body: &B) -> usize {
+        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
+        let Ok(()) = Self::write_default(src, tag, body, &mut _c);
+        _c.len()
+    }
 }
 
 impl<S: RequestSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for RequestWire {
@@ -854,6 +1019,43 @@ impl RequestWire {
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
+#[cfg(feature = "request-put-del")]
+#[allow(dead_code)]
+pub trait RequestGatedHook0<'f>: super::msg_put::MsgPutHook<'f> {}
+
+#[cfg(feature = "request-put-del")]
+impl<'f, H: ?Sized + super::msg_put::MsgPutHook<'f>> RequestGatedHook0<'f> for H {}
+
+#[cfg(not(feature = "request-put-del"))]
+#[allow(dead_code)]
+pub trait RequestGatedHook0<'f> {}
+
+#[cfg(not(feature = "request-put-del"))]
+impl<'f, H: ?Sized> RequestGatedHook0<'f> for H {}
+
+#[cfg(feature = "request-put-del")]
+#[allow(dead_code)]
+pub trait RequestGatedHook1<'f>: super::msg_del::MsgDelHook<'f> {}
+
+#[cfg(feature = "request-put-del")]
+impl<'f, H: ?Sized + super::msg_del::MsgDelHook<'f>> RequestGatedHook1<'f> for H {}
+
+#[cfg(not(feature = "request-put-del"))]
+#[allow(dead_code)]
+pub trait RequestGatedHook1<'f> {}
+
+#[cfg(not(feature = "request-put-del"))]
+impl<'f, H: ?Sized> RequestGatedHook1<'f> for H {}
+
+/// What a read of `RequestView` asks of the hook it shows each chain entry to
+/// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
+/// codec's and those of every codec it reads. Every type that is all of them is one,
+/// `()` among them.
+#[allow(dead_code)]
+pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + super::query::QueryHook<'f> {}
+
+impl<'f, H: ?Sized> RequestHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + super::query::QueryHook<'f> {}
+
 /// How a list of `Request` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
 #[allow(dead_code)]
@@ -863,11 +1065,18 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for RequestWalk {
     type Entry<'b> = RequestView<'b>;
 
     #[inline(always)]
-    fn read_with<'b, H: ::sce_forge_runtime::codec::ChainHook>(_r: &mut SceReader<'b>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'b> {
-        RequestView::read_with(_r, _h)
+    fn read<'b>(_r: &mut SceReader<'b>, _a: &[u8; 0]) -> Self::Entry<'b> {
+        RequestView::read_with(_r, &mut ())
     }
 
     fn advance(_e: &Self::Entry<'_>, _s: &mut [u8; 0]) {  }
+}
+
+impl<'f, H: RequestHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for RequestWalk {
+    #[inline(always)]
+    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
+        RequestView::read_with(_r, _h)
+    }
 }
 
 // `RequestView` is what a decode of `Request` learned, not a
@@ -905,6 +1114,8 @@ impl<'a> Default for RequestViewVariant<'a> {
 pub type RequestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for RequestExtensionsChain {
+    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "request", field: "extensions" };
+
     fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
         _e.z()
     }
@@ -972,7 +1183,7 @@ impl<'a> RequestView<'a> {
     /// view that embeds, dispatches to or lists this one reads it through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    pub fn read_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read_with<H: RequestHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
         // per-field present_if/tlv-chain/embed/repeat helpers). Peek-byte
@@ -992,10 +1203,7 @@ impl<'a> RequestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, RequestExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan {
-                site: ::sce_forge_runtime::codec::ChainSite { codec: "request", field: "extensions" },
-                args: [],
-            });
+            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, RequestExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1040,7 +1248,7 @@ impl<'a> RequestView<'a> {
     /// [`Self::decode_into`] with each chain entry shown to `hook`
     /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
     /// hook's among them.
-    pub fn decode_with<H: ::sce_forge_runtime::codec::ChainHook>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+    pub fn decode_with<H: RequestHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
     }
 
