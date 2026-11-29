@@ -749,4 +749,61 @@ mod tests {
         );
         assert_ne!(leaving.tag(), staying.tag());
     }
+
+    /// A record walk handed a member's column hands each record under the member's tag, a
+    /// subscriber's Declare by its id scoped by the member; handed none, the same payload's record
+    /// comes as it lies, untagged. Turned red by a walk that hands a member's record past the
+    /// column (`scope_lent_record` not taken for `Some`), or one that scopes without a column.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
+        use crate::driver_loop::{walk_lent_payload, IterationEvent};
+        let payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
+                .expect("the subscriber builds"),
+        );
+        let mut member = MemberTags::new().admit();
+        let tag = member.tag();
+        let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
+        {
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::InPlace(record) = event {
+                    let id = record.declare().and_then(|declare| match &declare.body {
+                        wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(d) => Some(d.id),
+                        _ => None,
+                    });
+                    seen.push((record.sender(), id));
+                }
+            };
+            for column in [Some(&mut member), None] {
+                walk_lent_payload(
+                    &payload,
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                    false,
+                    column,
+                    &mut sink,
+                    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                    &mut |_: &crate::network_message::RecordClass<'_>| {},
+                )
+                .expect("the payload walks");
+            }
+        }
+        assert_eq!(
+            seen,
+            [(tag, Some((tag << 32) | 2)), (0, Some(2))],
+            "the member's record scoped and tagged, the record with no column as it lies"
+        );
+    }
 }

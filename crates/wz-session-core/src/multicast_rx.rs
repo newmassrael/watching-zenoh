@@ -964,14 +964,24 @@ where
         on_event.event(IterationEvent::MulticastSource(member));
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
-    let mut records = crate::multicast_dispatch::MemberRecords::of(dispatcher, src, on_event);
     let walked = crate::driver_loop::walk_lent_payload(
         bytes.get(records_at..).unwrap_or_default(),
         reliable,
         sn,
         priority,
         may_stop,
-        &mut records,
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "session-unicast",
+            feature = "rx-lent-control",
+            any(not(feature = "transport-stats"), feature = "reassembly"),
+            not(feature = "routing-namespace"),
+            not(feature = "multicast-declarations"),
+            not(feature = "multicast-ingress-gate")
+        ))]
+        dispatcher.member_scope(src),
+        on_event,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |record: &crate::network_message::RecordClass<'_>| {
             if let Some(member) = &member {
@@ -1502,6 +1512,7 @@ pub fn dispatch_multicast_inbound_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1511,11 +1522,12 @@ pub fn dispatch_multicast_inbound_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn crate::driver_loop::EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1607,6 +1619,7 @@ fn walk_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    F,
     R,
     Grow,
     W: crate::runtime_cell::WordCell,
@@ -1616,11 +1629,12 @@ fn walk_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn crate::driver_loop::EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {

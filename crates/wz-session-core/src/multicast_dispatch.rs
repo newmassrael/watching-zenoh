@@ -1219,9 +1219,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }
     }
 
-    /// The declarations of the member at `src`, by which a lent Declare it sent is scoped
-    /// (`MemberRecords`): `None` on a dispatcher that does not keep its members apart, or for an
-    /// address no member holds.
+    /// The declarations of the member at `src`, by which a lent Declare it sent is scoped (the
+    /// column `walk_lent_payload` is handed): `None` on a dispatcher that does not keep its
+    /// members apart, or for an address no member holds.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -2743,7 +2743,8 @@ pub(crate) fn ingest_multicast_fragment_counted<
 /// as one `FramePayload`; this form has no owned batch to build, so each Push, Request
 /// and Response record is lent as
 /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace), the
-/// control kinds likewise (a member's declarations scoped by the member, [`MemberRecords`]),
+/// control kinds likewise (a member's declarations scoped by the member, whose column the record
+/// walk is handed),
 /// and a chain that carries no record is reported as an empty frame, as an empty `Frame` is.
 ///
 /// A completed chain whose records do not decode is dropped after the records before
@@ -2814,7 +2815,17 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     let member = dispatcher
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
-    let mut records = MemberRecords::of(dispatcher, src, on_event);
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    let mut scope = dispatcher.member_scope(src);
     let ingest_outcome = reasm.ingest(
         ReassemblyFragment {
             peer_key: &key,
@@ -2829,7 +2840,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         now_ms,
         |chain| {
             if let Some(member) = member {
-                records.event(IterationEvent::MulticastSource(member));
+                on_event.event(IterationEvent::MulticastSource(member));
             }
             // A completed chain that does not decode ends its walk where it fails,
             // and nothing more is owed to the sender of a datagram on a group. A chain is
@@ -2840,7 +2851,18 @@ pub(crate) fn ingest_multicast_fragment_in_place<
                 sn,
                 priority,
                 false,
-                &mut records,
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "session-unicast",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                ))]
+                scope.as_deref_mut(),
+                &mut *on_event,
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |record: &crate::network_message::RecordClass<'_>| {
                     if let Some(member) = &member {
@@ -2853,191 +2875,12 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     // The chain this fragment ended besides its own, which the records lent
     // above have already walked past.
     if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        records.event(IterationEvent::ReassemblyDropped(
+        on_event.event(IterationEvent::ReassemblyDropped(
             ReassemblyDropReason::from_displaced(displaced),
         ));
     }
     if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        records.event(IterationEvent::ReassemblyDropped(reason));
-    }
-}
-
-/// What a group's records are handed to as a walk lends them where their datagram lies:
-/// `inner`, with each Declare of the member that sent them scoped by that member on a
-/// dispatcher that keeps its members apart (`MulticastDispatcher::scope_member_declarations`),
-/// as the owned form scopes a batch (`MulticastDispatcher::apply_member_scope`). A build with
-/// no allocator keeps no member apart, and hands every record on as it is.
-#[cfg(all(
-    feature = "storage-profile",
-    any(
-        not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        )
-    ),
-    any(
-        feature = "reassembly",
-        all(
-            feature = "codec-join",
-            feature = "codec-frame",
-            feature = "codec-close"
-        )
-    )
-))]
-pub(crate) struct MemberRecords<'s, E: ?Sized> {
-    inner: &'s mut E,
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "session-unicast",
-        feature = "rx-lent-control",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
-    ))]
-    member: Option<&'s mut crate::multicast_member_scope::MemberDeclarations>,
-}
-
-#[cfg(all(
-    feature = "storage-profile",
-    any(
-        not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        )
-    ),
-    any(
-        feature = "reassembly",
-        all(
-            feature = "codec-join",
-            feature = "codec-frame",
-            feature = "codec-close"
-        )
-    )
-))]
-impl<'s, E: crate::driver_loop::EventSink + ?Sized> MemberRecords<'s, E> {
-    /// The records the member at `src` of `dispatcher` sent, handed to `inner`.
-    pub(crate) fn of<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>(
-        dispatcher: &'s mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-        src: SocketAddr,
-        inner: &'s mut E,
-    ) -> Self {
-        #[cfg(not(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        )))]
-        let _ = (dispatcher, src);
-        Self {
-            inner,
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "session-unicast",
-                feature = "rx-lent-control",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
-            ))]
-            member: dispatcher.member_scope(src),
-        }
-    }
-}
-
-#[cfg(all(
-    feature = "storage-profile",
-    any(
-        not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        )
-    ),
-    any(
-        feature = "reassembly",
-        all(
-            feature = "codec-join",
-            feature = "codec-frame",
-            feature = "codec-close"
-        )
-    )
-))]
-impl<E: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink
-    for MemberRecords<'_, E>
-{
-    fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
-        self.inner.event(event);
-    }
-
-    fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        ))]
-        if let Some(member) = self.member.as_deref_mut() {
-            use crate::multicast_member_scope::PastBound;
-            let tag = member.tag();
-            let record = match record.declare().map(|declare| member.scope_lent(declare)) {
-                Some(Ok(Some(scoped))) => {
-                    self.inner.record(
-                        crate::driver_loop::InPlaceRecord::declare_of_frame(
-                            &scoped,
-                            record.reliable(),
-                            record.sn(),
-                            record.priority(),
-                        )
-                        .sent_by(tag),
-                    );
-                    return;
-                }
-                Some(Err(PastBound)) => record.past_sender_bound(),
-                Some(Ok(None)) | None => record,
-            };
-            self.inner.record(record.sent_by(tag));
-            return;
-        }
-        self.inner.record(record);
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.inner.takes_another()
-    }
-
-    // A host that puts off what follows each record of a run does it here; a wrapper that kept it
-    // would leave a group's records owed until a record of another kind came.
-    fn end_records(&mut self) {
-        self.inner.end_records();
-    }
-
-    fn holds_datagram(&self) -> bool {
-        self.inner.holds_datagram()
+        on_event.event(IterationEvent::ReassemblyDropped(reason));
     }
 }
 
