@@ -296,6 +296,9 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 
 | `357d5b49ea` | a heartbeat's number read from its four bytes in place (`heartbeat_number`), so the subscriber links no deserializer, as the publisher since P1 links no serializer; one non-generic search of a free source row (`vacant_among`) for the sequenced and the timestamped tables | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0, receive Ir 0 |
 
+| `36234db8fc` | the publisher's cache as data of its place: a cache's rows in the session's ring (`CacheRows`: owner, depth, ring bytes, reply QoS) with the ring's bytes handed to each call; the publisher's place an `Answering` one (`AdvPubPlace`) whose kept part holds the rows, and the cache's queryable a plain function over the place it keeps (`answer_cache`, the `queryable_sink_at` pattern). Deleted on the cooperative engine: the store's `Arc<Samples>`, its boxed reach of the ring (`SessionCacheBytes`) and that reach's engine count, and the shared closure of the queryable. The tokio engine keeps the heap store | yes: expected `pico-api-coop-nostd` -800 to -1,800 B, client 0, receive Ir 0 |
+| `c3a210f637` | the sequenced and the timestamped sources in one table keyed by source (`SourceKey`), the kind a column of each row (`SourceRow`): one table's bodies, one owner numbering, one idle test, one walk for the sweep and the flushes. The table's `MAX_ADVANCED_SOURCES` rows are now shared by both kinds | yes: expected `pico-api-coop-nostd` -600 to -1,500 B, client 0, receive Ir 0 |
+
 ### 9.1 What is left of the replacement
 
 - **S5, the per-source column under the session's lock.** The subscriber's machine (`State`: the
