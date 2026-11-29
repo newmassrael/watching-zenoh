@@ -964,31 +964,35 @@ where
         on_event.event(IterationEvent::MulticastSource(member));
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
-    let walked = crate::driver_loop::walk_lent_payload(
+    let mut record = crate::network_message::new_record_buf();
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut counted = |record: &crate::network_message::RecordClass<'_>| {
+        if let Some(member) = &member {
+            stats.network_record_received(member.as_slice(), record.priority, &record.class);
+        }
+    };
+    let walk = crate::driver_loop::LentWalk::new(
         bytes.get(records_at..).unwrap_or_default(),
+        &mut record,
         reliable,
         sn,
         priority,
         may_stop,
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "session-unicast",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
-        ))]
-        dispatcher.member_scope(src),
-        on_event,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        &mut |record: &crate::network_message::RecordClass<'_>| {
-            if let Some(member) = &member {
-                stats.network_record_received(member.as_slice(), record.priority, &record.class);
-            }
-        },
+        &mut counted,
     );
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    let walk = walk.with_member(dispatcher.member_scope(src));
+    let walked = on_event.walk_lent(walk);
     // Only a datagram a transport keeps is walked on from where the walk stopped.
     #[cfg(not(feature = "reassembly"))]
     let _ = walked;

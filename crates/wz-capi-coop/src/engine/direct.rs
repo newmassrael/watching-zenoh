@@ -696,6 +696,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
     }
 
     /// A closed session takes no record past the one whose callback closed it.
+    // Where the build joins groups, whose walk is the links' walk of this sink, the closed word
+    // stops either face's walk at the next record. A build of links alone asks nothing: its walk
+    // then has no stop at all, the records after a close refused one by one (`CoopEngine::live`)
+    // and the datagram let go with the closed session's link.
+    #[cfg(feature = "group")]
     fn takes_another(&mut self) -> bool {
         !self.engine.closed.load(Ordering::Acquire)
     }

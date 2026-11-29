@@ -817,7 +817,7 @@ mod tests {
     ))]
     #[test]
     fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
-        use crate::driver_loop::{walk_lent_payload, IterationEvent};
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
         let payload = lent_wire(
             &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
                 .expect("the subscriber builds"),
@@ -836,24 +836,107 @@ mod tests {
                 }
             };
             for column in [Some(&mut member), None] {
-                walk_lent_payload(
+                let mut record = crate::network_message::new_record_buf();
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+                let walk = LentWalk::new(
                     &payload,
+                    &mut record,
                     true,
                     1,
                     crate::qos::Priority::DEFAULT,
                     false,
-                    column,
-                    &mut sink,
-                    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                    &mut |_: &crate::network_message::RecordClass<'_>| {},
+                    #[cfg(feature = "transport-stats")]
+                    &mut count,
                 )
-                .expect("the payload walks");
+                .with_member(column);
+                sink.walk_lent(walk).expect("the payload walks");
             }
         }
         assert_eq!(
             seen,
             [(tag, Some((tag << 32) | 2)), (0, Some(2))],
             "the member's record scoped and tagged, the record with no column as it lies"
+        );
+    }
+    /// A read's sink walks a payload through the session's sink: each record reaches the session's
+    /// sink, and a walk that may stop ends before the next record once the session's sink takes no
+    /// other, answered as stopped; one that may not reads the payload to its end. CONTROL a session
+    /// that takes another is handed both. Turned red by a walk that hands a record past the read's
+    /// sink to another sink, or asks it other than the session's sink whether it takes another
+    /// (`ReadSink::takes_another`, `walk_lent_payload`'s `!may_stop || on_event.takes_another()`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+        feature = "rx-in-place",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate")
+    ))]
+    #[test]
+    fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, LentWalk, ReadSink};
+        struct Session {
+            records: usize,
+            takes: bool,
+        }
+        impl EventSink for Session {
+            fn event(&mut self, _: IterationEvent<'_, '_>) {}
+            fn record(&mut self, _: InPlaceRecord<'_, '_>) {
+                self.records += 1;
+            }
+            fn takes_another(&mut self) -> bool {
+                self.takes
+            }
+        }
+        let mut payload = lent_wire(
+            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+                .expect("the subscriber builds"),
+        );
+        payload.extend(lent_wire(
+            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
+                .expect("the subscriber builds"),
+        ));
+        let walked = |takes: bool, may_stop: bool| {
+            let mut session = Session { records: 0, takes };
+            let mut record = crate::network_message::new_record_buf();
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+            let walk = LentWalk::new(
+                &payload,
+                &mut record,
+                true,
+                1,
+                crate::qos::Priority::DEFAULT,
+                may_stop,
+                #[cfg(feature = "transport-stats")]
+                &mut count,
+            );
+            let (read, stopped) = ReadSink::new(may_stop, &mut session)
+                .walk_lent(walk)
+                .expect("the payload walks");
+            (session.records, read < payload.len(), stopped)
+        };
+        assert_eq!(
+            walked(false, true),
+            (1, true, true),
+            "a session that takes no other record ends the walk after the first"
+        );
+        assert_eq!(
+            walked(false, false),
+            (2, false, false),
+            "a walk that may not stop reads the payload to its end"
+        );
+        assert_eq!(
+            walked(true, true),
+            (2, false, false),
+            "CONTROL: a session that takes another"
         );
     }
 }

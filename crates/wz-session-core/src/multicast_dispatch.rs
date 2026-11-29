@@ -2855,31 +2855,35 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             // A completed chain that does not decode ends its walk where it fails,
             // and nothing more is owed to the sender of a datagram on a group. A chain is
             // read whole: what its fragments were staged into is not kept for a later step.
-            let _ = crate::driver_loop::walk_lent_payload(
+            let mut record = crate::network_message::new_record_buf();
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            let mut count = |record: &crate::network_message::RecordClass<'_>| {
+                if let Some(member) = &member {
+                    counted(member.as_slice(), record);
+                }
+            };
+            let walk = crate::driver_loop::LentWalk::new(
                 chain,
+                &mut record,
                 reliable,
                 sn,
                 priority,
                 false,
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "session-unicast",
-                    feature = "rx-lent-control",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
-                ))]
-                scope,
-                &mut *on_event,
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-                &mut |record: &crate::network_message::RecordClass<'_>| {
-                    if let Some(member) = &member {
-                        counted(member.as_slice(), record);
-                    }
-                },
+                &mut count,
             );
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "session-unicast",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            ))]
+            let walk = walk.with_member(scope);
+            let _ = on_event.walk_lent(walk);
         },
     );
     // The chain this fragment ended besides its own, which the records lent

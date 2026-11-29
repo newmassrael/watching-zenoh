@@ -4605,6 +4605,86 @@ mod unicast_transport {
         );
     }
 
+    /// The read of a datagram asks the session's sink alone whether it takes another record, and
+    /// the receive alone whether the datagram stays where it lies: a session closed by the first of
+    /// two KeepAlives in a datagram its link keeps takes that one and notes where it stopped. Turned
+    /// red by a `ReadSink::takes_another` that answers anything but the session's sink (both read),
+    /// or a `ReadSink::holds_datagram` that answers the sink's and not the receive's (the datagram
+    /// the receive does not keep stopped part-way).
+    #[cfg(all(
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-keep-alive"
+    ))]
+    #[test]
+    fn a_read_stops_where_the_sessions_sink_takes_no_further_record() {
+        use crate::driver_loop::{EventSink, ReadSink};
+
+        /// A session that closes on the first event when `closes`, and would keep any datagram.
+        struct Closing {
+            closes: bool,
+            closed: bool,
+            events: usize,
+        }
+
+        impl EventSink for Closing {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {
+                self.events += 1;
+                self.closed = self.closes;
+            }
+
+            fn takes_another(&mut self) -> bool {
+                !self.closed
+            }
+
+            fn holds_datagram(&self) -> bool {
+                true
+            }
+        }
+
+        // Each read over a transport of its own: where a read stopped is the transport's.
+        let read = |holds: bool, closes: bool| -> (usize, bool) {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            let keep_alive = wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+            let mut session = Closing {
+                closes,
+                closed: false,
+                events: 0,
+            };
+            let mut turn = transport.input_at(0);
+            turn.datagram(
+                &[keep_alive, keep_alive],
+                &mut engine,
+                &*actions,
+                &mut ReadSink::new(holds, &mut session),
+            );
+            (session.events, turn.resumes_datagram())
+        };
+
+        assert_eq!(
+            read(true, true),
+            (1, true),
+            "a closed session takes the record that closed it, and the rest is kept"
+        );
+        assert_eq!(
+            read(false, true),
+            (2, false),
+            "a datagram its receive does not keep is read to its end"
+        );
+        assert_eq!(
+            read(true, false),
+            (2, false),
+            "CONTROL: an open session takes both"
+        );
+    }
+
     /// A turn that raises nothing first leaves the application layer's deadline for the time its
     /// owner hands apart, and a turn begun raises it. Turned red by an `input_at` that raises.
     #[test]

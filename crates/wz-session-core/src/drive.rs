@@ -3043,7 +3043,13 @@ fn take_record_back(
 /// `extensions` yields the carrier's own chain, owned; it is asked once, and
 /// only when an owned outcome is built. An error, from a record or from the
 /// chain, ends the walk after the records before it were handed over.
-#[cfg(feature = "codec-frame")]
+#[cfg(all(
+    feature = "codec-frame",
+    not(all(
+        feature = "rx-lent-control",
+        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+    ))
+))]
 fn walk_records_in_place<
     R: SessionRuntime,
     T: TimeSource,
@@ -3130,7 +3136,29 @@ fn walk_records_in_place<
                     feature = "rx-lent-control"
                 )
             ))]
-            crate::driver_loop::report_lent_record(one, reliable, sn, priority, on_event);
+            crate::driver_loop::report_lent_record(
+                one,
+                reliable,
+                sn,
+                priority,
+                #[cfg(all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "session-unicast",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate"),
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                None,
+                on_event,
+            );
             // ... and one with no owned record and no lent kind walks no record at all.
             #[cfg(all(
                 not(all(
@@ -3181,9 +3209,29 @@ fn walk_records_in_place<
                     feature = "codec-response",
                     feature = "rx-lent-control"
                 ))]
-                lent => {
-                    crate::driver_loop::report_lent_record(lent, reliable, sn, priority, on_event)
-                }
+                lent => crate::driver_loop::report_lent_record(
+                    lent,
+                    reliable,
+                    sn,
+                    priority,
+                    #[cfg(all(
+                        feature = "codec-frame",
+                        feature = "session-multicast",
+                        feature = "alloc",
+                        feature = "codec-declare",
+                        feature = "session-unicast",
+                        feature = "rx-lent-control",
+                        any(not(feature = "transport-stats"), feature = "reassembly"),
+                        not(feature = "routing-namespace"),
+                        not(feature = "multicast-declarations"),
+                        not(feature = "multicast-ingress-gate"),
+                        feature = "codec-join",
+                        feature = "codec-close",
+                        feature = "storage-profile"
+                    ))]
+                    None,
+                    on_event,
+                ),
             }
             dispatched = true;
             // A host with no room for another record ends the walk before the next.
@@ -3227,6 +3275,51 @@ fn walk_records_in_place<
         }));
     }
     Ok((read, stopped))
+}
+
+/// [`walk_records_in_place`] where the build lends every record: the walk of the session's sink
+/// (`EventSink::walk_lent`), the one a group's member's records go through as well, handed no
+/// member's column. A `Frame`'s records are counted by their class (`transport-stats`).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "rx-lent-control",
+    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+))]
+fn walk_records_in_place<
+    R: SessionRuntime,
+    T: TimeSource,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    payload: &[u8],
+    carrier: RecordCarrier,
+    actions: &SessionLinkActions<R, T>,
+    record: &mut crate::network_message::RecordBuf,
+    on_event: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    // The one form of this build lends every record, which is the form the walk reads in.
+    debug_assert!(carrier.form == crate::network_message::RecordForm::LentControl);
+    let source = carrier.source;
+    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+    let _ = (source, actions);
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut count = |record: &crate::network_message::RecordClass<'_>| {
+        if source == RecordSource::Frame {
+            count_rx_record(actions, record);
+        }
+    };
+    let walk = crate::driver_loop::LentWalk::new(
+        payload,
+        record,
+        carrier.reliable,
+        carrier.sn,
+        carrier.priority,
+        carrier.may_stop,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut count,
+    );
+    #[cfg(feature = "alloc")]
+    let walk = walk.with_ext(carrier.has_ext);
+    on_event.walk_lent(walk)
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
