@@ -3498,7 +3498,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
         },
     )
     .err();
-    assert_eq!(refused, Some(heap_refused(BOOK_BYTES)));
+    assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
     recorded.given_back_once();
 }
 
