@@ -477,9 +477,9 @@ pub struct PeerPoolRows {
 #[cfg(feature = "peer-row-pools")]
 type KeyKind = Keyed<crate::key_arena::KeyRef>;
 
-/// The kind of row of the peer's queryables.
+/// The kind of row of the peer's subscribers and of its queryables.
 #[cfg(feature = "peer-row-pools")]
-type QueryableKind = Keyed<crate::id_map::DeclaredQueryable<Lent>>;
+type DeclarationKind = Keyed<crate::id_map::PeerDeclaration<Lent>>;
 
 /// The kind of row of the repeats of the peer's subscribers or queryables.
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
@@ -524,8 +524,8 @@ impl PeerPoolRows {
             #[cfg(not(feature = "alloc"))]
             let repeats = Some(0);
             sum_spans(&[
-                RowSpace::<KeyKind>::pool_bytes(rows),
-                RowSpace::<QueryableKind>::pool_bytes(rows),
+                RowSpace::<DeclarationKind>::pool_bytes(rows),
+                RowSpace::<DeclarationKind>::pool_bytes(rows),
                 RowSpace::<KeyKind>::pool_bytes(rows),
                 repeats,
             ])
@@ -603,7 +603,7 @@ const fn span_of(bytes: Option<usize>) -> Option<usize> {
 #[cfg(feature = "peer-row-pools")]
 const fn decl_end(rows: usize) -> Option<usize> {
     let tokens = OwnSpans::after::<KeyKind>(
-        OwnSpans::after::<QueryableKind>(OwnSpans::after::<KeyKind>(Some(0), rows), rows),
+        OwnSpans::after::<DeclarationKind>(OwnSpans::after::<DeclarationKind>(Some(0), rows), rows),
         rows,
     );
     #[cfg(feature = "alloc")]
@@ -627,8 +627,8 @@ pub use crate::row_pool::PeerSlot;
 #[cfg(feature = "peer-row-pools")]
 pub(crate) struct PeerSpaces {
     aliases: RowSpace<KeyKind>,
-    subscribers: RowSpace<KeyKind>,
-    queryables: RowSpace<QueryableKind>,
+    subscribers: RowSpace<DeclarationKind>,
+    queryables: RowSpace<DeclarationKind>,
     tokens: RowSpace<KeyKind>,
     #[cfg(feature = "alloc")]
     sub_repeats: RowSpace<RepeatKind>,
@@ -685,9 +685,9 @@ pub struct PeerPools {
     #[cfg(feature = "peer-row-pools")]
     aliases: RowSource<KeyKind>,
     #[cfg(feature = "peer-row-pools")]
-    subscribers: RowSource<KeyKind>,
+    subscribers: RowSource<DeclarationKind>,
     #[cfg(feature = "peer-row-pools")]
-    queryables: RowSource<QueryableKind>,
+    queryables: RowSource<DeclarationKind>,
     #[cfg(feature = "peer-row-pools")]
     tokens: RowSource<KeyKind>,
     #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
@@ -2210,7 +2210,7 @@ mod lent_tests {
     ))]
     #[test]
     fn one_faces_own_spans_take_no_more_than_the_inline_tables() {
-        use crate::id_map::{DeclaredQueryable, FixedIdMap, PooledIdMap};
+        use crate::id_map::{FixedIdMap, PeerDeclaration, PooledIdMap};
         use crate::key_arena::KeyRef;
         use crate::row_pool::{PooledRows, Seq};
         use core::mem::size_of;
@@ -2233,16 +2233,16 @@ mod lent_tests {
             "a keyed head and a sequence's, with no pointer"
         );
         let heads = size_of::<PooledIdMap<KeyRef, A>>()
-            + 2 * size_of::<PooledIdMap<KeyRef, D>>()
-            + size_of::<PooledIdMap<DeclaredQueryable<Lent>, D>>()
+            + size_of::<PooledIdMap<KeyRef, D>>()
+            + 2 * size_of::<PooledIdMap<PeerDeclaration<Lent>, D>>()
             + 2 * size_of::<PooledRows<Seq<(u64, u64)>, D>>()
             + size_of::<PooledRows<Seq<u64>, I>>();
         let laid = RowSpace::<KeyKind>::own_bytes(A).expect("fits")
             + decl_end(D).expect("fits")
             + interest_rows;
         let inline = size_of::<FixedIdMap<KeyRef, A>>()
-            + 2 * size_of::<FixedIdMap<KeyRef, D>>()
-            + size_of::<FixedIdMap<DeclaredQueryable<Lent>, D>>()
+            + size_of::<FixedIdMap<KeyRef, D>>()
+            + 2 * size_of::<FixedIdMap<PeerDeclaration<Lent>, D>>()
             + 2 * size_of::<crate::bounded::BoundedVec<(u64, u64), D, Static>>()
             + size_of::<crate::bounded::BoundedVec<u8, 1, Lent>>()
             + span_of(Some(interest_rows)).expect("fits");
