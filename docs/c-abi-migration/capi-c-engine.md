@@ -1,7 +1,7 @@
 # Lane capi-c-engine-1128: the zenoh-c family's receive onto the cooperative path
 
 Status: design, steps E1 to E4, the lean receive's receipt, E3 kept neutral for the pico preset,
-subprofile-c judged by the receiving threads, E5a to E5d and E6a (E5e not taken, section 4.1; E6b and E7 held, section 4.2),
+subprofile-c judged by the receiving threads, E5a to E5d and E6a (E5e not taken, section 4.1; E6b and E7 held, section 4.2), E6b steps 1 to 3 in the main session's order (section 4.3),
 2026-11-28, on branch
 `capi-c-engine-1128` (from `int-1128m` at `cd4e64b41a`, `main` `7dad16d25f` merged in at
 `143502cab6`). Nothing was built or run by this lane: the figures are the
@@ -134,7 +134,18 @@ These are design decisions, not edits: who owns the queue, whether a frame holds
 
 **E7, a face over a blocking link stepped by the cooperative `LinkPump`.** It is not independent of E6b: section 3's target is that "the last ones change only which engine the face runs". A `LinkPump` steps a face of `wz-capi-coop`'s tables (`SessionTables`, `LatchedRow`), and a `wz-capi-c` face is a `TokioSession` with its own `ApplicationLayerObserver`. Until the tables are one set (E6b and `c-abi-l3-tables.md` section 7 step 4), the pump has no table to step that face into. E7 waits for E6b.
 
-Neither is started on this branch.
+### 4.3 E6b in the order the main session decided
+
+The main session kept the parallel receive (no lock held across a whole frame) and ordered E6b as: (1) the frame state moves into the dispatch context, (2) the matching union lives in the half, (3) the liveliness flush per face, (4) the half shared; then E7. Steps 1 to 3 are on this branch; step 4 and E7 are not started.
+
+| step | commit | what it does | test, and the line whose change turns it red | expected Ir per message |
+|---|---|---|---|---:|
+| clippy | `993b366f08` | `RecycledBuf::storage_mut` (`frame_arena.rs`) writes a pooled slot through one deref (`&mut *slot.bytes.get()`), the `explicit_auto_deref` main measured at `b93468d22e` | clippy of every crate that builds `wz-runtime-tokio` | 0 |
+| E6b (1) | `d6f180fb4e` | what a row's sink keeps between a frame's plain `Put`s and its end is the offering thread's, not the row's: the shared sink's route (`sample_round.rs`, `Round::routes`) and the exclusive sink's gathered batch (`subscriber.rs`, `PLAIN_BATCHES`) are thread-local tables (`session/frame_offer.rs`, `FrameOffers`) keyed by the row's `RowKey`, given once when its sink is made; the frame's end takes the row's entry out. A row reached by two faces on two threads never reads the other thread's frame, and no lock is held across a frame | `sample_round::tests::a_route_another_thread_left_does_not_decide_this_threads_frame`: a route another thread left `Staged` (its frame not ended) does not stage this thread's frame, which is owed to its span; red on a route kept in the row. `subscriber::plain_lists_tests::a_frame_another_thread_left_open_is_not_gathered_into_this_threads_frame`: the batch handed over holds this thread's `Put` alone, read against its own frame; red on a batch kept in the row (the range read against the other frame, both handed). `frame_offer::tests::each_row_finds_only_its_own_entry` | a thread-local access a `Put` for the exclusive form (the shared form had one); one more a row at the frame's end. Pico: not linked |
+| E6b (2) | `d743713934` | a matching watch (`declare/matching.rs`, `MatchingWatchList`) keeps the peers whose declarations match it, each peer half naming itself by a `MatchingVoter` (`RemoteSubscriberPeer::voter`, `RemoteQueryablePeer::voter`, given at `Default`, `SOLE` for the static and zeroed halves); a re-evaluation records the vote of the peer it was handed and the verdict is the union of the votes and the session's own entities. A registration records the vote of the peer that matches it. With one face a half, as now, the union is that face's vote: no behaviour moves. `SharedSession`'s `MatchAggregate` stays until step 4 registers each listener once in the shared half | `matching::tests::a_watch_matches_while_any_peer_votes_for_it` and `a_vote_seeded_at_registration_is_the_matching_peers`; `subscriber::tests::a_watch_over_two_peers_matches_while_either_declares` (`session-matching`): one table, two peers declaring then withdrawing a subscriber, the listener told `[true, false]`; red on a watch whose one verdict is re-judged against the last peer. The five watch tests that stood keep their claims through `MatchingVoter::SOLE` | 0 on a single face (a vote recorded beside the verdict). Pico: the static peer halves carry the voter (8 bytes each) where `session-matching` and `alloc` are on |
+| E6b (3) | `72edda9198` | no code moves: a peer's tokens are kept in its face's peer tables (`PeerTables::tokens`), apart from the application half that holds the liveliness subscribers, so `flush_liveliness_on_link_loss` already retracts the lost face's tokens alone and stays per face under a shared half. `SharedSession::face_down`'s note said the opposite and now says this. Open beside it: two faces holding a token on one key each tell its `Put`, and the first to go tells its `Delete` while the other still holds it, as now | `slot_observer::tests::a_link_loss_retracts_the_tokens_of_its_own_face_alone` (`liveliness-subscriber`): one half, two faces' tables, a token on each; the first loss tells the first face's `Delete` alone, the second the other. A guard: it passes on the base, and turns red on a flush that takes tokens the half holds for every face | 0 |
+
+Step 4, the half shared (`c-abi-l3-tables.md` section 7 steps 1 to 3), is the step that changes ownership: `ApplicationLayerObserver` holds a handle to the application half behind its own lock (the face's observer first, the half second), `TokioSession` gains the constructor handed that handle, `SharedSession` opens every face with its one handle and registers each entity once (`FaceEntry::subs` goes, then queryables, tokens, liveliness subscribers, matching listeners and write filters), a matching listener is one watch of the half and `MatchAggregate` goes, and a sink stages on the queue of the half (fact 2 of section 4.2). E7 follows it.
 
 ## 5. Verification for the main session
 
@@ -191,3 +202,14 @@ Each a single command from the tree's root:
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (E6a: every dialled and accepted face through `FaceHandle`, the close's drain window among them)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --features engine-tokio --test it teardown_drain` (E6a: the dial role lets its handle go before `face_down`; the file is `engine-tokio` and `peer`)
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`, and the nondefault-features gate's sets of `wz-capi-core` (without `peer`, without `gossip`, with `interceptors`: `FaceHandle` is in every build, `HeldFace` with `peer`)
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (the `explicit_auto_deref` of `b93468d22e`, and E6b (1))
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib frame_offer` (E6b (1), one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib sample_round` (E6b (1): eleven tests, one new)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib plain_lists_tests` (E6b (1): two tests, one new)
+- the nondefault-features gate's sets of `wz-runtime-tokio` without `transport-unicast` (`FrameOffers::get` and `set` are unicast-gated with `sample_round`)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib matching` (E6b (2): the watch tests, two new, and the registries' matching tests)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_watch_over_two_peers_matches_while_either_declares` (E6b (2), one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_link_loss_retracts_the_tokens_of_its_own_face_alone` (E6b (3), one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib` and `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (E6b (2): every matching listener through the voted watch)
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`, and its nondefault-features sets with and without `session-matching` (E6b (2): the voter field and its constructors)
+- the cooperative and pico crates (`wz-capi-coop`, `wz-capi-pico`, `wz-session-mcu`) by the nondefault-features gate's sets: E6b (2) adds the voter to the peer halves they build, and `scripts/pico-compare.sh subprofile` for the bytes
