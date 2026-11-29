@@ -1293,6 +1293,9 @@ mod mapped {
         let held = first
             .acquire_keyexpr("demo/mapped/r")
             .expect("a session with ids left declares a keyexpr");
+        // The first told the group the key while it was alone: what carries the key from the
+        // first after this is an answer to an ask.
+        network.datagrams.lock().unwrap().clear();
         let second = open_member(&network, 2, redialling(2)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
