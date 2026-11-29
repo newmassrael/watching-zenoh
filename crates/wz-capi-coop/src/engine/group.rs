@@ -742,6 +742,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(feature = "queryable")]
             generation: face.generation,
             after_pushes: false,
+            #[cfg(wz_interest_future)]
+            settled: 0,
         };
         face.seat = Some(GroupSeat {
             seed,

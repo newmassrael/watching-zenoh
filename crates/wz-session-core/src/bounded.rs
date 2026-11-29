@@ -72,7 +72,7 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::byte_cells::{CellFlag, LentByteCells};
+use crate::byte_cells::{CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
 
 #[cfg(feature = "alloc")]
 use alloc::string::String;
@@ -2486,6 +2486,9 @@ impl<T> Drop for LentIntoIter<T> {
 /// spans, in whatever order they are lent.
 pub const ARENA_ALIGN: usize = 16;
 
+// A counted table's heads lie at the start of its cells, which start on an arena's alignment.
+const _: () = assert!(ARENA_ALIGN >= CELL_HEAD && ARENA_ALIGN & (CELL_HEAD - 1) == 0);
+
 /// What a length is rounded up by before [`ARENA_ALIGN`]'s multiple is cut from it.
 const ARENA_ROUND_UP: usize = ARENA_ALIGN - 1;
 
@@ -2650,6 +2653,24 @@ impl<'a> TableLender<'a> {
         // SAFETY: `cell_spans` answered the spans `Arena::cell_spans` lent, or none of no cell,
         // whose dangling places a table of no cell never reads.
         unsafe { cells.table() }
+    }
+
+    /// A counted table of `count` buffers of `size` bytes, each behind the head that counts its
+    /// holders ([`CountedByteCells`]), as [`Arena::lend_counted_cells_of`] lends one; a table of no
+    /// buffer once a table is refused, this one among them.
+    pub fn counted_cells_of<F: CellFlag>(
+        &mut self,
+        size: usize,
+        count: usize,
+    ) -> CountedByteCells<F> {
+        // A length past the address space is refused by the lend below, as any table too large.
+        let stride = CountedByteCells::<F>::stride_for(size).unwrap_or(usize::MAX);
+        let table = self.byte_cells_of::<F>(stride, count);
+        // SAFETY: the table was lent here for the counted table alone, and nothing else claims from
+        // it; its cells start on `ARENA_ALIGN`, a whole number of heads (asserted beside it), and
+        // are `stride` long, a whole number of heads; its memory is the arena's, held as long as
+        // any copy of a lent table and any buffer of it, which is what the counted table asks.
+        unsafe { CountedByteCells::within(table, size) }.unwrap_or(CountedByteCells::none())
     }
 
     /// The spans of a table of `count` buffers of `size` bytes, as [`Arena::cell_spans`] lends
@@ -2980,6 +3001,29 @@ impl Arena {
         count: usize,
     ) -> Result<LentByteCells, LendRefused> {
         self.lend_byte_cells_of::<Cell<bool>>(size, count)
+    }
+
+    /// The bytes a counted table of `count` buffers of `size` bytes takes of an arena
+    /// ([`Self::lend_counted_cells_of`]): a table of cells each a head and a buffer; `None` past the
+    /// address space.
+    pub const fn counted_cells_bytes(size: usize, count: usize) -> Option<usize> {
+        match CountedByteCells::<Cell<bool>>::stride_for(size) {
+            Some(stride) => Self::byte_cells_bytes(stride, count),
+            None => None,
+        }
+    }
+
+    /// Lend a counted table of `count` buffers of `size` bytes, each behind the head that counts
+    /// its holders and every one free ([`CountedByteCells`]): the receive pool, whose buffers a
+    /// payload may keep a share of. Refused, taking nothing, past what is left.
+    pub fn lend_counted_cells_of<F: CellFlag>(
+        &mut self,
+        size: usize,
+        count: usize,
+    ) -> Result<CountedByteCells<F>, LendRefused> {
+        let mut lend = TableLender::new(self);
+        let cells = lend.counted_cells_of::<F>(size, count);
+        lend.finish().map(|()| cells)
     }
 
     /// [`Self::lend_byte_cells`] with flags of the form `F` ([`CellFlag`]): atomic ones for a

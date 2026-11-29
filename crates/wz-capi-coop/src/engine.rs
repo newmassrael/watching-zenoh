@@ -1674,6 +1674,13 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// reads it clear takes no lock to look for one.
     #[cfg(feature = "query")]
     gets_ended: AtomicBool,
+    /// How often the application changed what the faces' kept Interests reconcile with (a
+    /// subscriber declared or undeclared), moved under the session's lock and read without it: a
+    /// read settles a face after a run of Pushes only where it moved since the face last settled
+    /// (`direct::FaceRecords::settled`), so a run whose callbacks changed nothing of the kind takes
+    /// no lock after it.
+    #[cfg(all(wz_interest_future, not(wz_round)))]
+    settle_owed: core::sync::atomic::AtomicU32,
     /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
     #[cfg(feature = "connectivity")]
     faces: PlacedRef<FacePlane>,
@@ -3703,6 +3710,30 @@ struct LinksSettled {
     due_us: u64,
 }
 
+/// What the session's own due (`Core::quiet_due_ms`) is read off, as one hold leaves it: for each
+/// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
+/// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
+/// the part is read as cheaply as a count would be, the part itself (whether a port is to be
+/// asked). The rest of what the due is read off (the session's wake, a clock the program moves,
+/// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
+/// second (`Core::left_due_ms`).
+#[cfg(all(
+    not(wz_round),
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DueInputs {
+    ledger: u32,
+    links: u32,
+    written: u64,
+    ports: bool,
+    #[cfg(feature = "ticker")]
+    tickers: u32,
+    #[cfg(feature = "liveliness")]
+    retractions: u32,
+}
+
 /// The session's state under its one lock, in the layers that own it: the driver's tasks, clock,
 /// policy and arena stay here beside the ABI's places, what the links carry is the transport's
 /// ([`TransportState`]) and what the session declared and asked is the session's
@@ -3739,6 +3770,11 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// wait names it by value.
     #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
     wake: Option<StackWake>,
+    /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
+    /// so a subscriber that keeps its payload takes a share of the buffer (`Core::payload_cell`).
+    /// None where the links take their buffers on use.
+    #[cfg(not(wz_on_use))]
+    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -3767,6 +3803,24 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     link_due_us: u64,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// The session's own due as the last hold that read it left it, with what it was read off
+    /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    due_left: core::cell::Cell<Option<(DueInputs, u64)>>,
+    /// How often the session's own due was read (`Self::quiet_due_ms`), which the tests count.
+    #[cfg(all(
+        test,
+        all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
+    due_readings: core::cell::Cell<usize>,
     /// How often the step's bookkeeping ran (`CoopEngine::service`), which the tests count.
     #[cfg(test)]
     services: core::cell::Cell<usize>,
@@ -6136,6 +6190,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
             #[cfg(feature = "queryable")]
             generation,
             after_pushes: false,
+            #[cfg(wz_interest_future)]
+            settled: 0,
         };
         // The read keeps no handle on the link beside its pump's.
         #[cfg(not(wz_round))]
@@ -7212,12 +7268,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .find_map(|face| face.up().filter(|_| face.id == id))
     }
 
+    /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
+    /// take a share of the buffer rather than copy it: named only while the pool keeps another
+    /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
+    /// payload or one that lies in no buffer of the pool.
+    #[cfg(not(wz_on_use))]
+    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
+        let pool = self.rx_shares.as_ref()?;
+        if payload.is_empty() || pool.in_use() >= pool.capacity() {
+            return None;
+        }
+        pool.payload_cell(payload.as_ptr())
+    }
+
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, &FaceLink<C, L>)> {
         self.transport
             .links
             .placed()
             .filter_map(|(at, face)| Some((at, face.up()?)))
+    }
+
+    /// `step` on the batch window of each group the session joined, under the session's lock,
+    /// which a group's stage is written under: how many groups' windows took it.
+    #[cfg(feature = "group")]
+    fn batch_groups(&self, step: BatchStep) -> usize {
+        self.transport
+            .groups()
+            .filter(|group| match step {
+                BatchStep::Start => group.batch_start(),
+                BatchStep::Flush => group.batch_flush(),
+                BatchStep::Stop => group.batch_stop(),
+            })
+            .count()
     }
 
     /// The link of the face a query that came in under `generation` came over, while it is up:
@@ -7613,6 +7696,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn quiet_due_ms(&self) -> u64 {
         use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
+        #[cfg(test)]
+        self.due_readings.set(self.due_readings.get() + 1);
         #[cfg(feature = "time-base")]
         if self.wake.is_none() && self.config.clock_moves.is_some() {
             return DUE_READ_ANEW;
@@ -7639,6 +7724,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // rest (`Core::idle_wait`); one rounded up would step a quiet face past the due and wait
         // on beyond it.
         self.session_time.ms_at(due_us)
+    }
+
+    /// What the session's own due is read off as this hold leaves it (`DueInputs`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline]
+    fn due_inputs(&self) -> DueInputs {
+        DueInputs {
+            ledger: self.ledger.moves(),
+            links: self.transport.links.moves(),
+            written: self.session.registry.faces_written(),
+            ports: self.transport.links.ports_to_ask(),
+            #[cfg(feature = "ticker")]
+            tickers: self.tickers.moves(),
+            #[cfg(feature = "liveliness")]
+            retractions: self.session.registry.retractions_moved(),
+        }
+    }
+
+    /// The session's own due as this hold leaves it, which every hold writes as it lets go
+    /// (`direct::SessionDue`): read anew (`Self::quiet_due_ms`) only where what it is read off
+    /// moved since the last hold that read it, and otherwise the due that hold read, which is the
+    /// same. A hold that changes nothing the due depends on (a sample's dispatch, a put's decision)
+    /// reads no due, as zenoh-pico's read task reads no timer of its session per message.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn left_due_ms(&self) -> u64 {
+        let inputs = self.due_inputs();
+        match self.due_left.get() {
+            Some((left, due_ms)) if left == inputs => due_ms,
+            _ => {
+                let due_ms = self.quiet_due_ms();
+                self.due_left.set(Some((inputs, due_ms)));
+                due_ms
+            }
+        }
     }
 
     /// What a read waits for before it steps the session: the link's next input, for at most
@@ -8411,6 +8538,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // read out of where it lies once, below, into the part of the engine that keeps it, the
         // links' tables first, or let go of there.
         let lent = held.let_go();
+        #[cfg(not(wz_on_use))]
+        let rx_shares = {
+            use wz_runtime_coop::link_storage::BufferSource;
+            lent.transport
+                .links
+                .tables()
+                .map(wz_runtime_coop::link_storage::LinkTables::rx)
+        };
         // SAFETY: each table is read out of the lend once, here, and nothing drops the lend.
         unsafe {
             links.lend_buffers(core::ptr::read(&lent.transport.links));
@@ -8491,7 +8626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     feature = "threads",
                     any(feature = "listen", feature = "group")
                 ))]
-                direct::SessionDue::new(clock.clone(), Core::<L, C>::quiet_due_ms),
+                direct::SessionDue::new(clock.clone(), Core::<L, C>::left_due_ms),
             )
         };
         let at = core_at.as_ptr();
@@ -8563,6 +8698,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .write(RegistryLend::over(lent.steps.registry.share()));
             #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
             addr_of_mut!((*at).wake).write(wake);
+            #[cfg(not(wz_on_use))]
+            addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
@@ -8575,6 +8712,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_round))]
             addr_of_mut!((*at).link_due_us).write(u64::MAX);
             addr_of_mut!((*at).ledger).write(ledger);
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            addr_of_mut!((*at).due_left).write(core::cell::Cell::new(None));
+            #[cfg(all(
+                test,
+                all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                )
+            ))]
+            addr_of_mut!((*at).due_readings).write(core::cell::Cell::new(0));
             #[cfg(test)]
             addr_of_mut!((*at).services).write(core::cell::Cell::new(0));
             #[cfg(test)]
@@ -8660,6 +8812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     registry_lend: _,
                 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
                     wake: _,
+                #[cfg(not(wz_on_use))]
+                    rx_shares: _,
                 entropy: _,
                 config: _,
                 policy: _,
@@ -8671,6 +8825,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_round))]
                     link_due_us: _,
                 ledger: _,
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                    due_left: _,
+                #[cfg(all(
+                    test,
+                    all(
+                        not(wz_round),
+                        feature = "threads",
+                        any(feature = "listen", feature = "group")
+                    )
+                ))]
+                    due_readings: _,
                 #[cfg(test)]
                     services: _,
                 #[cfg(test)]
@@ -8927,6 +9096,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).plane).write(plane);
             #[cfg(feature = "query")]
             addr_of_mut!((*at).gets_ended).write(AtomicBool::new(false));
+            #[cfg(all(wz_interest_future, not(wz_round)))]
+            addr_of_mut!((*at).settle_owed).write(core::sync::atomic::AtomicU32::new(0));
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*at).faces).write(faces);
             #[cfg(any(
@@ -8998,6 +9169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     plane: _,
                 #[cfg(feature = "query")]
                     gets_ended: _,
+                #[cfg(all(wz_interest_future, not(wz_round)))]
+                    settle_owed: _,
                 #[cfg(feature = "connectivity")]
                     faces: _,
                 #[cfg(any(
@@ -9455,6 +9628,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.task_clock_reads.get()
     }
 
+    /// How often the session's own due was read since the open (`Core::quiet_due_ms`): what a test
+    /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
+    // Read only by the read task's tests (`tests::listen_host`), so compiled where they are.
+    #[cfg(all(
+        test,
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn due_readings(&self) -> usize {
+        self.core.lock().0.due_readings.get()
+    }
+
     /// How often the step's bookkeeping ran since the open (`Self::service`): what a test of the
     /// cost of a stream of input counts. Read under the lock.
     #[cfg(all(test, feature = "std"))]
@@ -9680,6 +9868,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .faces()
                 .all(|face| face.replay.finished())
         })
+    }
+
+    /// What the application did changed what each face's kept Interests reconcile with: every
+    /// face's next run of Pushes settles it (`direct::DirectSink::drain_pushes`), the face whose
+    /// link a read holds now among them, which the change could not settle at once
+    /// (`Core::settle_faces`). Called under the session's lock, which orders its load and store
+    /// against every other call of it.
+    #[cfg(all(wz_interest_future, not(wz_round)))]
+    fn owe_settles(&self) {
+        let owed = self.settle_owed.load(Ordering::Relaxed);
+        self.settle_owed
+            .store(owed.wrapping_add(1), Ordering::Release);
+    }
+
+    /// The count [`Self::owe_settles`] moves, where it moved from `settled`, a face's count at its
+    /// last settle; `None` where it did not, nothing having been owed since. Read without the
+    /// session's lock: a change made after the read is owed to the face's next run.
+    #[cfg(all(wz_interest_future, not(wz_round)))]
+    fn settle_owed_since(&self, settled: u32) -> Option<u32> {
+        let owed = self.settle_owed.load(Ordering::Acquire);
+        (owed != settled).then_some(owed)
     }
 
     /// The session's state, for one operation. `None` once the session is closed.
@@ -11841,6 +12050,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .is_some_and(|order| counted_locally(order.table()));
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         let mut refused = None;
+        // A token's key, kept nowhere, carried out of the lock and let go of with this frame, as
+        // every key is let go of outside it.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
         let declared = self.live_on_link(|core, tx| {
@@ -12002,6 +12213,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_interest_answer)]
             if row.table == DeclaredTable::Subscribers {
                 core.settle_faces(tx);
+                // A face whose link a read holds now is settled by that read's next run.
+                #[cfg(all(wz_interest_future, not(wz_round)))]
+                self.owe_settles();
             }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
@@ -12016,8 +12230,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         drop(unmade);
         #[cfg(any(feature = "queryable", feature = "liveliness"))]
         drop(refused);
-        #[cfg(feature = "liveliness")]
-        drop(unkept);
         let declared = match declared {
             Some(Ok(declared)) => declared,
             Some(Err(why)) => return Err(why),
@@ -12074,6 +12286,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(wz_interest_answer)]
                 if row.table == DeclaredTable::Subscribers {
                     core.settle_faces(tx);
+                    // A face whose link a read holds now is settled by that read's next run.
+                    #[cfg(all(wz_interest_future, not(wz_round)))]
+                    self.owe_settles();
                 }
                 // A listener that counted it may now match no more.
                 if counted_locally(row.table) {
@@ -14269,33 +14484,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     /// Each group the session joined takes the step too, and is counted as a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
-    /// link's is.
+    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
+    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
+    /// another face.
     fn batch_all(&self, step: BatchStep) -> usize {
-        // The one link's place is taken before the session, as every send on it takes them.
-        self.live_on_link(|core, tx| {
-            let links = core
-                .up_wires_at()
-                .filter(|(_, wire)| {
-                    send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                        batch_link(actions, step)
-                    }) == Some(true)
-                })
-                .count();
+        // The session is taken once, to read which faces are up and to step the groups, whose
+        // stages are written under its lock; each face's step is made with it let go of.
+        #[cfg(wz_face_places)]
+        {
             #[cfg(feature = "group")]
-            let groups = core
-                .transport
-                .groups()
-                .filter(|group| match step {
-                    BatchStep::Start => group.batch_start(),
-                    BatchStep::Flush => group.batch_flush(),
-                    BatchStep::Stop => group.batch_stop(),
-                })
-                .count();
+            let reaches_rows = self.direct.any_awake() || self.joins_groups;
+            #[cfg(not(feature = "group"))]
+            let reaches_rows = self.direct.any_awake();
+            if !reaches_rows {
+                return 0;
+            }
+            let Some(core) = self.live() else {
+                return 0;
+            };
+            let take = self.mark_faces_up(&core.0);
+            #[cfg(feature = "group")]
+            let groups = core.0.batch_groups(step);
             #[cfg(not(feature = "group"))]
             let groups = 0;
+            drop(core);
+            let mut links = 0usize;
+            let _ = self.on_face_legs(
+                false,
+                take,
+                &mut |tx: LinkTx<'_, C, SinkOf<L>>| -> Result<usize, FanoutError> {
+                    if tx
+                        .alone_wire()
+                        .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
+                    {
+                        links = links.saturating_add(1);
+                    }
+                    Ok(0)
+                },
+            );
             links.saturating_add(groups)
-        })
-        .unwrap_or(0)
+        }
+        // The one link's place is taken before the session, as every send on it takes them.
+        #[cfg(not(wz_face_places))]
+        {
+            self.live_on_link(|core, tx| {
+                let links = core
+                    .up_wires_at()
+                    .filter(|(_, wire)| {
+                        send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            batch_link(actions, step)
+                        }) == Some(true)
+                    })
+                    .count();
+                #[cfg(feature = "group")]
+                let groups = core.batch_groups(step);
+                #[cfg(not(feature = "group"))]
+                let groups = 0;
+                links.saturating_add(groups)
+            })
+            .unwrap_or(0)
+        }
     }
 
     #[cfg(feature = "queryable")]

@@ -265,7 +265,10 @@ impl SampleMarshal {
         let parts = &*sample;
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent(parts.payload)),
+            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_in(
+                parts.payload,
+                parts.payload_cell,
+            )),
             sample,
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
                 parts.keyexpr.as_ptr(),

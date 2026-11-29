@@ -706,6 +706,16 @@ pub(super) struct Registry {
     /// answer was taken. A Push and the drains after a run of them write no declaration and move
     /// it not ([`Self::split_unwritten`]), so a stream of samples owes the step no bookkeeping.
     faces_written: u64,
+    /// The changes of what the lost links' tokens still owe the liveliness subscribers
+    /// (`Self::retracting`) that move no other count: a link's loss and each retraction taken.
+    /// What the session's due is read off (`Core::due_inputs`).
+    #[cfg(all(
+        feature = "liveliness",
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    retractions_moved: u32,
     /// How often a face's tables were looked up to be handed out, written or not: what a test of
     /// the cost of one received sample counts.
     #[cfg(all(test, feature = "std"))]
@@ -892,6 +902,13 @@ impl Registry {
             ))]
             addr_of_mut!((*registry).decl_watches).write(decl_watches);
             addr_of_mut!((*registry).faces_written).write(0);
+            #[cfg(all(
+                feature = "liveliness",
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            addr_of_mut!((*registry).retractions_moved).write(0);
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*registry).face_lookups).write(0);
             #[cfg(test)]
@@ -929,6 +946,13 @@ impl Registry {
                 ))]
                     decl_watches: _,
                 faces_written: _,
+                #[cfg(all(
+                    feature = "liveliness",
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                    retractions_moved: _,
                 #[cfg(all(test, feature = "std"))]
                     face_lookups: _,
                 #[cfg(test)]
@@ -1068,6 +1092,18 @@ impl Registry {
     /// same still holds.
     pub(super) fn faces_written(&self) -> u64 {
         self.faces_written
+    }
+
+    /// The count of the changes of what the lost links' tokens owe that move no other count
+    /// (`Self::retractions_moved`'s field).
+    #[cfg(all(
+        feature = "liveliness",
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(super) fn retractions_moved(&self) -> u32 {
+        self.retractions_moved
     }
 
     /// A face's peer tables may be written from here on, or a face came or went.
@@ -2245,10 +2281,12 @@ impl Registry {
     /// What face `id`'s peer is owed outside the dispatch of a record that drains it, under one
     /// lookup of the face: the subscribers' tables reconciled with what the application registered
     /// since, what anything staged drained through `actions` ([`Self::flush_pending_replies`]).
-    /// Settled once after a run of lent Pushes (`Self::dispatch_push`, or `Self::lend_push`), and
-    /// after the application declares or undeclares a subscriber, which no record of the peer's
-    /// need follow. A face the session no longer holds owes nothing.
-    #[cfg(feature = "queryable")]
+    /// Settled once after a run of lent Pushes where links run as tasks (`Self::dispatch_push`),
+    /// and after one a read hands out (`Self::lend_push`) where the application changed what the
+    /// face's kept Interests reconcile with since, and after the application declares or
+    /// undeclares a subscriber, which no record of the peer's need follow. A face the session no
+    /// longer holds owes nothing.
+    #[cfg(all(feature = "queryable", any(wz_round, wz_interest_answer)))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
@@ -2326,9 +2364,10 @@ impl Registry {
 
     /// What face `id`'s peer is owed outside the dispatch of a record, drained under one lookup of
     /// the face, as `dispatch_to` drains after every other record: after a run of lent Pushes
-    /// (`Self::dispatch_push`, or `Self::lend_push`), and after the application declares or
-    /// undeclares a subscriber.
-    #[cfg(not(feature = "queryable"))]
+    /// (`Self::dispatch_push`, or `Self::lend_push` where the application changed what the
+    /// face's kept Interests reconcile with), and after the application declares or undeclares a
+    /// subscriber.
+    #[cfg(all(not(feature = "queryable"), any(wz_round, wz_interest_answer)))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
@@ -2362,6 +2401,15 @@ impl Registry {
     /// they are owed apart.
     #[cfg(feature = "liveliness")]
     pub(super) fn lose_tokens(&mut self, id: FaceId) {
+        #[cfg(all(
+            feature = "liveliness",
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        {
+            self.retractions_moved = self.retractions_moved.wrapping_add(1);
+        }
         if let Some(face) = self.held_mut(id) {
             face.retracting = true;
         }
@@ -2424,6 +2472,15 @@ impl Registry {
         &mut self,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> bool {
+        #[cfg(all(
+            feature = "liveliness",
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        {
+            self.retractions_moved = self.retractions_moved.wrapping_add(1);
+        }
         let mut taken = false;
         for set in self.sets.iter_mut().filter(|set| set.retracting) {
             taken = set.peer.tokens.take_lost(news);
@@ -3393,7 +3450,26 @@ mod tests {
             assert!(held.registry.delivery.round.deliver(), "the appearances");
         }
         let lies_at: *const FaceTables = face(&mut held.registry, 5);
+        // A link's loss moves the count the session's due is read off, which no other count does.
+        #[cfg(all(
+            feature = "liveliness",
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let retractions = held.registry.retractions_moved();
         held.registry.lose_tokens(5);
+        #[cfg(all(
+            feature = "liveliness",
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        assert_ne!(
+            held.registry.retractions_moved(),
+            retractions,
+            "a link's loss left the count the session's due is read off"
+        );
         held.registry.lose_tokens(6);
         remove(&mut held.registry, 5);
         remove(&mut held.registry, 6);
@@ -3443,6 +3519,13 @@ mod tests {
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+            #[cfg(all(
+                feature = "liveliness",
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            let retractions = held.registry.retractions_moved();
             while held.registry.take_lost_token(&mut news) {
                 let sample = news.sample();
                 assert!(
@@ -3455,6 +3538,17 @@ mod tests {
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
             assert!(!held.registry.retracting(), "every token retracted");
+            #[cfg(all(
+                feature = "liveliness",
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            assert_ne!(
+                held.registry.retractions_moved(),
+                retractions,
+                "the retractions taken left the count the session's due is read off"
+            );
         }
         assert_eq!(
             *heard.lock().unwrap(),

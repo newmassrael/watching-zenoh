@@ -162,6 +162,8 @@ use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{RowCount, RowCounts};
+#[cfg(not(wz_on_use))]
+use wz_session_core::byte_cells::CountedByteCells;
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
@@ -1627,7 +1629,7 @@ pub struct TransportRows {
 /// The flag of a cell of the links' tables: the session's lock kind's
 /// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
 #[cfg(not(wz_on_use))]
-type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
 
 /// The flag of the count of the outbound slots a listening session's links share where the tables
 /// take their memory on use: the links' kind's (`TransportRows::bound_links`).
@@ -1800,7 +1802,7 @@ impl TransportRows {
     /// session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
-        let rx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
+        let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
         let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.tx_slots);
         #[cfg(feature = "listen")]
         {
@@ -2383,10 +2385,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // takes its own as it opens, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
+            // Each receive buffer lies behind the head that counts its holders, as the table is
+            // lent (`Arena::counted_cells_bytes`): a cell is the head and the buffer.
             self.put_table(
                 [ArenaPart::LinkReceiveFlags, ArenaPart::LinkReceiveBuffers],
                 self.transport.rx_buffers,
-                link_bytes,
+                match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
+                    Some(cell) => cell,
+                    None => usize::MAX,
+                },
             );
             self.put_table(
                 [ArenaPart::LinkTransmitFlags, ArenaPart::LinkTransmitSlots],

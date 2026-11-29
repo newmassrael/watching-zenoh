@@ -309,6 +309,10 @@ pub(crate) struct FaceRecords<A> {
     pub(super) generation: u64,
     /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     pub(super) after_pushes: bool,
+    /// The engine's count of the changes the faces' kept Interests reconcile with, as it stood when
+    /// this face last settled (`CoopEngine::owe_settles`).
+    #[cfg(wz_interest_future)]
+    pub(super) settled: u32,
 }
 
 /// The records of a link, answered by its session's actions.
@@ -347,6 +351,8 @@ impl<A> FaceRecords<A> {
             #[cfg(feature = "queryable")]
             generation,
             after_pushes,
+            #[cfg(wz_interest_future)]
+            settled,
         } = self;
         RecordsLent {
             face: *face,
@@ -356,6 +362,8 @@ impl<A> FaceRecords<A> {
             #[cfg(feature = "queryable")]
             generation: *generation,
             after_pushes,
+            #[cfg(wz_interest_future)]
+            settled,
         }
     }
 }
@@ -373,6 +381,9 @@ pub(super) struct RecordsLent<'a, X> {
     pub(super) generation: u64,
     /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     after_pushes: &'a mut bool,
+    /// The face's count at its last settle (`FaceRecords::settled`), which outlives the step.
+    #[cfg(wz_interest_future)]
+    settled: &'a mut u32,
 }
 
 impl<X: RecordActions> RecordsLent<'_, X> {
@@ -563,28 +574,43 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
-    /// The drains a run of Pushes put off ([`Registry::settle`]), once for the run: at the end of
-    /// the frame, or before the first record of it that is not a Push (`within_frame`), which a
-    /// test counts as a build whose links are tasks does (`FaceDispatch`). What the drains leave
-    /// to hand out is the read's to hand out, once after every face and group it stepped
-    /// (`CoopEngine::read_faces`), or the next record's of the frame.
+    /// The end of a run of Pushes: at the end of the frame, or before the first record of it that
+    /// is not a Push (`within_frame`), which a test counts as a build whose links are tasks does
+    /// (`FaceDispatch`). A Push stages nothing for its face's peer and a callback sends what it
+    /// sends in its own call, so the run owes the face a settle (`Registry::settle`) only where the
+    /// application changed what the face's kept Interests reconcile with since the face last
+    /// settled (`CoopEngine::owe_settles`), which is read with no lock: a run that owes none takes
+    /// no lock after it, and the next put of another thread finds the session free of the read.
+    /// What a settle leaves to hand out is the read's to hand out, once after every face and group
+    /// it stepped (`CoopEngine::read_faces`), or the next record's of the frame.
     fn drain_pushes(&mut self, within_frame: bool) {
         if !core::mem::take(&mut *self.records.after_pushes) {
             return;
         }
-        {
-            let Some(mut held) = self.engine.live() else {
-                return;
-            };
-            let registry = &mut held.0.session.registry;
-            #[cfg(all(test, feature = "std", feature = "queryable"))]
-            if within_frame {
-                registry.count_drain_within_frame();
-            }
-            registry.settle(self.records.face, self.records.answer.sink());
+        // Counted under a take of the lock no count of the session's takes sees: the test's own.
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        if within_frame {
+            self.engine
+                .core
+                .lock()
+                .0
+                .session
+                .registry
+                .count_drain_within_frame();
         }
         #[cfg(not(all(test, feature = "std", feature = "queryable")))]
         let _ = within_frame;
+        #[cfg(wz_interest_future)]
+        if let Some(owed) = self.engine.settle_owed_since(*self.records.settled) {
+            let Some(mut held) = self.engine.live() else {
+                return;
+            };
+            held.0
+                .session
+                .registry
+                .settle(self.records.face, self.records.answer.sink());
+            *self.records.settled = owed;
+        }
     }
 
     /// Hand `event`, which lends no record of a frame ([`Self::hand_record`] hands each by its
@@ -3205,9 +3231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let wait = self
                 .wait_on_faces(due_us, NO_STEP_BOUND_MS)
                 .ok_or(SessionClosed)?;
-            if let Some(mut held) = self.live() {
-                self.hand_back_wait(&mut held.0, wait);
-            }
+            self.hand_back_held(wait);
         }
         #[cfg(not(feature = "threads"))]
         let _ = (task, due_us);
@@ -3336,9 +3360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             KeptPass::Pass(_) => (false, most_ms),
             KeptPass::End => {
                 if let Some(wait) = wait.take() {
-                    if let Some(mut held) = self.live() {
-                        self.hand_back_wait(&mut held.0, wait);
-                    }
+                    self.hand_back_held(wait);
                 }
                 return (self.read_nothing(), false);
             }
@@ -3529,9 +3551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A buffer no face's look handed back goes back now, under a take of its own.
         if let Some(wait) = wait.filter(|wait| matches!(wait, IdleWait::Input { .. })) {
-            if let Some(mut held) = self.live() {
-                self.hand_back_wait(&mut held.0, wait);
-            }
+            self.hand_back_held(wait);
         }
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
@@ -4333,6 +4353,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "threads")]
         if handed {
             self.hand_back.handed_back();
+        }
+    }
+
+    /// [`Self::hand_back_wait`] under a take of the session's lock of its own: the one body of every
+    /// read that takes the lock for nothing but to hand its wait back. Nothing once the session
+    /// closed. Out of line where a read task reads beside the program's calls, whose reads hand
+    /// back at three sites; one site elsewhere, which holds it in line.
+    #[cfg_attr(feature = "threads", inline(never))]
+    fn hand_back_held(&self, wait: IdleWait) {
+        if let Some(mut held) = self.live() {
+            self.hand_back_wait(&mut held.0, wait);
         }
     }
 

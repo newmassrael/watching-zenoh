@@ -4,7 +4,10 @@
 #
 # Same-condition comparison of the wz zenoh-pico C ABI library with zenoh-pico itself, on THIS host.
 #
-#   scripts/pico-compare.sh rtt [reps]        round trip of the upstream z_ping / z_pong examples
+#   scripts/pico-compare.sh rtt [reps]        round trip of the upstream z_ping / z_pong examples; with
+#                                             PICO_CMP_RTT_TOOL=perfstat or strace, what one round trip costs each
+#                                             side instead, each process under that counter, the two libraries side by
+#                                             side (rtt_tool below). Left under target/pico-compare/rtt-runs/host-<time>/
 #   scripts/pico-compare.sh thr [reps] [sizes...]
 #                                             delivered messages per second of the upstream z_pub_thr / z_sub_thr
 #                                             examples, send side and receive side, per payload size
@@ -118,7 +121,8 @@
 # with fewer than that is refused before anything is built. A process is never pinned to one thread of an SMT
 # core: a process pinned to a single CPU measured a 2 ms scheduler tick in BOTH libraries.
 #
-# Environment: PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
+# Environment: PICO_CMP_RTT_TOOL, PICO_CMP_RTT_EVENTS, PICO_CMP_RTT_BASE and PICO_CMP_RTT_PINGS (`rtt`, rtt_tool
+# below), PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
 # (`thr`, `nodrop`, `nodrop-c`, `profile`, `tids`, `subprofile`, `opprofile`), each unset one from the topology,
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
@@ -581,6 +585,10 @@ PY
 
 rtt() {
     local reps="${1:-3}" variant rep port dir
+    if [ -n "${PICO_CMP_RTT_TOOL:-}" ]; then
+        rtt_tool "$PICO_CMP_RTT_TOOL"
+        return
+    fi
     echo "round trip, 8 B, 20000 round trips; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine"
     for variant in P W; do
         for rep in $(seq 1 "$reps"); do
@@ -603,6 +611,169 @@ rtt() {
             rm -rf "$dir"
         done
     done
+}
+
+# ── rtt under a counter: what one round trip costs each side ─────────────────────────────────────────────────────
+#
+# PICO_CMP_RTT_TOOL=perfstat|strace rtt: the z_ping and z_pong of each library that `rtt` runs, each process under
+# the tool: `perf stat -x ,` over rtt_events (PICO_CMP_RTT_EVENTS names others) or `strace -f -c`. A counter charges
+# a run's start and end (the load, the open, the declarations, the close) to whatever the run counted, so each
+# library runs twice, PICO_CMP_RTT_BASE (2000) and PICO_CMP_RTT_PINGS (20000) round trips, with no warm-up (-w 0) so
+# that a run's round trips are its count: what the larger run counted past the smaller, over the round trips it made
+# past them, is what one round trip costs that side, and what the two share cancels (subprofile_table, as subprofile
+# reads its runs). Each side is a table of its own, the two libraries side by side in it: ping's process, whose main
+# thread puts and spins on the answer while its read task reads it, and pong's, whose read task reads the ping and
+# whose callback puts the answer. Each counter counts its whole process with timeout(1), which bounds it, and the
+# tool's own fork of it, the same in both runs. strace slows both sides, so the round trips it prints are no latency;
+# its rows are calls. [reps] does not apply. Left under target/pico-compare/rtt-runs/host-<time>/ (report.txt,
+# record.txt, each run's output and tables); exit 0 when both libraries' four processes were counted, 2 when one was
+# not. The syscalls a wait takes differ by C library and architecture (select may enter as pselect6, and an arm64
+# kernel has neither poll nor select), so the default events name each; a host that lacks one refuses the list.
+rtt_events="${PICO_CMP_RTT_EVENTS:-context-switches,syscalls:sys_enter_futex,syscalls:sys_enter_poll,syscalls:sys_enter_ppoll,syscalls:sys_enter_select,syscalls:sys_enter_pselect6,syscalls:sys_enter_sendto,syscalls:sys_enter_recvfrom,raw_syscalls:sys_enter,instructions}"
+
+# rtt_tool_end <pid>: ends a process the tool of <pid> runs (its child, timeout(1), which hands the signal to the
+# program it bounds) and waits for the tool, which writes its table once its child has ended. The tool is not the
+# one signalled: perf stat ended by a signal writes no table.
+rtt_tool_end() {
+    pkill -TERM -P "$1" 2>/dev/null
+    wait "$1" 2>/dev/null
+}
+
+# rtt_tool_trial <tool> <variant> <pings> <stem>: one z_pong and one z_ping of <variant>, each under <tool>, making
+# <pings> round trips with no warm-up; the pong is ended once the ping has ended. Leaves <stem>.pong and <stem>.ping
+# (each program's output) and the tables <stem>.pong.<tool> and <stem>.ping.<tool>; fails, why added to <stem>.ping,
+# when the pong did not listen.
+rtt_tool_trial() {
+    local tool="$1" variant="$2" pings="$3" stem="$4" port pong
+    port="$(bench_port)"
+    subprofile_words "$tool" "$stem.pong" "$rtt_events"
+    # 600 s: a bound for timeout(1) only, past what the larger run takes under strace.
+    compose "$variant" "$pong_cpus" "${SUBPROF_WORDS[@]}" timeout 600 "$out/bin/z_pong_$variant" -m peer \
+        -l "tcp/127.0.0.1:$port"
+    "${CMD[@]}" >"$stem.pong" 2>&1 &
+    pong=$!
+    if ! bench_listening "$pong" "$port" 60; then
+        rtt_tool_end "$pong"
+        echo "pico-compare: the run did not start, $BENCH_WHY; z_pong said: $(tail -n 2 "$stem.pong" | tr '\n' '|')" \
+            >>"$stem.ping"
+        return 1
+    fi
+    subprofile_words "$tool" "$stem.ping" "$rtt_events"
+    compose "$variant" "$ping_cpus" "${SUBPROF_WORDS[@]}" timeout 600 "$out/bin/z_ping_$variant" -m peer \
+        -e "tcp/127.0.0.1:$port" -s 8 -n "$pings" -w 0
+    "${CMD[@]}" >>"$stem.ping" 2>&1
+    rtt_tool_end "$pong"
+}
+
+# rtt_tool_rows <tool> <side> <variant> <base> <count> <run>: subprofile_table's rows of one side of one library, the
+# larger run past the smaller over the round trips between them, on standard output; fails, why on standard error,
+# when a ping did not make its round trips or a process left no table.
+rtt_tool_rows() {
+    local tool="$1" side="$2" variant="$3" base="$4" count="$5" run="$6" n made rows
+    for n in "$base" "$count"; do
+        made="$(grep -c -E '^[0-9]+$' "$run/$variant-$n.ping" 2>/dev/null)"
+        if [ "${made:-0}" != "$n" ]; then
+            echo "  $side $variant: NOT-MEASURED, the ping of n=$n printed ${made:-0} round trips; it said: $(tail -n 2 "$run/$variant-$n.ping" 2>/dev/null | tr '\n' '|')" >&2
+            return 2
+        fi
+        if [ ! -s "$run/$variant-$n.$side.$tool" ]; then
+            echo "  $side $variant: NOT-MEASURED, $tool left no table of the $side of n=$n (see $run/$variant-$n.$side)" >&2
+            return 2
+        fi
+    done
+    rows="$(subprofile_table "$tool" "$run/$variant-$base.$side.$tool" "$run/$variant-$count.$side.$tool" \
+        $((count - base)))"
+    if [ -z "$rows" ]; then
+        echo "  $side $variant: NOT-MEASURED, $tool counted nothing in the $side's tables" >&2
+        return 2
+    fi
+    echo "$rows"
+}
+
+# rtt_tool_join <P rows> <W rows>: two files of subprofile_table's rows ("<per message> <name>") joined by name, one
+# line a name: P's figure, W's and W past P. P's order first, then the names W alone has; a name a side lacks is 0
+# there.
+rtt_tool_join() {
+    awk 'FILENAME == ARGV[1] { if (!($2 in p)) order[++n] = $2; p[$2] = $1; next }
+        { if (!($2 in p) && !($2 in w)) order[++n] = $2; w[$2] = $1 }
+        END {
+            printf "    %-32s %14s %14s %14s\n", "per round trip", "P", "W", "W-P"
+            for (i = 1; i <= n; i++) {
+                k = order[i]
+                printf "    %-32s %14.3f %14.3f %14.3f\n", k, p[k] + 0, w[k] + 0, w[k] - p[k]
+            }
+        }' "$1" "$2"
+}
+
+rtt_tool() {
+    local tool="$1" base="${PICO_CMP_RTT_BASE:-2000}" count="${PICO_CMP_RTT_PINGS:-20000}" run variant side n
+    local why status=0 measured
+    case "$tool" in
+        strace | perfstat) ;;
+        *)
+            echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_TOOL=$tool is not perfstat or strace"
+            exit 2
+            ;;
+    esac
+    for n in "$base" "$count"; do
+        [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
+    done
+    [ "$count" -gt "$base" ] \
+        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_PINGS $count is not above PICO_CMP_RTT_BASE $base"; exit 2; }
+    run="$(bench_run_dir rtt)"
+    mkdir -p "$run"
+    {
+        echo "tree=$(git rev-parse HEAD)"
+        echo "host=$(hostname)"
+        echo "kernel=$(uname -r)"
+        echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+        echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+        echo "perf=$(perf --version 2>/dev/null)"
+        echo "strace=$(strace -V 2>/dev/null | head -1)"
+        echo "tool=$tool events=$rtt_events"
+        echo "size=8 base=$base count=$count warmup_ms=0 transport=tcp mode=peer"
+        echo "ping_cpus=$ping_cpus pong_cpus=$pong_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+    } >"$run/record.txt"
+    echo "round trip under $tool, 8 B, n=$base and n=$count round trips, no warm-up; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
+        | tee -a "$run/report.txt"
+    if ! subprofile_has "$tool" || ! command -v pkill >/dev/null 2>&1; then
+        echo "  $tool: NOT-MEASURED, the program it runs or pkill is not on PATH" | tee -a "$run/report.txt"
+        return 2
+    fi
+    if ! why="$(subprofile_refusal "$tool" "$run/probe-$tool" "$rtt_events")"; then
+        echo "  $tool: NOT-MEASURED, this host refused it: $why" | tee -a "$run/report.txt"
+        return 2
+    fi
+    for variant in P W; do
+        for n in "$base" "$count"; do
+            rtt_tool_trial "$tool" "$variant" "$n" "$run/$variant-$n" || status=2
+            echo "  $variant n=$n: median(us) under $tool $(median "$run/$variant-$n.ping" 0)" | tee -a "$run/report.txt"
+        done
+    done
+    for side in ping pong; do
+        measured=0
+        for variant in P W; do
+            if rtt_tool_rows "$tool" "$side" "$variant" "$base" "$count" "$run" >"$run/$side-$variant.rows" \
+                2>>"$run/report.txt"; then
+                measured=$((measured + 1))
+            else
+                status=2
+                tail -n 1 "$run/report.txt"
+            fi
+        done
+        echo "  $side: per round trip (n=$count past n=$base, over $((count - base)) round trips):" | tee -a "$run/report.txt"
+        if [ "$measured" = 2 ]; then
+            rtt_tool_join "$run/$side-P.rows" "$run/$side-W.rows" | tee -a "$run/report.txt"
+        else
+            for variant in P W; do
+                [ -s "$run/$side-$variant.rows" ] || continue
+                echo "    $variant alone:" | tee -a "$run/report.txt"
+                tee -a "$run/report.txt" <"$run/$side-$variant.rows"
+            done
+        fi
+    done
+    echo "pico-compare: rtt run $run (report.txt, record.txt, each run's output and tables)"
+    return "$status"
 }
 
 # one_thr <direction> <publisher variant> <subscriber variant> <size> <rep>
@@ -1158,6 +1329,8 @@ top = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 ROW = re.compile(r"^\s*([\d,]+)\s+(?:\(\s*[\d.]+%\)\s+)?(\S.*?)\s*$")
 # A hybrid CPU's counters come one row per core type (`cpu_core/cycles/`), and a restricted one carries `:u`.
 PMU = re.compile(r"^cpu_\w+/(.*)/$")
+# Only a trailing modifier is cut: a tracepoint's name keeps its subsystem (`syscalls:sys_enter_futex`).
+MODIFIER = re.compile(r":[ukhGHpPSDIW]+$")
 
 
 def strace_rows(path):
@@ -1185,7 +1358,7 @@ def perfstat_rows(path):
         except ValueError:
             # "<not counted>" or "<not supported>": a core type the process did not run on, or no such counter.
             continue
-        event = PMU.sub(r"\1", fields[2]).split(":")[0]
+        event = MODIFIER.sub("", PMU.sub(r"\1", fields[2]))
         rows[event] = rows.get(event, 0) + value
     return rows
 
@@ -1208,13 +1381,14 @@ for extra, name in rows[:top] if top else rows:
 PY
 }
 
-# subprofile_words <tool> <stem>: the words in front of the subscriber of a run under <tool>, in SUBPROF_WORDS, its
-# files under <stem>; the window run of callgrind adds its window's options (subprofile_window_trial).
+# subprofile_words <tool> <stem> [events]: the words in front of the subscriber of a run under <tool>, in
+# SUBPROF_WORDS, its files under <stem>; perf stat counts [events], SUBPROF_EVENTS unless they are given. The window
+# run of callgrind adds its window's options (subprofile_window_trial).
 SUBPROF_WORDS=()
 subprofile_words() {
     case "$1" in
         strace) SUBPROF_WORDS=(strace -f -c -o "$2.strace") ;;
-        perfstat) SUBPROF_WORDS=(perf stat -x "," -o "$2.perfstat" -e "$SUBPROF_EVENTS" --) ;;
+        perfstat) SUBPROF_WORDS=(perf stat -x "," -o "$2.perfstat" -e "${3:-$SUBPROF_EVENTS}" --) ;;
         perfrecord)
             SUBPROF_WORDS=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$2.perf.data" --)
             ;;
@@ -1278,12 +1452,12 @@ subprofile_arm_threads() {
     fi
 }
 
-# subprofile_refusal <tool> <stem>: <tool>'s words (subprofile_words) run on true(1): says nothing and answers 0
+# subprofile_refusal <tool> <stem> [events]: <tool>'s words (subprofile_words) run on true(1): says nothing and answers 0
 # when it ran, else says the first two lines the tool said and answers 1. A host can keep a tool on PATH and refuse
 # it (perf above the perf_event_paranoid it allows, strace where ptrace is denied), which is that tool's leg not
 # measured, read before any run, and not a subscriber that ends before it was ready.
 subprofile_refusal() {
-    subprofile_words "$1" "$2"
+    subprofile_words "$1" "$2" "${3:-}"
     "${SUBPROF_WORDS[@]}" true >"$2.probe" 2>&1 && return 0
     awk 'NF { printf "%s%s", (n++ ? " " : ""), $0; if (n == 2) exit }' "$2.probe"
     return 1
@@ -3016,6 +3190,35 @@ time.sleep(30)' "$port" &
     held="$held rc=$?"
     selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
         "no $dir/absent.h to read the programs' layout arm from rc=1"
+    printf '%s\n' '1000,,syscalls:sys_enter_futex,1000,100.00,,' '100,,syscalls:sys_enter_sendto,1000,100.00,,' \
+        '5000,,instructions:u,1000,100.00,,' '<not counted>,,syscalls:sys_enter_poll,0,0.00,,' >"$dir/lo.perfstat"
+    printf '%s\n' '3000,,syscalls:sys_enter_futex,1000,100.00,,' '1100,,syscalls:sys_enter_sendto,1000,100.00,,' \
+        '25000,,instructions:u,1000,100.00,,' '<not counted>,,syscalls:sys_enter_poll,0,0.00,,' >"$dir/hi.perfstat"
+    selftest_check "subprofile_table perfstat: a tracepoint keeps its name, a modifier is cut, an uncounted row is none" \
+        "$(subprofile_table perfstat "$dir/lo.perfstat" "$dir/hi.perfstat" 10 | awk '{ printf "%s %s ", $1, $2 }')" \
+        "2000.000 instructions 200.000 syscalls:sys_enter_futex 100.000 syscalls:sys_enter_sendto "
+    printf '%s\n' '      200.000  syscalls:sys_enter_futex' '        1.000  a' >"$dir/P.rows"
+    printf '%s\n' '      300.000  syscalls:sys_enter_futex' '        2.000  b' >"$dir/W.rows"
+    selftest_check "rtt_tool_join: one line a name, P's then W's then W past P, a name a side lacks is 0 there" \
+        "$(rtt_tool_join "$dir/P.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+        "syscalls:sys_enter_futex 200.000 300.000 100.000 a 1.000 0.000 -1.000 b 0.000 2.000 2.000 "
+    : >"$dir/none.rows"
+    selftest_check "rtt_tool_join: a side with no rows is 0 in every line, not the other side's rows" \
+        "$(rtt_tool_join "$dir/none.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+        "syscalls:sys_enter_futex 0.000 300.000 300.000 b 0.000 2.000 2.000 "
+    if command -v pkill >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
+        sh -c 'sleep 30; echo "table written"' >"$dir/tool" &
+        p=$!
+        for _ in $(seq 1 50); do
+            pgrep -P "$p" >/dev/null && break
+            sleep 0.1
+        done
+        rtt_tool_end "$p"
+        selftest_check "rtt_tool_end ends the tool's child and leaves the tool to write its table" \
+            "$(cat "$dir/tool")" "table written"
+    else
+        echo "  skip rtt_tool_end: pkill or pgrep is not on PATH"
+    fi
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

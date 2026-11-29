@@ -451,6 +451,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
             keyexpr,
             held,
             payload: body.payload,
+            // The session's engine names the receive buffer the payload lies in, which the
+            // session's tables do not know.
+            payload_cell: None,
             kind: body.kind,
             reliability,
             qos,
