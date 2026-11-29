@@ -1668,9 +1668,10 @@ pub(crate) fn fan_get(
             // (`src/session/cancellation.c:171-181`,
             // `src/net/primitives.c:606-629`). The place goes back with no callback
             // made, so the C `drop(context)` still runs: the get is reported over,
-            // as upstream's `_z_unregister_pending_query` rollback reports it.
+            // as upstream's `_z_unregister_pending_query` rollback reports it. It goes back by
+            // the body a callback's end gives it back by, so the place's drop is compiled once.
             // SAFETY: no callback of the place was made: the door gives it back once, here.
-            unsafe { crate::object_slot::release_entity(place) };
+            unsafe { end_get(place.cast::<c_void>()) };
             return crate::result::Z_ERR_CANCELLED;
         }
     }
@@ -1714,16 +1715,23 @@ unsafe fn get_callback(place: *mut GetPlace) -> ReplyCallback {
         let get = unsafe { &*context.cast::<GetPlace>() };
         fire_reply(&get.closure, get.gate.as_ref(), view);
     }
-    /// # Safety
-    /// As `call`'s, called once, after the callback's last call.
-    unsafe fn end_get(context: *mut c_void) {
-        // SAFETY: the caller's: the callback gives the place back once, here.
-        unsafe { crate::object_slot::release_entity(context.cast::<GetPlace>()) };
-    }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // closure and the gate through a shared borrow, which the plane's `Sync` argument admits from
     // any thread (`CReplyClosure`), and `end_get` runs once, after the last call.
     unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
+}
+
+/// The get's end: its place, at `context`, dropped (the C closure, then the gate and the fan) and
+/// given back. The one body that does it, for the callback's drop and for a get refused before its
+/// callback was made ([`fan_get`]), so the place's drop is compiled once; out of line, since the
+/// callback reaches it through a pointer whatever the inliner does with the other caller.
+///
+/// # Safety
+/// `context` is a filled [`GetPlace`] nothing else gives back, not read after this call.
+#[inline(never)]
+unsafe fn end_get(context: *mut c_void) {
+    // SAFETY: the caller's: the place is given back once, here.
+    unsafe { crate::object_slot::release_entity(context.cast::<GetPlace>()) };
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
