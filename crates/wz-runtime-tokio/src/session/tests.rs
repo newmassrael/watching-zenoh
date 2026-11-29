@@ -9978,6 +9978,46 @@ fn routed_subscriber_drop_emits_undecl_subscriber() {
     );
 }
 
+/// A subscriber's row and what a link was told of it go apart: the announcement tells the link
+/// the row's id and its drop retracts that id, leaving the row registered; the row's drop takes
+/// the subscription out of the table and sends nothing. Red on an announcement whose drop
+/// unregisters the row (`SubscriberAnnouncement`'s `Drop`), or on a row whose drop sends.
+#[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+#[test]
+fn a_subscriber_row_outlives_what_its_link_was_told_of_it() {
+    let (session, driver) = build_session();
+    let registered = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.subscribers.len())
+    };
+    let row = session
+        .register_subscriber_row_shared("home/temp", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(registered(&session), 1);
+    let told = session
+        .announce_subscriber_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    let (declared, undeclared) = wire_subscriber_declarations(&driver);
+    assert_eq!(declared.len(), 1, "one declaration for the row");
+    assert!(undeclared.is_empty());
+    drop(told);
+    let (_, undeclared) = wire_subscriber_declarations(&driver);
+    assert_eq!(undeclared, declared, "the retraction names the declared id");
+    assert_eq!(registered(&session), 1, "the row outlives its retraction");
+    let frames = driver.frame_count();
+    drop(row);
+    assert_eq!(registered(&session), 0, "the row's going unregisters it");
+    assert_eq!(
+        driver.frame_count(),
+        frames,
+        "the row's going tells no link"
+    );
+}
+
 /// `aggregation/subscribers`: the subscribers under one aggregate put ONE
 /// `DeclSubscriber` on the wire, naming the aggregate, where they would put one
 /// each; the declaration is retracted with the last of them; a subscriber no

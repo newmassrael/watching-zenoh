@@ -8430,6 +8430,60 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             .map_err(literal_subscribe_error)
     }
 
+    /// The row of a subscriber with a shared callback, registered in the application half this
+    /// session reaches and told to no link: [`Self::announce_subscriber_row`] tells a link of
+    /// it, on this session or on any other session over the same half. The one refusal is the
+    /// subscriber table's.
+    pub fn register_subscriber_row_shared(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<SubscriberRow<R>, RegisterError> {
+        let keyexpr = keyexpr.into();
+        let (id, callback) =
+            self.register_subscriber_local(&keyexpr, &options, SharedCallback(callback))?;
+        Ok(SubscriberRow::new(
+            self.observer.clone(),
+            id,
+            keyexpr,
+            options,
+            callback,
+        ))
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_subscriber_shared`]
+    /// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.
+    pub fn announce_subscriber_row(
+        &self,
+        row: &SubscriberRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<SubscriberAnnouncement<R>, SubscribeAliasError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        let suffix = if mapping_id == 0 {
+            Some(row.keyexpr())
+        } else {
+            suffix
+        };
+        let retraction = self.announce_subscriber_aggregated(
+            row.id(),
+            row.keyexpr(),
+            mapping_id,
+            suffix,
+            row.options(),
+        )?;
+        Ok(SubscriberAnnouncement::new(
+            self.declaration_order.clone(),
+            retraction,
+        ))
+    }
+
     /// The one routed subscriber declare: register the callback on `literal`
     /// locally, and announce it to the peer as `(mapping_id, suffix)` — the
     /// literal itself when `mapping_id == 0`.

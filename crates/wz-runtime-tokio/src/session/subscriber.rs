@@ -704,6 +704,98 @@ impl<R: SessionRuntime> Drop for Subscriber<R> {
     }
 }
 
+/// A subscriber's row in the application half its session reaches, apart from what any link was
+/// told of it ([`SubscriberAnnouncement`]): the faces of one node that share a half hold one row
+/// for a subscriber and tell each link of it on their own. Made by
+/// [`Session::register_subscriber_row_shared`].
+///
+/// Dropping the row stops its callback and takes the subscription out of the table, re-judging
+/// the matching listeners its going changes; it sends nothing. A holder drops the row before
+/// the announcements made of it, so that no link's drive loop announces the subscription again
+/// after its retraction: the loop resolves an interest reply against the table and sends it under
+/// the declaration order the retraction waits for.
+#[non_exhaustive]
+pub struct SubscriberRow<R: SessionRuntime = TokioRuntime> {
+    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+    id: SubscriptionId,
+    keyexpr: String,
+    options: SubscribeOptions,
+    callback: SubscriberCallback<R>,
+}
+
+impl<R: SessionRuntime> SubscriberRow<R> {
+    #[cfg(feature = "transport-unicast")]
+    pub(super) fn new(
+        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+        id: SubscriptionId,
+        keyexpr: String,
+        options: SubscribeOptions,
+        callback: SubscriberCallback<R>,
+    ) -> Self {
+        Self {
+            observer,
+            id,
+            keyexpr,
+            options,
+            callback,
+        }
+    }
+
+    /// The id the table gave the row, which every link is told the subscription under.
+    pub fn id(&self) -> SubscriptionId {
+        self.id
+    }
+
+    /// The literal key the row matches.
+    pub fn keyexpr(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// The options the row was registered with.
+    pub fn options(&self) -> &SubscribeOptions {
+        &self.options
+    }
+}
+
+impl<R: SessionRuntime> Drop for SubscriberRow<R> {
+    fn drop(&mut self) {
+        self.callback.stop();
+        let _ = Subscriber::<R>::retire(&self.observer, self.id);
+    }
+}
+
+/// What one link was told of a [`SubscriberRow`]: dropping it sends the link the retraction,
+/// under the declaration order of the session that told it, and leaves the row registered. A
+/// subscription the link was not told of (one local to the session, or a build without the
+/// declaration codec) holds no retraction and sends nothing. Made by
+/// [`Session::announce_subscriber_row`].
+#[non_exhaustive]
+pub struct SubscriberAnnouncement<R: SessionRuntime = TokioRuntime> {
+    declaration_order: Arc<<R as Runtime>::Mutex<wz_session_core::owed_replies::OwedReplies>>,
+    retraction: Option<SubscriberRetraction>,
+}
+
+impl<R: SessionRuntime> SubscriberAnnouncement<R> {
+    #[cfg(feature = "transport-unicast")]
+    pub(super) fn new(
+        declaration_order: Arc<<R as Runtime>::Mutex<wz_session_core::owed_replies::OwedReplies>>,
+        retraction: Option<SubscriberRetraction>,
+    ) -> Self {
+        Self {
+            declaration_order,
+            retraction,
+        }
+    }
+}
+
+impl<R: SessionRuntime> Drop for SubscriberAnnouncement<R> {
+    fn drop(&mut self) {
+        if let Some(mut retract) = self.retraction.take() {
+            R::with_mutex_mut(&*self.declaration_order, |_owed| retract());
+        }
+    }
+}
+
 /// R245 / R311ou — typed error returned by
 /// [`Session::declare_subscriber_aliased`]. `transport-unicast`-gated (it names
 /// [`OutboundKeyexprError`] and the aliased declare lives on
