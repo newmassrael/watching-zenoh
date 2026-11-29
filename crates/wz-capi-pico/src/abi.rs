@@ -140,6 +140,10 @@ impl HandleOwnership for crate::querier::z_owned_querier_t {}
 impl HandleOwnership for crate::query::z_owned_queryable_t {}
 impl HandleOwnership for crate::serde::z_owned_bytes_writer_t {}
 impl HandleOwnership for crate::serde::ze_owned_serializer_t {}
+#[cfg(feature = "advanced")]
+impl HandleOwnership for crate::advanced::ze_owned_advanced_publisher_t {}
+#[cfg(feature = "advanced")]
+impl HandleOwnership for crate::advanced::ze_owned_advanced_subscriber_t {}
 
 /// bytes is the ONE type with a borrowed form, and the reason is upstream's:
 /// `z_pong.c` builds a `z_owned_bytes_t` by copying `sample->payload` — a field
