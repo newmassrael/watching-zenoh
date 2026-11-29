@@ -506,7 +506,7 @@ const _: () = assert!(
 );
 
 /// The most slots a chain table holds: a slot's link is its place counted from one, a `u16`.
-pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS - 1;
+pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
 
 /// A slot table laid in one span of an arena whose rows the tables of many owners hold, each the
 /// rows it holds in a chain through the slots' metadata: a relation every face of a session

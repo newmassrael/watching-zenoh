@@ -601,26 +601,47 @@ pub fn lend_peer_pools(
     rows: PeerPoolRows,
 ) -> Result<(), LendRefused> {
     let decls = rows.remote_decls;
-    let mut slots = [SlotSpace::NONE; PeerSlot::COUNT];
-    slots[PeerSlot::Aliases.index()] =
-        SlotSpace::of(RowPool::<KeyKind>::lent(arena, rows.aliases)?);
-    slots[PeerSlot::Subscribers.index()] =
-        SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    slots[PeerSlot::Queryables.index()] =
-        SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    slots[PeerSlot::Tokens.index()] = SlotSpace::of(RowPool::<KeyKind>::lent(arena, decls)?);
+    // Each pool is lent in the order `PeerPoolRows::arena_bytes` counts it, and the directory holds
+    // each at its slot's place, the places in the slots' order.
+    const {
+        assert!(
+            PeerSlot::Aliases.index() == 0
+                && PeerSlot::Subscribers.index() == 1
+                && PeerSlot::Queryables.index() == 2
+                && PeerSlot::Tokens.index() == 3
+                && PeerSlot::SubRepeats.index() == 4
+                && PeerSlot::QueryableRepeats.index() == 5
+                && PeerSlot::Interests.index() == 6
+                && PeerSlot::COUNT == 7,
+            "the directory's places are the slots' order"
+        )
+    };
+    let aliases = SlotSpace::of(RowPool::<KeyKind>::lent(arena, rows.aliases)?);
+    let subscribers = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
+    let queryables = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
+    let tokens = SlotSpace::of(RowPool::<KeyKind>::lent(arena, decls)?);
     #[cfg(feature = "alloc")]
-    {
-        slots[PeerSlot::SubRepeats.index()] =
-            SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?);
-        slots[PeerSlot::QueryableRepeats.index()] =
-            SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?);
-    }
+    let (sub_repeats, queryable_repeats) = (
+        SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?),
+        SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?),
+    );
+    #[cfg(not(feature = "alloc"))]
+    let (sub_repeats, queryable_repeats) = (SlotSpace::NONE, SlotSpace::NONE);
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-    {
-        slots[PeerSlot::Interests.index()] = crate::pubsub::lend_interests(arena, rows.interests)?;
-    }
-    let spaces = PeerSpaces { slots };
+    let interests = crate::pubsub::lend_interests(arena, rows.interests)?;
+    #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
+    let interests = SlotSpace::NONE;
+    let spaces = PeerSpaces {
+        slots: [
+            aliases,
+            subscribers,
+            queryables,
+            tokens,
+            sub_repeats,
+            queryable_repeats,
+            interests,
+        ],
+    };
     let at = arena
         .lend_span(Some(core::mem::size_of::<PeerSpaces>()))?
         .cast::<PeerSpaces>();
