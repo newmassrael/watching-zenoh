@@ -3442,8 +3442,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
     /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
     /// undeclaration answers none, and for a row of a table that holds no entity.
-    // Out of line: the engine's undeclaration and its close's let-go share this one body.
-    #[inline(never)]
     pub fn undeclare_row(
         &mut self,
         row: DeclaredRow,
@@ -3871,8 +3869,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// when the call that ends last lets it go ([`Self::release_matching_listener`]). An entity's
     /// filter stays; the filter one declared on a key owns goes with it, and the id of its
     /// Interest is handed back, whose Final goes on the wire.
-    // Out of line: `unwatch` and the engine's close share this one body.
-    #[inline(never)]
     pub fn undeclare_matching_listener(
         &mut self,
         handle: MatchingListenerHandle,
