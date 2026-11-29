@@ -909,6 +909,11 @@ pub struct MulticastDispatcher<
     /// admission; `None` for a host that keeps none. See [`Self::set_rows_held`].
     #[cfg(all(feature = "face-departures", feature = "alloc"))]
     rows_held: Option<RowsHeld>,
+    /// Whether a member was admitted, or restated its lease, since the host last asked
+    /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
+    /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
+    /// nothing: the host finds it when its held due comes and the members are read again.
+    lapse_rearmed: bool,
 }
 
 /// The rows the host of a group keeps beside the members that stand, for members that went whose
@@ -1009,6 +1014,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     departed: _,
                 #[cfg(all(feature = "face-departures", feature = "alloc"))]
                     rows_held: _,
+                lapse_rearmed: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1053,6 +1059,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             );
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             addr_of_mut!((*at).departed).write(alloc::vec::Vec::new());
+            addr_of_mut!((*at).lapse_rearmed).write(false);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Idle` leaf.
@@ -1853,6 +1860,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // zenoh-pico re-copies at every JOIN, so a peer that restarted its SN
             // streams is believed rather than refused until its lease runs out.
             peer.seed_from_join(baseline, qos_next_sns);
+            // A JOIN may restate a shorter lease.
+            self.lapse_rearmed = true;
             return JoinOutcome::Refreshed;
         }
         let admission = self.admission();
@@ -1873,7 +1882,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
+        self.lapse_rearmed = true;
         JoinOutcome::Admitted
+    }
+
+    /// The first millisecond at which a member's lease, capped by the group's own, will have
+    /// lapsed as the members were last heard (`PeerRx::lapse_due_ms`); `u64::MAX` while no
+    /// member stands. What a host holds as the group's lease due and reads anew when that due
+    /// comes, or when [`Self::take_lapse_rearm`] says it may have come earlier: a member heard
+    /// since only lapses later, and is found so then.
+    pub fn lapse_due_ms(&self) -> u64 {
+        let cap = self.config.lease_ms;
+        self.peers
+            .iter()
+            .filter_map(|peer| peer.rx.lapse_due_ms(cap))
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Whether the lapse due a host holds may have come earlier since it last asked: a member was
+    /// admitted or restated its lease. Asking clears it.
+    pub fn take_lapse_rearm(&mut self) -> bool {
+        core::mem::take(&mut self.lapse_rearmed)
     }
 
     /// How many JOINs this dispatcher turned away because its table already held as many members
