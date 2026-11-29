@@ -599,7 +599,16 @@ mod tests {
             doc.contains("\"oldest_ts_ns\":\"1700000000000000000\"}"),
             "a real-clock instant is the digits in a string: {doc}"
         );
-        assert!(doc.contains("\"revision\":7"), "{doc}");
+        // The envelope's revision is the newest the history declares, read from
+        // it rather than written here, so a later revision does not red a test
+        // about the clock.
+        let newest = crate::doc_revision::newest(crate::doc_revision::RETENTION)
+            .expect("the retention document has a history")
+            .revision;
+        assert!(
+            doc.contains(&alloc::format!("\"revision\":{newest}")),
+            "{doc}"
+        );
 
         // The last millisecond that stays a number: 9_007_199_254 ms is 9.007e15 ns
         // and under the line; one more is over it.
