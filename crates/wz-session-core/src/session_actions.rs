@@ -1825,7 +1825,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// a tick ended) writes nothing here and is found when the held due comes, which reads the
     /// deadlines again: the lazy re-arm of a deferred timer, so a receipt costs one store. The word
     /// is the row's of the driver's table of links where the driver lends one
-    /// (`SessionRuntime::lent_due`, `crate::due_word`), so the table's wait reads it with nothing
+    /// (`HalvesMaking::lend_due`, `crate::due_word`), so the table's wait reads it with nothing
     /// of the link held; the link's own elsewhere.
     due_ms: DueWord<R::Word>,
     /// The send limits this link was established with.
