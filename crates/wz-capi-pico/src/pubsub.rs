@@ -3664,25 +3664,10 @@ pub unsafe extern "C" fn z_declare_publisher(
 /// The publisher door's row.
 static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
-    refused: drop_publisher_options,
-    on_closed: crate::session::OnClosed::Declare,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
     declare: declare_publisher_row,
     background: None,
 };
-
-/// A refused publisher door's options: their moved encoding taken and let go of. The encoding
-/// alone, not the options read whole as the declaration reads them: the levels are plain values
-/// a refusal has nothing to let go of, and reading them here was a second copy of that reading.
-///
-/// # Safety
-/// `options` is null or valid publisher options.
-unsafe fn drop_publisher_options(_callback: *mut c_void, options: *const c_void) {
-    let options = options.cast::<z_publisher_options_t>();
-    if !options.is_null() {
-        drop(crate::encoding::take_moved_encoding((*options).encoding));
-    }
-}
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken, the
 /// publisher's place taken from its session before it is declared, so a session with no place
@@ -3692,15 +3677,25 @@ unsafe fn drop_publisher_options(_callback: *mut c_void, options: *const c_void)
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options.
-unsafe fn declare_publisher_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
-    let declared = PublisherQos::declared_by(call.options.cast());
-    let session = PicoSession::of(call.handle);
+unsafe fn declare_publisher_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    // First, before any refusal: the moved encoding, which a refusal then lets go of.
+    let declared = PublisherQos::declared_by(options.cast());
+    let _ = (callback, background);
+    // A closed session is met by the declaration.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)?;
+    let session = PicoSession::of(handle);
     let Some(slot) =
         crate::object_slot::Slot::take_entity(session.engine, crate::object_slot::Kind::Publisher)
     else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let (ke, keyexpr) = (call.ke, call.keyexpr);
     let declare = |at: *mut PublisherState| -> Result<(), ZResult> {
         let plain = core::ptr::addr_of_mut!((*at).core);
         PlainPublisher::declare_entity_at(
@@ -3872,8 +3867,6 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 /// The subscriber door's row.
 static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
-    refused: crate::door::drop_closure,
-    on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: declare_subscriber_row,
     background: None,
@@ -3882,8 +3875,6 @@ static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// The background subscriber door's row.
 static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
-    refused: crate::door::drop_closure,
-    on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: declare_subscriber_row,
     background: Some(let_go_subscriber),
@@ -3928,31 +3919,29 @@ pub(crate) unsafe fn let_go_subscriber(state: *mut c_void) {
 /// As [`crate::door::declare`]'s, for a subscriber's closure and options.
 #[inline(never)]
 unsafe fn declare_subscriber_row(
-    call: &crate::door::Declaring<'_>,
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
 ) -> Result<*mut c_void, ZResult> {
-    let closure = adopt_sample_closure(call.callback.cast());
-    let engine = engine_held(call.handle);
+    let closure = adopt_sample_closure(callback.cast());
+    // A closed session takes no declaration, and the closure this call consumed runs its drop.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    let engine = engine_held(handle);
     let Some(slot) = crate::object_slot::Slot::<SubscriberState>::take_entity(
         engine,
         crate::object_slot::Kind::Subscriber,
     ) else {
         return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let session = call
-        .background
-        .then(|| crate::session::session_let_go(call.zs));
+    let session = background.then(|| crate::session::session_let_go(zs));
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = subscriber_sink(closure, session);
     let state = fill_subscriber_place(slot, engine);
-    let declared = declare_subscriber_in(
-        call.handle,
-        engine,
-        call.keyexpr,
-        call.ke,
-        call.options.cast(),
-        sink,
-    );
+    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options.cast(), sink);
     settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
 }
 

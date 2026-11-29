@@ -1481,26 +1481,34 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a query closure and queryable options.
-unsafe fn declare_queryable_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
-    let callback = call.callback.cast::<z_moved_closure_query_t>();
-    let Some(slot) = crate::object_slot::Slot::<QueryablePlace>::take_entity(
-        crate::session::engine_held(call.handle),
-        crate::object_slot::Kind::Queryable,
-    ) else {
-        z_closure_query_drop(callback);
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-    };
-    let owned = &mut (*callback)._this;
+unsafe fn declare_queryable_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
     let closure = CQueryClosure::uncounted(owned.context, owned.call, owned.drop);
     *owned = z_owned_closure_query_t::null_value();
+    // From here a refusal drops the closure, which runs its C drop: a closed session, a key the
+    // gate refuses, a session with no queryable place left.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    let Some(slot) = crate::object_slot::Slot::<QueryablePlace>::take_entity(
+        crate::session::engine_held(handle),
+        crate::object_slot::Kind::Queryable,
+    ) else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
 
-    let options = call.options.cast::<z_queryable_options_t>();
+    let options = options.cast::<z_queryable_options_t>();
     let (complete, allowed_origin) = if options.is_null() {
         (false, crate::locality::default_locality!("local-queryable"))
     } else {
         ((*options).complete, (*options).allowed_origin())
     };
-    let session = crate::write_filter::PicoSession::of(call.handle);
+    let session = crate::write_filter::PicoSession::of(handle);
     let state = slot
         .fill_answering(
             QueryableState {
@@ -1511,9 +1519,7 @@ unsafe fn declare_queryable_row(call: &crate::door::Declaring<'_>) -> Result<*mu
             },
             QueryableKept {
                 closure,
-                _session: call
-                    .background
-                    .then(|| crate::session::session_count(call.zs).hold()),
+                _session: background.then(|| crate::session::session_count(zs).hold()),
                 engine: crate::session::EngineHold::downgrade(session.engine),
             },
         )
@@ -1526,8 +1532,8 @@ unsafe fn declare_queryable_row(call: &crate::door::Declaring<'_>) -> Result<*mu
     );
     match declare_queryable_on(
         session,
-        call.ke,
-        declared_of(call.keyexpr),
+        ke,
+        declared_of(keyexpr),
         complete,
         allowed_origin,
         // One callback for the queryable, kept in its row and lent each face's holder per query,
@@ -1541,7 +1547,7 @@ unsafe fn declare_queryable_row(call: &crate::door::Declaring<'_>) -> Result<*mu
             });
             // The loan names the state where it lies, which is where it stays; a background
             // queryable has no handle to lend it through.
-            if !call.background {
+            if !background {
                 bind_queryable(state, declared.key);
             }
             Ok(state.cast::<c_void>())
@@ -1693,8 +1699,6 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 /// The queryable door's row.
 static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
-    refused: crate::door::drop_closure,
-    on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: declare_queryable_row,
     background: None,
@@ -1703,8 +1707,6 @@ static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// The background queryable door's row.
 static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
-    refused: crate::door::drop_closure,
-    on_closed: crate::session::OnClosed::Refuse,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: declare_queryable_row,
     background: Some(let_go_queryable),

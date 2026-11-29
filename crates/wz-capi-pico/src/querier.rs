@@ -417,8 +417,6 @@ pub unsafe extern "C" fn z_declare_querier(
 /// The querier door's row.
 static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
-    refused: drop_querier_options,
-    on_closed: crate::session::OnClosed::Declare,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
     declare: declare_querier_row,
     background: None,
@@ -438,14 +436,6 @@ unsafe fn querier_encoding(
     }
 }
 
-/// A refused querier door's options: their moved encoding taken and let go of.
-///
-/// # Safety
-/// `options` is null or valid querier options.
-unsafe fn drop_querier_options(_callback: *mut c_void, options: *const c_void) {
-    drop(querier_encoding(options.cast()));
-}
-
 /// The querier's kind of the declaration body: the options' moved encoding taken, the querier's
 /// place taken from its session before anything is declared, so a session with no place left
 /// refuses the querier and nothing is declared, then its key and write filter declared and the
@@ -453,10 +443,20 @@ unsafe fn drop_querier_options(_callback: *mut c_void, options: *const c_void) {
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for querier options.
-unsafe fn declare_querier_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
-    let options = call.options.cast::<z_querier_options_t>();
+unsafe fn declare_querier_row(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let options = options.cast::<z_querier_options_t>();
     let encoding = querier_encoding(options);
-    let session = PicoSession::of(call.handle);
+    let _ = (callback, background);
+    // A closed session is met by the declaration; a refusal lets the encoding taken above go.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)?;
+    let session = PicoSession::of(handle);
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
@@ -478,8 +478,8 @@ unsafe fn declare_querier_row(call: &crate::door::Declaring<'_>) -> Result<*mut 
         FilterPlane::Queryables {
             complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
         },
-        call.ke,
-        declared_of(call.keyexpr),
+        ke,
+        declared_of(keyexpr),
         shape.qos.destination.allows_local(),
     )?;
     // Written where it stays: the querier's token holds a lock made in its place.
@@ -897,8 +897,8 @@ mod declare_row_tests {
         encoding
     }
 
-    /// Turned red by a publisher row whose refusal consumes nothing (`nothing_moved`): the
-    /// encoding's handle stays; or by a body that does not null the block first.
+    /// Turned red by a publisher kind that reads the session before it takes the options' encoding:
+    /// the encoding's handle stays; or by a body that does not null the block first.
     #[test]
     fn a_refused_publisher_takes_its_moved_encoding_and_leaves_its_block_null() {
         let mut encoding = moved_encoding();
@@ -920,7 +920,8 @@ mod declare_row_tests {
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
 
-    /// Turned red by a querier row whose refusal consumes nothing: the encoding's handle stays.
+    /// Turned red by a querier kind that reads the session before it takes the options' encoding:
+    /// the encoding's handle stays.
     #[test]
     fn a_refused_querier_takes_its_moved_encoding_and_leaves_its_block_null() {
         let mut encoding = moved_encoding();
