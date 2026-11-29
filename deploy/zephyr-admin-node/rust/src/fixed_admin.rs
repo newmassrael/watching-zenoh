@@ -82,7 +82,7 @@ use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
 use wz_tls_mbedtls::channel::Identity;
 use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
-use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener, RING_PAIR_BYTES};
+use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener, RING_CELL_BYTES};
 
 use crate::fixed_tls::{self, Stack};
 use crate::{resolve_limits, resolve_policy, BATCH_SIZE, IDLE_SLEEP_US, STACK_CHECK_MS, TICK_HZ};
@@ -216,7 +216,7 @@ struct Statics {
     tx: ByteCells<TX, SESSIONS>,
     /// The two rings of each secure stream, out of the stream so that a link moves into its slot
     /// without them.
-    rings: ByteCells<RING_PAIR_BYTES, RINGS>,
+    rings: ByteCells<RING_CELL_BYTES, RINGS>,
     /// The machines of what the node holds by its zid or dials, some 10 KB: here, with the other
     /// tables, and not on the stack of the thread that runs the node.
     peers: PeerStore,

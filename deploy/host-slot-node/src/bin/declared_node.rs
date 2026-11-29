@@ -124,7 +124,7 @@ use wz_tls_mbedtls::channel::Identity;
 #[cfg(all(feature = "verbs", feature = "tls"))]
 use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
 #[cfg(feature = "tls")]
-use wz_tls_mbedtls::stream::RING_PAIR_BYTES;
+use wz_tls_mbedtls::stream::RING_CELL_BYTES;
 
 /// The runtime's task table: a pump task per session, the dialled and the accepted, and one for the
 /// group the node is a member of; nothing else runs as a task.
@@ -474,7 +474,7 @@ static TLS_ARENA: Arena<{ tls::arena_bytes(SECURE_SESSIONS) }> = Arena::new();
 /// without them: a cell for each secure session the declaration holds at once, and one for the
 /// handshake a `tls` listener runs before its session is made.
 #[cfg(feature = "tls")]
-static TLS_RINGS: ByteCells<RING_PAIR_BYTES, { SECURE_SESSIONS + 1 }> = ByteCells::new();
+static TLS_RINGS: ByteCells<RING_CELL_BYTES, { SECURE_SESSIONS + 1 }> = ByteCells::new();
 
 /// The lifecycle verbs, over the store the node's connect manager holds its nodes in, permitted to
 /// the zids the declaration names for each verb (decision D12) and to nobody else: a verb no

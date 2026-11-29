@@ -91,7 +91,7 @@ use wz_session_mcu::slot_node::{
     NodeStorage, SingleEndpoint,
 };
 #[cfg(feature = "tls")]
-use wz_tls_mbedtls::stream::RING_PAIR_BYTES;
+use wz_tls_mbedtls::stream::RING_CELL_BYTES;
 
 wz_runtime_posix::posix_image_no_heap!();
 
@@ -135,7 +135,7 @@ static NODE: Storage = Storage::new();
 /// The two rings of the secure channel's stream, a cell for each session: out of the stream, so
 /// that a link moves into its slot without them.
 #[cfg(feature = "tls")]
-static RINGS: ByteCells<RING_PAIR_BYTES, SESSIONS> = ByteCells::new();
+static RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 
 /// The command line may not ask for more documents than the registry holds queryables
 /// (`.cargo/config.toml` states the limit the image is built with).

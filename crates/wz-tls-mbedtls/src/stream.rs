@@ -63,20 +63,12 @@ fn tls_error<E>(e: TlsStreamError<E>) -> TlsError {
     }
 }
 
-/// What the session's lock guards: the session, the rings it seals into and opens from, and where
-/// the stream's writer stands in a write the session has not finished. Memory only: no call made
-/// while it is held reaches the stream below.
+/// What the session's lock guards: the session, and the wire that holds the rings it seals into
+/// and opens from and where the stream's writer stands in a write the session has not finished.
+/// Memory only: no call made while it is held reaches the stream below.
 struct Sealing {
     session: Session<'static, Wire>,
     wire: Wire,
-    /// The plaintext bytes of the last write the session finished, whose record may still lie in
-    /// the out-ring: taken by the stream once the out-ring has drained onto the stream below.
-    sealed: usize,
-    /// The length of a write the session asked to be made again. Mbed TLS keeps the record it began
-    /// from those bytes and takes it up only from a call with the same bytes and length: a repeat
-    /// sends what is left of that record and counts the repeat's own length as written
-    /// (`vendor/mbedtls/library/ssl_msg.c` @ `we expect the high-level write function`).
-    again: Option<usize>,
 }
 
 impl Sealing {
@@ -85,21 +77,18 @@ impl Sealing {
     /// below then, and is taken. `false` once every byte of `bytes` is taken. A caller that hands
     /// over fewer bytes than a write it must finish is [`TlsError::State`].
     fn seal(&mut self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
-        *taken += core::mem::take(&mut self.sealed);
+        *taken += self.wire.take_sealed();
         let rest = bytes.get(*taken..).ok_or(TlsError::State)?;
         if rest.is_empty() {
             return Ok(false);
         }
-        let offer = match self.again {
+        let offer = match self.wire.again() {
             Some(len) => rest.get(..len).ok_or(TlsError::State)?,
             None => rest,
         };
         match self.session.write(&self.wire, offer)? {
-            Step::Done(n) => {
-                self.again = None;
-                self.sealed = n;
-            }
-            Step::Wait(_) => self.again = Some(offer.len()),
+            Step::Done(n) => self.wire.finished(n),
+            Step::Wait(_) => self.wire.make_again(offer.len()),
         }
         Ok(true)
     }
@@ -200,12 +189,7 @@ impl<S: StreamSocket + 'static> TlsStream<S> {
     ) -> Self {
         Self {
             socket,
-            state: SessionCell::new(Sealing {
-                session,
-                wire,
-                sealed: 0,
-                again: None,
-            }),
+            state: SessionCell::new(Sealing { session, wire }),
             flushing: AtomicBool::new(false),
             peer_zid: None,
             pinned: policy.pinned(),
@@ -691,13 +675,13 @@ pub struct TlsDial<D, A = AcceptBudget> {
 }
 
 /// The bytes of one cell of a table a dial takes its streams' rings from ([`TlsDial::with_rings`]):
-/// two rings of the size the heap form gives a stream.
-pub const RING_PAIR_BYTES: usize = 2 * RING_BYTES;
+/// the state a stream keeps with its rings, and two rings of the size the heap form gives it.
+pub const RING_CELL_BYTES: usize = crate::wire::CELL_BYTES;
 
 /// Where a dial, and the listener it makes, take the two rings of each stream from.
 #[derive(Clone, Copy)]
 enum Rings {
-    /// The program's heap, [`RING_PAIR_BYTES`] for each stream.
+    /// The program's heap, [`RING_CELL_BYTES`] for each stream.
     #[cfg(feature = "alloc")]
     Heap,
     /// A cell of a table the image declares, for each stream.
@@ -788,12 +772,13 @@ impl<D, A> TlsDial<D, A> {
 
     /// The dial whose streams, and those of the listener it makes, each take their two rings (the
     /// ciphertext a session seals into and opens from) from a cell of `table`, half of it each,
-    /// and give the cell back when they end. Held in the stream, the rings would be part of every
-    /// move of a link on its way into its session's slot, each move a copy on the stack. A build
-    /// without a heap has no other place for them, and refuses every stream until it is given a
-    /// table; the heap form takes them from the heap until then. A cell of [`RING_PAIR_BYTES`]
-    /// holds two rings of the heap form's size; a smaller one makes smaller rings, and one of
-    /// under two bytes is [`LinkOpenError::Unsupported`]. The table needs a cell for each stream
+    /// and give the cell back when they end; the cell also keeps where the rings and the stream's
+    /// write stand. Held in the stream, all of it would be part of every move of a link on its way
+    /// into its session's slot, each move a copy on the stack. A build without a heap has no other
+    /// place for them, and refuses every stream until it is given a table; the heap form takes them
+    /// from the heap until then. A cell of [`RING_CELL_BYTES`] holds two rings of the heap form's
+    /// size; a smaller one makes smaller rings, and one with no room past the state for two rings
+    /// of a byte is [`LinkOpenError::Unsupported`]. The table needs a cell for each stream
     /// at once: every session over the channel, and the one handshake a listener runs.
     #[must_use]
     pub fn with_rings(mut self, table: &'static (dyn ByteSource + Sync)) -> Self {
@@ -1193,7 +1178,7 @@ mod tests {
     #[test]
     fn a_dial_takes_each_streams_rings_from_a_cell_of_its_table() {
         use wz_session_core::byte_cells::ByteCells;
-        let table: &'static ByteCells<RING_PAIR_BYTES, 1> =
+        let table: &'static ByteCells<RING_CELL_BYTES, 1> =
             std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
         let rings = Rings::Lent(table);
         assert!(rings.given(), "a table is a place to take rings from");
@@ -1579,7 +1564,7 @@ mod over_memory {
     /// the record it began; a write handed fewer bytes than that record's is refused, and the next
     /// handed the same bytes and more finishes the record and goes on, so the peer reads each byte
     /// once. CONTROL: with room the stream takes a write whole. Turned red by a write made again
-    /// with the bytes it is handed rather than the length the session began (`Sealing::again`:
+    /// with the bytes it is handed rather than the length the session began (`Wire::again`:
     /// the repeat counted as written, the bytes behind the record lost), or by a write that counts
     /// a record before it reached the stream below.
     #[test]
@@ -1653,7 +1638,7 @@ mod over_memory {
     }
 
     /// A table of one cell of two rings, for the one stream of a test.
-    fn one_cell() -> &'static wz_session_core::byte_cells::ByteCells<RING_PAIR_BYTES, 1> {
+    fn one_cell() -> &'static wz_session_core::byte_cells::ByteCells<RING_CELL_BYTES, 1> {
         Box::leak(Box::new(wz_session_core::byte_cells::ByteCells::new()))
     }
 

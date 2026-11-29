@@ -56,7 +56,7 @@ use wz_session_mcu::slot_node::{
     SIGNING_KEY_BYTES,
 };
 #[cfg(feature = "tls")]
-use wz_tls_mbedtls::stream::RING_PAIR_BYTES;
+use wz_tls_mbedtls::stream::RING_CELL_BYTES;
 use LogPart::{Str, U64};
 
 use crate::{
@@ -69,7 +69,7 @@ const SESSIONS: usize = 1;
 /// The two rings of the secure channel's stream, a cell for each session: a table of their own and
 /// not the stream, so a dialled link moves into its slot without them.
 #[cfg(feature = "tls")]
-static RINGS: ByteCells<RING_PAIR_BYTES, SESSIONS> = ByteCells::new();
+static RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 /// The runtime's task table: a pump task per session, and nothing else runs as a task.
 const TASKS: usize = SESSIONS;
 /// The application layer of the node's sessions: the node that asks nothing keeps no table of

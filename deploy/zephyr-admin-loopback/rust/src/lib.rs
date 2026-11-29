@@ -74,7 +74,7 @@ use wz_session_mcu::slot_node::{
 };
 use wz_tls_mbedtls::channel::{start_on_platform_arena, IdentitySlot};
 use wz_tls_mbedtls::stream::{
-    AcceptBudget, HandshakeBudget, TlsDial, TlsListener, RING_PAIR_BYTES,
+    AcceptBudget, HandshakeBudget, TlsDial, TlsListener, RING_CELL_BYTES,
 };
 use LogPart::{Str, U64};
 
@@ -173,8 +173,8 @@ static CLIENT: ClientStorage = ClientStorage::new();
 /// The two rings of each secure stream, out of the stream so that a link moves into its slot
 /// without them: the admin node's, a cell for its session and one for the handshake its listener
 /// runs, and the client's, a cell for its session.
-static SERVER_RINGS: ByteCells<RING_PAIR_BYTES, { SESSIONS + 1 }> = ByteCells::new();
-static CLIENT_RINGS: ByteCells<RING_PAIR_BYTES, SESSIONS> = ByteCells::new();
+static SERVER_RINGS: ByteCells<RING_CELL_BYTES, { SESSIONS + 1 }> = ByteCells::new();
+static CLIENT_RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 
 /// What the admin node starts with and which is not zero: the counters and the write permit.
 struct Control {
