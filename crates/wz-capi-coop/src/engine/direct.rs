@@ -3432,7 +3432,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if read.waits_for_buffer || !read.established {
             return false;
         }
-        if slot.router.due_ms() != u64::MAX || pass.now_us >= slot.pump_due_us {
+        // A link's due word that came (re-armed from elsewhere, or a deadline to judge) is read by
+        // a whole turn, whose step reads the link's deadlines and holds the word again.
+        if slot.router.due_ms() != u64::MAX
+            || pass.now_us >= slot.pump_due_us
+            || pass.now_us >= face.wait_due_us(self.direct.epoch_us)
+        {
             return false;
         }
         #[cfg(test)]
