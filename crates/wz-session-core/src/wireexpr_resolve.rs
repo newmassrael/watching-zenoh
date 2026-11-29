@@ -129,7 +129,13 @@ pub fn wireexpr_is_empty<S: WireexprStorage>(body: &WireexprOwnedVariant<S>) -> 
 /// answered here.
 pub fn wireexpr_names_a_declaration<S: WireexprStorage>(body: &WireexprOwnedVariant<S>) -> bool {
     let (id, suffix_opt) = id_and_suffix(body);
-    id != 0 && suffix_opt.is_none_or(str::is_empty)
+    parts_name_a_declaration(id, suffix_opt)
+}
+
+/// [`wireexpr_names_a_declaration`] over the parts a wireexpr carries, read off it before: the
+/// one rule, whichever form carried them.
+pub fn parts_name_a_declaration(id: crate::wire_id::ExprId, suffix: Option<&str>) -> bool {
+    id != 0 && suffix.is_none_or(str::is_empty)
 }
 
 /// The TWO id spaces a Wireexpr's mapping bit can name.

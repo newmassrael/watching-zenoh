@@ -2204,7 +2204,29 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
 /// that judges ([`EventSink::judges`]): the one question every record a walk reads is asked
 /// before it is handed, a lent one by [`report_lent_record`] and an owned one by the walk of a
 /// frame (`drive::walk_records_in_place`), the two places a walk hands a record.
-#[cfg(feature = "alloc")]
+// Compiled where one of its two callers is: `report_lent_record` (a unicast walk that lends a
+// kind) or `drive::admit_message` (a walk that still decodes an owned record).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    any(
+        all(
+            feature = "session-unicast",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "rx-lent-control"
+            )
+        ),
+        any(
+            test,
+            not(feature = "rx-lent-control"),
+            feature = "routing-namespace",
+            feature = "transport-compression"
+        )
+    )
+))]
 #[inline(always)]
 pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
     sink: &mut S,

@@ -386,14 +386,17 @@ use wz_session_core::multicast_tx::MulticastTxItem;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::push_build::reliteralize_push;
+#[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::wire_id::peer_key;
+#[cfg(test)]
+use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core::wireexpr_resolve::{
-    id_and_suffix, resolve_wireexpr, resolve_wireexpr_into, wireexpr_is_empty,
-    wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces,
+    resolve_parts_in, resolve_plain_parts, resolve_wireexpr, wireexpr_is_empty,
+    wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
 use crate::accept_loop::{
@@ -432,6 +435,7 @@ use crate::routing_region::{
 };
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
+use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::sink::SampleView;
 // R2393 — the host-subscriber dispatch's sample types, the same ones the peer
 // plane's `dispatch_local_subscribers` builds from.
@@ -1190,8 +1194,8 @@ impl<T: std::ops::Deref<Target = Tables>> GatewayView<Zid> for OnTables<'_, T> {
 /// is the identity upstream's tests judge a duplicate by (`unique_timestamps`).
 #[derive(Clone, Copy)]
 enum Crossing<'a> {
-    /// A data `Push`.
-    Push(&'a PushOwned),
+    /// A data `Push`, by the timestamp it carries, read only when the line is written.
+    Push(&'a dyn PushTime),
     /// A liveliness token's advertisement, by key. Only the token tables advertise one.
     #[cfg(feature = "routing-token-tables")]
     Token(&'a str),
@@ -1205,14 +1209,31 @@ impl core::fmt::Display for Crossing<'_> {
             Crossing::Push(push) => write!(
                 f,
                 "push ts={}",
-                crate::TimestampText(
-                    wz_session_core::push_build::read_push_timestamp(push).as_ref()
-                )
+                crate::TimestampText(push.push_time().as_ref())
             ),
             #[cfg(feature = "routing-token-tables")]
             Crossing::Token(keyexpr) => write!(f, "token key={keyexpr}"),
             Crossing::Query => f.write_str("query"),
         }
+    }
+}
+
+/// The timestamp a trace line names a data message by ([`Crossing::Push`]): of a Push held whole,
+/// or of one being routed, as its stamp stands ([`ForwardStamp::routed_timestamp`]).
+trait PushTime {
+    /// The timestamp the message carries, `None` for none.
+    fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint>;
+}
+
+impl PushTime for PushOwned {
+    fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        wz_session_core::push_build::read_push_timestamp(self)
+    }
+}
+
+impl PushTime for ForwardStamp<'_, '_> {
+    fn push_time(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.routed_timestamp()
     }
 }
 
@@ -2122,23 +2143,31 @@ impl<'a> RoutedKey<'a> {
     }
 }
 
-/// The key `push` names against `aliases`, the alias table of the face it came from, lent where
-/// one string already is it: the message's own suffix for a literal, the face's alias for an alias
-/// with no suffix. Only an alias with a suffix is composed, in `composed`, which on the growable
-/// backing is the one allocation of a resolution, where every resolution copied the key before;
-/// one past what the fixed backing composes is composed as the growable one does.
+/// The key a Push names by `key`, its parts, against `aliases`, the alias table of the face it
+/// came from, lent where one string already is it: the message's own suffix for a literal, the
+/// face's alias for an alias with no suffix. Only an alias with a suffix is composed, in
+/// `composed`, which on the growable backing is the one allocation of a resolution; one past what
+/// the fixed backing composes is composed as the growable one does.
 fn lent_keyexpr<'k>(
-    push: &'k PushOwned,
+    key: ViewedParts<'k>,
     aliases: &'k hashbrown::HashMap<u64, String>,
     composed: &'k mut KeyexprBuf,
 ) -> Option<Cow<'k, str>> {
-    match resolve_wireexpr_into(
-        &push.keyexpr.body,
+    match resolve_plain_parts(
+        key.senders,
+        key.id,
+        key.suffix,
         MappingSpaces::peer_only(aliases),
         composed,
     ) {
-        Ok(key) => key.map(Cow::Borrowed),
-        Err(KeyexprPastBound) => resolve_wireexpr(&push.keyexpr.body, aliases).map(Cow::Owned),
+        Ok(text) => text.map(Cow::Borrowed),
+        Err(KeyexprPastBound) => resolve_parts_in(
+            key.senders,
+            key.id,
+            key.suffix,
+            MappingSpaces::peer_only(aliases),
+        )
+        .map(Cow::Owned),
     }
 }
 
@@ -5975,13 +6004,26 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// memory, which is counted and not routed. The multicast ingress negotiates nothing: it is
     /// such a face exactly when the node's group is not a shared-memory one. The node's own face
     /// is always one, whatever its groups read: its messages come over no link.
+    ///
+    /// A Push read where its frame lies names shared memory only in a sliced payload: one that
+    /// carries none (nearly every Push) opens the empty pass, and one that does is made whole for
+    /// the pass to read its descriptors, which the pass copies.
     #[cfg(feature = "transport-shm")]
     fn open_shm_relay_pass(
         &self,
         inbound: FaceId,
-        push: &PushOwned,
+        push: RoutedPush<'_, '_>,
     ) -> Option<crate::shm_relay::RelayPass<'_>> {
-        self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
+        match push {
+            RoutedPush::Held(push) => {
+                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(push))
+            }
+            RoutedPush::Lent(_) if !push.is_sliced() => Some(self.shm_relay.unheld()),
+            RoutedPush::Lent(_) => {
+                let held = push.held().ok()?;
+                self.open_shm_relay_message(inbound, crate::shm_relay::Routed::Push(&held))
+            }
+        }
     }
 
     /// [`Self::open_shm_relay_pass`] for a message of any kind the router routes: the value of a
@@ -7148,7 +7190,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 self.own_zid,
                 id,
                 face.peer_zid,
-                Crossing::Push(push)
+                Crossing::Push(&**push)
             ),
             _ => {}
         }
@@ -9174,7 +9216,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         tier: Region,
         reliable: bool,
         priority: Priority,
-        push: &PushOwned,
+        push: RoutedPush<'_, '_>,
         group: Option<GroupMember>,
     ) {
         let inbound_is_mcast = group.is_some();
@@ -9223,7 +9265,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             inbound,
             self.tables.faces.get(&inbound).and_then(|s| s.peer_zid),
             tier,
-            Crossing::Push(stamp.received())
+            Crossing::Push(&stamp)
         );
         // R2879 (open-debt item 751, step 5) — the origin and the forwarder, as
         // the inbound region's net names them: what the inter-region filter
@@ -9278,7 +9320,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         let defer = tier != NORTH_REGION
             && !is_leaf(tier, self.tables.node_mode)
             && !self.crosses(
-                Crossing::Push(stamp.routed()),
+                Crossing::Push(&stamp),
                 tier,
                 NORTH_REGION,
                 origin.0,
@@ -9363,7 +9405,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         &self,
         reliable: bool,
         priority: Priority,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
         source: GroupEgressSource<'_>,
     ) {
@@ -9619,31 +9661,30 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     fn resolve_inbound_keyexpr<'k>(
         &'k self,
         inbound: FaceId,
-        push: &'k PushOwned,
+        push: RoutedPush<'k, '_>,
         composed: &'k mut KeyexprBuf,
     ) -> Option<(Cow<'k, str>, Option<AliasOf<'k>>)> {
         let faces = &self.tables.faces;
+        let key = push.key();
         // R2734 — this is the ONE site that recognised the sentinel before the
         // classifier existed, and it is why Push worked at all while every other
         // kind died at its lookup. It now asks the same question the other eleven
         // ask, so the special case is the enum's rather than this function's.
         match classify_inbound(faces, inbound) {
             InboundFace::Held(s) => {
-                let text = lent_keyexpr(push, &s.keyexpr_table, composed)?;
+                let text = lent_keyexpr(key, &s.keyexpr_table, composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
                 // whose legs the face keeps.
-                let alias = match id_and_suffix(&push.keyexpr.body) {
-                    (id, None) if id != 0 => Some((&*s.alias_routes, peer_key(id))),
-                    _ => None,
-                };
+                let alias = (key.id != 0 && key.suffix.is_none())
+                    .then(|| (&*s.alias_routes, peer_key(key.id)));
                 Some((text, alias))
             }
             // A source-only face carries no per-peer alias table, so a literal
             // (id==0) push yields its suffix and an aliased id-only push yields
             // None and is dropped. wz resolves a group peer's aliases UPSTREAM of
             // here, per peer by source address, in `apply_declared_aliases`.
-            InboundFace::SourceOnly => match id_and_suffix(&push.keyexpr.body) {
-                (0, suffix) => suffix.map(|text| (Cow::Borrowed(text), None)),
+            InboundFace::SourceOnly => match key.id {
+                0 => key.suffix.map(|text| (Cow::Borrowed(text), None)),
                 _ => None,
             },
             InboundFace::Gone => None,
@@ -9704,7 +9745,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         &self,
         inbound: FaceId,
         tier: Region,
-        push: &PushOwned,
+        push: RoutedPush<'_, '_>,
     ) -> (Option<Zid>, Option<Zid>) {
         let (inbound_zid, inbound_link) = {
             let faces = &self.tables.faces;
@@ -9715,9 +9756,9 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         };
         // R2893 — the origin alone, which needs no graph node (a peer-hat
         // region's single-hop gossip `Network` has none for a new neighbour).
-        let source = self.plane(tier).and_then(|net| {
-            resolve_source_zid_in(net, inbound_zid, inbound_link, read_push_source(push))
-        });
+        let source = self
+            .plane(tier)
+            .and_then(|net| resolve_source_zid_in(net, inbound_zid, inbound_link, push.source()));
         (source, inbound_zid)
     }
 
@@ -9754,7 +9795,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         inbound_tier: Region,
         reliable: bool,
         priority: Priority,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
         (src_zid, fwd_zid): (Option<&Zid>, Option<&Zid>),
     ) {
@@ -9793,7 +9834,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 &gateways,
                 |dst| {
                     self.crosses(
-                        Crossing::Push(stamp.routed()),
+                        Crossing::Push(stamp),
                         inbound_tier,
                         target_tier,
                         src_zid,
@@ -9824,7 +9865,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         tier: Region,
         reliable: bool,
         priority: Priority,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
     ) {
         let push = stamp.received();
@@ -9916,7 +9957,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         inbound: FaceId,
         inbound_tier: Region,
         egress: Egress,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         key: RoutedKey<'_>,
         defer: bool,
     ) {
@@ -9934,7 +9975,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // `demo/data` sub (exact `HashSet::contains` would silently blackhole every
         // wildcard client sub, re-opening the very gap C3 closes).
         // R2909 — through each broker hat's client-leg cache ([`client_route`]).
-        let wire = wireexpr_names_a_declaration(&stamp.received().keyexpr.body);
+        let wire = stamp.received().names_a_declaration();
         // The caller decides `defer` from the crossing filter: a router that
         // does not carry a peer-source Push north does not deliver it either,
         // since the carrier's copy comes back to it as a ROUTER source.
@@ -10038,7 +10079,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         &self,
         source_tier: Region,
         egress: Egress,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
     ) {
         // `keyexpr` is the literal already resolved against the inbound (client)
@@ -10060,7 +10101,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             let gateways = self.gateways_owed(tier, keyexpr, false);
             self.self_publish_into_tier(tier, egress, stamp, keyexpr, &gateways, |dst| {
                 self.crosses(
-                    Crossing::Push(stamp.routed()),
+                    Crossing::Push(stamp),
                     source_tier,
                     tier,
                     None,
@@ -10088,7 +10129,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         &self,
         tier: Region,
         egress: Egress,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
         gateways: &[FaceId],
         admits: impl Fn(&Zid) -> bool,
@@ -10114,7 +10155,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 names_a_resource: &names,
             },
             keyexpr,
-            wireexpr_names_a_declaration(&stamp.received().keyexpr.body),
+            stamp.received().names_a_declaration(),
             !gateways.is_empty(),
             || {
                 stamp
@@ -12027,7 +12068,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// ([`enqueue_self_echo`](Self::enqueue_self_echo), [`drain_self_echo`](Self::drain_self_echo)).
     /// It became reachable when a node could publish ([`publish`](Self::publish)): a hosted
     /// subscriber that publishes echoes into its own pattern.
-    fn dispatch_local_subscribers(&self, reliable: bool, stamp: &ForwardStamp<'_>, keyexpr: &str) {
+    fn dispatch_local_subscribers(
+        &self,
+        reliable: bool,
+        stamp: &ForwardStamp<'_, '_>,
+        keyexpr: &str,
+    ) {
         // Cheap exit before any payload work: the overwhelmingly common case is a
         // router hosting no subscribers at all.
         if self.tables.local_subscribers.is_empty() {
@@ -12048,7 +12094,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     fn deliver_routed_push_to_hosted(
         &self,
         reliable: bool,
-        stamp: &ForwardStamp<'_>,
+        stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
     ) {
         if !self.hosts_a_subscriber_of(keyexpr) {
@@ -15088,7 +15134,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             mcast_ingress_region(),
             reliable,
             priority,
-            push,
+            RoutedPush::Held(push),
             Some(GroupMember::from_wire(from)),
         );
     }
@@ -15512,7 +15558,7 @@ impl<'a> FrameRun<'a> {
                 // a no-op and the behavior is the pre-C4 route.
                 NetworkMessage::Push(push) => {
                     fwd.data_seen.bump();
-                    on.route_push(id, tier, reliable, priority, push, None);
+                    on.route_push(id, tier, reliable, priority, RoutedPush::Held(push), None);
                 }
                 // A Query Request: count the reception (the query-plane witness),
                 // then route it through [`route_request`](Self::route_request) — the
@@ -21657,7 +21703,8 @@ mod tests {
         let unknown = build_push_aliased(6, None, b"x").expect("aliased push");
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(&literal, &aliases, &mut composed).expect("a literal resolves");
+        let key = lent_keyexpr(RoutedPush::Held(&literal).key(), &aliases, &mut composed)
+            .expect("a literal resolves");
         assert_eq!(&*key, "demo/x");
         let (_, suffix) = id_and_suffix(&literal.keyexpr.body);
         assert_eq!(
@@ -21667,7 +21714,8 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(&alias, &aliases, &mut composed).expect("a declared alias resolves");
+        let key = lent_keyexpr(RoutedPush::Held(&alias).key(), &aliases, &mut composed)
+            .expect("a declared alias resolves");
         assert_eq!(&*key, "demo/a");
         assert_eq!(
             key.as_ptr(),
@@ -21676,8 +21724,8 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key =
-            lent_keyexpr(&suffixed, &aliases, &mut composed).expect("an alias and its suffix");
+        let key = lent_keyexpr(RoutedPush::Held(&suffixed).key(), &aliases, &mut composed)
+            .expect("an alias and its suffix");
         assert_eq!(&*key, "demo/a/b");
         let at = key.as_ptr();
         drop(key);
@@ -21688,7 +21736,7 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        assert!(lent_keyexpr(&unknown, &aliases, &mut composed).is_none());
+        assert!(lent_keyexpr(RoutedPush::Held(&unknown).key(), &aliases, &mut composed).is_none());
     }
 
     /// The payload the fan-out tests publish.
@@ -32431,7 +32479,8 @@ mod tests {
 
         let own = a_put_naming_a_chunk();
         assert!(
-            on.open_shm_relay_pass(LOCAL_FACE, &own).is_none(),
+            on.open_shm_relay_pass(LOCAL_FACE, RoutedPush::Held(&own))
+                .is_none(),
             "the node's own message is not taken down the group's path"
         );
         assert_eq!(
@@ -32442,7 +32491,7 @@ mod tests {
 
         let member = a_put_naming_a_chunk();
         assert!(
-            on.open_shm_relay_pass(MCAST_INGRESS_FACE, &member)
+            on.open_shm_relay_pass(MCAST_INGRESS_FACE, RoutedPush::Held(&member))
                 .is_some(),
             "a member's message on the group ingress is held: the group reads shared memory"
         );

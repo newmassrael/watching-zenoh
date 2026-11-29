@@ -1477,6 +1477,11 @@ pub mod queryable_info;
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub mod push_routing_context;
 
+/// The Push a router routes, lent where its frame lies or held whole, and the facts a route reads
+/// off either form.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub mod routed_push;
+
 // OAM carrier for the linkstate-peer topology exchange (P4 routing,
 // linkstate port step c1): `build_linkstate_oam` wraps a `LinkStateList`
 // as an `OAM_LINKSTATE` network message, `try_parse_linkstate_oam`

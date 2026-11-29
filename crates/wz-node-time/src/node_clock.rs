@@ -84,6 +84,8 @@
 use wz_codecs::whatami::WhatAmI;
 use wz_session_core::limits::RuntimeLimits;
 use wz_session_core::policy::SessionPolicy;
+#[cfg(feature = "codec-push")]
+use wz_session_core::routed_push::RoutedPush;
 
 /// zenoh's `timestamping.enabled` per-role map: whether a node of a given role
 /// timestamps data messages that do not already carry one.
@@ -1101,20 +1103,20 @@ impl NodeHlc {
         }
     }
 
-    /// R2892 — [`treat_timestamp`](Self::treat_timestamp) over a BORROWED Push:
-    /// the Put every destination is then served, borrowed unchanged when this
-    /// node does not stamp, or `None` for the drop verdict. Reached only through
+    /// R2892 — [`treat_timestamp`](Self::treat_timestamp) over the Push every destination is
+    /// served: as it came when this node does not stamp, or `None` for the drop verdict. A Push
+    /// held by borrow is copied only when it is stamped. Reached only through
     /// [`ForwardStamp::for_egress`], so the single stamp point is one function
     /// and is taken when a route has a destination, not before.
     #[cfg(feature = "codec-push")]
     fn stamp_for_every_destination<'a>(
         &self,
-        push: &'a wz_session_core::wire::PushOwned,
+        push: alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>,
     ) -> Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>> {
         if !self.is_stamping() {
-            return Some(alloc::borrow::Cow::Borrowed(push));
+            return Some(push);
         }
-        let mut carrier = push.clone();
+        let mut carrier = push.into_owned();
         match self.treat_timestamp(&mut carrier) {
             TimestampVerdict::Drop => None,
             TimestampVerdict::Relay => Some(alloc::borrow::Cow::Owned(carrier)),
@@ -1135,18 +1137,21 @@ impl NodeHlc {
 /// still carries one timestamp to every destination, and the drop verdict is given to every
 /// block the same way, so a dropped Put reaches no destination, as upstream's `return` reaches
 /// none.
+///
+/// The Push is held as the receive read it ([`RoutedPush`]): a route reads its facts off that,
+/// and the Push is made whole only when the stamp is taken.
 #[cfg(feature = "codec-push")]
-pub struct ForwardStamp<'a> {
+pub struct ForwardStamp<'a, 'f: 'a> {
     /// The clock that stamps, `None` for a Push whose stamp is settled already.
     node: Option<&'a NodeHlc>,
-    received: &'a wz_session_core::wire::PushOwned,
+    received: RoutedPush<'a, 'f>,
     taken: core::cell::OnceCell<Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>>>,
 }
 
 #[cfg(feature = "codec-push")]
-impl<'a> ForwardStamp<'a> {
+impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
     /// The stamp `node` owes `received`, a Push it relays, not taken yet.
-    pub fn relayed(node: &'a NodeHlc, received: &'a wz_session_core::wire::PushOwned) -> Self {
+    pub fn relayed(node: &'a NodeHlc, received: RoutedPush<'a, 'f>) -> Self {
         Self {
             node: Some(node),
             received,
@@ -1160,33 +1165,38 @@ impl<'a> ForwardStamp<'a> {
     pub fn settled(push: &'a wz_session_core::wire::PushOwned) -> Self {
         Self {
             node: None,
-            received: push,
+            received: RoutedPush::Held(push),
             taken: core::cell::OnceCell::from(Some(alloc::borrow::Cow::Borrowed(push))),
         }
     }
 
     /// The Push as it arrived, which a route is computed on: the stamp changes its timestamp and
     /// nothing a route reads.
-    pub fn received(&self) -> &'a wz_session_core::wire::PushOwned {
+    pub fn received(&self) -> RoutedPush<'a, 'f> {
         self.received
     }
 
-    /// The Push as it is routed so far, which a line of the routing log names it by: as it was
-    /// stamped once a route took the stamp, as it arrived before that or when it was dropped.
-    pub fn routed(&self) -> &wz_session_core::wire::PushOwned {
-        self.taken
-            .get()
-            .and_then(Option::as_deref)
-            .unwrap_or(self.received)
+    /// The timestamp of the Push as it is routed so far, which a line of the routing log names it
+    /// by: as it was stamped once a route took the stamp, as it arrived before that or when it was
+    /// dropped.
+    pub fn routed_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        match self.taken.get() {
+            Some(Some(push)) => wz_session_core::push_build::read_push_timestamp(push),
+            _ => self.received.timestamp(),
+        }
     }
 
     /// The Push a destination is sent, stamped on the first call and the same on every later
-    /// one, or `None` when the node drops it.
+    /// one, or `None` when the node drops it. A Push the receive lent is made whole here, once;
+    /// one whose owned form cannot be made is sent to no destination.
     pub fn for_egress(&self) -> Option<&wz_session_core::wire::PushOwned> {
         self.taken
-            .get_or_init(|| match self.node {
-                Some(node) => node.stamp_for_every_destination(self.received),
-                None => Some(alloc::borrow::Cow::Borrowed(self.received)),
+            .get_or_init(|| {
+                let held = self.received.held().ok()?;
+                match self.node {
+                    Some(node) => node.stamp_for_every_destination(held),
+                    None => Some(held),
+                }
             })
             .as_deref()
     }
