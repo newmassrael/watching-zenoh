@@ -4107,7 +4107,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
     /// The row at the place of the group whose face is numbered `id`: no link of the faces' and a
     /// life of a taken face over no endpoint, `Idle` for as long as the row stands, since no step
     /// gives it an input (`TransportState::face_step`); `times` are the session's. The group is
-    /// held apart from the row, at its place (`TransportState::hold_group`).
+    /// held apart from the row, in its row of the table of groups (`group::GroupTable::hold`).
     fn of_group(id: FaceId, times: LinkTimes) -> Self {
         Self {
             id,
