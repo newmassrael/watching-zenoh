@@ -15,6 +15,7 @@ as data, doors as a thin boundary).
 |---|---:|---:|---:|---|
 | the brief's (`twin-budget.md` 2.2) | +43,290 | +17,378 | +25,912 | sessions +14,715, language +6,729, driver +4,435, doors +2,385, codec +6, transport -2,358 |
 | a later one (2026-11-28, the step libraries with TE1, TE2, TE6, TE8) | +38,529 | +17,378 | +21,151 | sessions +15,788, driver +4,006, doors +2,535, language +1,184, codec +9, transport -2,371 |
+| main's integration tip (2026-11-29, the lane's base) | +36,615 | +17,378 | +19,237 | sessions +16,195, driver +3,924, language +1,147 (the three largest) |
 
 zenoh-pico's step is doors +10,316, language +3,330, transport +2,994, sessions +582: its doors
 and the peer's two strings, written once as the peer is made, and nothing of a session's own.
@@ -105,6 +106,17 @@ face's row), so the receive and send Ir of `subprofile` is unchanged, and none i
 |---|---|---|---|
 | EC1 | `refactor(capi-pico)`: the group's text written at the hand-out from the row's endpoint (3.1); `GroupText`, `PicoEndpoint::text` and `text_len` gone | -900 to -1,700: `write_text`'s `String` and length copies 888 and the `String`'s growth, `GroupRowText::of`, two `GroupText::of` sites in the opens and the hub's text, against one copy of `write_text` over `SliceText` (some 300 to 500); RAM the hub's `GroupRowText` | `told_tests::a_members_link_starts_at_its_groups_text` (red where a member's `src` is read off anything but its row's endpoint, or a unicast row reads a group's); `a_group_endpoint_reads_as_pico_writes_it` over the writer into the sink; `a_groups_text_past_the_bound_is_written_whole` |
 | EC2 | `refactor(capi-pico)`: one listener table, each row naming its plane (3.2) | -150 to -400: the two arrays' `from_fn`, the matches of `rows`, `rows_mut` and the chained walk | `tests::a_plane_full_of_listeners_leaves_the_other_its_rows` (red where the one table admits a listener past its plane's limit or refuses one of the other plane), and the two refusal tests unchanged |
-| EC3 | `refactor(capi-coop)` + `refactor(session-core)`: a face's row read once (`FaceLinkRow::first_of_actions`), the departure's row moved out of the facts (3.3) | -500 to -1,200: `each_of_actions`'s second visit and its clone of the facts per link in `drive_link`, the clone at the loss | `face::tests::a_faces_first_row_is_the_first_its_walk_tells` (red where the first row differs from `each_of_actions`'s first, a face with no link included); the told tests of the cooperative engine unchanged |
+| EC3 | `refactor(capi-coop)` + `refactor(session-core)`: a face's row read once (`FaceLinkRow::first_of_actions`), the departure's row moved out of the facts (3.3) | -500 to -1,200: `each_of_actions`'s second visit and its clone of the facts per link in `drive_link`, the clone at the loss | `face::tests::a_faces_first_row_is_its_first_link_counting_every_link` (red where the first row keeps a later link's ends, counts the links only up to the one it keeps, or keeps the face's kind and MTU for a face with no link); the told tests of the cooperative engine unchanged |
 
 Order: independent; EC1 first (the largest and wholly the door's).
+
+## 5. Where the steps stand
+
+On main's integration tip, the sessions area is the step's excess (+16,195 of +19,237): EC3 is the
+part of it this lane reaches; the rest is section 3.4's.
+
+| step | commit | what was done |
+|---|---|---|
+| EC1 | `refactor(capi-pico): Write a member's group text from its row` | `write_group_text` writes zenoh-pico's text of the row's endpoint into the door's sink (`PicoEndpoint::write_text` over `SliceText`); `link_of_row` writes both ends through one closure of `ConnText::written`; `GroupText`, `PicoEndpoint::text` and the opens' group text are gone, `text_len` is the tests' |
+| EC2 | `refactor(capi-pico): Hold a hub's listeners in one table` | `Table::rows`, `MAX_TRANSPORT_EVENTS_LISTENERS + MAX_LINK_EVENTS_LISTENERS` rows, each `Entry` naming its plane; `Table::free_row` holds a plane to its limit (`plane_limit`) |
+| EC3 | `refactor(capi-coop): Read a face's one row once, move it as it goes` | `FaceLinkRow::first_of_actions` (one walk, `FirstLink`); `UpFacts::of_actions` reads the row by it; `lose_face_link` takes the row out of the facts |
