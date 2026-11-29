@@ -164,3 +164,76 @@ against zenoh-pico's 3,900: the stream and the datagram drivers, their storage a
 - `cargo test -p wz-capi-pico --features os-host --lib os::no_std_host`
 - the size gate on both cases: the driver area of each below the figure of section 5 and no other
   area up; `scripts/pico-compare.sh subprofile` (the receive) and `opprofile` (the open) not up.
+
+## 9. D2 read by caller: the lock bodies
+
+The twin's `wz_host_sync` lines (11,076 B over 89 bodies, with `::in_place` 3,570 over 83 and the
+critical section `wz_runtime_coop::cs` 2,003) are the in-line take and release of one lock type:
+the engine's form lock is the same `wz_capi_port::os::Mutex` (`crates/wz-capi-coop/src/form.rs @
+type Lock<T> = Mutex<T>;`) as every door's, and `RawLock::lock` is `try_lock` in line with the wait
+out of line (`crates/wz-host-sync/src/lib.rs @ pub fn lock(&self) {`), about 35 B a take and release.
+The largest bodies are the receive's own (`deliver::{closure#0}` 853, `drive_link` 537,
+`run_body` 382, `step_group_row` 292, `zext_session_step` 264): one take per queue of the hand-out.
+The rest are off the receive (`fire_adv_miss` 383, `Connectivity::declare` 303,
+`CancellationToken::cancel` 241, `start_reader` 304, `open_links` 310).
+
+- No structure of the driver area replaces this. A lock out of line costs a call at every take,
+  and the receive takes several a message, so making the type's take one body raises receive Ir,
+  which no step may. The called form already exists for sites off the receive
+  (`Mutex::lock_called`, `RawLock::lock_called`); moving sites to it one by one is a trim, and
+  section 3.0's rule 3 holds trims until the bodies' structure is final.
+- The structural remedy is fewer takes: the concurrency rule of 3.0 (shared state holds data
+  only, what changes per call is the call's context) cuts the hand-out's takes to one a pass. That
+  is the sessions area's (the hand-out, `engine.rs @ fn hand_out_entered(&self) -> bool {`), not
+  this lane's. D2 is closed here with no code.
+
+## 10. The link stack read body by body
+
+Whole bodies with their driver-area part, leading owner in the link stack, 1128m:
+
+| body | client | twin | zenoh-pico's same work |
+|---|---:|---:|---|
+| `IpLinks::begin_initiator` (the dial: bind or connect, the driver placed in its cell) | 2,152 | 2,230 | `_z_open_link` 356, `_z_tcp_open` 390, `_z_udp_unicast_open` 643 |
+| `dial::begin`, `dial_step`, `LinkPlace::tcp` | 1,529 | 1,685 | in the above |
+| `StreamDriver` (`recv_with` 895, `tx_slot_send` 505, `tx_slot_acquire` 146, the rest) | 1,725 | 2,650 | `tcp_posix.c` 1,562 with its open, listen and accept |
+| `UdpDriver` (`recv_with` 348, `admit` 267, `tx_slot_send` 211, `tx_slot_acquire` 127) | 775 | 1,335 | `udp_posix.c` 1,497 |
+| `IpLink`, the sum's forwarding entries (23 in the client) | 740 | 2,023 | none: `_z_link_t`'s function pointers |
+| `LinkSession` (`service_due`, `init_in`) | 663 | 718 | the read and lease tasks (transport area) |
+| the locator text (`read_dial_host`, `is_host_name`, `Text`, `ipv6_groups`, `socket_addr_v4`) | 789 | 1,509 | `endpoint.c` 3,154, the address files 693 |
+| the copying receive (`copied_receive`, its closure and shim) | 294 | 257 | none |
+| the listener (`IpListener` 726, `PosixTcpListener` 429, `poll_on` 350) | none | 1,505 | `_z_tcp_listen` 484, `_z_tcp_accept` 329 |
+| `PosixUdpSocket` (`receive`, `open`, the group's `drop_sent_by`, interface options) | 273 | 1,679 | in `udp_posix.c`, `udp_multicast_posix.c` 3,188 |
+
+By leading owner the client's link stack is about 12,500 B of driver against zenoh-pico's link
+layer at 11,600 (the endpoint text included), and the twin's about 15,000 outside the group's
+sockets against about 12,600. Section 5's figure of about 19,000 against 3,900 set the whole twin
+stack beside zenoh-pico's two socket files alone, and was wrong: the link stack is not where the
+driver area's excess lies. That excess is the group's link and drive (the group lane's), the lock
+takes (section 9), the engine's read and supervisor (`wz_runtime_coop::faces` 13,180 and
+`transport::state` 4,013 in the twin) and the heap's sites (D1).
+
+What the stack duplicates, and its one-row form:
+
+- **Two drivers and their sum.** `StreamDriver` and `UdpDriver` each hold the receive buffer,
+  the send slots (`TxLender`), the kept-datagram flags and their trait entries, and `IpLink`
+  forwards each entry to the variant (`crates/wz-runtime-coop/src/ip_link.rs @ macro_rules!
+  on_variant`). The one-row form is one driver whose socket is the closed set (`udp`, `tcp`,
+  `tls`) and whose receive branches on whether it is streamed, as zenoh-pico's read does
+  (`vendor/zenoh-pico/src/transport/unicast/read.c @ case Z_LINK_CAP_FLOW_STREAM:`). What it takes
+  out: the sum's forwarders (about 500 of the client's 740), the second copy of the shared entries
+  (about 300), and one of the two placements in the dial (about 400): about 1,200 B in the client
+  and 2,000 in the twin (est.). The stream half keeps what a stream alone does (a batch cut across
+  reads, the owed write, the send hold), so the shared part is the smaller part of each driver.
+- **The copying receive.** The build reads in place (`rx-in-place`) and nothing steps
+  `try_recv` (`crates/wz-runtime-coop/src/session_drive.rs @ fn take_input<`), yet each face's
+  `Wire` keeps its link behind `dyn SessionDatagramLink` (`crates/wz-runtime-coop/src/faces.rs @
+  link: CellRc<dyn SessionDatagramLink, N>,`), whose table names `try_recv` and with it
+  `copied_receive`, which itself reads the driver behind the same table. The face reading the
+  stack's link by its own type takes them out (about 400 to 700 B a case est.); it changes the
+  type of `Wire` in the engine's direct form, whose holders are generic over the sink type alone
+  (`Held`, `HeldFaces`, `FaceTx` in `crates/wz-capi-coop/src/engine/direct.rs`), so the link's
+  type has to be named from the sink's (one associated type on `DynSink`).
+
+Order, by bytes against risk: the copying receive first (L1), then the one driver (L2) over the
+closed set of the IP stack, with `StreamDriver` and `UdpDriver` kept for the stacks that are not
+the IP stack (lwIP, the serial and WebSocket links) until each is read.
