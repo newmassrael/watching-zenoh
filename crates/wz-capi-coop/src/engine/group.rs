@@ -32,6 +32,8 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
+#[cfg(all(feature = "threads", not(wz_round)))]
+use wz_runtime_coop::group_transport::ReadyRead;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
@@ -2256,6 +2258,48 @@ pub(super) struct GroupLent<'a, K: ?Sized + DynSink, C: ClockSource + 'static> {
     pub(super) records: &'a mut GroupRecords<K, C>,
 }
 
+/// How many datagrams a step of a group reads, and what the end of its reads leaves the next wait
+/// (`GroupStep::run`).
+#[cfg(not(wz_round))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepReads {
+    /// Up to this many, reads that end on the bound leaving the group's mark of input
+    /// (`GroupFace::took_input`): the socket may hold more, which the next read takes with no
+    /// wait.
+    UpTo(core::num::NonZeroUsize),
+    /// The one datagram a wait found ready and the group's receive half kept
+    /// (`GroupPump::read_ready`), with no mark left: the wait is level-triggered, so the next
+    /// one tells whether the socket holds more, and no receive is asked of a socket that holds
+    /// none.
+    #[cfg(feature = "threads")]
+    Ready,
+}
+
+#[cfg(not(wz_round))]
+impl StepReads {
+    /// The most datagrams the step reads, and whether reads that end on that bound leave the
+    /// group's mark of input.
+    fn bound(self) -> (core::num::NonZeroUsize, bool) {
+        match self {
+            Self::UpTo(most) => (most, true),
+            #[cfg(feature = "threads")]
+            Self::Ready => (core::num::NonZeroUsize::MIN, false),
+        }
+    }
+}
+
+/// What one receive of the half `rx` found after a wait found `ready` ready
+/// (`GroupReceive::read_ready`), made only where `ready` holds the half's own input: `None`, and
+/// nothing received, where it does not.
+#[cfg(all(feature = "threads", not(wz_round)))]
+fn ready_read(rx: &mut (dyn GroupReceive + 'static), ready: &[LinkWait]) -> Option<ReadyRead> {
+    let on = rx.input_wait()?;
+    ready
+        .iter()
+        .any(|wait| wait.on == on)
+        .then(|| rx.read_ready())
+}
+
 /// One step of a group's session, lent apart from what its read hands the step's records out
 /// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
 #[cfg(not(wz_round))]
@@ -2269,17 +2313,17 @@ pub(super) struct GroupStep<'a, K: ?Sized + DynSink, C: ClockSource + 'static> {
 #[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
     /// One step of the group's session at the read's reading `now_us` of the session's clock,
-    /// reading up to `most` of the group's datagrams, each event it yields handed to `events` as
+    /// reading the group's datagrams as `bound` says, each event it yields handed to `events` as
     /// it is read, so each datagram's records are handed out before the next is received. The
-    /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
-    /// the socket then maybe holding more, and cleared where they ended on a receive that found
-    /// none. Whether the session ended at this step, its end left for the session to read. The
-    /// members' chains are staged in `reasm`, the Router of the group's face.
+    /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on a bound
+    /// that leaves it, the socket then maybe holding more, and cleared otherwise. Whether the
+    /// session ended at this step, its end left for the session to read. The members' chains are
+    /// staged in `reasm`, the Router of the group's face.
     pub(super) fn run(
         self,
         events: &mut dyn EventSink,
         reasm: &mut SessionReassembly,
-        most: core::num::NonZeroUsize,
+        bound: StepReads,
         now_us: u64,
     ) -> bool {
         let Self {
@@ -2288,13 +2332,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
             place,
             reads,
         } = self;
+        let (most, marks) = bound.bound();
         let outcome = place.step(
             GroupTurn::of(runtime, clock, reads, most, now_us),
             reasm,
             events,
         );
         let Some(outcome) = outcome else {
-            reads.shared.host().took.set(place.read_to_bound());
+            reads.shared.host().took.set(marks && place.read_to_bound());
             return false;
         };
         reads.end_with(outcome);
@@ -2392,6 +2437,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
         self.place.read_to_bound()
+    }
+
+    /// One receive of the group's half after a wait found `ready` ready, made in the row's slot
+    /// with nothing of the session held (`ready_read`): `None` where the wait did not find the
+    /// half's input, or the half was let go of.
+    #[cfg(feature = "threads")]
+    pub(super) fn read_ready(&mut self, ready: &[LinkWait]) -> Option<ReadyRead> {
+        let rx = self.rx.as_ref()?;
+        ready_read(&mut **rx.borrow_mut(), ready)
     }
 
     /// Whether the slot holds a session a read steps: from a join to the session's end.
@@ -2995,6 +3049,71 @@ mod side_tests {
         assert!(
             !awaits(&Waiting(true), &LinkWait::input(WaitOn::Socket(8))),
             "another socket's input"
+        );
+    }
+
+    /// A receive half on socket 7 that answers each ready read with `answer`, and counts them.
+    #[cfg(feature = "threads")]
+    struct Ready {
+        answer: ReadyRead,
+        reads: usize,
+    }
+
+    #[cfg(feature = "threads")]
+    impl GroupReceive for Ready {
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(7))
+        }
+
+        fn read_ready(&mut self) -> ReadyRead {
+            self.reads += 1;
+            self.answer
+        }
+
+        fn close(&mut self) {}
+    }
+
+    /// A ready read receives once from a half whose own input the wait found ready, and answers
+    /// what the half found; a wait that found only another input does not read the half. Turned
+    /// red by a read that asks every group's half whatever the wait found (`ready_read` without
+    /// its match), a receive that answers nothing for each group the wait did not find.
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_ready_read_reads_only_the_half_whose_input_the_wait_found() {
+        let mut half = Ready {
+            answer: ReadyRead::Kept,
+            reads: 0,
+        };
+        let other = [LinkWait::input(WaitOn::Socket(8))];
+        assert_eq!(ready_read(&mut half, &other), None);
+        assert_eq!(half.reads, 0, "another input's wait reads nothing");
+        let both = [
+            LinkWait::input(WaitOn::Socket(8)),
+            LinkWait::input(WaitOn::Socket(7)),
+        ];
+        assert_eq!(ready_read(&mut half, &both), Some(ReadyRead::Kept));
+        assert_eq!(half.reads, 1);
+        half.answer = ReadyRead::Nothing;
+        assert_eq!(ready_read(&mut half, &both), Some(ReadyRead::Nothing));
+        assert_eq!(half.reads, 2);
+    }
+
+    /// A step bound to a number leaves the mark of input where its reads end on it; the step of
+    /// one ready datagram reads that one and leaves no mark, so a quiet run's next wait tells
+    /// whether more is queued. Turned red by a ready step that marks (`StepReads::bound`), which
+    /// would end the quiet run at each datagram, or one that reads past its datagram.
+    #[test]
+    fn a_ready_step_reads_one_datagram_and_leaves_no_mark() {
+        let most = core::num::NonZeroUsize::MIN.saturating_add(15);
+        assert_eq!(StepReads::UpTo(most).bound(), (most, true));
+        #[cfg(feature = "threads")]
+        assert_eq!(
+            StepReads::Ready.bound(),
+            (core::num::NonZeroUsize::MIN, false)
         );
     }
 
