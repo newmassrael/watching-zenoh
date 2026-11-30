@@ -563,6 +563,38 @@ the actions' table in the direct form (`TransportState::actions_cells`, the aren
 table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
 tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
 
+**TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
+not a plan step alone, because what reaches the link today is three counted handles on one cell
+that the stack claims, and none of them is the engine's to choose:
+
+- the stack claims the cell: `IpLinks::begin_initiator` and a port's accept open every variant
+  through `LinkPlace::tcp`, `tls` and `udp` into `LinkPlace::cells` (`N::Cells`, the session's lent
+  table, copied into the stack's `LinkShape` at `lend_cells`), and `SessionLinks::begin_initiator`
+  (`to: Locator`) names no place, so no caller can hand it the row's;
+- the pump reads the link through `PumpFields::link` and the gates' `gated_link`, a
+  `CellRc<K::Link, N>` (`crates/wz-runtime-coop/src/transport/state.rs` @ `struct WireBuilt`);
+- the send reaches it through the gate since TL1bc, and `RowCell` keeps the cell for that.
+
+So TL3 is twin-areas 9.5's TL1a and TL1b (the handles of `OpenedLink`, `SharedPump`, `PumpFields`,
+the gates and `Wire` generic over a handle that counts nothing, and `ClosedSet`'s handle a pointer
+into the face's place) followed by the open into a place: `SessionLinks::begin_initiator` and the
+listener's accept take the place the variant is written in, which every stack of 2.1 implements
+(a dozen implementors and their test stand-ins). The plan half of TL3 (an endpoint read once into a
+`Copy` value at the open) is apart from both and moves only the dial's re-reading of its text.
+
+The stages, each a commit that builds and keeps its tests:
+
+| stage | change | crates |
+|---|---|---|
+| TL3a | the pump's and the gates' link a handle type of the set (`SharedPump::Handle`), `CellRc` for every stack: the seam, no byte moves | wz-runtime-coop (`session_drive`, `transport/state`, `faces`), wz-capi-coop (`LinkCalls` impls), wz-session-mcu |
+| TL3b | the open into a place: `SessionLinks::begin_initiator` and `LinkListener::accept` given where the variant is written (`OpenPlace`: a cell of the table, or a row's room), every stack writing as it writes into a cell now | wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-session-mcu, wz-session-lwip, wz-runtime-zephyr, wz-fuzz |
+| TL3c | the direct face's room for its link: `ClosedSet`'s handle a pointer into it, the gate the row's own word; `RowCell`, the parts' `_held` and the cell's claim for a face's link go | wz-runtime-coop, wz-capi-coop |
+| TL3d | the plan read at the open (`EndpointTexts` rows read once into a `DialTarget` row), a refused text refused at the open before any socket | wz-runtime-coop, wz-capi-coop |
+
+TL3a and TL3b each change a trait every stack implements, with no byte moved until TL3c; twin-areas
+9.5 records them as not to be written without a compiler at hand. Taken here only on the main
+session's word.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
