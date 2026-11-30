@@ -367,9 +367,12 @@ pub fn run() -> i32 {
         #[cfg(feature = "tls")]
         arena_reported: 0,
     };
-    match start(&mut port) {
-        Ok(mut running) => running.drive(&mut port),
-        Err(code) => code,
+    // Driven where `start` handed it back: moved out of the `Result`, the node was a second copy in
+    // this frame, which is under every call the node makes.
+    let mut started = start(&mut port);
+    match &mut started {
+        Ok(running) => running.drive(&mut port),
+        Err(code) => *code,
     }
 }
 
