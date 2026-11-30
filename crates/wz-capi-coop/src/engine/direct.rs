@@ -64,6 +64,7 @@ use wz_runtime_coop::faces::{
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::session_drive::LinkOpenError;
+use wz_runtime_coop::session_runtime::RowCell;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
@@ -72,6 +73,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{carry, LinkInput, LinkIo, Refused, SessionEnded};
+use wz_session_core::row_link::{RowGate, RowPlace};
 
 use super::registry::Planes;
 #[cfg(any(
@@ -1179,9 +1181,24 @@ pub(super) const DECIDING: usize = usize::MAX - 4;
 const QUIET_RUN: usize = 8;
 
 /// The word a link's session keeps its due in, as the session's lock kind makes it; a group's
-/// session keeps its own due in its row's word of the same kind.
-#[cfg(any(feature = "listen", feature = "group"))]
+/// session keeps its own due in its row's word of the same kind, and a face's gate on its link the
+/// link's generation (`FaceGate`).
 pub(super) type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Word;
+
+/// A face row's gate on its link (`DirectFace::gate`): every send of the link's session resolves
+/// the link through it, and the read retires it before the link goes (`DirectSlot::drop_pump`), so
+/// a send that holds the face's place across the link's loss finds no link and answers that its
+/// writer went.
+pub(super) struct FaceGate(RowGate<LinkWord>);
+
+// SAFETY: an atomic word is written and read from any thread. A cell word is the confined form's
+// (`UnderCoreLock`), whose links' values are reached under the session's lock alone: the gate is
+// placed and retired by the read under that lock, and a send resolves through it only under it.
+unsafe impl Sync for FaceGate {}
+
+/// The cell the face's link lies in, which the face's send part keeps until no send holds the
+/// link (`DirectParts::held`), its drop retiring the face's gate before the link goes.
+type LinkCellOf<L> = RowCell<SinkOf<L>, LinkCount, LinkWord>;
 
 /// A face row's due word (`DirectFace::due_word`): the session lock kind's word, owned by the row
 /// and lent to each link the row holds (`wz_session_core::due_word`), so the face table holds the
@@ -1713,12 +1730,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for DialHeld<'_, L, 
 pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The link's session, which the session's sends are lent.
     wire: Option<Wire<C, SinkOf<L>>>,
+    /// The cell the link lies in, kept until the parts go: a send that holds the place reads the
+    /// link through the face's gate, and the parts go only with the place free of every send.
+    /// Declared after the wire, so the session's actions go before the link does. Never read:
+    /// what it keeps is its drop.
+    _held: Option<LinkCellOf<L>>,
     of: PhantomData<fn() -> L>,
 }
 
-// SAFETY: the one handle on a cell of the link that the parts hold (the wire's actions) is made by
-// the link's making (`CoopEngine::place_link_session`), under the session's lock with the read's
-// slot held, and dropped by the read with its slot held too (`DirectSlot::drop_link`): the
+// SAFETY: the handles on cells of the link that the parts hold (the wire's actions and the link's
+// own cell, `Self::_held`) are made by the link's making (`CoopEngine::place_link_session`), under
+// the session's lock with the read's slot held, and dropped by the read with its slot held too
+// (`DirectSlot::drop_link`, `DirectSlot::pay_site`): the
 // session's record of the face holds a handle on the place, none on the parts, and a send reaches
 // the wire only through a hold of the place; the one handle the record keeps on a cell of the link
 // (`resource-snapshot`, the actions', `KernelCount`) is made and dropped under the session's lock.
@@ -1732,10 +1755,12 @@ pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> 
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceParts for DirectParts<L, C> {}
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
-    /// The parts of the link whose wire is `wire`.
-    fn holding(wire: Wire<C, SinkOf<L>>) -> Self {
+    /// The parts of the link whose wire is `wire`, the link's cell `held` where the face's gate
+    /// holds the link.
+    fn holding(wire: Wire<C, SinkOf<L>>, held: Option<LinkCellOf<L>>) -> Self {
         Self {
             wire: Some(wire),
+            _held: held,
             of: PhantomData,
         }
     }
@@ -1820,9 +1845,15 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     noted_us: u64,
     /// The change of the face's send place a look at the life made under the session's lock and
     /// found held by another thread: the place emptied (`Some(None)`) or given these parts, the
-    /// ones it holds let go of. Carried out once the lock is let go of (`Self::pay_site`).
+    /// ones it holds let go of. Carried out once the lock is let go of (`Self::pay_site`). The
+    /// parts the place still holds keep the last link's cell until then (`DirectParts::_held`),
+    /// so a send that holds the place reads it whole while the face's gate already answers every
+    /// resolve after the retire with no link.
     #[cfg(feature = "threads")]
     site_owed: Option<Option<FaceHeld<DirectParts<L, C>>>>,
+    /// The face's gate's handle on the link the pump steps, retired as the pump goes
+    /// (`Self::drop_pump`): `None` while no link of the gate's is placed.
+    placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
     /// The session of the group whose place the row is, from the first seat its joins owed the row
     /// (`Self::seat_group`); `None` in the row of every other place.
     #[cfg(feature = "group")]
@@ -1899,6 +1930,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with
     /// it. The wire stays, for the session's record of the link to close.
     fn drop_pump(&mut self) {
+        // Every send that resolves the link from here on finds none, a send that holds the place
+        // now among them, before anything of the link goes.
+        if let Some(placed) = self.placed.take() {
+            placed.retire();
+        }
         if self.records.take().is_some() {
             // SAFETY: the records are held exactly while the pump is written in its place
             // (`CoopEngine::place_link_session`), and no step of it is under way: a step holds
@@ -2318,6 +2354,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// microseconds; read only while `quiet` is set.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     quiet_until_us: AtomicU64,
+    /// The gate every send of the face's link resolves the link through (`FaceGate`): in the face,
+    /// which stays where it lies for the engine's life. Declared last, so it is dropped after
+    /// every part of the face whose drop may resolve a handle on it (the slot's, the send
+    /// place's, the record's).
+    gate: FaceGate,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> {
@@ -2357,6 +2398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                         noted_us: u64::MAX,
                         #[cfg(feature = "threads")]
                         site_owed: None,
+                        placed: None,
                         #[cfg(feature = "group")]
                         group: None,
                         #[cfg(all(
@@ -2369,6 +2411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                     }))
                 },
             );
+            addr_of_mut!((*at).gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).site).write(FaceSite::empty());
             addr_of_mut!((*at).end).write(EndFlags::default());
             #[cfg(wz_face_places)]
@@ -4987,13 +5030,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
+                // Every send of the link's session resolves it through the face's gate, which the
+                // drop of the last link retired.
+                gate: Some(&face.gate.0),
             },
         )?;
         let PlacedWire {
             wire,
             dispatch,
             pump: _,
+            held,
         } = placed;
+        slot.placed = held.as_ref().map(RowCell::place);
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -5018,8 +5066,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, and what was owed to the last link is let go of
         // (`FaceSite::hold`).
-        let carried = OnThisThread(wire);
-        let parts = FaceHeld::gather(move || DirectParts::holding(carried.get()));
+        let carried = OnThisThread((wire, held));
+        let parts = FaceHeld::gather(move || {
+            let (wire, held) = carried.get();
+            DirectParts::holding(wire, held)
+        });
         slot.fill_site(&face.site, parts);
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.

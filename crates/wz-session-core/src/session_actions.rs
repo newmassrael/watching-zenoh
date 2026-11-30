@@ -3653,7 +3653,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let place = R::place_link(driver);
+        Self::build_placed(R::place_link(driver), params, clock, hold)
+    }
+
+    /// [`Self::build_held`] over a link its holder placed itself: a place the runtime's holder made
+    /// where it keeps the link (a face's row), which every send resolves and which resolves to
+    /// nothing once the holder retired the link.
+    #[cfg(not(feature = "session-slot"))]
+    pub fn build_placed<E>(
+        place: R::LinkPlace,
+        params: SessionInitParams,
+        clock: T,
+        hold: impl FnOnce(
+            HalvesMaking<R, T>,
+        ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
+    ) -> Result<Self, E> {
         let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
         let seed = LinkSeed::open(&facts);
         let (link, core) = hold(HalvesMaking {

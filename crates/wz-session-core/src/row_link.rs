@@ -16,6 +16,11 @@
 //! The generation and the place's state are one word of the face's lock kind (a `WordCell`: an
 //! atomic where the faces are reached from several threads, a cell where one thread reaches them),
 //! written only by a holder of the row.
+//!
+//! A row whose link's bytes still lie in a cell of their own keeps the generation alone, in a
+//! [`RowGate`]: its handle ([`RowPlace`]) names the gate's word and where the bytes lie, and
+//! resolves to them while the gate holds its generation live. The bytes are kept by the cell's
+//! owner until the gate was retired and no resolve made before the retire is in use.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -356,6 +361,137 @@ impl<E, W: WordCell> Drop for RowHold<'_, E, W> {
     }
 }
 
+/// A row's gate on a link whose bytes lie apart from the row, in a cell their owner keeps: the
+/// generation the link was placed at and whether it is live, as one word of the face's lock kind.
+/// A handle on the gate ([`RowPlace`]) resolves to the link while the gate holds the handle's
+/// generation live and to nothing after, so a holder kept past the link reads no byte of it. The
+/// gate is placed and retired by its row's one placer.
+pub struct RowGate<W: WordCell> {
+    word: W,
+}
+
+impl<W: WordCell> RowGate<W> {
+    /// A gate that holds no link, at the first generation.
+    pub fn empty() -> Self {
+        Self {
+            word: W::new(EMPTY),
+        }
+    }
+
+    /// Whether the gate holds a link not retired.
+    pub fn is_live(&self) -> bool {
+        self.word.load(Ordering::Acquire) & STATE == LIVE
+    }
+
+    /// Hold `link` at a new generation and answer its handle. A link the gate still held live is
+    /// retired by the placement: every handle on it resolves to nothing from here on.
+    ///
+    /// # Safety
+    ///
+    /// The gate stays where it lies while any copy of the answer is held, and `link` is valid for
+    /// shared reads until the gate is retired ([`Self::retire`], or the next placement). Its
+    /// bytes are let go of only after that retire, by a holder that excludes every use of a borrow
+    /// a resolve handed out before it (the face's read slot and its send place).
+    pub unsafe fn place<D: ?Sized>(&self, link: NonNull<D>) -> RowPlace<D, W> {
+        let live = next_generation(self.word.load(Ordering::Acquire), LIVE);
+        self.word.store(live, Ordering::Release);
+        RowPlace {
+            word: NonNull::from(&self.word),
+            at: live,
+            link,
+        }
+    }
+
+    /// Retire the live link: the generation moves, so every handle on it resolves to nothing from
+    /// here on. `false`, nothing moved, when the gate holds no live link.
+    pub fn retire(&self) -> bool {
+        let word = self.word.load(Ordering::Acquire);
+        if word & STATE != LIVE {
+            return false;
+        }
+        self.word
+            .store(next_generation(word, OWED), Ordering::Release);
+        true
+    }
+}
+
+/// A holder's handle on the link a [`RowGate`] holds, read as `D`: the gate's word, the generation
+/// the link was placed at and where its bytes lie. It counts nothing and keeps nothing alive; it
+/// resolves to the link while the gate holds that generation live.
+pub struct RowPlace<D: ?Sized, W: WordCell> {
+    word: NonNull<W>,
+    at: u64,
+    link: NonNull<D>,
+}
+
+impl<D: ?Sized, W: WordCell> RowPlace<D, W> {
+    /// The link the handle names, while its gate holds the generation the handle was taken at;
+    /// `None` once the gate left it. A stale handle reads the gate's word alone, never the bytes.
+    #[inline]
+    pub fn resolve(&self) -> Option<&D> {
+        // SAFETY: the gate lies where it lay when the handle was taken (`RowGate::place`).
+        let word = unsafe { self.word.as_ref() };
+        if word.load(Ordering::Acquire) != self.at {
+            return None;
+        }
+        // SAFETY: the generation is live, so the bytes are not let go of yet, and they are let go
+        // of only by a holder that excludes the use of this borrow (`RowGate::place`).
+        Some(unsafe { self.link.as_ref() })
+    }
+
+    /// Retire the link the handle names, while its gate still holds it live: every handle on it
+    /// resolves to nothing from here on. `false`, nothing moved, once the gate left the handle's
+    /// generation (retired already, or placed with the next link). Made by the row's one placer,
+    /// as a placement is.
+    pub fn retire(&self) -> bool {
+        // SAFETY: as in `Self::resolve`.
+        let word = unsafe { self.word.as_ref() };
+        word.compare_exchange(
+            self.at,
+            next_generation(self.at, OWED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    }
+
+    /// Whether the handle was taken from `gate`.
+    pub fn of(&self, gate: &RowGate<W>) -> bool {
+        core::ptr::eq(self.word.as_ptr(), &gate.word)
+    }
+}
+
+impl<D: ?Sized, W: WordCell> Clone for RowPlace<D, W> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: ?Sized, W: WordCell> Copy for RowPlace<D, W> {}
+
+impl<D: ?Sized, W: WordCell> PartialEq for RowPlace<D, W> {
+    fn eq(&self, other: &Self) -> bool {
+        self.word == other.word && self.at == other.at
+    }
+}
+
+impl<D: ?Sized, W: WordCell> Eq for RowPlace<D, W> {}
+
+impl<D: ?Sized, W: WordCell> core::fmt::Debug for RowPlace<D, W> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RowPlace")
+            .field("word", &self.word)
+            .field("at", &self.at)
+            .finish()
+    }
+}
+
+// SAFETY: a handle reaches its gate's word by a load (`W: Sync`) and hands out a shared borrow of
+// the link (`D: Sync`), as a shared borrow of the gate and the link would.
+unsafe impl<D: ?Sized + Send + Sync, W: WordCell + Sync> Send for RowPlace<D, W> {}
+// SAFETY: as for `Send`.
+unsafe impl<D: ?Sized + Send + Sync, W: WordCell + Sync> Sync for RowPlace<D, W> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,5 +784,158 @@ mod tests {
         // SAFETY: as above.
         assert!(unsafe { moved[0].reclaim() });
         assert_eq!(drops.get(), 1);
+    }
+
+    /// A link read as a trait object of it.
+    trait Named {
+        fn name(&self) -> u32;
+    }
+
+    impl Named for Counted<'_> {
+        fn name(&self) -> u32 {
+            self.name
+        }
+    }
+
+    /// A gate's handle resolves to the link while the gate holds its generation, and to nothing
+    /// once it was retired or the gate placed the next link, whose handle is another. Turned red
+    /// by a resolve that does not compare the whole word, or a retire or placement that leaves the
+    /// generation where it was.
+    #[test]
+    fn a_stale_gate_handle_resolves_to_nothing() {
+        let drops = Cell::new(0);
+        let first_link = counted(1, &drops);
+        let next_link = counted(2, &drops);
+        let gate: RowGate<Cell<u64>> = RowGate::empty();
+        assert!(!gate.is_live());
+        // SAFETY: the gate and both links lie where they lie for the whole test.
+        let first = unsafe { gate.place(NonNull::from(&first_link)) };
+        assert!(gate.is_live() && first.of(&gate));
+        assert_eq!(first.resolve().map(|link| link.name), Some(1));
+
+        assert!(gate.retire());
+        assert!(
+            first.resolve().is_none(),
+            "a retired link resolves to nothing"
+        );
+        assert!(!gate.retire(), "a gate with no live link retires nothing");
+
+        // SAFETY: as above.
+        let next = unsafe { gate.place(NonNull::from(&next_link)) };
+        assert!(
+            first.resolve().is_none(),
+            "the old generation names nothing"
+        );
+        assert_eq!(next.resolve().map(|link| link.name), Some(2));
+        assert_ne!(first, next);
+
+        // SAFETY: as above.
+        let third = unsafe { gate.place(NonNull::from(&first_link)) };
+        assert!(
+            next.resolve().is_none(),
+            "a placement over a live link retires it"
+        );
+        assert_eq!(third.resolve().map(|link| link.name), Some(1));
+        assert_eq!(drops.get(), 0, "the gate drops no link");
+    }
+
+    /// A handle retires the link it names and no other: after the gate placed the next link, the
+    /// old handle's retire moves nothing and the next link stays live. Turned red by a retire that
+    /// moves the gate whatever generation it holds.
+    #[test]
+    fn a_handle_retires_its_own_generation_alone() {
+        let drops = Cell::new(0);
+        let first_link = counted(1, &drops);
+        let next_link = counted(2, &drops);
+        let gate: RowGate<Cell<u64>> = RowGate::empty();
+        // SAFETY: the gate and both links lie where they lie for the whole test.
+        let first = unsafe { gate.place(NonNull::from(&first_link)) };
+        // SAFETY: as above.
+        let next = unsafe { gate.place(NonNull::from(&next_link)) };
+        assert!(
+            !first.retire(),
+            "the gate left the first handle's generation"
+        );
+        assert_eq!(next.resolve().map(|link| link.name), Some(2));
+        assert!(next.retire());
+        assert!(next.resolve().is_none() && !gate.is_live());
+        assert!(!next.retire(), "a retired handle retires nothing more");
+    }
+
+    /// A handle that reads the link as a trait object resolves as one of its own type does, and a
+    /// handle of another gate is told apart.
+    #[test]
+    fn a_gate_handle_reads_the_link_as_a_trait_object() {
+        let drops = Cell::new(0);
+        let link = counted(7, &drops);
+        let gate: RowGate<Cell<u64>> = RowGate::empty();
+        let other: RowGate<Cell<u64>> = RowGate::empty();
+        let named: NonNull<dyn Named + '_> = NonNull::from(&link);
+        // SAFETY: the gate and the link lie where they lie for the whole test.
+        let place = unsafe { gate.place(named) };
+        assert_eq!(place.resolve().map(|link| link.name()), Some(7));
+        assert!(place.of(&gate) && !place.of(&other));
+        assert!(gate.retire());
+        assert!(place.resolve().is_none());
+    }
+
+    /// The order a face's link is let go of when a sender on another thread holds its send place:
+    /// the gate retired while the sender's resolve is in use, the sender's next resolve finding
+    /// nothing, and the bytes let go of only once the sender let go of the place, after which a
+    /// resolve of the stale handle still reads the gate alone. Turned red by a resolve that reads
+    /// the link before it compares the generation (a read of the freed box, which a run under
+    /// Miri reports), or by a retire that leaves the generation where it was.
+    #[cfg(target_has_atomic = "64")]
+    #[test]
+    fn a_sender_that_holds_the_place_across_the_retire_finds_the_link_gone() {
+        use std::boxed::Box;
+        use std::sync::{mpsc, Mutex};
+
+        /// The face's send place, and in it the parts that keep the link's bytes.
+        struct Parts(Option<Box<u32>>);
+
+        let gate: RowGate<AtomicU64> = RowGate::empty();
+        let place_lock = Mutex::new(Parts(Some(Box::new(41))));
+        let link = {
+            let parts = place_lock.lock().expect("the place is free");
+            let bytes: &u32 = parts.0.as_deref().expect("the parts hold the link");
+            // SAFETY: the gate lies here for the whole test; the bytes lie in the box the parts
+            // hold, let go of below only after the retire and with the place held.
+            unsafe { gate.place(NonNull::from(bytes)) }
+        };
+
+        let (held_tx, held_rx) = mpsc::channel();
+        let (retired_tx, retired_rx) = mpsc::channel::<()>();
+        let shared_place = &place_lock;
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(move || {
+                let _place = shared_place.lock().expect("the place is free");
+                let before = link.resolve().copied();
+                held_tx.send(before).expect("the reader waits");
+                retired_rx.recv().expect("the retire is told");
+                link.resolve().copied()
+            });
+            assert_eq!(held_rx.recv().expect("the sender resolved"), Some(41));
+            // The read slot's drop of the link: the gate retired, then the place tried and found
+            // held, so the parts are owed to the pay.
+            assert!(gate.retire());
+            assert!(
+                shared_place.try_lock().is_err(),
+                "the sender holds the place"
+            );
+            retired_tx.send(()).expect("the sender waits");
+            assert_eq!(
+                sender.join().expect("the sender ran"),
+                None,
+                "a send after the retire answers that its writer went"
+            );
+        });
+
+        // The pay: the place taken, the parts and the bytes in them let go of.
+        place_lock.lock().expect("the place is free").0 = None;
+        assert!(
+            link.resolve().is_none(),
+            "a stale handle reads the gate alone"
+        );
     }
 }
