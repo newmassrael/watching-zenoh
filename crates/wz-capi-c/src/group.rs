@@ -792,10 +792,9 @@ pub unsafe extern "C" fn wz_capi_c_closure_group_event_drop(
     unsafe { wz_capi_c_owned_closure_group_event_t::release(this_) }
 }
 
-/// The event closure as the aggregate holds it. `Send` by construction (the
-/// context is a `SendPtr`), which is all a sink needs: the aggregate calls it
-/// under its sink mutex, so two calls on one context never overlap, and from
-/// the wz APPLICATION runtime, never from the C application thread.
+/// The event closure as the aggregate holds it: the aggregate calls it under its
+/// sink mutex, so two calls on one context never overlap, and from the wz
+/// APPLICATION runtime, never from the C application thread.
 type CEventClosure = FfiClosure<wz_capi_c_closure_group_event_callback_t>;
 
 // ---------------------------------------------------------------------------
@@ -889,7 +888,7 @@ pub unsafe extern "C" fn wz_capi_c_group_event_member(
 
 /// Hand one event to the C closure.
 fn deliver_event(closure: &CEventClosure, event: &GroupEvent) {
-    let Some(call) = closure.call else {
+    let Some(call) = closure.callback() else {
         return;
     };
     let state = match event {
@@ -908,7 +907,7 @@ fn deliver_event(closure: &CEventClosure, event: &GroupEvent) {
             s as *const wz_capi_c_owned_member_t as *const wz_capi_c_loaned_member_t
         }),
     };
-    let ctx = closure.context.0;
+    let ctx = closure.context();
     // SAFETY: the C closure's contract; an unwind across `extern "C"` is UB.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         call(&lent, ctx);
@@ -1155,14 +1154,14 @@ pub unsafe extern "C" fn wz_capi_c_group_view(
         let Some(group) = (unsafe { group_state(this_) }) else {
             return Z_ENULL;
         };
-        if let Some(call) = closure.call {
+        if let Some(call) = closure.callback() {
             for member in group.agg.view() {
                 let state = MemberState {
                     member,
                     priority: Priority::DEFAULT,
                 };
                 let slot = borrowed_member(&state);
-                let ctx = closure.context.0;
+                let ctx = closure.context();
                 // SAFETY: the C closure's contract; an unwind is caught.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                     call(

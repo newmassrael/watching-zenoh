@@ -69,6 +69,16 @@ impl SessionHandle {
         }
     }
 
+    /// The session as the port's engine: the registry's or the node's, which every declaration
+    /// of an entity goes through, whatever holds the session.
+    pub(crate) fn engine(&self) -> std::sync::Arc<dyn wz_capi_port::SessionEngine> {
+        match self {
+            Self::Registry(state) => state.shared.as_engine(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.as_engine(),
+        }
+    }
+
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
     pub(crate) fn zid(&self) -> [u8; 16] {
         match self {
