@@ -368,27 +368,7 @@ mod tests {
                 max_iters: None,
             },
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    for m in messages {
-                        match m {
-                            NetworkMessage::Declare(_) => {
-                                router_sees.declares.set(router_sees.declares.get() + 1)
-                            }
-                            NetworkMessage::Response(_) => {
-                                router_sees.responses.set(router_sees.responses.get() + 1)
-                            }
-                            NetworkMessage::ResponseFinal(_) => {
-                                router_sees.finals.set(router_sees.finals.get() + 1)
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                // A record the router's session reads where its frame lies, counted as its owned
-                // form is: a Response on every in-place receive, a Declare and a ResponseFinal
-                // where the build lends its control records.
+                // A record the router's session reads where its frame lies, counted by its kind.
                 if let IterationEvent::InPlace(record) = event {
                     if record.declare().is_some() {
                         router_sees.declares.set(router_sees.declares.get() + 1)
@@ -479,7 +459,9 @@ mod tests {
             .map(|(_, session)| session.actions().clone())
             .expect("the session");
         let mut on_event = dispatch_to(node.observer().clone(), actions);
-        on_event(IterationEvent::Poll(&get("@/test/status", 1)));
+        crate::lend_frame(&get("@/test/status", 1), |event| {
+            on_event(event);
+        });
         settle(&mut node);
         std::assert_eq!(seen.responses.get(), 1, "the router received the reply");
         std::assert_eq!(seen.finals.get(), 1, "and the final that closes the query");
