@@ -31,7 +31,7 @@ use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
 
 use crate::group::MulticastSocket;
-use crate::interfaces::{self, IfaceResolveError};
+use crate::interfaces::{self, IfaceResolveError, Kept};
 
 /// Whether a same-host member of a group observes what a socket sends, as the
 /// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does.
@@ -240,6 +240,15 @@ fn v6_of(address: IpAddr) -> Option<Ipv6Addr> {
     }
 }
 
+/// The first answer a question kept in `held`, the buffer it was handed.
+fn first_kept<T: Copy>(held: &[T], kept: Kept) -> Option<T> {
+    held.get(..kept.len)?.first().copied()
+}
+
+/// How many holders of an `#iface=` address are read before the refusal says how many there are:
+/// one names the interface, and past that the count is told up to this many.
+const HOLDERS_TOLD: usize = 8;
+
 /// The warning of an `#iface=` this host cannot resolve: the socket is left on the system's
 /// interface, as a locator with no key is, and the key is never silently dropped.
 fn unresolved(iface: &str) {
@@ -258,13 +267,10 @@ fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
     if read_ipv6_addr(iface.as_bytes()).is_some() {
         return Err(PlanError::IfaceFamily);
     }
-    match interfaces::unicast_addresses_of_interface(iface) {
-        Ok(addresses) => addresses
-            .iter()
-            .find_map(|address| match address {
-                IpAddr::V4(v4) => Some(*v4),
-                IpAddr::V6(_) => None,
-            })
+    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv4, &mut first) {
+        Ok(kept) => first_kept(&first, kept)
+            .and_then(v4_of)
             .map(Some)
             .ok_or(PlanError::IfaceHoldsNoAddress),
         Err(IfaceResolveError::Undetermined) => {
@@ -283,11 +289,13 @@ fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
         return Err(PlanError::IfaceFamily);
     }
     if let Some(address) = read_ipv6_addr(iface.as_bytes()) {
-        return match interfaces::interface_indices_of_address(IpAddr::V6(address)) {
-            Ok(holders) => match holders.as_slice() {
-                [index] => Ok(Some(*index)),
-                several => Err(PlanError::IfaceHolders(several.len())),
-            },
+        let mut holders = [0u32; HOLDERS_TOLD];
+        return match interfaces::interface_indices_of_address(IpAddr::V6(address), &mut holders) {
+            Ok(Kept {
+                len: 1,
+                more: false,
+            }) => Ok(holders.first().copied()),
+            Ok(kept) => Err(PlanError::IfaceHolders(kept.len)),
             Err(IfaceResolveError::Undetermined) => {
                 unresolved(iface);
                 Ok(None)
@@ -295,17 +303,16 @@ fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
             Err(e) => Err(PlanError::Iface(e)),
         };
     }
-    match interfaces::unicast_addresses_of_interface(iface) {
-        Ok(addresses) if addresses.iter().any(IpAddr::is_ipv6) => {
-            match interfaces::interface_index_of_name(iface) {
-                Ok(index) => Ok(Some(index)),
-                Err(IfaceResolveError::Undetermined) => {
-                    unresolved(iface);
-                    Ok(None)
-                }
-                Err(e) => Err(PlanError::Iface(e)),
+    let mut first = [IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
+    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv6, &mut first) {
+        Ok(kept) if kept.len > 0 => match interfaces::interface_index_of_name(iface) {
+            Ok(index) => Ok(Some(index)),
+            Err(IfaceResolveError::Undetermined) => {
+                unresolved(iface);
+                Ok(None)
             }
-        }
+            Err(e) => Err(PlanError::Iface(e)),
+        },
         Ok(_) => Err(PlanError::IfaceHoldsNoAddress),
         Err(IfaceResolveError::Undetermined) => {
             unresolved(iface);
@@ -389,7 +396,7 @@ impl Plan {
     /// unicast addresses of the multicast interfaces and joins and sends on it. An interface the
     /// locator pinned is kept, an IPv6 plan is unchanged (upstream joins it on index 0), and a host
     /// with no such address stays on the system's choice.
-    fn with_link_default_iface(self, candidates: Option<Vec<IpAddr>>) -> Self {
+    fn with_link_default_iface(self, candidates: Option<&[IpAddr]>) -> Self {
         match self {
             Self::V4 {
                 group,
@@ -398,8 +405,8 @@ impl Plan {
             } => Self::V4 {
                 group,
                 iface: candidates.and_then(|addresses| {
-                    addresses.into_iter().find_map(|address| match address {
-                        IpAddr::V4(v4) if !v4.is_loopback() => Some(v4),
+                    addresses.iter().find_map(|address| match address {
+                        IpAddr::V4(v4) if !v4.is_loopback() => Some(*v4),
                         _ => None,
                     })
                 }),
@@ -414,7 +421,11 @@ impl Plan {
     /// One reading of the host's interfaces a plan, which both of a link's sockets are made from.
     fn for_link(self, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
         self.require_chosen_interface(cfg)?;
-        Ok(self.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces()))
+        // The first routable IPv4 address is the one the plan takes, so the walk keeps that alone.
+        let routable_v4 = |address: &IpAddr| matches!(address, IpAddr::V4(v4) if !v4.is_loopback());
+        let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+        let kept = interfaces::unicast_addresses_of_multicast_interfaces(&routable_v4, &mut first);
+        Ok(self.with_link_default_iface(kept.and_then(|kept| first.get(..kept.len))))
     }
 
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
@@ -495,6 +506,8 @@ impl Plan {
         }
         let v6 = matches!(self, Self::V6 { .. });
         let of_family = |ip: &IpAddr| ip.is_ipv6() == v6;
+        let routable = |ip: &IpAddr| !ip.is_loopback() && of_family(ip);
+        let mut first = [unspecified_like(address.ip())];
         let chosen = match (self, iface) {
             (
                 Self::V4 {
@@ -504,14 +517,12 @@ impl Plan {
             ) => Some(IpAddr::V4(*ip)),
             (Self::V6 { iface: Some(_), .. }, Some(name)) => match read_ip_addr(name.as_bytes()) {
                 Some(ip) => Some(ip).filter(of_family),
-                None => interfaces::unicast_addresses_of_interface(name)
+                None => interfaces::unicast_addresses_of_interface(name, &of_family, &mut first)
                     .ok()
-                    .and_then(|ips| ips.into_iter().find(of_family)),
+                    .and_then(|kept| first_kept(&first, kept)),
             },
-            _ => interfaces::unicast_addresses_of_multicast_interfaces().and_then(|ips| {
-                ips.into_iter()
-                    .find(|ip| !ip.is_loopback() && of_family(ip))
-            }),
+            _ => interfaces::unicast_addresses_of_multicast_interfaces(&routable, &mut first)
+                .and_then(|kept| first_kept(&first, kept)),
         };
         let Some(ip) = chosen else {
             return address;
@@ -524,9 +535,12 @@ impl Plan {
                     Self::V6 {
                         iface: Some(index), ..
                     } => Some(*index),
-                    _ => interfaces::interface_indices_of_address(ip)
-                        .ok()
-                        .and_then(|indices| indices.into_iter().next()),
+                    _ => {
+                        let mut index = [0u32];
+                        interfaces::interface_indices_of_address(ip, &mut index)
+                            .ok()
+                            .and_then(|kept| first_kept(&index, kept))
+                    }
                 };
                 match scope {
                     Some(scope) => v6address.set_scope_id(scope),
@@ -636,7 +650,7 @@ impl Plan {
 /// told without a host of that shape.
 fn link_egress_index_v6(
     local: SocketAddrV6,
-    holders: impl FnOnce(IpAddr) -> Result<Vec<u32>, IfaceResolveError>,
+    holders: impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
 ) -> Result<Option<u32>, PlanError> {
     if local.scope_id() != 0 {
         return Ok(Some(local.scope_id()));
@@ -644,9 +658,10 @@ fn link_egress_index_v6(
     if local.ip().is_unspecified() {
         return Ok(None);
     }
-    match holders(IpAddr::V6(*local.ip())) {
-        Ok(found) => match found.first() {
-            Some(index) => Ok(Some(*index)),
+    let mut first = [0u32];
+    match holders(IpAddr::V6(*local.ip()), &mut first) {
+        Ok(kept) => match first_kept(&first, kept) {
+            Some(index) => Ok(Some(index)),
             None => Err(PlanError::NoHolder(*local.ip())),
         },
         Err(IfaceResolveError::Undetermined) => Ok(None),
@@ -1525,12 +1540,12 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)),
         ]);
         assert_eq!(
-            v4_plan(None).with_link_default_iface(offered.clone()),
+            v4_plan(None).with_link_default_iface(offered.as_deref()),
             v4_plan(Some(Ipv4Addr::new(10, 0, 0, 5)))
         );
         let pinned = v4_plan(Some(Ipv4Addr::new(192, 0, 2, 1)));
         assert_eq!(
-            pinned.clone().with_link_default_iface(offered.clone()),
+            pinned.clone().with_link_default_iface(offered.as_deref()),
             pinned
         );
         assert_eq!(v4_plan(None).with_link_default_iface(None), v4_plan(None));
@@ -1539,7 +1554,7 @@ mod tests {
             iface: None,
             joins: Vec::new(),
         };
-        assert_eq!(v6.clone().with_link_default_iface(offered), v6);
+        assert_eq!(v6.clone().with_link_default_iface(offered.as_deref()), v6);
 
         let requires = SocketConfig {
             link_requires_iface: true,
@@ -1583,28 +1598,42 @@ mod tests {
     fn an_ipv6_link_leaves_by_the_interface_of_its_address() {
         let at =
             |text: &str, scope| SocketAddrV6::new(text.parse().expect("an address"), 0, 0, scope);
+        // The holders a lookup answers, folded into the buffer it is handed as the table's walk
+        // folds them: as many as fit, and whether one was left out.
+        let holding = |indices: &'static [u32]| {
+            move |_: IpAddr, out: &mut [u32]| {
+                let len = indices.len().min(out.len());
+                out[..len].copy_from_slice(&indices[..len]);
+                Ok::<Kept, IfaceResolveError>(Kept {
+                    len,
+                    more: indices.len() > len,
+                })
+            }
+        };
         assert_eq!(
-            link_egress_index_v6(at("fe80::1", 7), |_| panic!("a scope needs no lookup")),
+            link_egress_index_v6(at("fe80::1", 7), |_, _| panic!("a scope needs no lookup")),
             Ok(Some(7))
         );
         assert_eq!(
-            link_egress_index_v6(at("::", 0), |_| panic!("the wildcard needs no lookup")),
+            link_egress_index_v6(at("::", 0), |_, _| panic!("the wildcard needs no lookup")),
             Ok(None)
         );
         assert_eq!(
-            link_egress_index_v6(at("fd00::5", 0), |_| Ok(alloc::vec![4, 9])),
+            link_egress_index_v6(at("fd00::5", 0), holding(&[4, 9])),
             Ok(Some(4))
         );
         assert_eq!(
-            link_egress_index_v6(at("fd00::5", 0), |_| Ok(Vec::new())),
+            link_egress_index_v6(at("fd00::5", 0), holding(&[])),
             Err(PlanError::NoHolder("fd00::5".parse().expect("an address")))
         );
         assert_eq!(
-            link_egress_index_v6(at("fd00::5", 0), |_| Err(IfaceResolveError::Undetermined)),
+            link_egress_index_v6(at("fd00::5", 0), |_, _| Err(
+                IfaceResolveError::Undetermined
+            )),
             Ok(None)
         );
         assert_eq!(
-            link_egress_index_v6(at("fd00::5", 0), |_| Err(IfaceResolveError::NotUp)),
+            link_egress_index_v6(at("fd00::5", 0), |_, _| Err(IfaceResolveError::NotUp)),
             Err(PlanError::Holder(
                 "fd00::5".parse().expect("an address"),
                 IfaceResolveError::NotUp

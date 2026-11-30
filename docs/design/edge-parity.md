@@ -490,6 +490,7 @@ the reading.
 | step | removed | replaced by |
 |---|---|---|
 | T1 | from a build with `host-address-text` (`wz-capi-pico`'s `os-host`, the twin and the client): the core's address writer (`ipv6_text`, deleted, its loop now `put_ipv6_groups`; `put_ipv4`; the address branch of `address_text`) and reader (`ipv6_address`, `ipv6_groups`, `ipv4_address`, `Text::eat`), all compiled there for the tests alone; in every build, the cursor bodies of `read_socket_addr_v4` and `read_socket_addr_v6` | `host::write_ip` (`inet_ntop`) and `host::read` (`inet_pton`), Winsock's by DLL name on Windows; the socket readers split the brackets, scope and port and read the address once through the linked form; a build without the feature keeps the core's writer (`own_ip_text`) and reader (`own_ipv4_addr`, `own_ipv6_addr`) |
+| T2 | `FirstIpv4OfEach` and its `Iterator::next` (the re-walk of the earlier entries); the three walks that filled a `Vec` (`unicast_addresses_of_multicast_interfaces_in`, `unicast_addresses_of_interface_in`, `indices_of_address_in` over `impl Iterator`) and the free functions' `Vec` answers | `each_interface`, one walk of `getifaddrs`' list handing each entry to a visit; the four questions visits (`unicast_of_multicast_in`, `unicast_of_interface_in`, `indices_of_address_in`, `multicast_interfaces_in`) over a `Source` (the host's walk, or a table's rows in tests) that fold into the caller's buffer through `Fold`, answering `Kept { len, more }`; one per interface by its index, not its name; the multicast plan asks with a test (`keep`) and a buffer of one where it wants the first that suits it |
 
 T1's corpus (`address_text::corpus`) found one address the two forms write apart, outside the corpus
 the step names: an IPv4-compatible address (`::c000:280`), which the GNU C library writes
@@ -498,3 +499,6 @@ writer is left as it is, since a build whose links name their ends as zenoh does
 `Display`; the host form writes the library's text, as zenoh-pico does, and a test pins the
 difference on the GNU C library. Every address of the named corpus is written the same by both.
 
+T2 leaves one count approximate: a scouting window is handed one interface past the most it asks on
+(`WALKED`), so it still says it left interfaces out, but it counts one where more were. An
+`#iface=` address held by more than eight interfaces is refused as held by eight.
