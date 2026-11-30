@@ -521,3 +521,11 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   registry and engine surface that `declare_row` and `undeclare_row` sit in. D1 is written
   against S1's pump, and E1 against K4's face rows: written first, the same bodies would be
   written twice. P1, L1 and D3a (where `engine/told.rs` is free of U1) go first.
+- **P1.** Removed: the answer protocol (`Asked`) from every build whose faces' legs are sent
+  apart (`wz_face_places`): `put_on_faces` hands back the answer its one take decided (`None`
+  for a put no take decided), and `decide_alone` no longer reads or writes an `Asked`. A build
+  whose faces share one send place keeps `Asked` for its legs (`put_leg`), through
+  `Asked::answer_or`. Left: the three forms of a put (options, a plain put with its facts, a bare
+  put of its filter's way) and the plan kept beside the filter's row, which `tests/plain_put.rs`'s
+  counts still show saves a search per put; the faces' and groups' legs (P2). Tests:
+  `tests/plain_put.rs` @ `a_put_no_face_decides_is_answered_by_its_filter_under_one_take`.
