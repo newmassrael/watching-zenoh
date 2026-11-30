@@ -2708,9 +2708,9 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
 #[cfg(not(wz_round))]
 trait StepSends {
     /// The runtime the stage's transmit state is made in.
-    type Runtime: SessionRuntime;
+    type Runtime: SessionRuntime + 'static;
     /// The typed handle the stage reads its driver by.
-    type Driver: HeldFrame;
+    type Driver: HeldFrame + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
     fn lend(

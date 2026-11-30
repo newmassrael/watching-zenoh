@@ -14145,7 +14145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // known to be the get's last in its hold: the asker's own leg ends in the hold
                 // after the walk, which finds no group left.
                 let (rid, get) = match self.hold_leg(
-                    Dispatch::over(&mut core.session, &mut core.transport.links),
+                    Dispatch::over(&mut core.session),
                     &mut core.ledger,
                     &mut ask,
                     LegEntry {
@@ -14172,12 +14172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
-                    forget_unsent_leg(
-                        Dispatch::over(&mut core.session, &mut core.transport.links),
-                        GetKind::Query,
-                        face,
-                        get,
-                    );
+                    forget_unsent_leg(Dispatch::over(&mut core.session), GetKind::Query, face, get);
                     continue;
                 }
                 drop(guard);

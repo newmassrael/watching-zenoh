@@ -4973,7 +4973,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
     /// session not ended). How many groups' windows took it.
     #[cfg(feature = "group")]
-    fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
         if !self.joins_groups {
             return 0;
         }
