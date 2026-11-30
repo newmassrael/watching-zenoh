@@ -928,20 +928,20 @@ pub(super) struct Dispatch<'a> {
     /// The program's watches of what the peers declare, as the session's state holds them: what a
     /// dispatch tells them of a face's declarations is held for them.
     pub(super) watches: &'a super::DeclWatchesOf,
-    /// Where what the application's rows match goes: the session's round of deliveries and its
-    /// queryables' plane, as the session's state holds them.
-    pub(super) delivery: RoundDelivery,
+    /// Where what the application's rows match goes: the session's state's own handles of its
+    /// round of deliveries and its queryables' plane.
+    pub(super) delivery: &'a mut RoundDelivery,
     /// The face table, its type erased so a dispatch names no type of the engine's links.
     pub(super) faces: &'a mut dyn FaceSets,
 }
 
 impl<'a> Dispatch<'a> {
-    /// The parts, borrowed together, and the delivery.
+    /// The parts, borrowed together.
     pub(super) fn of(
         app: &'a mut App,
         registry: &'a mut Registry,
         watches: &'a super::DeclWatchesOf,
-        delivery: RoundDelivery,
+        delivery: &'a mut RoundDelivery,
         faces: &'a mut dyn FaceSets,
     ) -> Self {
         Self {
@@ -959,13 +959,9 @@ impl<'a> Dispatch<'a> {
             app,
             registry,
             decl_watches,
-            lane,
-            plane,
+            delivery,
             ..
         } = session;
-        // SAFETY: the dispatch holds the delivery no longer than its borrow of the state that owns
-        // the round and the plane.
-        let delivery = unsafe { RoundDelivery::of_state(lane, plane) };
         Self::of(app, registry, decl_watches, delivery, faces)
     }
 }
@@ -1118,7 +1114,7 @@ pub(super) struct Registered {
     app: NonNull<App>,
     registry: NonNull<Registry>,
     watches: NonNull<super::DeclWatchesOf>,
-    delivery: RoundDelivery,
+    delivery: NonNull<RoundDelivery>,
     faces: NonNull<dyn FaceSets>,
 }
 
@@ -1139,8 +1135,7 @@ impl Registered {
             app,
             registry,
             decl_watches,
-            lane,
-            plane,
+            delivery,
             ..
         } = session;
         let app: &mut App = app;
@@ -1149,9 +1144,7 @@ impl Registered {
             app: NonNull::from(app),
             registry: NonNull::from(registry),
             watches: NonNull::from(&*decl_watches),
-            // SAFETY: the caller's contract: the value, and the delivery with it, is let go of
-            // before the borrow of the state that owns the round and the plane ends.
-            delivery: unsafe { RoundDelivery::of_state(lane, plane) },
+            delivery: NonNull::from(delivery),
             faces: NonNull::from(faces),
         }
     }
@@ -1166,7 +1159,7 @@ impl Registered {
                 self.app.as_mut(),
                 self.registry.as_mut(),
                 self.watches.as_ref(),
-                self.delivery.clone(),
+                self.delivery.as_mut(),
                 self.faces.as_mut(),
             )
         }
@@ -1822,19 +1815,20 @@ impl Dispatch<'_> {
         {
             self.registry.face_lookups += 1;
         }
+        #[cfg(feature = "liveliness-get")]
+        let legs = &self.registry.legs;
         let Self {
             app,
-            registry,
             delivery,
             faces,
             ..
         } = self;
         faces.split_with(face, &mut |set, others| {
             #[cfg(feature = "liveliness-get")]
-            let mut asks = SnapshotAsks::of(&registry.legs, set.legs.snapshots);
+            let mut asks = SnapshotAsks::of(legs, set.legs.snapshots);
             #[cfg(not(feature = "liveliness-get"))]
             let mut asks = NoRequesters;
-            with(app, delivery, set, &mut asks, others)
+            with(app, &mut **delivery, set, &mut asks, others)
         })
     }
 
@@ -1987,7 +1981,7 @@ impl Dispatch<'_> {
     ) -> usize {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut self.app.tables,
-            &mut self.delivery,
+            &mut *self.delivery,
             sample,
         )
     }
@@ -2006,7 +2000,7 @@ impl Dispatch<'_> {
         let (_, queryables) = self.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(
             queryables,
-            &mut self.delivery,
+            &mut *self.delivery,
             envelope,
             keyexpr,
             query,
@@ -2749,6 +2743,7 @@ impl Dispatch<'_> {
             faces,
             ..
         } = self;
+        let delivery: &mut RoundDelivery = delivery;
         #[cfg(any(feature = "listen", feature = "group"))]
         let owed = &mut registry.owed;
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -2938,13 +2933,23 @@ pub(super) mod test_faces {
     };
 
     /// The declaration watches a test's session holds beside its registry, their events held in
-    /// `delivery`'s round.
+    /// `delivery`'s round. Built where a test hands a dispatch its watches: the registry's of a
+    /// lent arena, and the on-use form's of the tokens a lost face owes.
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ),
-        wz_round
+        wz_round,
+        any(
+            wz_lent,
+            all(
+                feature = "std",
+                feature = "liveliness",
+                wz_round,
+                any(feature = "listen", feature = "group")
+            )
+        )
     ))]
     pub(in crate::engine) fn watches_beside(
         delivery: &RoundDelivery,
@@ -2959,7 +2964,16 @@ pub(super) mod test_faces {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ),
-        not(wz_round)
+        not(wz_round),
+        any(
+            wz_lent,
+            all(
+                feature = "std",
+                feature = "liveliness",
+                wz_round,
+                any(feature = "listen", feature = "group")
+            )
+        )
     ))]
     pub(in crate::engine) fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
         crate::engine::decl_watch::DeclWatches::under(&SessionLimits::defaults())
@@ -2967,10 +2981,21 @@ pub(super) mod test_faces {
     }
 
     /// No declaration watch: the build watches none.
-    #[cfg(not(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )))]
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        any(
+            wz_lent,
+            all(
+                feature = "std",
+                feature = "liveliness",
+                wz_round,
+                any(feature = "listen", feature = "group")
+            )
+        )
+    ))]
     pub(in crate::engine) fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
         crate::engine::NoDeclWatches
     }
@@ -3405,7 +3430,7 @@ mod tests {
         /// The declaration watches a dispatch is handed beside the registry, as the session's
         /// state holds them.
         watches: crate::engine::DeclWatchesOf,
-        /// The delivery a dispatch is handed, as the session's state's round and plane make it.
+        /// The delivery the session's state would hold, which each dispatch borrows.
         delivery: RoundDelivery,
         arena: SessionArena,
         /// The key arena the registry's tables keep their keys in, lent from `arena`.
@@ -3844,6 +3869,8 @@ mod tests {
             arena: _arena,
             registry,
             app,
+            watches: _,
+            delivery: _,
         } = held;
         drop(app);
         assert_eq!(
@@ -4064,7 +4091,7 @@ mod tests {
                 &mut held.app,
                 &mut held.registry,
                 &held.watches,
-                held.delivery.clone(),
+                &mut held.delivery,
                 &mut faces
             )
             .retract_owed(&mut || false),
@@ -4092,7 +4119,7 @@ mod tests {
                     &mut held.app,
                     &mut held.registry,
                     &held.watches,
-                    held.delivery.clone(),
+                    &mut held.delivery,
                     &mut faces
                 )
                 .retract_owed(&mut || true),
@@ -4155,7 +4182,7 @@ mod tests {
                 &mut held.app,
                 &mut held.registry,
                 &held.watches,
-                held.delivery.clone(),
+                &mut held.delivery,
                 faces,
             );
             hand.with_face(face, false, &mut |_, _, _, _, others| {
@@ -4202,7 +4229,7 @@ mod tests {
             &mut held.app,
             &mut held.registry,
             &held.watches,
-            held.delivery.clone(),
+            &mut held.delivery,
             &mut faces,
         )
         .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
@@ -4216,7 +4243,7 @@ mod tests {
             &mut held.app,
             &mut held.registry,
             &held.watches,
-            held.delivery.clone(),
+            &mut held.delivery,
             &mut faces,
         )
         .hear_decl_link(|| {
@@ -4230,40 +4257,31 @@ mod tests {
         drop(faces);
     }
 
-    /// The delivery a dispatch is made of the session's state is that state's: what it hands the
-    /// round lies in the round the state owns, and what it hands the queryables in the state's
-    /// plane. Turned red by a delivery made of any round or plane but the ones handed to it.
+    /// A dispatch hands its planes the delivery it borrows, the one the session's state holds, and
+    /// no copy of it: what a plane offers the round goes through the state's own handles. Turned
+    /// red by a dispatch that hands `with` a delivery of its own.
     #[test]
-    fn a_dispatchs_delivery_is_the_session_states_own() {
-        #[cfg(wz_round)]
-        let lane = crate::round::leaked_placed(1);
-        #[cfg(not(wz_round))]
-        let lane = &();
-        // SAFETY: the plane lies in a box that is leaked, unmoved, and this owner is never dropped.
-        #[cfg(feature = "queryable")]
-        let plane = ManuallyDrop::new(unsafe {
-            wz_session_core::placed::Placed::written_at(
-                NonNull::from(alloc::boxed::Box::leak(super::super::query::leaked_plane(
-                    1,
-                ))),
-                |_| {},
-            )
-        });
-        #[cfg(not(feature = "queryable"))]
-        let plane = ManuallyDrop::new(());
-        // SAFETY: neither owner is ever dropped, so both outlive the delivery.
-        let delivery = unsafe { RoundDelivery::of_state(lane, &plane) };
-        #[cfg(wz_round)]
-        assert!(
-            core::ptr::eq(&*delivery.round, &**lane),
-            "the round the state owns"
+    fn a_dispatch_hands_its_planes_the_states_own_delivery() {
+        let mut held = held(1);
+        let mut faces = TestFaces::with_dial(&mut held.registry);
+        let dial = faces.held(DIAL_FACE);
+        let own = core::ptr::addr_of!(held.delivery);
+        let mut handed = None;
+        let mut hand = Dispatch::of(
+            &mut held.app,
+            &mut held.registry,
+            &held.watches,
+            &mut held.delivery,
+            &mut faces,
         );
-        #[cfg(feature = "queryable")]
         assert!(
-            core::ptr::eq(&*delivery.plane, &**plane),
-            "the plane the state owns"
+            hand.with_face(dial, false, &mut |_, delivery, _, _, _| {
+                handed = Some(core::ptr::eq(&*delivery, own));
+            }),
+            "CONTROL: the dial role's face is held"
         );
-        let _ = delivery;
+        assert_eq!(handed, Some(true), "the state's own delivery");
+        drop(faces);
     }
 
     /// A session that dials nothing builds its dial role's face a set of no rows, which takes no span

@@ -453,7 +453,7 @@ mod tests {
                     &mut app,
                     &mut registry,
                     &watches,
-                    delivery.clone(),
+                    &mut delivery,
                     &mut faces
                 )
                 .retract_owed(&mut || true),

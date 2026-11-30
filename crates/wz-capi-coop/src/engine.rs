@@ -979,7 +979,10 @@ struct SessionLent {
     /// The program's watches of what the peers declare, which the session's state keeps beside its
     /// watchers.
     decl_watches: DeclWatchesOf,
-    /// Reached by each dispatch through a handle that counts nothing (`RoundDelivery::of_state`).
+    /// Where each dispatch hands what the application's rows match: handles of the plane and the
+    /// round, before both, so it goes before them.
+    delivery: RoundDelivery,
+    /// Reached by each dispatch through the delivery's handle, which counts nothing.
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane>,
     handle_place: Option<HandlePlace>,
@@ -1004,9 +1007,9 @@ struct SessionLent {
     room_places: RoomPlaces,
     /// The places the session lends its registry and its Router in for a step, in the arena.
     steps: StepPlaces,
-    /// The session's round of deliveries, which lies in the arena: after the declaration watches,
-    /// which hold a handle of it, and before the arena. A build that puts nothing in the round
-    /// (`wz_round`) places none.
+    /// The session's round of deliveries, which lies in the arena: after the delivery and the
+    /// declaration watches, which hold handles of it, and before the arena. A build that puts
+    /// nothing in the round (`wz_round`) places none.
     #[cfg(wz_round)]
     samples: Placed<Round>,
     /// The span the session's runtime is placed in, and the count of the arena it is kept by,
@@ -1360,17 +1363,17 @@ fn lend_session(
     // SAFETY: as above, for the queryables' field.
     #[cfg(all(feature = "queryable", not(wz_lent)))]
     let plane = unsafe { StatePlaces::queries(region_places, final_holds) };
-    // SAFETY: the watches hold the handle, and are dropped before the round's owner wherever both
-    // are held (`SessionLent`, and the session's state, whose round is its last field); the owner
-    // changes the round no more.
-    #[cfg(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        wz_round
-    ))]
-    let lane = unsafe { samples.share() };
+    let delivery = RoundDelivery {
+        // SAFETY: the delivery and the watches hold the handle, each dropped before the round's
+        // owner wherever both are held (`SessionLent`, and the session's state, whose round is its
+        // last field); the owner changes the round no more.
+        #[cfg(wz_round)]
+        round: unsafe { samples.share() },
+        // SAFETY: the delivery is dropped before the plane wherever both are held: in
+        // `SessionLent` and in the session's state, which hold the plane in a field after it.
+        #[cfg(feature = "queryable")]
+        plane: unsafe { plane.share() },
+    };
     // The program's watches of what the peers declare: their events wait in the session's round
     // where the build keeps one; a read that hands each record out as it reads it hands them out
     // itself. Refused when the limits admit more watches than the build.
@@ -1382,7 +1385,7 @@ fn lend_session(
         wz_round
     ))]
     let decl_watches =
-        DeclWatches::under(resolve_limits(config), &lane).map_err(ArenaRefused::Lend)?;
+        DeclWatches::under(resolve_limits(config), &delivery.round).map_err(ArenaRefused::Lend)?;
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
@@ -1475,6 +1478,7 @@ fn lend_session(
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).registry).write(registry);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
+        addr_of_mut!((*at).delivery).write(delivery);
         #[cfg(feature = "queryable")]
         addr_of_mut!((*at).plane).write(plane);
         addr_of_mut!((*at).handle_place).write(handle_place);
@@ -1516,6 +1520,7 @@ fn lend_session(
             app: _,
             registry: _,
             decl_watches: _,
+            delivery: _,
             #[cfg(feature = "queryable")]
                 plane: _,
             handle_place: _,
@@ -4104,6 +4109,7 @@ impl SessionParts for CoopSession {
     #[cfg(not(feature = "connectivity"))]
     type Watchers = ();
     type DeclWatches = DeclWatchesOf;
+    type Delivery = RoundDelivery;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
     #[cfg(feature = "queryable")]
@@ -4928,14 +4934,12 @@ impl SubscriberCall {
 /// What the session's dispatch hands what a row of its tables matched to: a sample, the round of
 /// deliveries, which holds a call begun on a subscriber's row until a delivery makes it with no
 /// lock held; a query, the queryables' plane, which holds a call begun on a queryable's row until
-/// the query is handed to its callback. Each dispatch is made one of the session's state's round
-/// and plane ([`Self::of_state`]), so no row keeps a reference to either, and nothing but the
-/// state holds them.
+/// the query is handed to its callback. The session's state holds it and each dispatch borrows
+/// it, so no row keeps a reference to either.
 /// The round is held only where a plane tells it through the delivery: where the read runs beside
 /// the program's calls, a subscriber's sample, a token, a query and a declaration watch's event.
 /// The read that hands each record out as it is read hands each of them out itself, so its delivery
 /// holds the queryables' plane alone, for the session's own get, or nothing.
-#[derive(Clone)]
 pub(crate) struct RoundDelivery {
     #[cfg(wz_round)]
     round: PlacedRef<Round>,
@@ -4944,30 +4948,6 @@ pub(crate) struct RoundDelivery {
 }
 
 impl RoundDelivery {
-    /// The delivery of the session's round `lane` and its queryables' plane `plane`, as the
-    /// session's state holds them.
-    ///
-    /// # Safety
-    /// The delivery and every clone of it are let go of before the owners of `lane` and `plane`
-    /// are: a dispatch holds it no longer than its borrow of the state.
-    unsafe fn of_state(
-        lane: &<CoopSession as SessionParts>::Lane,
-        plane: &<CoopSession as SessionParts>::Queryables,
-    ) -> Self {
-        #[cfg(not(wz_round))]
-        let _ = lane;
-        #[cfg(not(feature = "queryable"))]
-        let _ = plane;
-        Self {
-            // SAFETY: the caller's contract.
-            #[cfg(wz_round)]
-            round: unsafe { lane.share() },
-            // SAFETY: as the round's.
-            #[cfg(feature = "queryable")]
-            plane: unsafe { plane.share() },
-        }
-    }
-
     /// Hold `reply` in the round for the call admission began, under the session's lock: the
     /// round hands it to the get's callback as it is emptied, and ends the call then, or at once
     /// when it refuses the reply.
@@ -9481,6 +9461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
             addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
             addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
+            addr_of_mut!((*session).delivery).write(core::ptr::read(&lent.delivery));
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*session).watchers).write(watchers);
             #[cfg(not(feature = "connectivity"))]
@@ -9615,6 +9596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         registry: _,
                         watchers: _,
                         decl_watches: _,
+                        delivery: _,
                         entities: _,
                         keys: _,
                         key_ids: _,
@@ -9746,6 +9728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 app: _,
                 registry: _,
                 decl_watches: _,
+                delivery: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
                 handle_place: _,
