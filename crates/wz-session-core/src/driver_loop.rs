@@ -1008,9 +1008,10 @@ pub struct OwedToProjection;
 ///
 /// `'a` is the borrow of the decoded record, lent for the call; `'f` is the
 /// frame's, the bytes its keys, payloads and text lie in, in which the codec's
-/// lent messages are invariant.
+/// lent messages are invariant. The frame outlives the borrow (`'f: 'a`) in every
+/// build: stated here, as a build that reads no kind of record has no view to imply it.
 #[derive(Clone, Copy, Debug)]
-pub struct InPlaceRecord<'a, 'f> {
+pub struct InPlaceRecord<'a, 'f: 'a> {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
