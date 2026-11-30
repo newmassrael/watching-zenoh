@@ -237,7 +237,7 @@ n3: 1000 (heap allocation functions) malloc/new/new[], --alloc-fns, etc.
    n0: 400 0x1200: wz_session_core::session_tables::SessionTables::add (session_tables.rs:30)
    n0: 200 0x1300: <wz_runtime_tokio::face::Face as core::clone::Clone>::clone (face.rs:40)
   n0: 100 in 2 places, all below massif's threshold (0.10%)
- n0: 200 0x2000: tokio::runtime::task::raw::RawTask::new (raw.rs:50)
+ n0: 200 0x2000: tokio::runtime::task::raw::RawTask::new (in /usr/local/bin/router)
  n0: 100 0x3000: alloc::alloc::exchange_malloc (in /usr/local/bin/router)
 #-----------
 snapshot=2

@@ -1740,8 +1740,10 @@ wz-codecs-test-support = { path = "../wz-codecs-test-support" }
 # no_std (bincode 1.x is std-only; 2.x's default format differs from 1.x's),
 # so it cannot depend on bincode. These TEST-ONLY deps let a test serialize a
 # serde mirror of the Digest with the EXACT bincode 1.3 default config zenoh
-# uses (zenoh workspace `bincode = "1.3.3"`; serialize_into/deserialize,
-# core.rs:229/356) and assert the hand-rolled bytes match it — proving wire
+# uses (zenoh workspace `bincode = "1.3.3"`;
+# `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+# @ `bincode::serialize_into(&mut serialization_buffer, &digest)`,
+# read back by `bincode::deserialize::<Digest>`) and assert the hand-rolled bytes match it — proving wire
 # compatibility without running zenoh. Inert in the production / MCU artifact.
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
