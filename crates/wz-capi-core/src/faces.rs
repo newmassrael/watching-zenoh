@@ -48,7 +48,7 @@
 //! pico supports declaring subscribers before any peer connects: declarations
 //! live in the session's local tables and are pushed to each peer as it joins
 //! (`src/transport/unicast/accept.c:148-149`). Here that falls out of the
-//! registry for free — [`SharedSession::declare_subscriber`] records a
+//! registry for free — [`SharedSession::declare_subscriber_on_links`] records a
 //! `SubEntry` in the SSOT and declares it on whatever faces exist (possibly
 //! none); [`SharedSession::face_up`] replays the whole SSOT onto each new
 //! face.
@@ -5409,7 +5409,7 @@ impl SharedSession {
     /// Record a C keyexpr declaration in the SSOT and announce it on every live
     /// face, returning the allocated mapping id (never 0).
     ///
-    /// Same declare-before-peer semantics as [`Self::declare_subscriber`]: with
+    /// Same declare-before-peer semantics as [`Self::declare_subscriber_on_links`]: with
     /// no face yet, nothing goes on the wire and the entry is still recorded,
     /// so every FUTURE face replays it in [`Self::face_up`].
     ///
@@ -5749,13 +5749,13 @@ impl SharedSession {
     /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every
     /// live face, returning its id.
     ///
-    /// Shares [`SubId`] space with [`Self::declare_subscriber`] on purpose: C
+    /// Shares [`SubId`] space with [`Self::declare_subscriber_on_links`] on purpose: C
     /// gets back a `z_owned_subscriber_t` either way, so one id space is what
     /// lets [`Self::undeclare_subscriber`] serve both without the caller
     /// having to remember which kind it holds.
     ///
     /// `None` when the session has handed out every `u32` entity id: nothing
-    /// is declared, as [`Self::declare_subscriber`] refuses.
+    /// is declared, as [`Self::declare_subscriber_on_links`] refuses.
     pub fn declare_liveliness_subscriber(
         &self,
         keyexpr: String,
@@ -6060,7 +6060,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what [`Self::declare_subscriber`] and [`Self::declare_queryable_on_links`] write,
+    /// what [`Self::declare_subscriber_on_links`] and [`Self::declare_queryable_on_links`] write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -6694,7 +6694,10 @@ impl SharedSession {
         drop(task);
     }
 
-    /// Record a C subscription in the SSOT and declare it on every live face.
+    /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
+    /// to every peer as `wire` and retracted naming `retraction` when the declaring ABI's
+    /// reference library does (`None` retracts by id alone): the registry's half of the port's
+    /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
     ///
     /// The SSOT entry is the LOCAL registration and is recorded
     /// unconditionally, mirroring pico: `_z_register_subscriber` records the
@@ -6706,44 +6709,8 @@ impl SharedSession {
     /// its first peer) this declares nothing on the wire and still records the
     /// entry — pico's declare-before-peer.
     ///
-    /// `None` when the session has handed out every `u32` entity id
-    /// ([`Self::next_entity_id`]), or when a declaration its key names has no room for one more
-    /// holder ([`Self::declare_subscriber_on_links`] says which): nothing is recorded and nothing
-    /// is sent.
-    pub fn declare_subscriber(
-        &self,
-        keyexpr: String,
-        allowed_origin: Locality,
-        sink: SubscriberSink,
-    ) -> Option<SubId> {
-        self.declare_subscriber_on_wire(keyexpr, WireKey::literal(), allowed_origin, None, sink)
-    }
-
-    /// [`Self::declare_subscriber`], announced to every peer as `wire` and
-    /// retracted naming `retraction` when the declaring ABI's reference
-    /// library does (`None` retracts by id alone).
-    pub fn declare_subscriber_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
-    ) -> Option<SubId> {
-        self.declare_subscriber_on_links(
-            keyexpr,
-            wire,
-            allowed_origin,
-            LinkRestriction::Any,
-            retraction,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_subscriber_on_wire`] for a subscriber limited to the links of `links`
-    /// (policy `entity-link-restriction`): it is declared to the nodes behind those links
+    /// A subscriber limited to the links of `links`
+    /// (policy `entity-link-restriction`) is declared to the nodes behind those links
     /// only, so it hears nothing that arrives over the others, and a link that comes up later
     /// is declared to only if its slot is named. The local plane is not a link and always
     /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
@@ -8049,6 +8016,70 @@ impl FaceForwarder for CApiForwarder {
     }
 }
 
+/// The registry's tests declare their subscribers through the port, as every ABI does: the
+/// registry keeps no door of its own beside the port's.
+#[cfg(test)]
+impl SharedSession {
+    /// A subscriber on `keyexpr` declared through the port, whose one callback is the one `sink`
+    /// mints; `None` when the port refuses it.
+    pub(crate) fn port_subscriber(
+        &self,
+        keyexpr: String,
+        allowed_origin: Locality,
+        sink: SubscriberSink,
+    ) -> Option<SubId> {
+        self.port_subscriber_on_links(
+            keyexpr,
+            WireKey::literal(),
+            allowed_origin,
+            LinkRestriction::Any,
+            None,
+            sink,
+        )
+        .ok()
+        .map(|declared| declared.id)
+    }
+
+    /// [`Self::port_subscriber`] announced as `wire`, limited to the links of `links` and
+    /// retracted naming `retraction`, refused by the port's cause.
+    pub(crate) fn port_subscriber_on_links(
+        &self,
+        keyexpr: String,
+        wire: WireKey,
+        allowed_origin: Locality,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        sink: SubscriberSink,
+    ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
+        let callback = sink();
+        let declared = wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            &keyexpr,
+            wire,
+            links,
+            retraction,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin,
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    callback(sample)
+                }),
+            },
+        )?;
+        Ok(wz_capi_port::Declared {
+            id: declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids"),
+            key: declared.key,
+        })
+    }
+
+    /// Retract the entity `id` through the port, of whichever kind.
+    pub(crate) fn port_retract(&self, id: EntityId) {
+        wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+    }
+}
+
 #[cfg(test)]
 mod matching_aggregate_tests {
     use super::*;
@@ -8333,7 +8364,7 @@ mod matching_aggregate_tests {
         // The registry's door, the declaration named by the retraction alone.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         assert_eq!(
-            shared.declare_subscriber_on_links(
+            shared.port_subscriber_on_links(
                 "wz/full/x".to_owned(),
                 WireKey::literal(),
                 Locality::Any,
@@ -8439,12 +8470,12 @@ mod matching_aggregate_tests {
         let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
 
         let last = shared
-            .declare_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
+            .port_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
             .expect("the last id is free");
         assert_eq!(last, u32::MAX);
 
         assert_eq!(
-            shared.declare_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
+            shared.port_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
             None
         );
         assert!(
@@ -8538,13 +8569,13 @@ mod matching_aggregate_tests {
 
         // A remote-only subscriber is no session-local match.
         let remote_sub = shared
-            .declare_subscriber("wz/local/a".to_owned(), Locality::Remote, no_op.clone())
+            .port_subscriber("wz/local/a".to_owned(), Locality::Remote, no_op.clone())
             .expect("a session with ids left declares");
         assert!(shared.write_filter_active(counting));
         assert!(heard.lock().unwrap().is_empty());
 
         let local_sub = shared
-            .declare_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
+            .port_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
             .expect("a session with ids left declares");
         assert!(
             !shared.write_filter_active(counting),
@@ -8556,10 +8587,10 @@ mod matching_aggregate_tests {
         );
         assert_eq!(*heard.lock().unwrap(), vec![true]);
 
-        shared.undeclare_subscriber(local_sub);
+        shared.port_retract(local_sub);
         assert!(shared.write_filter_active(counting));
         assert_eq!(*heard.lock().unwrap(), vec![true, false]);
-        shared.undeclare_subscriber(remote_sub);
+        shared.port_retract(remote_sub);
     }
 
     /// The port's periodic job on this engine: a task of the `net` runtime that runs every period
@@ -8629,7 +8660,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
 
         let delivered = shared
             .publish_all(
@@ -8699,7 +8730,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/remote/only".to_owned(), Locality::Remote, sink);
+        shared.port_subscriber("wz/remote/only".to_owned(), Locality::Remote, sink);
 
         let delivered = shared
             .publish_all(
@@ -8738,7 +8769,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
         let mapping = shared
             .declare_keyexpr("wz/alias/target".to_owned())
             .expect("the first alias id is not exhausted");
@@ -8815,7 +8846,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
 
         // A subscriber of this node wants it: the lane steps aside and delivers nothing...
         assert!(
@@ -9007,7 +9038,7 @@ mod matching_aggregate_tests {
 
         // A put this node's own subscriber wants steps aside, sending nothing.
         let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
         let local = plain_params(&PublishOptions::put().with_locality(Locality::Any))
             .expect("a build that sends a plain put sends this one");
         assert_eq!(
@@ -9045,7 +9076,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/alias/gone".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/alias/gone".to_owned(), Locality::Any, sink);
         let mapping = shared
             .declare_keyexpr("wz/alias/gone".to_owned())
             .expect("the first alias id is not exhausted");
@@ -9085,7 +9116,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/res/shared".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/res/shared".to_owned(), Locality::Any, sink);
         let first = shared
             .acquire_keyexpr("wz/res/shared".to_owned())
             .expect("the first id is not exhausted");
@@ -9149,14 +9180,16 @@ mod matching_aggregate_tests {
             .expect("the first id is not exhausted")
             .mapping_id();
         let sub = shared
-            .declare_subscriber_on_wire(
+            .port_subscriber_on_links(
                 "wz/held/old/x".to_owned(),
                 WireKey::aliased_tail(old, "/x".len()),
                 Locality::Any,
+                LinkRestriction::Any,
                 None,
                 sink,
             )
-            .expect("declared");
+            .expect("declared")
+            .id;
         // Retracted whatever holds it, as the program's undeclaration of its key does.
         shared.undeclare_keyexpr(old);
         // The last id, then 1 onward: declarations made and let go of come to the retracted id
@@ -9174,7 +9207,7 @@ mod matching_aggregate_tests {
                 None
             })
             .expect("the retracted id is minted again");
-        shared.undeclare_subscriber(sub);
+        shared.port_retract(sub);
         assert_eq!(
             shared.keyexpr_declarations(),
             vec![(old, "wz/held/new".to_owned())],
@@ -9223,7 +9256,7 @@ mod matching_aggregate_tests {
                     .push(sample.kind() == wz_runtime_tokio::sample::SampleKind::Del);
             })
         });
-        shared.declare_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
 
         let delivered = shared
             .publish_all(
@@ -9346,13 +9379,13 @@ mod matching_aggregate_tests {
                 std::thread::spawn(move || {
                     for _ in 0..100 {
                         let id = shared
-                            .declare_subscriber(
+                            .port_subscriber(
                                 "wz/m/race".to_owned(),
                                 Locality::Any,
                                 quiet_subscriber(),
                             )
                             .expect("a session with ids left declares");
-                        shared.undeclare_subscriber(id);
+                        shared.port_retract(id);
                     }
                 })
             })
@@ -9390,18 +9423,18 @@ mod matching_aggregate_tests {
         local_listener(&shared, "wz/m/union", &observed);
         let declare = || {
             shared
-                .declare_subscriber("wz/m/union".to_owned(), Locality::Any, quiet_subscriber())
+                .port_subscriber("wz/m/union".to_owned(), Locality::Any, quiet_subscriber())
                 .expect("a session with ids left declares")
         };
         let (first, second) = (declare(), declare());
-        shared.undeclare_subscriber(first);
+        shared.port_retract(first);
         assert_eq!(
             *observed.lock().unwrap(),
             vec![true],
             "the second still matches"
         );
-        shared.undeclare_subscriber(second);
-        shared.undeclare_subscriber(second);
+        shared.port_retract(second);
+        shared.port_retract(second);
         assert_eq!(*observed.lock().unwrap(), vec![true, false]);
     }
 
@@ -9427,7 +9460,7 @@ mod matching_aggregate_tests {
             )
         };
         let subscriber = shared
-            .declare_subscriber("wz/m/free".to_owned(), Locality::Any, quiet_subscriber())
+            .port_subscriber("wz/m/free".to_owned(), Locality::Any, quiet_subscriber())
             .expect("a session with ids left declares");
         assert_eq!(*observed.lock().unwrap(), vec![true]);
         assert_eq!(dropped.load(Ordering::SeqCst), 0, "not freed while live");
@@ -9437,7 +9470,7 @@ mod matching_aggregate_tests {
             1,
             "the context is freed by the undeclare"
         );
-        shared.undeclare_subscriber(subscriber);
+        shared.port_retract(subscriber);
         assert_eq!(
             *observed.lock().unwrap(),
             vec![true],
@@ -9460,7 +9493,7 @@ mod matching_aggregate_tests {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
                 shared
-                    .declare_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
+                    .port_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
                     .expect("a session with ids left declares")
             })
         };
@@ -9520,7 +9553,7 @@ mod matching_aggregate_tests {
         };
         assert!(me.set((Arc::downgrade(&shared), id)).is_ok());
         shared
-            .declare_subscriber("wz/m/inside".to_owned(), Locality::Any, quiet_subscriber())
+            .port_subscriber("wz/m/inside".to_owned(), Locality::Any, quiet_subscriber())
             .expect("a session with ids left declares");
         assert_eq!(
             reentered.load(Ordering::SeqCst),
@@ -9560,7 +9593,7 @@ mod matching_aggregate_tests {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
                 shared
-                    .declare_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
+                    .port_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
                     .expect("a session with ids left declares")
             })
         };
@@ -9859,7 +9892,7 @@ mod face_up_order_tests {
         .expect("test host entropy");
         // Declared BEFORE the face exists, so the face is owed it when it comes up.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         let before = pair.resp_driver.snapshot().sends.len();
         assert!(shared.face_up(1, &pair.resp_actions, false));
@@ -9952,7 +9985,7 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         // The first link has nobody to tell, so it is up at once.
         assert!(shared.face_up(1, &first.resp_actions, false));
@@ -11096,7 +11129,7 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         shared
-            .declare_subscriber_on_links(
+            .port_subscriber_on_links(
                 "wz/link/sub".to_owned(),
                 WireKey::literal(),
                 Locality::Any,
@@ -11621,8 +11654,8 @@ mod aggregation_tests {
         .expect("test host entropy");
         assert!(control.face_up(1, &control_link.resp_actions, false));
         let before = control_link.resp_driver.snapshot().sends.len();
-        control.declare_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op());
-        control.declare_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op());
+        control.port_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op());
+        control.port_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op());
         let (declared, carried) = declarations_since(&control_link, before);
         assert_eq!(declared, 2, "CONTROL: one declaration per subscriber");
         assert!(names(&carried, "wz/agg/a") && names(&carried, "wz/agg/b"));
@@ -11650,10 +11683,10 @@ mod aggregation_tests {
         assert!(shared.face_up(1, &near.resp_actions, false));
         let before = near.resp_driver.snapshot().sends.len();
         let first = shared
-            .declare_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op())
+            .port_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op())
             .expect("a session with ids left declares");
         let second = shared
-            .declare_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op())
+            .port_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op())
             .expect("a session with ids left declares");
         let (declared, carried) = declarations_since(&near, before);
         assert_eq!(declared, 1, "one declaration for both subscribers");
@@ -11661,7 +11694,7 @@ mod aggregation_tests {
         assert!(!names(&carried, "wz/agg/a") && !names(&carried, "wz/agg/b"));
 
         let before = near.resp_driver.snapshot().sends.len();
-        shared.declare_subscriber("wz/other".to_owned(), Locality::Any, no_op());
+        shared.port_subscriber("wz/other".to_owned(), Locality::Any, no_op());
         let (declared, carried) = declarations_since(&near, before);
         assert_eq!(declared, 1);
         assert!(
@@ -11681,7 +11714,7 @@ mod aggregation_tests {
 
         let near_before = near.resp_driver.snapshot().sends.len();
         let late_before = late.resp_driver.snapshot().sends.len();
-        shared.undeclare_subscriber(first);
+        shared.port_retract(first);
         assert_eq!(
             (
                 declarations_since(&near, near_before).0,
@@ -11692,7 +11725,7 @@ mod aggregation_tests {
         );
         let near_before = near.resp_driver.snapshot().sends.len();
         let late_before = late.resp_driver.snapshot().sends.len();
-        shared.undeclare_subscriber(second);
+        shared.port_retract(second);
         assert_eq!(
             (
                 declarations_since(&near, near_before).0,
@@ -12301,7 +12334,7 @@ mod send_deferral_tests {
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
                 let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-                shared.declare_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
+                shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
             })
         };
         shut.await_a_waiting_sender();
@@ -12446,7 +12479,7 @@ mod send_deferral_tests {
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
                 let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-                shared.declare_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
+                shared.port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
             })
         };
         tap.await_a_waiting_push();
@@ -12776,7 +12809,7 @@ mod token_id_tests {
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         shared
-            .declare_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         let replayed = shared
             .declare_liveliness_token("wz/token/replayed".to_owned())
@@ -12954,10 +12987,10 @@ mod plane_half_tests {
         let before = rows();
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         let id = shared
-            .declare_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one subscription");
-        shared.undeclare_subscriber(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -12991,7 +13024,7 @@ mod plane_half_tests {
         let before = rows(shared.local_session());
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         shared
-            .declare_subscriber(
+            .port_subscriber(
                 "wz/flip/replayed".to_owned(),
                 Locality::Any,
                 Arc::clone(&sink),
@@ -12999,7 +13032,7 @@ mod plane_half_tests {
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         shared
-            .declare_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         let face = shared
             .face_sessions()
@@ -13117,7 +13150,7 @@ mod plane_half_tests {
             before + 1,
             "one row for the one liveliness subscription"
         );
-        shared.undeclare_subscriber(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }

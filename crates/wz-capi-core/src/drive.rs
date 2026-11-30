@@ -7476,7 +7476,7 @@ mod multicast_face_tests {
                 let b = session(0xb2);
                 let heard = Arc::new(AtomicUsize::new(0));
                 let sub = b
-                    .declare_subscriber(
+                    .port_subscriber(
                         "demo/mc/**".into(),
                         Locality::Any,
                         counting_subscriber(&heard),
@@ -7550,7 +7550,7 @@ mod multicast_face_tests {
                     .expect("the get ended on B's final, well before its 10 s timeout");
                 assert_eq!(*replies.lock().expect("replies"), [b"pong".to_vec()]);
 
-                b.undeclare_subscriber(sub);
+                b.port_retract(sub);
                 let before = heard.load(Ordering::SeqCst);
                 a.publish_all("demo/mc/put", b"two", &PublishOptions::default())
                     .expect("a put the codec can carry");
