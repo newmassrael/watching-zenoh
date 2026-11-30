@@ -374,8 +374,7 @@ still occupied when the next is to be placed. Two answers, and the one taken:
 | step | crate | what | its tests |
 |---|---|---|---|
 | TL1a | wz-runtime-coop | `row_link`: the row's link place (`RowLink<E>`: the link's bytes, the generation as a word of the face's lock kind, empty, live or owed) and its handle (`LinkRef<E>`: the row and the generation); `place`, `retire` (the generation moves, the bytes stay), `drop_retired`, `resolve` | a stale handle resolves to nothing; a retired link is dropped once, by `drop_retired`; a place owed a drop refuses the next |
-| TL1b | wz-runtime-coop | the closed set opens a link into a row the caller lends (the session's cells today are the seam: `heap_link`'s claim becomes the row's place), its pump and sink as `LinkRef`s; the open set unchanged | the closed-link tests of `ip_stack` over a lent row: the pump and the sink resolve the same link; a dropped row answers the sink `WriterGone` |
-| TL1c | wz-capi-coop | `DirectFace` holds the `RowLink`; `drop_link` retires it, `empty_site`/`pay_site` drop it with the place; `place_link_session` waits for an owed pay; `Wire.link` and the actions' sink are `LinkRef`s | a send that holds the place across a `drop_link` (the `threads` tests of `direct`) is answered `WriterGone` and the link drops at `pay_site`; the next link waits for the pay |
+| TL1bc | wz-session-core, wz-runtime-coop, wz-capi-coop | one step (TL1b alone has no owner a handle that counts nothing could point into): `DirectFace` holds a `RowGate`; the actions of its link send through a `RowPlace` on it (`CoopPlace::Row`); the link's bytes stay in their counted cell, kept by the face's send part (`RowCell`) until the parts go; the gate is retired as the pump goes | a stale handle resolves to nothing; a handle retires its own generation alone; a sender that holds the place across the retire finds the link gone and the bytes go only after it let go; a `RowCell`'s drop retires its own link alone |
 | TL1d | wz-capi-coop | the actions are a field of the row beside the link (their cell of the session's table goes); the records' and the wire's session's handles and `KernelCount` keep a handle on the row, and a lend resolves it for the lend's length | a record of a dropped link is dropped unread; the snapshot counts nothing for a face whose link went |
 
 TL3 then writes the link from its plan into the row's place (no move at the pay, no made link
@@ -397,6 +396,258 @@ whole word, or `retire` leaves the generation), `a_retired_link_is_dropped_once_
 (red if `drop_retired` drops a live place or leaves the state owed, or the row's drop drops an
 empty one), `a_place_owed_a_drop_refuses_the_next` (red if `place` tests only for a live link),
 `a_row_of_an_atomic_word_keeps_the_same_generations`.
+
+**TL1b, read before it is written: not taken.** The step as the table lays it (wz-runtime-coop
+alone, the pump and the sink as `LinkRef`s, a stale send answered `WriterGone`) does not fit the seam
+the sink crosses:
+
+- The sink is the runtime's `SessionRuntime::LinkSink` (`crates/wz-runtime-coop/src/session_runtime.rs`
+  @ `type LinkSink = crate::link_cells::CellRc<D, K::LinkCount>;`), and the session core reaches the
+  driver through it by `fn link_driver(sink: &Self::LinkSink) -> &Self::Driver;`
+  (`crates/wz-session-core/src/link.rs`), which cannot answer "no link". It is called at 137 places,
+  most of them in wz-session-core (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs`
+  17). A sink that resolves to nothing needs that call fallible, or the actions handed the link as a
+  parameter of each send (twin-areas 9.3's TL1 text): either is a change of wz-session-core's
+  actions, the crate lane U1 is folding the engine into, not of wz-runtime-coop.
+- Resolving without the generation (the bytes cannot be dropped while the place is held) keeps
+  `link_driver` infallible but is not the TL1 rule: a stale send would reach the retired link as a
+  counted handle does today, not `WriterGone`.
+- The closed set's sink type is one for every link it holds: the group's driver
+  (`IpLink::Added` through `HoldsLink::hold`, `crates/wz-runtime-coop/src/ip_link.rs`, a cell of
+  the heap) and the wrapping stacks' links (C3's `PlacesLink`, cells of the session's table) share it
+  with the faces' links. A `LinkRef` sink needs a `RowLink` for each of them too, which the steps
+  above do not place.
+
+What TL1b waits on: the form of the session core's send over a link that may be gone (a fallible
+`link_driver` or the link as a parameter), decided with U1, and a row for the group's driver and the
+wrapping stacks' links. TL1c and TL1d stand on TL1b.
+
+**TL1b, the seam as decided (main session, 2026-11-30).** K4c gave the send its fallible form
+(`SessionRuntime::LinkPlace`, `hold_link`, a stale place answered `WriterGone`), but the place still
+comes into `LinkTx` through `place_link(sink: LinkSink)`, and `link_driver(&LinkSink) -> &Driver`
+cannot miss: a row's link is not reached soundly past it. The cooperative callers left are
+`LinkSeed::open` (`session_actions.rs`, the ends a stats slot is labelled with) and wz-session-mcu's
+`GroupTransmit::driver` (`group_drive/lent_tx.rs`). Taken: U1's K4e lands first. It removes
+`link_driver` and `LinkSink`, `LinkSeed::open` reads the ends from `PlacedFacts`, and `lent_tx`
+resolves through the hold. TL1b lands on K4e, and TL1c and TL1d after it.
+
+The place TL1b binds: `CoopRuntime<C, D, K>` names one `LinkPlace` for every `D`, and `D` is
+`?Sized`. The open set's is `dyn BoxedLinkDriver`, `LentRuntime`'s a sized driver in a cell of the
+heap, the closed set's `IpLink`. So the place is an enum, `CoopPlace<D, N>`: `Cell` (a counted
+handle on a cell, as today) and `Row` (`RowPlace<D, W>`: the row's gate word, the generation and a
+pointer to the link's bytes as `D`, the row's link type erased to `D` where the link is placed). The faces' links, the group's driver (in
+the group face's row) and a wrapping stack's link (`PlacesLink`, in the row of the face it serves)
+are placed `Row`; a stale handle answers `WriterGone`; a retired link is dropped only by a holder of
+the face's slot and its send place.
+
+**The enum is a transition, not the end state.** U3's end is the closed set: one cell type and no
+`dyn` on a cooperative build's path. The `Cell` arm and the open-set `D` (`dyn BoxedLinkDriver`)
+leave in the closed-set step, which closes every sink a cooperative build holds into the set; a
+build that still names `CoopPlace::Cell` after that step is a defect of this lane, not a form it
+keeps.
+
+**TL1bc, as written** (one step, main session's ruling of 2026-11-30: soundness over the table's
+crate scope). A handle that counts nothing must point into something that outlives every copy of
+it, and before the face holds its link the closed set's link lies in a counted cell whose last
+handle may go while a send on another thread holds the face's place (`DirectSlot::empty_site`
+owing the parts to `pay_site`). So TL1b and TL1c are one step, in three crates:
+
+- wz-session-core `row_link`: `RowGate<W>`, a row's gate on a link whose bytes lie apart (the
+  generation and whether it is live, one word of the face's lock kind), and `RowPlace<D, W>`, its
+  handle (the gate's word, the generation, a pointer to the bytes as `D`), which resolves to the
+  link while the gate holds its generation and reads the gate's word alone after; `RowPlace::retire`
+  moves the gate only while it still holds the handle's generation. `session_actions`:
+  `SessionLinkActions::build_placed`, the bundle over a place its holder made (`build_held` is it
+  over `place_link`).
+- wz-runtime-coop: the cooperative `LinkPlace` is `CoopPlace<D, N, W>` (`Cell`, a counted cell, as
+  before; `Row`, a `RowPlace`), `LinkHold` stays `&D`. `RowCell<D, N, W>` is the cell of a link
+  placed in a row as its face keeps it: its drop retires the gate (its own generation alone) before
+  the cell goes. `TransportState::place_wire` takes the owner's gate (`PumpPlace::gate`), places
+  the link there and hands the cell back (`PlacedWire::held`); `make_wire` (a task's link) places
+  none.
+- wz-capi-coop `direct`: `DirectFace::gate` (`FaceGate`), in the face, which stays where it lies
+  for the engine's life. `place_link_session` places each link there, keeps the gate's handle in
+  the slot (`DirectSlot::placed`) and the cell in the send part (`DirectParts::_held`, declared
+  after the wire, so the actions go before the link). `DirectSlot::drop_pump`, the first thing
+  `drop_link`, `let_go` and the slot's drop do, retires the gate. Past `drop_link` the link's
+  bytes are kept by the parts the place still holds, and by nothing else of the read's (the pump,
+  the records and the gates went with the pump); with `threads` a place found held owes them to
+  `pay_site`, which takes the place once the sender let go and drops them. A send that holds the
+  place across the retire resolves no link and answers `WriterGone`; the snapshot's
+  `KernelCount`, which keeps the actions past the parts, resolves nothing.
+
+What it removes: the direct engine's actions keep no counted handle on their link (`LinkTx`'s
+place is the face's gate), so a send there clones no handle and the link's cell is let go of by the
+face alone. Bodies and bytes: not measured here; read off the twin's explain at the merge.
+
+What stays, and where it goes: the link's bytes stay in their counted cell (the stack's
+`heap_link` claim), read by the pump and the gates through counted handles as before. TL3 writes
+them into the face's row; then `RowCell`, the parts' hold of the cell and `site_owed`'s carrying of
+the bytes to `pay_site` go, and the gate becomes the row's own word (`RowLink`). The `Cell` arm
+goes in the closed-set step (above). Tests: `a_stale_gate_handle_resolves_to_nothing` (red if
+`resolve` does not compare the whole word, or a retire or placement leaves the generation),
+`a_handle_retires_its_own_generation_alone` (red if `RowPlace::retire` moves the gate whatever it
+holds), `a_gate_handle_reads_the_link_as_a_trait_object`,
+`a_sender_that_holds_the_place_across_the_retire_finds_the_link_gone` (the `threads` order:
+place held, retire, stale send `None`, bytes let go of after the sender; red if `resolve` reads
+the bytes before the word, which a run under Miri reports as a read of the freed box),
+`a_row_place_resolves_until_its_row_retires_the_link` and
+`a_row_cell_retires_its_own_link_as_it_goes` (wz-runtime-coop `session_runtime`; red if
+`hold_link` resolves a row's place without its gate, or a `RowCell` leaves the gate live on bytes
+let go of, or retires a later link).
+
+**TL1d, read before it is written: not taken.** The step as the table lays it (the actions and
+their two halves a field of the face's row, their cell of the session's table gone, the records',
+the wire's session's and `KernelCount`'s handles on the row) is the first step that writes bytes
+into the row, which TL1bc stepped around by leaving the link's bytes in a counted cell the parts
+keep. Read on `a5ce1741c2`, three seams have no form yet:
+
+1. *A placement while the last link's parts are owed.* `place_link_session` drops the last link
+   and places the next in one look, under the session's lock
+   (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn place_link_session(`: `slot.drop_link`,
+   then `place_wire`). With `threads`, `empty_site` that finds the face's send place held leaves
+   the parts in it (`site_owed`), and their wire keeps the last link's actions
+   (`LinkSession::actions`, a counted handle) until `pay_site`. With the actions in the row, the
+   next link's actions cannot be written there while the place is owed. "The place owed a drop"
+   above took the answer (the made link waits in `slot.opened` until the pay), but neither caller
+   has a way to say "later": `begin_handshake` answers the life `HandshakeBegun` or
+   `HandshakeRefused`, and after `DialMade` the life's dial stage is `Made`, which runs no
+   deadline and asks for the handshake only once (`crates/wz-session-core/src/link_life.rs` @
+   `fn dialing(`); `take_link` (`listen`) places or takes the face out. And `let_go` forgets an
+   owed emptying (`site_owed = None`), leaving the parts in the place until it is next filled, so a
+   row whose actions those parts hold would stay occupied with no pay to come.
+2. *The handle the pump keeps.* The pump holds the actions as `SessionHandle<C, D, K>`
+   (`crates/wz-runtime-coop/src/session_drive.rs` @ `pub struct LinkSession<`), the runtime's
+   `ActionsHandle<T>`, which the session core asks to be
+   `Clone + Deref<Target = SessionLinkActions>` (`crates/wz-session-core/src/link.rs` @
+   `type ActionsHandle<T: TimeSource>`), and the statechart's binding keeps a clone of it
+   (`SessionActionsBinding::inner`, `session_actions.rs`). The cooperative runtime binds it to
+   `CellRc<SessionLinkActions, LinkCount>` (`session_runtime.rs`), one type for a task's link
+   (`make_wire`, the round form) and a face's (`place_wire`). The pump, its binding and the read's
+   records go in `drop_pump`, before the parts could let the row's actions go, so a pointer that
+   counts nothing is sound for them; naming one needs a second form of the runtime's handle.
+3. *The snapshot's last reading of a link.* `KernelCount` keeps the actions so that a link let go
+   of is retired by what it counted (`crates/wz-runtime-coop/src/faces.rs` @ `fn relink(`,
+   `fn drop_face(`, `fn end_faces(`: `receive_ledger.retire`), which keeps the session's reading
+   from falling when a link goes. A `KernelCount` that resolves through the face's gate reads
+   nothing once `drop_pump` retired it, so every retire of a record's reading must come before
+   the read's `drop_link`. `end_handshake` and `lose` order it so (the record set `Idle` first);
+   `take_out` does not (`slot.clear`, then `core.remove_face`), which loses the count wherever the
+   record still holds a wire there.
+
+The forms proposed, each to be ruled before a line is kept:
+
+- For 1: a word of the row says whether its actions are present, set at the placement and cleared
+  by the parts' drop of them (the parts keep a guard that drops the actions in place, declared
+  before `_held`, so the actions go before the link). A placement that finds the actions present
+  leaves the made link in `slot.opened`, marks the handshake owed and answers the life nothing
+  (`Tick`: the dial stays `Made`); the read's next look, after its pay, begins the handshake and
+  answers the life then. `take_link` pays the face's place before it takes the session's lock
+  (the slot is held, the lock is not). `let_go` empties the place where it is not held and owes
+  it otherwise, as `empty_site` does, instead of forgetting it. All of it is the direct engine's;
+  `link_life` is not changed.
+- For 2: the runtime's handle becomes `CoopActions { Cell(CellRc<..>), Row(PlacedRef<..>) }`, as
+  `CoopPlace` is for the link, a transition that leaves with the `Cell` arm; the pump, its
+  binding and the records hold `Row`. The wire's session and `KernelCount` hold a gate handle on
+  the actions of the same generation as the link's (a `RowPlace` made beside the link's,
+  `RowPlace::beside`), which resolves to nothing once the gate moved; every reader of
+  a wire's actions (34 reads of `.actions` in `engine.rs` and `engine/`) answers a face whose link went as it answers
+  a face that is down. The other form, the handle a place the pump resolves per step as K4c made
+  the link's, changes the session core's seam for every runtime.
+- For 3: `take_out` sets the record `Idle` before `slot.clear`, and `drop_link` asserts in a
+  debug build that the face's record holds no wire.
+
+Every later step stands on 1: TL3 writes the link's bytes into the row and meets the same owed
+placement, and the closed-set step (the `Cell` arms) waits for TL3. What TL1d removes once ruled:
+the actions' table in the direct form (`TransportState::actions_cells`, the arena's third cell
+table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
+tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
+
+**TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
+not a plan step alone, because what reaches the link today is three counted handles on one cell
+that the stack claims, and none of them is the engine's to choose:
+
+- the stack claims the cell: `IpLinks::begin_initiator` and a port's accept open every variant
+  through `LinkPlace::tcp`, `tls` and `udp` into `LinkPlace::cells` (`N::Cells`, the session's lent
+  table, copied into the stack's `LinkShape` at `lend_cells`), and `SessionLinks::begin_initiator`
+  (`to: Locator`) names no place, so no caller can hand it the row's;
+- the pump reads the link through `PumpFields::link` and the gates' `gated_link`, a
+  `CellRc<K::Link, N>` (`crates/wz-runtime-coop/src/transport/state.rs` @ `struct WireBuilt`);
+- the send reaches it through the gate since TL1bc, and `RowCell` keeps the cell for that.
+
+So TL3 is twin-areas 9.5's TL1a and TL1b (the handles of `OpenedLink`, `SharedPump`, `PumpFields`,
+the gates and `Wire` generic over a handle that counts nothing, and `ClosedSet`'s handle a pointer
+into the face's place) followed by the open into a place: `SessionLinks::begin_initiator` and the
+listener's accept take the place the variant is written in, which every stack of 2.1 implements
+(a dozen implementors and their test stand-ins). The plan half of TL3 (an endpoint read once into a
+`Copy` value at the open) is apart from both and moves only the dial's re-reading of its text.
+
+The stages, each a commit that builds and keeps its tests (the main session's ruling of
+2026-11-30: written without a compiler, each compiled on a check tree before the next; TL3b and
+TL3c in their narrower form, below):
+
+| stage | change | crates |
+|---|---|---|
+| TL3a | the handle a pump shares its link by named by the stack (`SharedPump::Handles`, a `HandleKind`), `CountedHandles` (`CellRc`) for every stack: the seam, no byte moves | wz-runtime-coop (`session_drive`, `faces`, `transport`, `transport/state`, `ip_link`, `either_links`), wz-capi-coop (`CoopLinks`), wz-session-lwip, wz-fuzz |
+| TL3b | a second kind, `OwnedHandles`: the sink is the link's one owner (`CellOwner`), the pump's, the gates' and the face's handles are references that count nothing (`CellRef`); `ClosedSet<X, K, H>` takes the kind, `IpLinks::closed_as` composes it by type; `RowCell` holds the stack's sink, so where it is the owner its drop lets the link go | wz-runtime-coop |
+| TL3c | the direct form composes its closed set over `OwnedHandles` and `CoopLinks` pins that kind; every count on a face link's cell and the clones in `place_link_session` and `build_wire` go | wz-capi-coop |
+
+The open into a place (`SessionLinks::begin_initiator` and `LinkListener::accept` given where the
+link is written) is not taken: a direct face's link already lies in a cell of the session's lent
+table, one a face, so the place moves nothing the twin pays for; what TL3 removes is the counting.
+TL3d (the plan read at the open) is withdrawn: the dial reads its text before any socket now, and a
+row of parsed targets beside the texts costs memory and moves no byte.
+
+**What makes a reference sound** (`crate::link_cells::CellOwner`, the argument at the type). A
+`CellRef` is read only while its owner lives. No lifetime can say so: the owner and the
+references are kept by holders the type system does not relate (the face's pump in its read slot,
+its wire's facts and the owner in its send part, `DirectParts`). So it is checked: the owner writes
+a generation in its cell's count word that no other owner in the process had (a debug build; one in
+every build else) and clears it before it lets the value go, and every read through a reference
+asserts in a debug build that the word holds the generation it was made under. A reference read
+after its owner went finds the word cleared, or holding the next owner's generation, and the read
+is refused before the value. The order that keeps every read inside the owner's life is the one
+TL1bc already holds: `DirectSlot::drop_pump` retires the gate and drops the pump with its
+references before the parts go, and `DirectParts` drops its wire (the facts' reference) and the
+row's actions before `_held`, the owner. Tests: `an_owner_gives_its_cell_back_once_whatever_references_it_made`,
+`a_reference_that_outlived_its_owner_is_refused_on_its_read` (`link_cells`; the owner dropped
+first, the next owner of the same cell placed, the stale read refused),
+`a_row_cell_that_owns_its_link_lets_it_go_once_in_the_faces_order` (`session_runtime`),
+`owned_links_are_given_back_by_their_sink_alone` (`ip_stack`).
+
+**TL3 as built** (`16bce9179e` to `adef7b721d`). TL3a, TL3b and TL3c as the table above lays
+them; the direct form composes its closed set over `OwnedHandles` (`LinkHandles`, `FormLinks` in
+wz-capi-coop), the task form stays counted, and every other stack of the direct form (the test
+stacks, `AppLinks`, `EitherLinks`) keeps counted handles through `WireOf` and `LinkTxOf`. Test of
+the whole: `a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss` (wz-capi-coop
+`tests::sim`; the same walk over counted links first, as its CONTROL). Bytes: read off the twin
+at the merge.
+
+**TL4, read on `adef7b721d`: no step left here.** What TL4 moves into the face's row is there
+already: U1's actions-in-the-row (`ActionsRoom`, `PlacedActions`) holds the actions with the link's
+state and the session's kernel beside them in the row, reached by references that count nothing
+(`PlacedHalves`). What twin-areas 9.3 still names under TL4 is the locks of those halves' values
+(`R::Local`, the words), and those are not a cost a row's hold can take over: with `threads` a face
+is reached under two holds, the read's slot (the pump's step: acknowledgements, keepalives, the
+lease) and the send place (every send: sequence numbers, lent slots), and both write the link's
+transmit half and the kernel. Taking the locks out needs either one hold for both, or the halves
+split by the hold that writes each field; either is the session core's form, U1's lane (S1's rows
+by lock). Without `threads` the locks are already the confined form's cells. TL4 is handed to U1.
+
+**The closed-set step, read on `adef7b721d`.** `CoopPlace::Cell` and `CoopActions::Cell` are
+reached by every cooperative session that is not a direct face's: the task form's links
+(`TransportState::make_wire`), and every session the drive loop spawns over an open set
+(`session_drive::spawn_session`, `LinkSession`): wz-session-mcu's nodes (`admin_node`,
+`client_node`, `dial`, `app_layer`, `slot_host`, `group_drive`), wz-session-lwip,
+wz-mcu-session-acceptor and wz-capi-core's faces. Their stacks are open sets
+(`OpenSetLinks`, `D = dyn BoxedLinkDriver`), so the step is not one of this engine's types: each of
+those runtimes holds its link by a counted handle because its session's actions and its task share
+it with no row between them. Closing them is, for each: its stack a closed set of its own type (the
+`D` of its runtime), its link held by one owner (the task's pump, the node's slot) with the gate the
+actions resolve through kept beside the actions, in their cell, which outlives every handle on
+them. That is a change of every node of wz-session-mcu and wz-session-lwip and of the drive loop's
+spawn, measured on the MCU builds rather than the twin (the twin holds no such session), and the
+order between it and the MCU lanes is the main session's to set.
 
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on

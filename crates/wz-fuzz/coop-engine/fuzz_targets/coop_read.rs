@@ -160,6 +160,7 @@ impl<N: wz_runtime_coop::link_cells::CountKind> wz_runtime_coop::session_drive::
 {
     type Link = Self;
     type Sink = dyn BoxedLinkDriver;
+    type Handles = wz_runtime_coop::session_drive::CountedHandles;
 
     fn share(self) -> Option<wz_runtime_coop::link_cells::CellRc<Self, N>> {
         wz_runtime_coop::link_cells::CellRc::try_on_heap(self)

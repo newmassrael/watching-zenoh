@@ -1503,6 +1503,12 @@ pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
 
+/// The engine a test opens over the closed set the engine composes of `SimIpLinks`
+/// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
+/// its face's row (`crate::engine::LinkHandles`).
+#[cfg(not(wz_round))]
+pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
+
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
 /// asked, and how many waits in a row found the world still. A thread no simulation runs on (a
 /// read task the engine started) turns nothing and records nothing.
@@ -1848,6 +1854,24 @@ impl Sim {
             key_ids,
         )
         .inspect(|engine| opened_on(engine, host))
+    }
+
+    /// [`Self::open_ip`] over the closed set the engine composes of the same links
+    /// ([`ClosedIpEngine`]).
+    #[cfg(not(wz_round))]
+    pub(super) fn open_ip_closed(&self, config: CoopConfig) -> EngineHold<ClosedIpEngine> {
+        let engine = CoopEngine::open(
+            IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
+                .counted_by::<crate::LinkCount>()
+                .waited_by_owner()
+                .closed_as(),
+            self.clock(),
+            self.entropy_on(SESSION_HOST),
+            config,
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
     }
 
     /// The links of a session on the simulated network.
@@ -2322,8 +2346,9 @@ impl Sim {
             if done() {
                 return;
             }
-            SessionDrive::step_once(engine, most_ms)
-                .expect("a session without its read task steps");
+            if let Err(refused) = SessionDrive::step_once(engine, most_ms) {
+                panic!("{what}: a session without its read task steps: {refused:?}");
+            }
             if WORLD.with(World::turns_now) {
                 self.turn();
             }
@@ -3611,6 +3636,94 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
             received.load(Ordering::SeqCst) == 1
         });
     });
+}
+
+/// A session over the closed set the engine composes of its own IP links, where the read steps
+/// each link in its face's row and each link is held by its sink alone (`OwnedHandles`), meets
+/// the stand-in, loses its link when the stand-in closes it, and meets the next stand-in on a new
+/// one, as a session over the same links counted does. Every read of a link through a reference
+/// that counts nothing is asserted, in a debug build, to fall inside its owner's life
+/// (`CellRef`), so a face that let a link go before its pump, its wire's facts or a send that
+/// held its place fails here.
+///
+/// # Control
+///
+/// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
+/// walk alone is the ownership's. Turned red by a drop order that lets a link go early, or by a
+/// closed set the engine composes that is not owned in this form. Run under each seed of
+/// `SEEDS`.
+#[cfg(not(wz_round))]
+#[test]
+fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
+    use wz_runtime_coop::session_drive::{OwnedHandles, SharedPump};
+    fn owned<P: SharedPump<crate::LinkCount, Handles = OwnedHandles>>() {}
+    owned::<<<SimIpLinks as crate::ComposedLinks>::Closed as SessionLinks<crate::LinkCount>>::Pump>(
+    );
+
+    // A session that dials again once its link is lost: without a redial wait it ends there. Its
+    // first round after the loss is dialled with no stand-in to answer, so the link comes up again
+    // past that round's deadline and the redial wait, each short here.
+    let config = |sim: &Sim| CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..sim.config()
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(config(&sim));
+        meets_loses_and_meets_again(&sim, &engine, router, "CONTROL: counted");
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_closed(config(&sim));
+        meets_loses_and_meets_again(&sim, &engine, router, "owned");
+    });
+}
+
+/// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
+/// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
+/// link up again on a new stand-in. `what` names the run in each failure.
+#[cfg(not(wz_round))]
+fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
+    sim: &Sim,
+    engine: &CoopEngine<L, SetClock>,
+    router: StandIn,
+    what: &str,
+) {
+    assert_eq!(engine.faces_up(), 1, "{what}: the dial role's link is up");
+    let received = counting_subscriber(engine);
+    sim.steps_until(
+        engine,
+        0,
+        &format!("{what}: the stand-in to see the subscriber"),
+        || router.seen(|s| s.declares >= 1),
+    );
+    router.push("demo/owned", b"v");
+    sim.steps_until(engine, 0, &format!("{what}: the push"), || {
+        received.load(Ordering::SeqCst) == 1
+    });
+    assert!(
+        !SessionDrive::is_closed(engine),
+        "{what}: up through the push"
+    );
+    router.send(Command::Close);
+    drop(router);
+    sim.reads_until(engine, &format!("{what}: the link to be lost"), || {
+        engine.faces_up() == 0
+    });
+    assert!(
+        !SessionDrive::is_closed(engine),
+        "{what}: the session outlives its link"
+    );
+    let _router = sim.stand_in(CatchAll::None);
+    sim.steps_with_time(
+        engine,
+        10,
+        &format!("{what}: the link to be dialled again"),
+        || engine.faces_up() == 1,
+    );
 }
 
 /// A stand-in listening on TCP takes the session that dials it over a stream of the world: the

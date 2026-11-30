@@ -866,6 +866,30 @@ where
         }
     }
 
+    /// [`Self::closed`] with the handles each link is held by named (`H`): counted
+    /// (`crate::session_drive::CountedHandles`, what `closed` makes), or one owner, the sink, and
+    /// references that count nothing (`crate::session_drive::OwnedHandles`), for a session that
+    /// keeps each link in a face's row and lets it go there in one known order. What a composer
+    /// whose form picks the kind names by type.
+    #[must_use]
+    pub fn closed_as<X: SessionDatagramLink + BoxedLinkDriver + 'static, K: AddedKinds, H>(
+        self,
+    ) -> IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>> {
+        IpLinks {
+            local: self.local,
+            dial: self.dial,
+            tls: self.tls,
+            groups: self.groups,
+            shape: self.shape,
+            #[cfg(feature = "udp-listen")]
+            ports: self.ports,
+            group_rx: self.group_rx,
+            datagrams: self.datagrams,
+            waiter: self.waiter,
+            set: core::marker::PhantomData,
+        }
+    }
+
     /// Links that lend the session `slots` buffers of `bytes` each to encode its frames into, as
     /// a datagram stack's do: `bytes` is the batch the sessions negotiate, and a link holds at
     /// least the slots its session needs whatever `slots` says (`HeapTx::for_link`).
@@ -1185,9 +1209,10 @@ where
 /// A stack whose set is closed over the `ws/` kind places that kind's link as its one type's
 /// added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<WsKind<K::Ws>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<WsKind<K::Ws>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
 where
+    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1197,7 +1222,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1221,16 +1246,18 @@ where
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        crate::ip_link::closed_opened(placed)
+        // A closed set hands its link on as its own type: the tables' form is never asked.
+        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
     }
 }
 
 /// A stack whose set is closed over the `serial/` kind places that kind's link as its one type's
 /// added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<SerialKind<K::Serial>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<SerialKind<K::Serial>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
 where
+    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1240,7 +1267,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1264,16 +1291,18 @@ where
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        crate::ip_link::closed_opened(placed)
+        // A closed set hands its link on as its own type: the tables' form is never asked.
+        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
     }
 }
 
 /// A stack whose set is closed over the `unixpipe/` kind places that kind's link as its one
 /// type's added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<PipeKind<K::Pipe>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<PipeKind<K::Pipe>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
 where
+    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1283,7 +1312,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1307,7 +1336,8 @@ where
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        crate::ip_link::closed_opened(placed)
+        // A closed set hands its link on as its own type: the tables' form is never asked.
+        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
     }
 }
 
@@ -3488,6 +3518,56 @@ mod tests {
             core::ptr::addr_eq(CellRc::as_ptr(&open.pump), CellRc::as_ptr(&open.sink)),
             "CONTROL: links left open pump the variant behind its own table"
         );
+    }
+
+    /// Links closed over owned handles hand each link's sink as its one owner and its pump as a
+    /// reference that counts nothing: the pump reads the link the sink owns, its drop lets nothing
+    /// go, and the sink's drop gives the link's cell back, once. Turned red by an owned set that
+    /// counts its pump, or a sink that leaves its cell claimed.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn owned_links_are_given_back_by_their_sink_alone() {
+        use crate::ip_link::{NoKinds, NoLink};
+        use crate::link_cells::CellRef;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
+            .closed_as::<NoLink, NoKinds, crate::session_drive::OwnedHandles>();
+        let size = links.link_cell_bytes();
+        let bytes = Arena::byte_cells_bytes(size, 1).expect("within the address space");
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every link placed in it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let cells = arena.lend_byte_cells(size, 1).expect("one cell");
+        links.lend_cells(Some(cells));
+
+        let datagram = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link in the cell");
+        let pump = datagram.pump.reference();
+        assert!(
+            core::ptr::eq(CellRef::as_ptr(&pump), core::ptr::from_ref(&*datagram.sink)),
+            "the pump reads the link the sink owns"
+        );
+        assert!(
+            CellRef::owner_lives(&pump),
+            "CONTROL: the sink owns the link"
+        );
+        // The pump goes with the rest of the opened link at the block's end, the sink kept.
+        let sink = {
+            let opened = datagram;
+            opened.sink
+        };
+        assert_eq!(cells.in_use(), 1, "the pump let nothing go");
+        drop(sink);
+        assert_eq!(cells.in_use(), 0, "the sink gave the cell back");
     }
 
     /// A closed link answers what it is asked of its stores as the variant it holds does, one body
